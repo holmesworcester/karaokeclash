@@ -5,7 +5,7 @@ const colors = ['#ffa582','#94d5b0','#a4c7ff','#e1be88','#c4a7ee','#74c9cc','#f7
 const timeLabel = t => Math.floor(Math.max(0,t)/60)+':'+String(Math.floor(Math.max(0,t)%60)).padStart(2,'0');
 let catalog=[],song,cut,version,tracks=[],engine,context,sequencer,loadedAsset;
 let sound,soloChannel=null,loopFrom=0;
-let generation=0, requestId=0, audioQueue=Promise.resolve(), playing=false, recorded=false, position=0, loop=false, lastDraw=0;
+let generation=0, requestId=0, audioQueue=Promise.resolve(), playing=false, wantPlay=false, recorded=false, position=0, loop=false, lastDraw=0;
 const reference=new Audio();
 reference.preload='metadata';
 async function fetchOK(url, method){
@@ -14,10 +14,10 @@ async function fetchOK(url, method){
   return response[method]();
 }
 function message(text){el('state').textContent=text;}
-function failure(err){playing=false;el('play').textContent='▶ Play';message(err.message);}
+function failure(err){wantPlay=false;playing=false;el('play').textContent='▶ Play';message(err.message);}
 function now(){return playing ? (recorded ? reference.currentTime : sequencer?.currentTime ?? position) : position;}
 function stop(){
-  position=now();playing=false;requestId++;
+  position=now();wantPlay=false;playing=false;requestId++;
   if(sequencer&&!sequencer.paused)sequencer.pause();
   reference.pause();el('play').textContent='▶ Play';
 }
@@ -48,6 +48,7 @@ async function initEngine(){
 async function play(){
   if(!cut||!version)return;
   const id=++requestId, target=version;
+  wantPlay=true;el('play').textContent='Ⅱ Pause';
   if(position>=cut.seconds-.09)position=0;
   if(!recorded&&target.range&&(position<target.range[0]||position>=target.range[1]))position=target.range[0];
   message('Loading audio…');
@@ -173,7 +174,7 @@ async function selectCut(c){
   await selectVersion(c.versions[0]);
 }
 async function selectVersion(v){
-  const resume=playing;stop();const gen=++generation;version=v;soloChannel=null;applySolo();el('play').disabled=true;
+  const resume=wantPlay;stop();wantPlay=resume;const gen=++generation;version=v;soloChannel=null;applySolo();el('play').disabled=true;
   if(!recorded&&v.range){
     if(position<v.range[0]||position>=v.range[1])position=v.range[0];
     if(loopFrom<v.range[0]||loopFrom>=v.range[1])loopFrom=position;
@@ -194,15 +195,15 @@ async function selectVersion(v){
   });
   rollLo=Math.min(lo,55)-2;rollHi=Math.max(hi,72)+2;
   message(tracks.length?'':'This cut has no scored notes.');el('play').disabled=!tracks.length&&!recorded;seek(position);
-  if(resume)await play();
+  if(wantPlay)await play();
 }
-el('play').onclick=()=>{if(playing){stop();draw();}else play();};
+el('play').onclick=()=>{if(wantPlay){stop();draw();}else play();};
 el('search').oninput=el('compared').onchange=library;
 el('cut').onchange=()=>selectCut(song.cuts.find(c=>c.id===el('cut').value)).catch(failure);
 el('seek').oninput=e=>userSeek(Number(e.target.value));el('chorus').onclick=()=>userSeek(cut.chorus);
 el('loop').onclick=()=>{loop=!loop;loopFrom=now();el('loop').setAttribute('aria-pressed',String(loop));};
 el('speed').onchange=()=>{const rate=Number(el('speed').value);if(sequencer)sequencer.playbackRate=rate;reference.playbackRate=rate;};
-el('recording').onclick=async()=>{const resume=playing;stop();recorded=!recorded;
+el('recording').onclick=async()=>{const resume=wantPlay;stop();recorded=!recorded;
   el('recording').textContent=recorded?'Return to MIDI':'Hear recording';el('recording').setAttribute('aria-pressed',String(recorded));
   if(resume||recorded)await play();else draw();};
 el('roll').onclick=e=>{if(!cut)return;const r=e.target.getBoundingClientRect(),span=Math.min(14,cut.seconds);

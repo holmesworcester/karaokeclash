@@ -43,8 +43,20 @@ async function run() {
     assert.equal(await page.$eval('#count',e=>e.textContent),'2 songs');
     await page.click('#compared');
     assert.equal(await page.$eval('#count',e=>e.textContent),'1 songs');
-    await page.click('#play');
+    // Switch while the initial MIDI download is still in flight.
+    await page.setRequestInterception(true);
+    let stalled, entered;
+    const waiting=new Promise(resolve=>{entered=resolve;});
+    page.on('request',req=>{
+      if(req.url().endsWith('.mid')&&!stalled){stalled=req;entered();}else req.continue();
+    });
+    await page.click('#play');await waiting;
+    await page.click('#versions button:nth-child(2)');
+    await stalled.continue();
     await page.waitForFunction(()=>window.level?.()>.004);
+    await page.click('#versions button:first-child');
+    await page.waitForFunction(()=>!document.querySelector('#play').disabled&&document.querySelector('#play').textContent.includes('Pause'));
+
     await page.click('#chorus');
     await page.click('#versions button:nth-child(2)');
     await page.waitForFunction(()=>document.querySelector('#play').textContent.includes('Pause')&&+document.querySelector('#seek').value>=2);
