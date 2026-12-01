@@ -1,0 +1,58 @@
+"""Generate a tiny playable library with two arrangements and a reference recording for Chromium."""
+
+import hashlib
+import json
+from pathlib import Path
+import struct
+import sys
+import wave
+import math
+import mido
+
+dest = Path(sys.argv[1])
+assets = dest / "assets"
+assets.mkdir()
+(dest / "songs").mkdir()
+versions = []
+for i, label in enumerate(("All parts", "Raw extraction")):
+    midi = mido.MidiFile()
+    track = midi.add_track("Keys")
+    track.append(mido.Message("note_on", note=60 + i * 7, velocity=100))
+    track.append(mido.Message("note_off", note=60 + i * 7, time=7680))
+    name = hashlib.sha256(label.encode()).hexdigest()[:12]
+    midi.save(assets / (name + ".mid"))
+    (assets / (name + ".json")).write_text(
+        json.dumps({"tracks": [dict(name="Keys", channel=0, notes=[[0, 8000, 60 + i * 7, 100]])]})
+    )
+    versions.append(dict(label=label, id=str(i), asset=name))
+with wave.open(str(assets / "recording.wav"), "wb") as stream:
+    stream.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+    stream.writeframes(
+        b"".join(
+            struct.pack("<h", round(4000 * math.sin(2 * math.pi * 330 * i / 8000))) for i in range(64000)
+        )
+    )
+songs = [
+    dict(
+        id="firework-test",
+        key="studio-firework/full",
+        title="Firework fixture",
+        artist="Test",
+        compared=True,
+    ),
+    dict(id="other", key="other/full", title="Second song", artist="Another artist"),
+]
+(dest / "library.json").write_text(json.dumps(songs))
+for song in songs:
+    cut = dict(
+        id="full",
+        label="Full song",
+        seconds=8,
+        bpm=240,
+        versions=versions,
+        recording="assets/recording.wav",
+        chorus=2,
+    )
+    (dest / "songs" / (song["id"] + ".json")).write_text(
+        json.dumps(dict(song, cuts=[cut, dict(cut, id="main", label="Main")]))
+    )

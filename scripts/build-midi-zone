@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/.." && pwd)
+dest=${1:?Pass the private web directory for the MIDI Zone}
+shift
+mkdir -p "$dest"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp "$repo"/midi-zone/{package.json,package-lock.json,zone.js} "$work/"
+npm ci --prefix "$work" --no-audit --no-fund
+"$work/node_modules/.bin/esbuild" "$work/zone.js" --bundle --format=esm --target=es2022 --outfile="$dest/zone.js"
+cp "$work/node_modules/spessasynth_lib/dist/spessasynth_processor.min.js" "$dest/processor.js"
+cp "$work/node_modules/spessasynth_lib/LICENSE" "$dest/synth-license.txt"
+cp "$work/node_modules/spessasynth_core/LICENSE" "$dest/core-license.txt"
+cp "${KARAOKE_GM_SOUNDFONT:-/usr/share/sounds/sf2/TimGM6mb.sf2}" "$dest/soundfont.sf2"
+if [[ -f /usr/share/doc/timgm6mb-soundfont/copyright ]]; then
+    cp /usr/share/doc/timgm6mb-soundfont/copyright "$dest/soundfont-license.txt"
+fi
+cp "$repo"/midi-zone/{index.html,zone.css} "$dest/"
+if [[ ${1:-} == --test-player ]]; then
+    /usr/bin/python3 "$repo/tests/midi_zone_fixture.py" "$dest"
+    cp "$repo/tests/midi-zone-player.cjs" "$work/"
+    node "$work/midi-zone-player.cjs" "$dest"
+else
+    config=${XDG_CONFIG_HOME:-"$HOME/.config"}/karaokeclash/runtime
+    runtime=${KARAOKE_RUNTIME:-}
+    if [[ -z $runtime && -f $config ]]; then IFS= read -r runtime < "$config"; fi
+    if [[ ! -f $runtime/linux-four/audio.py ]]; then
+        echo 'Set KARAOKE_RUNTIME to an installed Linux desk runtime.' >&2
+        exit 1
+    fi
+    export PYTHONPATH="$runtime/linux-four${PYTHONPATH:+:$PYTHONPATH}"
+    /usr/bin/python3 "$repo/linux-four/midi_zone.py" "$dest" "$@"
+fi

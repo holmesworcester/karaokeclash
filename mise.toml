@@ -28,3 +28,12 @@ run = """
 mkdir -p build/evidence
 scripts/karaoke-playground-4 --audit-carriers --workers "${KARAOKE_CARRIER_WORKERS:-2}" --report build/evidence/carriers.json
 """
+
+[tasks.test-midi-zone]
+description = "Build the web player and play a synthetic MIDI library in Chromium"
+run = """
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+scripts/build-midi-zone "$work" --test-player
+"""

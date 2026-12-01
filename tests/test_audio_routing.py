@@ -114,6 +114,37 @@ class AudioRouting(unittest.TestCase):
         self.assertAlmostEqual(d.conductor_bar(), bar)
         self.assert_output(self.render(256), self.STEMS["red"][0])
 
+    def test_stripped_plus_midi_shares_clock_and_exposes_the_playing_panes_glide(self):
+        d = self.desk
+        d.songs["red"]["score"] = {"duration": 1, "events": [[0, [57]], [.32, []], [.68, [69]]]}
+        d.audio.import_scores(d.songs)
+        d.cells[0][0].assign("red")
+        d.mix_controls[1].set_active_id("stripped_midi")
+        d.install()
+        dial = d.vocoder_panels[0]
+        self.assertTrue(dial.monitor_glide.get_visible())
+        self.assertIs(dial.fields[7].get_parent(), dial.monitor_glide)
+        dial.controls[7].set_value(0)
+        self.assertEqual(d.strips[0]["vocoder"][7], 0)
+        self.assertNotEqual(d.strips[1]["vocoder"][7], 0)
+        d.play.clicked()
+        samples = self.render(3600)
+        drums = self.STEMS["red"][1]
+        residual = samples-np.asarray(drums)
+        np.testing.assert_array_equal(residual[:, 0], residual[:, 1])
+        self.assertGreater(residual[:, 0].std(), 500)
+        bins = abs(np.fft.rfft(residual[:, 0]*np.hanning(len(residual))))
+        self.assertAlmostEqual(np.argmax(bins)*48000/len(residual), 220, delta=7)
+        d.seek.set_value(.45)
+        self.assert_output(self.render(1024), drums)
+        d.tick()
+        self.assertIn("Stripped + MIDI", d.status.get_text())
+        d.flush()
+        self.assertEqual(settings()["strips"][0]["playback_mode"], "stripped_midi")
+        d.mix_controls[1].set_active_id("mute")
+        self.assert_output(self.render(256), (0, 0))
+        self.assertFalse(dial.monitor_glide.get_visible())
+
     def test_carrier_backing_follows_the_selected_mic_and_reports_a_missing_score(self):
         d = self.desk
         d.audio.call("note", b"red", 0, 1, 60)

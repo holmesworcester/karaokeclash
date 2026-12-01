@@ -83,6 +83,8 @@ class DeskAudio(Audio):
             "test_lanes": (None, (P, U)),
             "mute_lanes": (None, (P, U)),
             "stage_backing_enabled": (None, (P, I)),
+            "export_notes": (I, (P, S, I, C.POINTER(I), I)),
+            "stage_backing_mix": (None, (P, I, I)),
             "stage_carrier_backing": (None, (P, I)),
             "backing_enabled": (None, (P, I)),
             "active_lane": (None, (P, I)),

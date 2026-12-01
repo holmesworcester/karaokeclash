@@ -8,7 +8,7 @@ PPQ = 960
 
 
 def write_parts(path, title, parts, duration, bpm, downbeats=(), *, levels=None):
-    """Parts are (name, GM program, pan CC, notes in [start_ms, end_ms, pitch])."""
+    """Parts are (name, GM program, pan CC, notes in [start_ms, end_ms, pitch, optional velocity])."""
     mid = mido.MidiFile(type=1, ticks_per_beat=PPQ)
     conductor = mid.add_track(title)
     conductor.append(mido.MetaMessage("time_signature", numerator=4, denominator=4))
@@ -49,7 +49,9 @@ def write_parts(path, title, parts, duration, bpm, downbeats=(), *, levels=None)
         if levels and name in levels:
             track.append(mido.Message("control_change", control=7, value=levels[name], channel=channel))
         by_key = defaultdict(list)
-        for a, b, key in sorted(notes):
+        for note in sorted(notes):
+            a, b, key = note[:3]
+            velocity = note[3] if len(note) > 3 else 82
             if not 0 <= a < b <= round(duration * 1000) or not 0 <= key <= 127:
                 raise ValueError(f"Invalid note on {name}: {(a, b, key)}")
             lo = at(a / 1000)
@@ -60,13 +62,13 @@ def write_parts(path, title, parts, duration, bpm, downbeats=(), *, levels=None)
             if spans and lo < spans[-1][1]:
                 spans[-1][1] = max(spans[-1][1], hi)
             else:
-                spans.append([lo, hi])
-        edges = [(tick, on, key) for key, spans in by_key.items() for a, b in spans
+                spans.append([lo, hi, velocity])
+        edges = [(tick, on, key, vel) for key, spans in by_key.items() for a, b, vel in spans
                  for tick, on in ((a, True), (b, False))]
         previous = 0
-        for tick, on, key in sorted(edges):
+        for tick, on, key, vel in sorted(edges):
             track.append(mido.Message("note_on" if on else "note_off", note=key, channel=channel,
-                                      velocity=82 if on else 0, time=tick - previous))
+                                      velocity=vel if on else 0, time=tick - previous))
             previous = tick
         track.append(mido.MetaMessage("end_of_track", time=end - previous))
     mid.save(path)

@@ -34,6 +34,11 @@ from midi_versions import VERSIONS
 from pane_presets import PanePresets
 from library import lyric_position, resolve, scale_mask
 
+BACKING_MIXES = {"full": "Full", "stripped": "Stripped", "carrier": "MIDI carrier",
+                 "stripped_midi": "Stripped + MIDI"}
+DRUM_MIXES = {"stripped", "stripped_midi"}
+MIDI_MIXES = {"carrier", "stripped_midi"}
+
 STATE = Path(
     os.environ.get(
         "KARAOKE_STATE", Path.home() / ".config/karaoke-playground-four/session.json"
@@ -153,7 +158,7 @@ def settings():
                 max(lo, min(hi, float(v)))
                 for (_, lo, hi, _), v in zip(PARAMS, s["values"])
             ]
-            if s.get("playback_mode") not in ("full", "stripped", "carrier"):
+            if s.get("playback_mode") not in BACKING_MIXES:
                 s["playback_mode"] = "stripped" if saved.get("playback_mode") == "stripped" else "full"
             if s.get("test_source") not in tuple(VOCAL_SOURCES):
                 s.pop("test_source", None)
@@ -440,6 +445,7 @@ class Desk:
         if not strip["muted"]:
             strip["playback_mode"] = mode
         self.apply_mutes()
+        self.show_vocoder_controls(slot - 1)
         if self.source_buttons[slot].get_active():
             self.select_source()
         self.save()
@@ -522,7 +528,7 @@ class Desk:
         loop = self.loops[self.song_families[key]][choice]
         song = self.songs[loop.source]
         files = playback_files(song)
-        path = files[self.strips[slot - 1]["playback_mode"] == "stripped"]
+        path = files[self.strips[slot - 1]["playback_mode"] in DRUM_MIXES]
         seconds = self.source_seconds if self.ready and path == self.active_path else self.wave_duration(path)
         return loop.region(song, seconds)
 
@@ -730,7 +736,7 @@ class Desk:
             return
         source = self.songs[self.loops[family][choice].source]
         full, stripped = playback_files(source)
-        path = stripped if target[2] == "stripped" else full
+        path = stripped if target[2] in DRUM_MIXES else full
         if not path.is_file():
             self.backing_unavailable(f"Missing {target[2]} backing for {source['label']} · {path}")
             return
@@ -847,12 +853,12 @@ class Desk:
         rack.set_hexpand(False)
         box.pack_start(rack, False, False, 0)
         mix = Gtk.ComboBoxText()
-        for key, label in (("full", "Full"), ("stripped", "Stripped"),
-                           ("carrier", "MIDI carrier"), ("mute", "Mute backing")):
+        for key, label in BACKING_MIXES.items():
             mix.append(key, label)
+        mix.append("mute", "Mute backing")
         mix.set_active_id("mute" if s["muted"] else s["playback_mode"])
         mix.get_accessible().set_name(MIC_NAMES[i] + " mix")
-        mix.set_tooltip_text("Choose the accompaniment, drums, or the pane’s vocoder synth. MIDI carrier plays without a microphone.")
+        mix.set_tooltip_text("Stripped plays the drum stem. Stripped + MIDI adds this pane’s selected MIDI arrangement.")
         mix.connect("changed", self.change_mix, i + 1)
         self.mix_controls[i + 1] = mix
         presets.bind("mix", "Backing mix", None, mix.get_active_id, mix.set_active_id)
@@ -953,6 +959,7 @@ class Desk:
         arrangement = Gtk.Box(spacing=6)
         arrangement.add(Gtk.Label(label="MIDI"))
         arrangement.add(midi)
+        arrangement.add(vocoder.monitor_glide)
         arrangement.pack_end(presets, False, False, 0)
         rack.pack_start(arrangement, False, False, 0)
         rack.pack_start(tal, False, False, 0)
@@ -992,6 +999,15 @@ class Desk:
                     midi.options = options
                 midi.set_active_id(selected)
         midi.set_sensitive(len(options) > 1)
+
+    def show_vocoder_controls(self, lane):
+        strip = self.strips[lane]
+        voice = strip["voice"]
+        self.vocoder_panels[lane].show_for(
+            inline=voice in (1, VOCODER_HOLD, TAL_VOCODER),
+            harmony=voice in (CHORD_TUNE, TUNELET), tal=voice == TAL_VOCODER,
+            glide=voice != CHORD_TUNE,
+            monitor=not strip["muted"] and strip["playback_mode"] in MIDI_MIXES)
 
     def configure(self):
         self.carrier_names = []
@@ -1059,8 +1075,7 @@ class Desk:
             harmony = vst_harmony or s["voice"] == TUNELET
             tal = s["voice"] == TAL_VOCODER
             self.tal_panels[i].set_visible(tal)
-            self.vocoder_panels[i].show_for(inline=s["voice"] in (1, VOCODER_HOLD, TAL_VOCODER),
-                                             harmony=harmony, tal=tal, glide=not vst_harmony)
+            self.show_vocoder_controls(i)
             if harmony:
                 engine = "Chorale VST3" if vst_harmony else "Tunelet"
                 hint = (f"{engine} · singer harmonized to notes from {carrier}" if has_carrier
@@ -1136,7 +1151,7 @@ class Desk:
             clock = ClipClock(region, edge - ClipClock(region).bar(pos))
             self.audio.call("stage_lane", slot - 1)
             self.audio.call("stage_backing_enabled", self.backing_slot is not None)
-            self.audio.call("stage_carrier_backing", mode == "carrier")
+            self.audio.call("stage_backing_mix", mode != "carrier", mode in MIDI_MIXES)
             self.audio.call("stage_clock", *self.audio.clock_args(clock))
             token = self.audio.call("launch_at", boundary, round(pos * 48000))
             if not token:
@@ -1167,7 +1182,7 @@ class Desk:
         self.actions.pop(p["slot"], None)
         self.backing = p["region"]
         self.selected_mix = p["target"]
-        self.active_path = playback_files(self.backing)[self.selected_mix[2] == "stripped"]
+        self.active_path = playback_files(self.backing)[self.selected_mix[2] in DRUM_MIXES]
         self.source_seconds = p["seconds"]
         self.active_assignment = p["assignment"]
         self.duration = self.backing["end"] - self.backing["start"]
@@ -1467,7 +1482,7 @@ class Desk:
             family, choice, mode = self.selected_mix
             state = "Playing" if playing else "Paused"
             current = f"{state} · {self.songs[family]['title']} · {self.loops[family][choice].label}"
-            if mode == "carrier":
+            if mode in MIDI_MIXES:
                 name = self.carrier_names[self.playing_slot - 1]
                 if name in self.songs and name in self.audio.backing_ids:
                     source = resolve(self.strips, self.playing_slot - 1)
@@ -1478,7 +1493,7 @@ class Desk:
                         name = clip["label"]
                     else:
                         name = assigned["label"]
-                current += f" · MIDI carrier · {name}" if name else " · No carrier score for this assignment"
+                current += f" · {BACKING_MIXES[mode]} · {name or 'No carrier score for this assignment'}"
         update_label(self.status, "    ".join(v for v in [current, self.info, route] if v))
         if self.stage.get_visible():
             for pane in self.stage.panes:

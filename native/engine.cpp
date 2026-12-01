@@ -54,7 +54,7 @@ struct Track {
     SourceClock clock;
     std::atomic<int> lane{-1};
     std::atomic<bool> backingEnabled{true};
-    bool carrierBacking = false;
+    bool recordedBacking = true, carrierBacking = false;
     int id = 0;
     // Internal time is measured in 120 BPM frames so a queued bar boundary
     // survives live tempo edits and switches between recordings.
@@ -246,7 +246,7 @@ struct Engine {
                 left + at, right + at, size,
                 [this](unsigned i, float *p, unsigned n) { characters[i].process(p, n); }, test,
                 audibleBed && t->carrierBacking ? owner : -1);
-            if (audibleBed && !t->carrierBacking) {
+            if (audibleBed && t->recordedBacking) {
                 bool vocal = guide.load();
                 for (unsigned i = 0; i < size; ++i) {
                     double cursor = pos + i*speed;
@@ -451,6 +451,29 @@ void desk_tal_set(Engine *e,int lane,int index,float value) {
 }
 int desk_chorale_ready(Engine *e, int i) { return e->mix.lane[i].effect.choraleReady(); }
 int desk_tal_ready(Engine *e, int i) { return e->mix.lane[i].effect.talReady(); }
+// Offline export of the same projected arrangement selected by the monitor at zero glide.
+int desk_export_notes(Engine *e, const char *anchor, int version, int *out, int capacity) {
+    const auto *main = e->carrier(anchor);
+    const auto *score = main ? main->version(version) : nullptr;
+    if (!score) return 0;
+    const auto &notes = score->notes.empty() ? score->bass : score->notes;
+    int count = 0;
+    auto append = [&](const Note &n, int lead) {
+        if (out && count < capacity) {
+            int *row = out + count*6;
+            row[0] = int(std::lround(n.start*1000));
+            row[1] = int(std::lround(n.end*1000));
+            row[2] = n.pitch;
+            row[3] = lead;
+            row[4] = std::clamp(int(std::lround(63.5f*(1.f+score->pan[n.pitch]))),0,127);
+            row[5] = std::clamp(int(std::lround(82.f*score->gains[n.pitch])),1,127);
+        }
+        ++count;
+    };
+    for (const auto &n : notes) append(n,0);
+    for (const auto &n : score->lead) append(n,1);
+    return count;
+}
 int desk_has_carrier(Engine *e, const char *anchor) { return e->carrier(anchor) != nullptr; }
 void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int flags, const float *v) {
     auto &l = e->mix.lane[i];
@@ -539,8 +562,14 @@ void desk_backing_enabled(Engine *e, int enabled) {
 void desk_stage_backing_enabled(Engine *e, int enabled) {
     if (e->staged) e->staged->backingEnabled = enabled;
 }
+void desk_stage_backing_mix(Engine *e, int recorded, int carrier) {
+    if (e->staged) {
+        e->staged->recordedBacking = recorded;
+        e->staged->carrierBacking = carrier;
+    }
+}
 void desk_stage_carrier_backing(Engine *e, int enabled) {
-    if (e->staged) e->staged->carrierBacking = enabled;
+    desk_stage_backing_mix(e, !enabled, enabled);
 }
 void desk_mute_lanes(Engine *e, unsigned mask) { e->mutedBackings = mask; }
 // An aligned handoff of the same loop changes ownership without restarting its clock.

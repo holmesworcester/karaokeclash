@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#192624"><link rel="icon" href="data:,"><title>MIDI Zone · Karaoke Playground</title><link rel="stylesheet" href="./zone.css"></head>
+<body><header class="mast"><div class="mark" aria-hidden="true"><b></b><b></b><b></b><b></b><b></b></div><strong>MIDI Zone</strong><span>Karaoke Playground</span></header>
+<div class="layout"><aside><div class="library-head"><h2>Library</h2><span id="count"></span></div><input id="search" type="search" aria-label="Search by song or artist" placeholder="Search songs or artists"><label class="filter"><input id="compared" type="checkbox"> Comparison sessions</label><nav id="library" aria-label="Song library"></nav></aside>
+<main id="main"><header class="song"><div><p id="artist"></p><h1 id="title">Loading library…</h1></div><label class="cut">Section<select id="cut"></select></label></header>
+<section class="player"><div class="player-head"><div><span class="kicker">Piano roll</span><h2 id="variant-title">All parts</h2></div><span id="tempo"></span></div>
+<canvas id="roll" aria-label="Piano roll showing MIDI pitches and their timing"></canvas><input id="seek" type="range" min="0" max="1" step=".01" value="0" aria-label="Playback position">
+<div class="transport"><button id="play" class="accent" disabled>▶ Play</button><span id="time">0:00 / 0:00</span><button id="chorus" hidden>Chorus</button><button id="loop" aria-pressed="false">Loop 4 bars</button><select id="speed" aria-label="Playback speed"><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option></select></div><div id="state" role="status"></div></section>
+<section><div class="section-head"><h2>Arrangements</h2><a id="download" download>Download MIDI ↓</a></div><div id="versions"></div><p id="note"></p><button id="recording" hidden aria-pressed="false">Hear recording</button></section>
+<section id="parts-section"><h2>Parts</h2><div id="parts"></div></section><section id="analysis" hidden><h2>Extraction comparison</h2><div id="results"></div></section></main></div>
+<script type="module" src="./zone.js"></script></body></html>

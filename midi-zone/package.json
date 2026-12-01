@@ -1,0 +1,1 @@
+{"private":true,"type":"module","dependencies":{"spessasynth_lib":"4.4.11"},"devDependencies":{"esbuild":"0.25.12","puppeteer-core":"24.43.1"}}

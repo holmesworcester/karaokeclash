@@ -84,6 +84,9 @@ class VocoderControls(Gtk.Box):
             presets.bind(f"vocoder.{i}", name, "vocoder", lambda j=i: self.values[j], setter)
             presets.attach_control(f"vocoder.{i}", control)
 
+        self.glide_row = rows[1]
+        self.monitor_glide = Gtk.Box()
+        self.monitor_glide.set_no_show_all(True)
         self.width = Dial(f"{mic} vocoder stereo width", 0, 100, strip["stereo_width"], 100, "%")
         self.width.set_tooltip_text("Scale the recorded stereo placement in the MIDI monitor and vocoder.")
         self.add_dial(rows[1], Gtk.Label(label="Stereo width"), self.width)
@@ -169,7 +172,7 @@ class VocoderControls(Gtk.Box):
         self.audio.call("tal_source_level", self.lane, value)
         self.save()
 
-    def show_for(self, *, inline, harmony, tal, glide):
+    def show_for(self, *, inline, harmony, tal, glide, monitor):
         parent = self.inline if inline else self.popover
         if self.get_parent() != parent:
             self.popover.popdown()
@@ -194,4 +197,16 @@ class VocoderControls(Gtk.Box):
         for i in (1, 2, 3, 4):
             self.fields[i].set_visible(not (harmony or tal))
         self.fields[5].set_visible(not harmony)
-        self.fields[7].set_visible(glide)
+        # The monitor belongs to the pane that plays the backing, including when
+        # another pane follows it. Expose the same dial without duplicating state.
+        separate = monitor and not inline
+        field = self.fields[7]
+        container = self.monitor_glide if separate else self.glide_row
+        if field.get_parent() != container:
+            field.get_parent().remove(field)
+            container.pack_start(field, False, False, 0)
+            if not separate:
+                container.set_child_packing(field, True, True, 0, Gtk.PackType.START)
+                container.reorder_child(field, 2)
+        self.monitor_glide.set_visible(separate)
+        field.set_visible(glide or separate)

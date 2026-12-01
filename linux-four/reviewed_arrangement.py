@@ -1,5 +1,6 @@
 """Build a fresh desk publication from reviewed, recording-clock stem transcriptions."""
 import argparse
+import hashlib
 from collections import defaultdict
 import json
 import os
@@ -44,10 +45,6 @@ def build(folder, destination, meta, parts, *, vocal_ensemble=False):
         old = read_score(backing)
         if old is None:
             raise ValueError(f'Stale source score for {backing}')
-        if 'previousAllParts' not in old:
-            old['previousAllParts'] = {'notes': merge_notes(old['notes'] + cut.get('carrierNotesMs', [])),
-                                       'pan': old.get('pan', {})}
-            shutil.copy2(path/'all-parts.mid', path/'previous-all-parts.mid')
         full = cut['id'] == 'full'
         if not full:
             if cut['id'] == 'teaser':
@@ -85,6 +82,18 @@ def build(folder, destination, meta, parts, *, vocal_ensemble=False):
         def midi(name, selected):
             write_parts(path/name, doc['title'], list(selected), cut['end'], cut['bpm'], clock, levels=volumes)
         midi('all-parts.mid', tracks.values())
+        former_midi = folder/cut['audio']/'all-parts.mid'
+        previous = path/'previous-all-parts.mid'
+        if former_midi.read_bytes() != (path/'all-parts.mid').read_bytes() or not previous.exists():
+            if previous.exists() and previous.read_bytes() != former_midi.read_bytes():
+                archive = path/'midi-history'
+                archive.mkdir(exist_ok=True)
+                digest = hashlib.sha256(previous.read_bytes()).hexdigest()[:16]
+                shutil.copy2(previous, archive/(digest+'.mid'))
+            shutil.copy2(former_midi, previous)
+            old['previousAllParts'] = {'notes': merge_notes(old['notes'] + old.get('leadMelody', []) +
+                                                           cut.get('carrierNotesMs', [])),
+                                       'pan': old.get('pan', {})}
         for role, filename in [('choir', 'backing-vocals.mid'), ('lead', 'lead-vocal.mid')]:
             if role in tracks:
                 midi(filename, [tracks[role]])
