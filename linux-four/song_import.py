@@ -39,7 +39,7 @@ class SongImport(Gtk.Box):
             self.pack_start(w, False, False, 0)
         self.workers = {}
         self.timer = GLib.timeout_add(800, self.poll)
-        self.seen_ready = set()
+        self.seen_publications = set()
 
     def activate(self, _):
         source = self.source.get_text().strip()
@@ -78,16 +78,16 @@ class SongImport(Gtk.Box):
 
     def refresh(self):
         records = import_queue.requests(IMPORTS)
-        ready = {job for job, r in records.items() if r["state"] == "ready"}
-        new = [job.name + "/full" for job in ready - self.seen_ready
-               if job.name + "/full" not in self.desk.songs]
+        # A batch can publish directly into the library without an Add Song job.
+        published = {path.parent.name + "/full" for path in IMPORTS.glob("*/song.json")}
+        new = sorted(published - self.seen_publications - self.desk.songs.keys())
         if new:
             self.desk.reload_songs()
             titles = [self.desk.songs[k]["title"] for k in new if k in self.desk.songs]
             if titles:
                 self.progress.set_text("Added " + ", ".join(titles))
-        self.seen_ready = ready
-        pending = {job: r for job, r in records.items() if job not in ready}
+        self.seen_publications = published
+        pending = {job: r for job, r in records.items() if r["state"] != "ready"}
         self.desk.library.show_requests(pending, self.change_request)
 
         for job, proc in list(self.workers.items()):

@@ -15,10 +15,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
+import numpy as np
 import import_queue
 import library
+from audio import FP
 from backing_loops import backing_loops
-from import_job import resolve_recording, run
+from desk import Desk
+from desk_audio import DeskAudio
+from import_job import BAR, publish, resolve_recording, run
+from playback import catalog
 from routing import SongLibrary
 from song_import import SongImport
 from test_playback import write_tones
@@ -188,6 +193,57 @@ class SongRequests(unittest.TestCase):
         import_queue.save(job / "status.json", {"state":"running", "attempt":2})
         self.assertEqual(import_queue.requests(self.imports)[job]["state"], "ready")
         self.assertEqual(len(list(self.imports.glob("*/song.json"))), 1)
+
+    def test_published_five_bar_chorus_is_selectable_and_playable_in_the_running_desk(self):
+        # Open the operator window before either recording is installed.
+        self.enterContext(patch("desk.catalog", side_effect=lambda: {
+            key: song for key, song in catalog().items() if key.startswith("studio-")}))
+        self.enterContext(patch("desk.STATE", self.root / "session.json"))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        desk = Desk()
+        self.addCleanup(desk.window.destroy)
+        self.addCleanup(desk.close)
+        desk.open_audio = lambda: True
+        job = import_queue.job_root(self.imports) / "studio-chorus"
+        job.mkdir(parents=True)
+        request = dict(source="Singer — Recovered edition", notes="", model="", bars=5,
+                       created=time.time(), sections=False)
+        import_queue.save(job / "request.json", request)
+        desk.jobs.refresh()
+        self.assertFalse(desk.library.request_rows[job].get_selectable())
+
+        self.meta.update(bpm=150, downbeats=[1.6 * i for i in range(6)])
+        self.meta["hooks"][0]["bars"] = 5
+        for slug, artist in ((job.name, "Singer"), ("studio-cover", "Cover artist")):
+            self.meta["artist"] = artist
+            import_queue.save(self.root / "analysis.json", self.meta)
+            release = publish(self.root, self.root / "backing.wav", self.root / "staging", 5)
+            self.imports.mkdir(exist_ok=True)
+            release.rename(self.imports / slug)
+            desk.jobs.refresh()
+            self.assertFalse(desk.library.request_rows)
+            key = slug + "/full"
+            desk.library.search.set_text(artist)
+            row = desk.library.items[key]
+            self.assertTrue(row.get_selectable() and row.get_child_visible())
+            desk.library.rows.select_row(row)
+            desk.cells[0][0].clicked()
+            desk.loop_controls[1][0]["main"].clicked()
+            desk.install()
+            self.assertEqual(desk.selected_mix[:2], (key, "main"))
+            self.assertAlmostEqual(desk.duration, 5 * BAR, places=4)
+            desk.play.clicked()
+            left, right = np.zeros((2, 48000), dtype=np.float32)
+            desk.audio.call("render", None, left.ctypes.data_as(FP), right.ctypes.data_as(FP), len(left))
+            self.assertGreater(np.max(np.abs(left)), .01)
+            visible, _ = desk.stage.panes[0].lines_at(desk.backing, desk.backing, .7, None)
+            self.assertEqual(list(visible[0][2]), ["Found"])
+            desk.play.clicked()
+        # A stale or damaged request must not shadow an already published song.
+        (job / "request.json").write_text("{")
+        desk.jobs.refresh()
+        self.assertFalse(desk.library.request_rows)
+        self.assertEqual(import_queue.requests(self.imports)[job]["state"], "ready")
 
     def test_isolated_destinations_and_damaged_neighbor_records(self):
         foreign = self.root / "jobs" / "unbound"

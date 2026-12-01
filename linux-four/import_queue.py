@@ -71,15 +71,18 @@ def requests(imports):
     records = {}
     for path in job_root(imports).glob("*/request.json"):
         job = path.parent
+        published = (imports / job.name / "song.json").is_file()
         try:
             item = read(path)
             if (not isinstance(item, dict)
                     or not all(isinstance(item.get(k), str) for k in ("source", "notes", "model"))
                     or not isinstance(item.get("created"), (float, int))
-                    or item.get("bars") not in (4, 8, 16, 32) or type(item.get("sections")) is not bool):
+                    or (not published and item.get("bars") not in (4, 8, 16, 32))
+                    or type(item.get("sections")) is not bool):
                 raise ValueError("Incomplete song request")
         except (OSError, ValueError):
-            records[job] = dict(source=job.name, notes="", created=0, state="invalid")
+            records[job] = dict(source=job.name, notes="", created=0,
+                                state="ready" if published else "invalid")
             continue
         try:
             state = status(job)
@@ -90,7 +93,7 @@ def requests(imports):
             item["attempt"] = state["attempt"]
         except (ValueError, TypeError, KeyError, OSError):
             item["state"] = "failed"
-        if (imports / job.name / "song.json").is_file():
+        if published:
             item["state"] = "ready"
         elif item["state"] == "ready":
             item["state"] = "failed"
