@@ -106,6 +106,67 @@ class SongLoops(unittest.TestCase):
                     self.assertLess(ticks, midi.ticks_per_beat*2)
                     self.assertGreater(sidecar["leadMelody"][0][0], 4000)
 
+    def test_installed_fast_piano_riffs_and_synth_pulse_follow_recorded_attacks(self):
+        from midi_reference import read_parts
+        from scipy import signal
+
+        catalog = library.catalog()
+        fixtures = [
+            ("a-thousand-miles", 30),
+            ("thousand-miles-glee", 12),
+            ("wrecking-ball", 27),
+            ("firework", 25),
+        ]
+        for slug, minimum in fixtures:
+            key = f"studio-{slug}/full"
+            if key not in catalog:
+                self.skipTest("Requires private studio recordings")
+            song = catalog[key]
+            with wave.open(str(song["bed"])) as wav:
+                rate = wav.getframerate()
+                x = np.frombuffer(wav.readframes(round(8 * rate)), "<i2").reshape(-1, 2).mean(1) / 32768
+            f, t, stft = signal.stft(x, rate, nperseg=round(0.024 * rate), noverlap=round(0.019 * rate))
+            energy = np.log1p(1000 * abs(stft[(f >= 120) & (f < 5000)]))
+            flux = np.maximum(0, np.diff(energy, axis=1, prepend=0)).mean(0)
+            peaks = signal.find_peaks(flux, distance=16, prominence=0.065)[0]
+            times = t[peaks[t[peaks] < 7.5]]
+            if slug in ("firework", "wrecking-ball"):
+                start, period = (0.507, 60 / 124 / 2) if slug == "firework" else (0.169, 0.25)
+                times = []
+                for center in start + period * np.arange(32):
+                    window = np.flatnonzero(abs(t - center) < 0.033)
+                    times.append(t[window[flux[window].argmax()]])
+            parts = read_parts(song["bed"].with_name("all-parts.mid"))
+            name = "Pulsing strings" if slug == "firework" else "Piano"
+            onsets = np.array([a for p in parts if p["name"] == name for a, b, k, v in p["notes"]])
+            offsets = [abs(onsets - t).min() for t in times]
+            with self.subTest(slug=slug):
+                self.assertGreaterEqual(sum(d <= 0.025 for d in offsets), minimum)
+                self.assertLess(np.median(offsets), 0.012)
+                self.assertTrue(any(p["name"] == "Lead vocal melody" for p in parts))
+
+    def test_installed_pompeii_chant_keeps_five_distinct_syllables_in_all_and_solo(self):
+        from midi_reference import read_parts
+
+        key = "studio-pompeii/full"
+        catalog = library.catalog()
+        if key not in catalog:
+            self.skipTest("Requires the private Pompeii recording")
+        song = catalog[key]
+        for name in ("all-parts.mid", "backing-vocals.mid"):
+            choir = next(p for p in read_parts(song["bed"].with_name(name)) if "chant" in p["name"])
+            for i in range(8):
+                a = 3.415 + i * 1.88225
+                ns = sorted((t, k) for t, _, k, _ in choir["notes"] if a - 0.02 < t < a + 1.8)
+                self.assertEqual(len(ns), 5)
+                pitches = [k for _, k in ns]
+                self.assertEqual(pitches[0], pitches[1])
+                self.assertEqual(pitches[1], pitches[3])
+                self.assertEqual(pitches[2], pitches[4])
+                self.assertGreater(pitches[1], pitches[2])
+                for (t, k), delta in zip(ns, [0, 0.47, 0.706, 1.176, 1.412]):
+                    self.assertAlmostEqual(t, a + delta, delta=0.026)
+
     def test_stronger_sample_and_lead_have_independent_words_and_guides_on_the_album_clock(self):
         songs = calibrated_catalog(library.catalog())
         lead_id, sample_id = ("studio-stronger/full", "studio-stronger-daft-punk/full")

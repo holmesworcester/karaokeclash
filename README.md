@@ -155,3 +155,17 @@ PYTHONPATH="$KARAOKE_RUNTIME/linux-four" /usr/bin/python3 linux-four/midi_trials
 ```
 
 The fit searches key, tempo and position, then follows local timing using accompaniment, bass and isolated vocal evidence. Short chart excerpts carry explicit coverage times. The arrangement comparison counts extra and missing pitches separately, with separate results for sparse and dense passages. Agreement with a reference used for fitting can overstate accuracy. The additional lead check uses Praat on the isolated singer, independent of the chart fit, and reports both pitch precision and coverage of confident vocal frames. Listen to repeating instrumental entrances, gaps between vocal phrases, and the same chorus on the recording before choosing a desk default.
+
+For rhythm sessions, check individual attacks against the recording waveform. On a repeated chord, verify that each sounding key retriggers. Check the accented and quiet notes of a fast piano figure separately. Solo the backing voices through introductions, chorus returns and outros to find wordless hooks that the lead-vocal detector skips. Compare rapid lead changes to a second pitch tracker on the isolated voice. The rhythm review follows the performed fundamental at 5 ms intervals and checks repeated written syllables for a dip in vocal level.
+
+The edition recipes in `midi-zone/rhythm-sessions.json` select the acoustic stem and, where available, the reference channel. The piano worker runs the Kong et al. high-resolution piano model via ONNX Runtime. It uses the waveform-input ONNX export with note onset, offset, frame and velocity outputs. Keep the model in private storage. [Model and attribution](https://huggingface.co/LanOss/mobimml-piano-transcription)
+
+Run the rhythm review after the comparison commands above. An edition with no matching chart needs the stem review only. For that edition, prepare `stem-review.json` with `stem_score_review.py`. The model option is needed on the first piano or plucked-string run. Full recordings, sequenced references and model outputs stay in the private library.
+
+```sh
+"$ANALYSIS_PYTHON" linux-four/review_song_rhythm.py "$slug" "$source" "$charts" "$run" --piano-model "$PIANO_ONNX"
+"$ANALYSIS_PYTHON" linux-four/review_song_rhythm.py "$slug" "$source" "$charts" "$run" --check-against "$published_song/lead-vocal.mid"
+python3 linux-four/reviewed_arrangement.py "$published_song" "$staging_song" "$source/export-$slug/analysis.json" "$run/rhythm-parts.json"
+```
+
+Check the full MIDI against `rhythm.mid` and verify the per-cut melody and backing vocals before exchanging the staged and live song directories. Rebuild MIDI Zone after the exchange. The previous All parts score stays available for comparison.

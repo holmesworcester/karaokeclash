@@ -25,6 +25,28 @@ def merge_notes(notes):
     return sorted(note for spans in pitches.values() for note in spans)
 
 
+def desk_tracks(parts, performances, *, vocal_ensemble=False):
+    """Use the same names, dynamics and stereo placement for the desk and the web trial."""
+    names = {'bass': ('Vocal bass', 53) if vocal_ensemble else ('Electric bass', 33),
+             'piano': ('Piano', 0), 'guitar': ('Guitar', 29), 'other': ('Keys and sustained instruments', 81),
+             'choir': ('Backing vocals', 52), 'lead': ('Lead vocal melody', 53)}
+    volumes = {'Lead vocal melody': 110, 'Backing vocals': 87, 'Keys and sustained instruments': 78}
+    tracks = {}
+    for role, (name, program) in names.items():
+        notes = performances.get(role, [])
+        if not notes:
+            continue
+        layer = parts[role]
+        name = layer.get('name', name)
+        pan = layer.get('pan', {})
+        position = statistics.median(pan.get(str(n[2]), 0) for n in notes)
+        if 'volume' in layer:
+            volumes[name] = layer['volume']
+        tracks[role] = (name, layer.get('program', program),
+                        round(63.5+63.5*max(-1,min(1,position))), notes)
+    return tracks, volumes
+
+
 def build(folder, destination, meta, parts, *, vocal_ensemble=False):
     def copy_asset(src, dst):
         if Path(src).suffix == '.wav':
@@ -35,10 +57,6 @@ def build(folder, destination, meta, parts, *, vocal_ensemble=False):
     # An existing publication stays playable while all its replacements are written.
     shutil.copytree(folder, destination, copy_function=copy_asset)
     doc = json.loads((folder/'song.json').read_text())
-    names = {'bass': ('Vocal bass', 53) if vocal_ensemble else ('Electric bass', 33),
-             'piano': ('Piano', 0), 'guitar': ('Guitar', 29), 'other': ('Keys and sustained instruments', 81),
-             'choir': ('Backing vocals', 52), 'lead': ('Lead vocal melody', 53)}
-    volumes = {'Lead vocal melody': 110, 'Backing vocals': 87, 'Keys and sustained instruments': 78}
     for cut in doc['cuts']:
         path = destination / cut['audio']
         backing = path/'backing.wav'
@@ -56,6 +74,7 @@ def build(folder, destination, meta, parts, *, vocal_ensemble=False):
             grid = phrase_grid(meta['downbeats'], phrase)
 
         projected = {}
+        performances = {}
         for role, layer in parts.items():
             notes = layer['notes']
             if not full:
@@ -63,19 +82,15 @@ def build(folder, destination, meta, parts, *, vocal_ensemble=False):
                 # vocals can form the accompaniment throughout the remaining bars.
                 if role == 'lead' and 'voice_ms' in phrase:
                     a, b = phrase['voice_ms']
-                    notes = [[max(a, s), min(b, e), k] for s, e, k in notes if s < b and e > a]
+                    notes = [[max(a, s), min(b, e), *note] for s, e, *note in notes if s < b and e > a]
                 notes = cut_bass(notes, grid, cut['bars'], BAR)
-            projected[role] = merge_notes(notes)
+            projected[role] = merge_notes(n[:3] for n in notes)
+            performances[role] = notes
+        tracks, volumes = desk_tracks(parts, performances, vocal_ensemble=vocal_ensemble)
         positions = defaultdict(list)
-        tracks = {}
-        for role, (name, program) in names.items():
-            notes = projected.get(role, [])
-            if notes:
-                pan = parts[role].get('pan', {})
-                for key in {n[2] for n in notes}:
-                    positions[key].append(pan.get(str(key), 0))
-                position = statistics.median(pan.get(str(n[2]), 0) for n in notes)
-                tracks[role] = (name, program, round(63.5+63.5*max(-1,min(1,position))), notes)
+        for role, notes in projected.items():
+            for key in {n[2] for n in notes}:
+                positions[key].append(parts[role].get('pan', {}).get(str(key), 0))
         clock = cut.get('downbeats')
         if clock is None:
             clock = [i*BAR for i in range(cut['bars']+1)]

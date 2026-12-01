@@ -148,7 +148,7 @@ async function selectCut(c){
   el('tempo').textContent=c.bpm+' BPM';el('seek').max=c.seconds;
   el('chorus').hidden=!c.chorus;el('recording').hidden=!c.recording;el('recording').textContent='Hear recording';el('recording').setAttribute('aria-pressed','false');
   if(c.recording)reference.src=c.recording;else reference.removeAttribute('src');
-  el('analysis').hidden=!c.measures?.length;
+  el('analysis').hidden=!c.measures?.length&&!c.findings?.length&&!c.leadCheck?.length;
   const results=el('results');results.replaceChildren();
   for(const text of c.findings||[])results.append(make('p',text));
   if(c.measures?.length){

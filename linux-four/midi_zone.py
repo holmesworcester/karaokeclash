@@ -177,8 +177,20 @@ def publish(destination, experiments=None):
                     if trial and mode == "full" and (trial / "trials.json").is_file():
                         spec = json.loads((trial / "trials.json").read_text())
                         for v in spec["versions"]:
-                            cut["versions"].append(dict(v, asset=asset(trial / v["file"], assets)))
+                            trial_asset = asset(trial / v["file"], assets)
+                            cut["versions"].append(dict(v, asset=trial_asset))
+                            if v["id"] == "rhythm":
+                                for option in cut["versions"]:
+                                    if option["id"] == "all" and option["asset"] == trial_asset:
+                                        option["description"] = "Rhythm-reviewed. " + v["description"]
                         cut["findings"] = spec.get("findings", [])
+                        if (trial / "rhythm-check.json").is_file():
+                            timing = json.loads((trial / "rhythm-check.json").read_text())
+                            cut["findings"].append(
+                                f"Praat found {timing['total']} quick changes of sung pitch. "
+                                f"The previous lead matched {timing['previous']} within 55 ms. "
+                                f"The rhythm-reviewed lead matched {timing['revised']}."
+                            )
                         cut["measures"] = spec.get("measures", [])
                         if (trial / "lead-check.json").is_file():
                             cut["leadCheck"] = json.loads((trial / "lead-check.json").read_text())

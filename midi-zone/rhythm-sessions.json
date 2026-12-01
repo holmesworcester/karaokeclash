@@ -1,0 +1,7 @@
+{
+  "firework": {"chart":"bitmidi","clockChannel":11,"clockStem":"backing","writtenPulse":11,"pluckedDoubles":13,"pitchStem":"six-other","lead":3},
+  "wrecking-ball": {"chart":"1","clockChannel":0,"clockStem":"backing","writtenPulse":0,"pianoStem":"six-piano","lead":2},
+  "a-thousand-miles": {"chart":"2","clockChannel":0,"clockStem":"six-piano","pianoStem":"six-piano","lead":2},
+  "thousand-miles-glee": {"pianoStem":"six-piano"},
+  "pompeii": {"chart":"0","clockChannel":0,"clockStem":"six-vocals","lead":4,"chantChannel":0,"chantSeeds":[3.415,5.297,7.180,9.062,10.944,12.826,14.708,16.591],"chantBar":1.88225}
+}

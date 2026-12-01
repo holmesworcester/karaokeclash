@@ -71,7 +71,7 @@ class ReviewedPublication(unittest.TestCase):
             historical = [[0, 1200, 59]]
             parts = {'bass': {'notes': [[0, 2000, 43]], 'pan': {}},
                      'choir': {'notes': backing, 'pan': {'55': -.5}},
-                     'lead': {'notes': melody, 'pan': {}}}
+                     'lead': {'notes': [[*n, v] for n, v in zip(melody, [68, 92, 87])], 'pan': {}}}
             cuts = []
             for mode, relative, duration in [('full', '.', 4.), ('teaser', 'teaser', BAR)]:
                 path = source/relative
@@ -99,4 +99,5 @@ class ReviewedPublication(unittest.TestCase):
             midi = mido.MidiFile(dest/'teaser/all-parts.mid')
             self.assertAlmostEqual(midi.length, BAR, places=3)
             self.assertEqual([t.name for t in midi.tracks[1:]], ['Electric bass', 'Backing vocals', 'Lead vocal melody'])
+            self.assertEqual([e.velocity for e in midi.tracks[-1] if e.type=='note_on'], [92])
             self.assertEqual([e.value for e in midi.tracks[-1] if e.type=='control_change' and e.control==7], [110])

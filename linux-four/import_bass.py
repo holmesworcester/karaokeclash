@@ -163,11 +163,11 @@ def cut_bass(notes, grid, bars, bar_seconds):
     output = []
     for first in range(0, bars, len(grid) - 1):
         count = min(bars - first, len(grid) - 1)
-        for start, end, pitch in notes:
+        for start, end, pitch, *expression in notes:
             a, b = max(start / 1000, grid[0]), min(end / 1000, grid[count])
             if a < b:
                 times = np.interp([a, b], grid, positions)
                 lo, hi = np.rint((first + times) * bar_seconds * 1000).astype(int)
                 if lo < hi:
-                    output.append([int(lo), int(hi), pitch])
+                    output.append([int(lo), int(hi), pitch, *expression])
     return output
