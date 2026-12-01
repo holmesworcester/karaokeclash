@@ -1,0 +1,70 @@
+"""Export named, panned instrument parts on the desk recording's measured bar clock."""
+from bisect import bisect_right
+from collections import defaultdict
+
+import mido
+
+PPQ = 960
+
+
+def write_parts(path, title, parts, duration, bpm, downbeats=()):
+    """Parts are (name, GM program, pan CC, notes in [start_ms, end_ms, pitch])."""
+    mid = mido.MidiFile(type=1, ticks_per_beat=PPQ)
+    conductor = mid.add_track(title)
+    conductor.append(mido.MetaMessage("time_signature", numerator=4, denominator=4))
+    if duration <= 0 or bpm <= 0:
+        raise ValueError("Expected a positive duration and tempo")
+    bars = list(downbeats)
+    if any(b <= a for a, b in zip(bars, bars[1:])) or any(t < 0 or t > duration + .001 for t in bars):
+        raise ValueError("Downbeats must increase on the recording clock")
+    initial = mido.bpm2tempo(bpm)
+    tempos = {0.: initial}
+    for a, b in zip(bars, bars[1:]):
+        tempos[a] = round((b - a) * 1_000_000 / 4)
+    starts = sorted(tempos)
+    ticks = [0]
+    for a, b in zip(starts, starts[1:]):
+        ticks.append(ticks[-1] + round(mido.second2tick(b - a, PPQ, tempos[a])))
+    previous = 0
+    for t, tick in zip(starts, ticks):
+        conductor.append(mido.MetaMessage("set_tempo", tempo=tempos[t], time=tick - previous))
+        previous = tick
+
+    def at(seconds):
+        i = bisect_right(starts, seconds) - 1
+        return ticks[i] + round(mido.second2tick(seconds - starts[i], PPQ, tempos[starts[i]]))
+
+    end = at(duration)
+    conductor.append(mido.MetaMessage("end_of_track", time=end - previous))
+    channels = iter([*range(9), *range(10, 16)])
+    for name, program, pan, notes in parts:
+        if not notes:
+            continue
+        channel = next(channels, None)
+        if channel is None:
+            raise ValueError("A standard MIDI port has 15 melodic channels")
+        track = mid.add_track(name)
+        track.append(mido.Message("program_change", program=program, channel=channel))
+        track.append(mido.Message("control_change", control=10, value=pan, channel=channel))
+        by_key = defaultdict(list)
+        for a, b, key in sorted(notes):
+            if not 0 <= a < b <= round(duration * 1000) or not 0 <= key <= 127:
+                raise ValueError(f"Invalid note on {name}: {(a, b, key)}")
+            lo = at(a / 1000)
+            hi = min(end, max(lo + 1, at(b / 1000)))
+            if lo >= hi:
+                continue
+            spans = by_key[key]
+            if spans and lo < spans[-1][1]:
+                spans[-1][1] = max(spans[-1][1], hi)
+            else:
+                spans.append([lo, hi])
+        edges = [(tick, on, key) for key, spans in by_key.items() for a, b in spans
+                 for tick, on in ((a, True), (b, False))]
+        previous = 0
+        for tick, on, key in sorted(edges):
+            track.append(mido.Message("note_on" if on else "note_off", note=key, channel=channel,
+                                      velocity=82 if on else 0, time=tick - previous))
+            previous = tick
+        track.append(mido.MetaMessage("end_of_track", time=end - previous))
+    mid.save(path)

@@ -143,3 +143,11 @@ To rebuild the private import, use the acoustic album recording (official artist
 PYTHONPATH="$KARAOKE_RUNTIME/linux-four" /usr/bin/python3 linux-four/hang_with_me_acoustic.py \
   "$KARAOKE_DATA/chants-lbd/sources/Hang_with_Me_Acoustic" "$KARAOKE_DATA/private/linux-four/songs"
 ```
+
+### Original recordings and covers
+
+The song library lists both recordings of Teenage Dream under their respective artists. Katy Perry's entry has the studio band's arrangement. The Glee Cast entry has Darren Criss singing with the Dalton Academy Warblers, with a MIDI part for vocal bass and another for the ensemble.
+
+Stronger has two singing parts on the same Graduation album clock. The Kanye West entry follows the lead. The Daft Punk entry follows the sampled refrain and has its own guide and four-bar Main. Each part keeps its own word times where the two voices overlap.
+
+The prepared recordings include a Standard MIDI file named `all-parts.mid` alongside each Full, Main and Teaser backing. It contains a tempo map and named instrument and backing-vocal tracks with individual pan positions. A hook with an early vocal pickup can set `offset_seconds` to move its splice points together. The Full recording keeps its measured downbeats.

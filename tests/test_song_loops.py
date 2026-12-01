@@ -46,6 +46,91 @@ class SongLoops(unittest.TestCase):
                 with wave.open(str(path)) as stem:
                     self.assertEqual(stem.getnframes(), round(song["end"] * RATE))
 
+    def test_teenage_dream_recordings_keep_separate_artists_clocks_and_instrumentation(self):
+        import mido
+
+        songs = calibrated_catalog(library.catalog())
+        editions = ("studio-teenage-dream-katy-perry/full", "studio-teenage-dream/full")
+        if not any(key in songs for key in editions):
+            self.skipTest("Requires the two private Teenage Dream recordings")
+        loops = backing_loops(songs)
+        for key, artist, instrument in zip(editions, ("Katy Perry", "Glee Cast"),
+                                          ("Guitar", "Vocal bass")):
+            full = songs[key]
+            self.assertEqual((full["title"], full["artist"]), ("Teenage Dream", artist))
+            for mode in ("main", "full", "teaser"):
+                cut = songs[loops[key][mode].source]
+                midi = mido.MidiFile(cut["bed"].with_name("all-parts.mid"))
+                tracks = {t.name: t for t in midi.tracks}
+                self.assertAlmostEqual(midi.length, cut["end"], delta=.002)
+                self.assertEqual("Backing vocals" in tracks, bool(cut.get("carrierNotesMs")))
+                if mode == "teaser":
+                    expected = "Guitar" if artist == "Katy Perry" else "Backing vocals"
+                    self.assertIn(expected, tracks)
+                else:
+                    self.assertIn(instrument, tracks)
+                    self.assertIn("Backing vocals", tracks)
+        a, b = (songs[key] for key in editions)
+        self.assertGreater(abs(a["end"] - b["end"]), 3)
+        self.assertNotEqual(a["rows"]["lead"], b["rows"]["lead"])
+
+    def test_stronger_sample_and_lead_have_independent_words_and_guides_on_the_album_clock(self):
+        songs = calibrated_catalog(library.catalog())
+        lead_id, sample_id = ("studio-stronger/full", "studio-stronger-daft-punk/full")
+        if not any(key in songs for key in (lead_id, sample_id)):
+            self.skipTest("Requires the private Stronger recording and both singing parts")
+        lead, sample = songs[lead_id], songs[sample_id]
+        self.assertEqual(lead["end"], sample["end"])
+        self.assertGreater(lead["end"], 300)
+        self.assertEqual(lead["downbeats"], sample["downbeats"])
+        self.assertEqual(lead["carrierNotesMs"], sample["carrierNotesMs"])
+        for song in (lead, sample):
+            self.assertTrue(any(times[0][0] <= 26700 < times[-1][1]
+                                for _, times in song["rows"]["lead"]))
+        self.assertLess(sample["rows"]["lead"][0][1][0][0], 300)
+        self.assertGreater(lead["rows"]["lead"][0][1][0][0], 4000)
+        loops = backing_loops(songs)
+        sample_chorus = songs[loops[sample_id]["main"].source]
+        self.assertAlmostEqual(sample_chorus["end"], 4 * BAR, places=4)
+
+        def rms(song, at, seconds=.8):
+            with wave.open(str(song["guide"])) as guide:
+                guide.setpos(round(at * guide.getframerate()))
+                pcm = np.frombuffer(guide.readframes(round(seconds * guide.getframerate())),
+                                    dtype="<i2").astype(float)
+            return np.sqrt(np.mean(pcm ** 2))
+
+        self.assertGreater(rms(sample, 1.0), 500)
+        self.assertLess(rms(lead, 1.0), 10)
+        self.assertGreater(rms(lead, 42.0), 500)
+        self.assertLess(rms(sample, 42.0), rms(lead, 42.0) * .4)
+        self.assertGreater(rms(sample, 276.0), 500)
+        self.assertLess(rms(lead, 276.0), 10)
+
+    def test_runaway_opening_keys_ring_between_attacks(self):
+        import mido
+
+        songs = calibrated_catalog(library.catalog())
+        song = songs.get("studio-runaway/full")
+        if song is None:
+            self.skipTest("Requires the private Runaway album recording")
+        self.assertGreater(song["end"], 545)
+        full = mido.MidiFile(song["bed"].with_name("all-parts.mid"))
+        piano = next(t for t in full.tracks if t.name == "Piano")
+        channel = next(m.channel for m in piano if m.type == "program_change")
+        elapsed = 0.
+        attacks = []
+        for msg in full:
+            elapsed += msg.time
+            if elapsed >= 20.7:
+                break
+            if msg.type == "note_on" and msg.velocity:
+                self.assertEqual(msg.channel, channel)
+                self.assertEqual(msg.note, 88)
+                attacks.append(elapsed)
+        self.assertEqual(len(attacks), 15)
+        np.testing.assert_allclose(np.diff(attacks), 1.379, atol=.012)
+
     def test_milkshake_teaser_stops_after_two_words_until_the_next_pass(self):
         title = "Milkshake"
         # The four-bar chorus starts the next phrase at 714 ms.
@@ -265,7 +350,7 @@ class SongLoops(unittest.TestCase):
     def test_import_preserves_pickup_and_gate_on_every_repeat(self):
         grid = [.1, 1.11, 2.08, 3.10, 4.12, 5.13, 6.11, 7.10, 8.12]
         teaser = dict(label="Opening", start_bar=0, bars=4, voice_ms=[780, 1320])
-        chorus = dict(label="Chorus", start_bar=4, bars=3, voice_ms=[4730, 6650])
+        chorus = dict(label="Chorus", start_bar=4, bars=3, offset_seconds=-.12, voice_ms=[4730, 6650])
         meta = dict(title="Fixture", artist="Singer", bpm=240, meter=4, key="F",
                     review="Measured clicks and tones", downbeats=grid, teaser=teaser, hooks=[chorus],
                     rows=[[["Here", "again"], [[810, 960], [1010, 1300]]],
@@ -289,6 +374,12 @@ class SongLoops(unittest.TestCase):
                     f.setparams((2, 2, RATE, 0, "NONE", ""))
                     f.writeframes(np.repeat(signal.astype("<i2"), 2).tobytes())
             target = publish(root, root/"backing.wav", root/"songs", 8)
+            full, main, _ = json.loads((target / "song.json").read_text())["cuts"]
+            self.assertEqual(full["downbeats"], grid)
+            self.assertEqual(full["rows"]["lead"], meta["rows"])
+            first = main["rows"]["lead"][0][1][0][0]
+            self.assertAlmostEqual(first, (4.8 - 4.0) / (5.13 - 4.12) * BAR * 1000, delta=1)
+
             with patch.object(library, "IMPORTS", target.parent):
                 songs = library.catalog()
             modes = backing_loops(songs)[target.name + "/full"]

@@ -154,6 +154,17 @@ summary in the JSON field review. Operator's song notes: {notes}
         raise RuntimeError(f"Codex exited with status {result.returncode}. See {job / 'workflow.log'}")
 
 
+def phrase_grid(downbeats, phrase):
+    start = phrase["start_bar"]
+    bars = downbeats[start:start + phrase["bars"] + 1]
+    offset = phrase.get("offset_seconds", 0)
+    if type(offset) not in (float, int) or not math.isfinite(offset):
+        raise ValueError("Invalid phrase offset")
+    if abs(offset) >= min(np.diff(bars)):
+        raise ValueError("Phrase offset must be shorter than a bar")
+    return [bar + offset for bar in bars]
+
+
 def validate(meta, seconds):
     if not all(
         isinstance(meta.get(k), str) and meta[k].strip()
@@ -203,8 +214,11 @@ def validate(meta, seconds):
         if (type(i) != int or type(n) != int or not 0 <= i < i + n < len(grid)
                 or not h["label"].strip()):
             raise ValueError("Loop is outside the measured grid")
+        phrase = phrase_grid(grid, h)
+        if phrase[0] < 0 or phrase[-1] > seconds + .02:
+            raise ValueError("Shifted phrase is outside the recording")
         lo, hi = h["voice_ms"]
-        if not grid[i] * 1000 <= lo < hi <= grid[i + n] * 1000:
+        if not phrase[0] * 1000 <= lo < hi <= phrase[-1] * 1000:
             raise ValueError("Vocal window is outside the loop")
         kept = selected_rows(rows, lo, hi)
         if not kept:
@@ -216,7 +230,7 @@ def validate(meta, seconds):
                 words = [w for tokens, _ in kept for w in tokens]
                 if h.get("words") != words:
                     raise ValueError("Identify the single teaser phrase across lyric rows")
-            if grid[i + n] - hi / 1000 < (grid[i + n] - grid[i + n - 1]) / 4:
+            if phrase[-1] - hi / 1000 < (phrase[-1] - phrase[-2]) / 4:
                 raise ValueError("Leave a vocal-free beat after the teaser phrase")
         elif any(spans[0][0] < edge < max(b for _, b in spans)
                  for _, spans in rows for edge in (lo, hi)):
@@ -446,8 +460,7 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
                 phrases.append((f"section-{start // bars + 1}", h, bars))
         for ident, phrase, length in phrases:
             label = phrase["label"]
-            start = phrase["start_bar"]
-            grid = meta["downbeats"][start : start + phrase["bars"] + 1]
+            grid = phrase_grid(meta["downbeats"], phrase)
             part = out / ident
             part.mkdir()
             stage(f"Fitting {label} to {length} bars at {BPM} BPM")
