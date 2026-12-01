@@ -47,7 +47,7 @@ class HeldEffects(unittest.TestCase):
         if load_score is None:
             self.load_fixture(audio, key, score_notes, recorded)
         else:
-            load_score(audio)
+            key = load_score(audio) or key
         audio.prepare_track(np.zeros(2*self.rate, "i2"), None, song)
         audio.call("launch_at", -1, 0)
         values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
@@ -91,6 +91,25 @@ class HeldEffects(unittest.TestCase):
         return sum(.085 * (.8/np.sqrt(h)*np.exp(-.5*((h*187-570)/370)**2)
                            + .4*np.exp(-.5*((h*187-1620)/210)**2))
                    * np.sin(2*np.pi*h*187*t) for h in range(1, 18))
+
+    def test_reviewed_glide_follows_the_singer_under_a_stationary_high_chord(self):
+        def load(audio):
+            song = dict(bpm=120, start=0, end=1)
+            layer = dict(source=[1], duration=1, notes=[[100, 700, 78]],
+                         leadMelody=[[100, 300, 57], [300, 650, 64]])
+            return audio.load_arrangements("reviewed", song, "", layer, {}, False, "").encode()
+
+        def monitor(glide):
+            return self.render(1, load_score=load, rehearsal=True,
+                               controls={0: [100, 50, 5, 40, 0, 55, 0, glide]})
+
+        bent, stepped = monitor(180), monitor(0)
+        # An unchanged F-sharp5 must not steal the glide from the A3 to E4 phrase.
+        self.assertGreater(self.level(bent, .20, .24, 277.18),
+                           2*self.level(stepped, .20, .24, 277.18))
+        for pcm in (bent, stepped):
+            self.assertGreater(self.level(pcm, .38, .52, 329.63), .001)
+            self.assertGreater(self.level(pcm, .38, .52, 739.99), .001)
 
     def test_default_midi_glide_joins_short_gaps_and_leaves_phrase_rests(self):
         # An ordinary imported score, with a drone under two short melody notes.

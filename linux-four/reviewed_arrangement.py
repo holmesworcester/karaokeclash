@@ -1,0 +1,116 @@
+"""Build a fresh desk publication from reviewed, recording-clock stem transcriptions."""
+import argparse
+from collections import defaultdict
+import json
+import os
+from pathlib import Path
+import shutil
+import statistics
+
+from carrier import carrier, read_score, save_score, signature
+from import_bass import cut_bass
+from import_job import BAR, phrase_grid
+from performance_midi import write_parts
+
+
+def merge_notes(notes):
+    pitches = defaultdict(list)
+    for start, end, key in sorted(notes):
+        spans = pitches[key]
+        if spans and start < spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end, key])
+    return sorted(note for spans in pitches.values() for note in spans)
+
+
+def build(folder, destination, meta, parts, *, vocal_ensemble=False):
+    def copy_asset(src, dst):
+        if Path(src).suffix == '.wav':
+            os.link(src, dst)
+        else:
+            shutil.copy2(src, dst)
+
+    # An existing publication stays playable while all its replacements are written.
+    shutil.copytree(folder, destination, copy_function=copy_asset)
+    doc = json.loads((folder/'song.json').read_text())
+    names = {'bass': ('Vocal bass', 53) if vocal_ensemble else ('Electric bass', 33),
+             'piano': ('Piano', 0), 'guitar': ('Guitar', 29), 'other': ('Keys and sustained instruments', 81),
+             'choir': ('Backing vocals', 52), 'lead': ('Lead vocal melody', 53)}
+    volumes = {'Lead vocal melody': 110, 'Backing vocals': 87, 'Keys and sustained instruments': 78}
+    for cut in doc['cuts']:
+        path = destination / cut['audio']
+        backing = path/'backing.wav'
+        old = read_score(backing)
+        if old is None:
+            raise ValueError(f'Stale source score for {backing}')
+        if 'previousAllParts' not in old:
+            old['previousAllParts'] = {'notes': merge_notes(old['notes'] + cut.get('carrierNotesMs', [])),
+                                       'pan': old.get('pan', {})}
+            shutil.copy2(path/'all-parts.mid', path/'previous-all-parts.mid')
+        full = cut['id'] == 'full'
+        if not full:
+            if cut['id'] == 'teaser':
+                phrase = meta['teaser']
+            elif cut['id'].startswith('hook-'):
+                phrase = meta['hooks'][int(cut['id'].split('-')[1])-1]
+            else:
+                raise ValueError(f'No source phrase for {cut["id"]}')
+            grid = phrase_grid(meta['downbeats'], phrase)
+
+        projected = {}
+        for role, layer in parts.items():
+            notes = layer['notes']
+            if not full:
+                # The sung lead follows the same gated phrase as the guide. Ensemble
+                # vocals can form the accompaniment throughout the remaining bars.
+                if role == 'lead' and 'voice_ms' in phrase:
+                    a, b = phrase['voice_ms']
+                    notes = [[max(a, s), min(b, e), k] for s, e, k in notes if s < b and e > a]
+                notes = cut_bass(notes, grid, cut['bars'], BAR)
+            projected[role] = merge_notes(notes)
+        positions = defaultdict(list)
+        tracks = {}
+        for role, (name, program) in names.items():
+            notes = projected.get(role, [])
+            if notes:
+                pan = parts[role].get('pan', {})
+                for key in {n[2] for n in notes}:
+                    positions[key].append(pan.get(str(key), 0))
+                position = statistics.median(pan.get(str(n[2]), 0) for n in notes)
+                tracks[role] = (name, program, round(63.5+63.5*max(-1,min(1,position))), notes)
+        clock = cut.get('downbeats')
+        if clock is None:
+            clock = [i*BAR for i in range(cut['bars']+1)]
+        def midi(name, selected):
+            write_parts(path/name, doc['title'], list(selected), cut['end'], cut['bpm'], clock, levels=volumes)
+        midi('all-parts.mid', tracks.values())
+        for role, filename in [('choir', 'backing-vocals.mid'), ('lead', 'lead-vocal.mid')]:
+            if role in tracks:
+                midi(filename, [tracks[role]])
+            else:
+                (path/filename).unlink(missing_ok=True)
+        inst = merge_notes(n for r, arr in projected.items() if r not in ('choir','lead') for n in arr)
+        save_score(backing, dict(old, source=signature(backing), notes=inst,
+                                 leadMelody=projected['lead'], leadPan=parts['lead']['pan'],
+                                 backingVocalPan=parts['choir']['pan'],
+                                 pan={str(k):statistics.median(v) for k,v in positions.items()}))
+        if projected['choir']:
+            cut.update(carrierNotesMs=projected['choir'], carrierNotesLabel='Backing vocals')
+        else:
+            cut.pop('carrierNotesMs', None)
+            cut.pop('carrierNotesLabel', None)
+        cut['score'] = carrier(backing, clock)
+        cut['score']['bassNotesMs'] = projected['bass']
+    (destination/'song.json').write_text(json.dumps(doc, separators=(',', ':')))
+    return doc
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ['song_folder', 'destination', 'analysis_json', 'parts_json']:
+        parser.add_argument(arg, type=Path)
+    parser.add_argument('--vocal-ensemble', action='store_true')
+    args = parser.parse_args()
+    build(args.song_folder, args.destination, json.loads(args.analysis_json.read_text()),
+          json.loads(args.parts_json.read_text()), vocal_ensemble=args.vocal_ensemble)

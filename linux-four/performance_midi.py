@@ -7,7 +7,7 @@ import mido
 PPQ = 960
 
 
-def write_parts(path, title, parts, duration, bpm, downbeats=()):
+def write_parts(path, title, parts, duration, bpm, downbeats=(), *, levels=None):
     """Parts are (name, GM program, pan CC, notes in [start_ms, end_ms, pitch])."""
     mid = mido.MidiFile(type=1, ticks_per_beat=PPQ)
     conductor = mid.add_track(title)
@@ -46,6 +46,8 @@ def write_parts(path, title, parts, duration, bpm, downbeats=()):
         track = mid.add_track(name)
         track.append(mido.Message("program_change", program=program, channel=channel))
         track.append(mido.Message("control_change", control=10, value=pan, channel=channel))
+        if levels and name in levels:
+            track.append(mido.Message("control_change", control=7, value=levels[name], channel=channel))
         by_key = defaultdict(list)
         for a, b, key in sorted(notes):
             if not 0 <= a < b <= round(duration * 1000) or not 0 <= key <= 127:

@@ -43,7 +43,7 @@ class DeskAudio(Audio):
             "status": (I, (P, I)),
             "note": (None, (P, S, D, D, I)),
             "score": (None, (P, S, D, SP, I)),
-            "backing_score": (None, (P, S, S, S, C.POINTER(I), I, D, D, D, C.POINTER(D), I, D, I, I, FP)),
+            "backing_score_with_melody": (None, (P, S, S, S, C.POINTER(I), I, D, D, D, C.POINTER(D), I, D, I, I, FP, C.POINTER(I), I)),
             "score_variant": (None, (P, S, I, S)),
             "midi_version": (None, (P, I, I)),
             "bass_note": (None, (P, S, D, D, I)),
@@ -290,7 +290,9 @@ class DeskAudio(Audio):
         extra = layers.get("extra", [])
         full = dict(focus, notes=focus["notes"] + extra,
                     pan={**layers.get("pan", {}), **focus.get("pan", {})})
-        main = self.load_backing_score(key, song, original, full, keep, family)
+        melody = part.get("leadMelody", [])
+        combined = dict(full, notes=full["notes"] + melody) if melody else full
+        main = self.load_backing_score(key, song, original, combined, keep, family)
         versions = {"all": VERSIONS["all"]}
 
         def add(mode, score, source, written, label, corrections=False):
@@ -307,11 +309,17 @@ class DeskAudio(Audio):
             # The default already includes these cut-relative notes. Give the singer
             # independent access to both the complete accompaniment and the vocal line.
             add("focus", full, original, keep, "Instruments")
-            add("extra", dict(part, notes=song["carrierNotesMs"], pan={}), "", False, label)
+            add("extra", dict(part, notes=song["carrierNotesMs"], pan=part.get("backingVocalPan", {})),
+                "", False, label)
         elif extra:
             add("focus", focus, original, keep, "Focused part", True)
             add("extra", dict(part, notes=extra, pan=layers.get("pan", {})), "", False,
                 layers.get("label", VERSIONS["extra"]))
+        if melody:
+            add("melody", dict(part, notes=melody, pan=part.get("leadPan", {})), "", False, VERSIONS["melody"])
+            add("backing", full, original, keep, VERSIONS["backing"], corrections=True)
+        if part.get("previousAllParts"):
+            add("previous", dict(part, **part["previousAllParts"]), original, keep, VERSIONS["previous"])
         if written and (loop != original or full["notes"] or song.get("carrierNotesMs")):
             add("original", dict(part, notes=[]), loop, True, VERSIONS["original"])
         if "earlier" in layers and (layers["earlier"] != full["notes"] or authored != keep):
@@ -330,7 +338,8 @@ class DeskAudio(Audio):
         bars = song.get("downbeats", ())
         settings = [part["source"], bool(part.get("rendered")), extra, original, family, keep_written,
                     song["bpm"], song.get("beat_zero", 0), bars, song.get("album_bar_offset", 0)]
-        settings.extend([version, part["notes"], part.get("pan", {})])
+        glide_line = part.get("leadMelody", []) if version == "all" else []
+        settings.extend([version, part["notes"], part.get("pan", {}), glide_line])
         stamp = hashlib.sha256(json.dumps(settings, separators=(",", ":")).encode()).hexdigest()
         ident = f"{key} / backing {stamp}"
         ids = self.backing_ids if version == "all" else self.version_ids
@@ -338,13 +347,15 @@ class DeskAudio(Audio):
         if ids.get(entry) != ident:
             notes = part["notes"] + extra
             notes = np.ascontiguousarray(notes, dtype=np.int32).reshape(-1, 3)
+            glide_notes = np.ascontiguousarray(glide_line, dtype=np.int32).reshape(-1, 3)
             pan = (F * 128)()
             for pitch, position in part.get("pan", {}).items():
                 pan[int(pitch)] = max(-1, min(1, position))
-            self.call("backing_score", ident.encode(), original.encode(), family.encode(),
+            self.call("backing_score_with_melody", ident.encode(), original.encode(), family.encode(),
                       notes.ctypes.data_as(C.POINTER(I)), len(notes), part["duration"], song["bpm"],
                       song.get("beat_zero", 0), (D * len(bars))(*bars), len(bars),
-                      song.get("album_bar_offset", 0), keep_written, original not in self.imported, pan)
+                      song.get("album_bar_offset", 0), keep_written, original not in self.imported, pan,
+                      glide_notes.ctypes.data_as(C.POINTER(I)), len(glide_notes))
             ids[entry] = ident
         return ident
 

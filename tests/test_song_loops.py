@@ -74,6 +74,38 @@ class SongLoops(unittest.TestCase):
         self.assertGreater(abs(a["end"] - b["end"]), 3)
         self.assertNotEqual(a["rows"]["lead"], b["rows"]["lead"])
 
+    def test_reviewed_recordings_keep_separate_lead_previous_score_and_opening_parts(self):
+        import mido
+        from carrier import read_score
+
+        songs = calibrated_catalog(library.catalog())
+        families = backing_loops(songs)
+        examples = (("teenage-dream-katy-perry", "Guitar"), ("teenage-dream", "Backing vocals"),
+                    ("in-your-eyes-glee", "Backing vocals"))
+        for slug, opening_part in examples:
+            key = f"studio-{slug}/full"
+            if key not in songs:
+                self.skipTest("Requires the private reviewed recordings")
+            for mode in ("main", "teaser", "full"):
+                cut = songs[families[key][mode].source]
+                sidecar = read_score(cut["bed"])
+                midi = mido.MidiFile(cut["bed"].with_name("all-parts.mid"))
+                lead = next(track for track in midi.tracks if track.name=="Lead vocal melody")
+                self.assertEqual(sum(e.type=="note_on" for e in lead), len(sidecar["leadMelody"]))
+                self.assertTrue(all(a[1]<=b[0] for a,b in zip(sidecar["leadMelody"], sidecar["leadMelody"][1:])))
+                before = mido.MidiFile(cut["bed"].with_name("previous-all-parts.mid"))
+                self.assertGreater(len(sidecar["previousAllParts"]["notes"]), 0)
+                self.assertAlmostEqual(midi.length, before.length, delta=.002)
+                if mode == "full":
+                    intro = next(track for track in midi.tracks if track.name==opening_part)
+                    ticks = 0
+                    for msg in intro:
+                        ticks += msg.time
+                        if msg.type == "note_on":
+                            break
+                    self.assertLess(ticks, midi.ticks_per_beat*2)
+                    self.assertGreater(sidecar["leadMelody"][0][0], 4000)
+
     def test_stronger_sample_and_lead_have_independent_words_and_guides_on_the_album_clock(self):
         songs = calibrated_catalog(library.catalog())
         lead_id, sample_id = ("studio-stronger/full", "studio-stronger-daft-punk/full")

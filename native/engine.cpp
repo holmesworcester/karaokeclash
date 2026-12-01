@@ -372,9 +372,10 @@ void desk_score(Engine *e, const char *id, double loop, const int16_t *pcm, int 
     s.compile(pcm, n / 2);
     s.findSpeechRegister();
 }
-void desk_backing_score(Engine *e, const char *id, const char *written, const char *family,
+void desk_backing_score_with_melody(Engine *e, const char *id, const char *written, const char *family,
                        const int *notes, int count, double duration, double bpm, double origin,
-                       const double *bars, int n, double offsetBars, int keepWritten, int repeat, const float *pan) {
+                       const double *bars, int n, double offsetBars, int keepWritten, int repeat, const float *pan,
+                       const int *melody, int melodyCount) {
     auto [entry, inserted] = e->mix.scores.try_emplace(id);
     if (!inserted) return;
     Score &s = entry->second;
@@ -407,8 +408,23 @@ void desk_backing_score(Engine *e, const char *id, const char *written, const ch
         }
     }
     s.compile();
+    if (melodyCount > 0) {
+        // The separated singer supplies the glide line across changes of accompaniment.
+        riff.clear();
+        for (int i=0; i<melodyCount; ++i) {
+            int a=melody[3*i], b=melody[3*i+1], key=melody[3*i+2];
+            if (a>=0 && b>a && key>=0 && key<128) riff.push_back({a*.001,b*.001,key});
+        }
+        std::sort(riff.begin(),riff.end(),[](const Note &a,const Note &b){return a.start<b.start;});
+    }
     if (!riff.empty()) s.upper.swap(riff);
     s.findSpeechRegister();
+}
+void desk_backing_score(Engine *e, const char *id, const char *written, const char *family,
+                       const int *notes, int count, double duration, double bpm, double origin,
+                       const double *bars, int n, double offsetBars, int keepWritten, int repeat, const float *pan) {
+    desk_backing_score_with_melody(e,id,written,family,notes,count,duration,bpm,origin,bars,n,
+                                  offsetBars,keepWritten,repeat,pan,nullptr,0);
 }
 void desk_score_variant(Engine *e, const char *primary, int slot, const char *alternate) {
     auto it = e->mix.scores.find(primary);
