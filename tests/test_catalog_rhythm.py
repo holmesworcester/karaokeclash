@@ -24,6 +24,43 @@ from starred_arrangements import install_authored_midi
 
 
 class CatalogRhythm(unittest.TestCase):
+    def test_roll_and_trimmed_midi_follow_the_same_offbeat_cut(self):
+        from midi_zone import roll_grid, write_part_region
+        from midi_reference import read_parts
+
+        clock = {"downbeats": [.2, 2.2, 4.4, 6.4, 8.4], "bpm": 120}
+        self.assertEqual(roll_grid(clock, 1.2, 5.4),
+                         {"firstBar": 1, "bars": [-1., 1., 3.2, 5.2]})
+        self.assertEqual(roll_grid({"beat_zero": .2, "bpm": 120}, 0, 3.2),
+                         {"firstBar": 0, "bars": [-1.8, .2, 2.2, 4.2]})
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"chorus.mid"
+            part=dict(name="Backing vocals",program=53,pan=78,
+                      notes=[[.8,1.6,72,89],[2.2,2.55,72,81],[5.,6.,67,78],[6.1,6.4,67,78]])
+            write_part_region(path,"Excerpt",[part],1.2,5.4,120,clock["downbeats"])
+            lane,=read_parts(path)
+            self.assertEqual((lane["name"],lane["program"],lane["pan"]),("Backing vocals",53,78))
+            np.testing.assert_allclose(lane["notes"], [[0,.4,72,89],[1,1.35,72,81],[3.8,4.2,67,78]],atol=.001)
+
+    def test_measured_bar_override_is_specific_to_the_backing_and_cut(self):
+        from midi_zone import apply_recording_grid
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"backing.wav"
+            path.write_bytes(b"fixture")
+            st=path.stat()
+            clocks={"main": dict(window=[12.,4.],audio=[st.st_size,st.st_mtime_ns],
+                                 firstBar=0,bars=[-1.82,.18,2.18,4.18])}
+            cut=dict(id="main", start=12., seconds=4., bars=[0,2,4], firstBar=1)
+            for changed in [dict(cut,start=14.),dict(cut,seconds=3.)]:
+                apply_recording_grid(changed,path,clocks)
+                self.assertEqual(changed["bars"],[0,2,4])
+            apply_recording_grid(cut,path,clocks)
+            self.assertEqual((cut["firstBar"],cut["bars"]),(0,[-1.82,.18,2.18,4.18]))
+            path.write_bytes(b"replacement master")
+            other=dict(cut,bars=[0,2,4])
+            apply_recording_grid(other,path,clocks)
+            self.assertEqual(other["bars"],[0,2,4])
+
     def test_recorded_retriggers_and_drum_only_transient(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)

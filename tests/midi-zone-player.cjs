@@ -29,6 +29,11 @@ async function run() {
         if(dest===this.context.destination){
           const analyser=this.context.createAnalyser();
           connect.call(this,analyser);
+          window.spectrum=()=>{
+            const bins=new Float32Array(analyser.frequencyBinCount);
+            analyser.getFloatFrequencyData(bins);
+            return Array.from(bins.slice(5,160),v=>10**(v/20));
+          };
           window.level=()=>{
             const samples=new Float32Array(analyser.fftSize);
             analyser.getFloatTimeDomainData(samples);
@@ -62,6 +67,42 @@ async function run() {
     await page.click('#versions button:first-child');
     await page.waitForFunction(()=>!document.querySelector('#play').disabled&&document.querySelector('#play').textContent.includes('Pause'));
 
+    assert.equal(await page.$eval('#sound',e=>e.value),'vox');
+    async function spectrum(){
+      return page.evaluate(async()=>{
+        const sum=window.spectrum().map(()=>0);
+        for(let i=0;i<18;i++){
+          await new Promise(r=>setTimeout(r,28));
+          window.spectrum().forEach((x,k)=>sum[k]+=x);
+        }
+        const total=sum.reduce((a,b)=>a+b);
+        return sum.map(x=>x/total);
+      });
+    }
+    const vox=await spectrum();
+    await page.select('#sound','written');
+    const piano=await spectrum();
+    assert.ok(vox.reduce((v,x,i)=>v+Math.abs(x-piano[i]),0)>.20,'voice and piano sound different across written program changes');
+    await page.select('#sound','vox');
+    await page.click('#play');
+    for(const [t,label] of [[0,'Pickup'],[.25,'Bar 1 · Beat 1'],[1.9,'Bar 2 · Beat 3'],[2.5,'Bar 3 · Beat 1']]){
+      await page.$eval('#seek',(e,t)=>{e.value=t;e.dispatchEvent(new Event('input'));},t);
+      assert.equal(await page.$eval('#bar',e=>e.textContent),label);
+    }
+    await page.$eval('#seek',e=>{e.value=.55;e.dispatchEvent(new Event('input'));});
+    await page.click('#loop');await page.click('#play');
+    // Four measured bars from .55 end at 4.8 after crossing the longer second bar.
+    const edge=await page.evaluate(()=>new Promise((resolve,reject)=>{
+      let highest=0;
+      const timer=setInterval(()=>{
+        const t=Number(document.querySelector('#seek').value);
+        if(highest>3&&t<1){clearInterval(timer);clearTimeout(timeout);resolve(highest);}
+        highest=Math.max(t,highest);
+      },12);
+      const timeout=setTimeout(()=>{clearInterval(timer);reject(Error('Four-bar loop never returned'));},8500);
+    }));
+    assert.ok(edge>=4.68&&edge<4.85,'loop follows the measured fourth downbeat');
+    await page.click('#loop');
     await page.click('#chorus');
     await page.click('#versions button:nth-child(2)');
     await page.waitForFunction(()=>document.querySelector('#play').textContent.includes('Pause')&&+document.querySelector('#seek').value>=2);

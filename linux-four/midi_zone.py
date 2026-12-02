@@ -5,6 +5,7 @@ import argparse
 import ctypes
 import hashlib
 import json
+import math
 import re
 import shutil
 import tempfile
@@ -14,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from backing_loops import backing_loops, calibrated_catalog
+from clip_clock import grid_position
 from carrier import read_score
 from desk_audio import DeskAudio
 from midi_reference import read_parts
@@ -73,6 +75,35 @@ def export_notes(desk, key, mode):
     return array.tolist()
 
 
+def roll_grid(song, start, end):
+    """Include the surrounding downbeats so partial bars and four-bar loops use the desk clock."""
+    first = math.floor(grid_position(song, start) + 1e-8)
+    last = math.ceil(grid_position(song, end) - 1e-8)
+    return dict(
+        firstBar=first + 1,
+        bars=[
+            round(grid_position(song, bar, inverse=True) - start, 6)
+            for bar in range(first, max(first + 1, last) + 1)
+        ],
+    )
+
+
+def apply_recording_grid(cut, backing, clocks):
+    """An edited cue can begin before its musical downbeat. Match its actual audio and window."""
+    measured = clocks.get(cut["id"])
+    if not measured:
+        return
+    st = backing.stat()
+    if measured["audio"] != [st.st_size, st.st_mtime_ns] or measured["window"] != [cut["start"], cut["seconds"]]:
+        return
+    bars = measured["bars"]
+    if (len(bars) < 2 or bars[0] > .001 or bars[-1] < cut["seconds"] - .001
+            or not all(math.isfinite(t) for t in bars)
+            or any(a >= b for a, b in zip(bars, bars[1:]))):
+        raise ValueError("Measured bars must cover the cut in recording order")
+    cut.update(bars=bars, firstBar=measured["firstBar"])
+
+
 def write_region(path, title, notes, first, end, bpm, bars):
     a = round(first * 1000)
     b = a + round((end - first) * 1000)
@@ -92,6 +123,40 @@ def write_region(path, title, notes, first, end, bpm, bars):
             name += f" ({abs(position - 3) / 3:.0%} {'L' if position < 3 else 'R'})"
         parts.append((name, 53 if lead else 0, round(position * 127 / 6), ns))
     write_parts(path, title, parts, end - first, bpm, clock)
+
+
+def write_part_region(path, title, parts, start, end, bpm, downbeats):
+    """Keep the instrument names and articulations when auditioning a window of a full MIDI."""
+    duration = round((end - start) * 1000)
+    clipped = []
+    for part in parts:
+        notes = []
+        for a, b, key, velocity in part["notes"]:
+            lo = max(0, round((a - start) * 1000))
+            hi = min(duration, round((b - start) * 1000))
+            if hi > lo:
+                notes.append([lo, hi, key, velocity])
+        clipped.append((part["name"], part["program"], part["pan"], notes))
+    clock = [t - start for t in downbeats if start <= t <= end]
+    write_parts(path, title, clipped, end - start, bpm, clock)
+
+
+def add_cut_history(directory, cut, assets):
+    index = directory / "cut-history.json"
+    if not index.is_file():
+        return
+    available = {entry["asset"] for entry in cut["versions"]}
+    for old in json.loads(index.read_text()).get(cut["id"], []):
+        key = old["asset"]
+        if key in available:
+            continue
+        if (
+            not re.fullmatch(r"[a-f0-9]{24}", key)
+            or asset(directory / "archive" / (key + ".mid"), assets) != key
+        ):
+            raise ValueError("Earlier MIDI does not match the archived arrangement")
+        cut["versions"].append(dict(old, id="prior-" + key, label="Earlier · " + old["label"]))
+        available.add(key)
 
 
 def add_catalog_review(directory, entry, cut, assets):
@@ -125,7 +190,7 @@ def add_catalog_review(directory, entry, cut, assets):
             )
         )
         entry["compared"] = True
-    if not cut.get("recording") and (directory / "recording.mp3").is_file():
+    if (review.get("preferredRecording") or not cut.get("recording")) and (directory / "recording.mp3").is_file():
         name = entry["id"] + "-review.mp3"
         shutil.copy2(directory / "recording.mp3", assets / name)
         cut["recording"] = "assets/" + name
@@ -156,6 +221,8 @@ def publish(destination, experiments=None):
                 entry = dict(id=sid, title=info["title"], artist=info.get("artist", ""), key=family)
                 slug = family.removeprefix("studio-").removesuffix("/full")
                 trial = experiments / slug if experiments else None
+                grid_file = experiments / "by-edition" / sid / "recording-bars.json" if experiments else None
+                measured_clocks = json.loads(grid_file.read_text()) if grid_file and grid_file.is_file() else {}
                 cuts = []
                 cached = {}
                 for mode, choice in choices.items():
@@ -174,9 +241,10 @@ def publish(destination, experiments=None):
                         seconds=round(b - a, 3),
                         start=round(a, 3),
                         bpm=round(region["bpm"], 2),
-                        bars=[round(t - a, 3) for t in song.get("downbeats", []) if a <= t <= b],
+                        **roll_grid(song, a, b),
                         versions=[],
                     )
+                    apply_recording_grid(cut, path, measured_clocks)
                     key = song["id"]
                     anchor = song["backingScoreId"]
                     complete = abs(a) < 0.002 and abs(b - back["duration"]) < 0.004
@@ -188,7 +256,20 @@ def publish(destination, experiments=None):
                             "extra": "backing-vocals.mid" if label == "Backing vocals" else "",
                         }.get(version)
                         source = path.with_name(file) if file else None
-                        if not (complete and source and source.is_file()):
+                        if not complete and source and source.is_file() and back.get("completeReview"):
+                            if source not in cached:
+                                cached[source] = read_parts(source)
+                            write_part_region(
+                                mid,
+                                entry["title"],
+                                cached[source],
+                                a,
+                                b,
+                                song["bpm"],
+                                song.get("downbeats", []),
+                            )
+                            source = mid
+                        elif not (complete and source and source.is_file()):
                             lookup = (anchor, version)
                             if lookup not in cached:
                                 cached[lookup] = export_notes(desk, anchor, version)
@@ -255,6 +336,8 @@ def publish(destination, experiments=None):
                         entry["compared"] = True
                     if mode == "full" and experiments:
                         add_catalog_review(experiments / "by-edition" / sid, entry, cut, assets)
+                    if experiments:
+                        add_cut_history(experiments / "by-edition" / sid, cut, assets)
                     cuts.append(cut)
                 write_json(records / (sid + ".json"), dict(entry, cuts=cuts))
                 listing.append(entry)

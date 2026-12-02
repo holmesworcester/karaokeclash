@@ -17,8 +17,10 @@ versions = []
 for i, label in enumerate(("All parts", "Raw extraction")):
     midi = mido.MidiFile()
     track = midi.add_track("Keys")
-    track.append(mido.Message("note_on", note=60 + i * 7, velocity=100))
-    track.append(mido.Message("note_off", note=60 + i * 7, time=7680))
+    for pulse in range(32):
+        track.append(mido.Message("program_change", program=0))
+        track.append(mido.Message("note_on", note=60 + i * 7, velocity=100))
+        track.append(mido.Message("note_off", note=60 + i * 7, time=240))
     name = hashlib.sha256(label.encode()).hexdigest()[:12]
     midi.save(assets / (name + ".mid"))
     (assets / (name + ".json")).write_text(
@@ -50,6 +52,7 @@ for song in songs:
         label="Full song",
         seconds=8,
         bpm=240,
+        firstBar=0, bars=[-.75, .25, 1.25, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5],
         versions=versions,
         recording="assets/recording.wav",
         chorus=2,
