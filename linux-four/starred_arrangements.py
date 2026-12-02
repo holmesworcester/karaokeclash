@@ -168,6 +168,30 @@ def install_authored_midi(midi, folder, cut, source_grid=None):
     )
 
 
+def full_performance(recipe, source, seconds):
+    """Load the recording's full clock without changing the practice edit's word indices."""
+    grid = recipe.get("full_grid", [])
+    rows = recipe["rows"]
+    if "recording_bars" in recipe:
+        clock = recipe["recording_bars"]
+        grid = [round(clock["first"] + i * clock["seconds_per_bar"], 6)
+                for i in range(clock["count"] + 1)]
+        alignment = source / "full-performance.json"
+        if alignment.is_file():
+            full = json.loads(alignment.read_text())
+            if full["recording"] != recipe["recording"]:
+                raise ValueError("Full lyrics belong to another recording")
+            rows = full["rows"]
+            if not rows or any(len(words) != len(times) or not times or
+                               any(not 0 <= a < b <= round(seconds * 1000) for a, b in times)
+                               for words, times in rows):
+                raise ValueError("Full lyrics fall outside the recording")
+    if grid and (len(grid) < 2 or grid[0] < 0 or grid[-1] > seconds + .001
+                 or any(b <= a for a, b in zip(grid, grid[1:]))):
+        raise ValueError("Invalid full recording bar clock")
+    return grid, rows
+
+
 def prepare(recipe, source, imports):
     if json.loads((source / "master.info.json").read_text())["id"] != recipe["recording"]:
         raise ValueError("The selected bars use a different recording")
@@ -186,7 +210,8 @@ def prepare(recipe, source, imports):
         check_stems(work / "backing.wav", work / "guide.wav")
         cuts = []
         scored = midi_score(RECIPES / recipe["midi"], seconds) if "midi" in recipe else None
-        if downbeats := recipe.get("full_grid"):
+        downbeats, full_rows = full_performance(recipe, source, seconds)
+        if downbeats:
             full = out / "recording"
             full.mkdir()
             for name in STEMS:
@@ -201,7 +226,7 @@ def prepare(recipe, source, imports):
                     loop=False,
                     bpm=240 / float(np.median(np.diff(downbeats))),
                     downbeats=downbeats,
-                    rows={"lead": recipe["rows"]},
+                    rows={"lead": full_rows},
                     score=scored or carrier(full / "backing.wav", downbeats),
                 )
             )
@@ -249,7 +274,7 @@ def prepare(recipe, source, imports):
                     round(np.interp(t / 1000, g, np.arange(len(g))) * BAR * 1000)
                     for t in parts[0]["voice_ms"]
                 ]
-            if ident == "main" and not recipe.get("full_grid"):
+            if ident == "main" and not downbeats:
                 cuts.append(dict(cut, id="full", label="Full passage"))
             cuts.append(cut)
         record = {k: recipe[k] for k in ("artist", "title")}

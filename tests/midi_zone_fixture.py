@@ -57,7 +57,8 @@ for song in songs:
         sources=[dict(title="Published score", url="https://example.org/score")] if song.get("compared") else [],
         recording="assets/recording.wav",
         chorus=2,
+        musicStart=1.5 if song["id"]=="other" else 0,
     )
     (dest / "songs" / (song["id"] + ".json")).write_text(
-        json.dumps(dict(song, cuts=[cut, dict(cut, id="main", label="Main")]))
+        json.dumps(dict(song, cuts=[cut, dict(cut, id="main", label="Main", musicStart=0)]))
     )

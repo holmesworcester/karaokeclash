@@ -149,13 +149,20 @@ def add_cut_history(directory, cut, assets):
     for old in json.loads(index.read_text()).get(cut["id"], []):
         key = old["asset"]
         if key in available:
+            if old.get("passageSeconds"):
+                option = next(v for v in cut["versions"] if v["asset"] == key)
+                option.update(label=old["label"], range=[0, old["passageSeconds"]],
+                              description=old["description"])
             continue
         if (
             not re.fullmatch(r"[a-f0-9]{24}", key)
             or asset(directory / "archive" / (key + ".mid"), assets) != key
         ):
             raise ValueError("Earlier MIDI does not match the archived arrangement")
-        cut["versions"].append(dict(old, id="prior-" + key, label="Earlier · " + old["label"]))
+        version = dict(old, id="prior-" + key, label="Earlier · " + old["label"])
+        if old.get("passageSeconds"):
+            version["range"] = [0, old["passageSeconds"]]
+        cut["versions"].append(version)
         available.add(key)
 
 
@@ -182,6 +189,20 @@ def add_catalog_review(directory, entry, cut, assets):
         else:
             cut["versions"][0]["description"] = review["description"]
         entry["compared"] = True
+    local = directory / "yourmt3.mid"
+    trial_info = directory / "yourmt3.json"
+    trial = json.loads(trial_info.read_text()) if trial_info.is_file() else {}
+    if local.is_file():
+        description = "Local CPU transcription. Solo a part and compare its pitches and attacks with the recording."
+        if trial.get("input"):
+            description += f' The input was the {trial["input"]}.'
+        cut["versions"].append(dict(
+            id="yourmt3", label="YourMT3+ · local model", asset=asset(local, assets),
+            description=description,
+        ))
+        entry["compared"] = True
+    elif trial.get("notes") == 0:
+        cut["findings"].append("YourMT3+ returned no pitched notes for this passage.")
     if (directory / "sparse.mid").is_file():
         cut["versions"].append(
             dict(
@@ -197,6 +218,8 @@ def add_catalog_review(directory, entry, cut, assets):
         shutil.copy2(directory / "recording.mp3", assets / name)
         cut["recording"] = "assets/" + name
         cut["recordingLabel"] = review["recordingLabel"]
+    if 0 < review.get("musicStart", 0) < cut["seconds"]:
+        cut["musicStart"] = review["musicStart"]
     if not cut.get("chorus") and review.get("chorus"):
         cut["chorus"] = review["chorus"]
 
@@ -246,6 +269,8 @@ def publish(destination, experiments=None):
                         **roll_grid(song, a, b),
                         versions=[],
                     )
+                    if mode == "full" and song.get("loopRole") == "main":
+                        cut["label"] = "Full practice passage"
                     apply_recording_grid(cut, path, measured_clocks)
                     key = song["id"]
                     anchor = song["backingScoreId"]
@@ -341,6 +366,13 @@ def publish(destination, experiments=None):
                     if experiments:
                         add_cut_history(experiments / "by-edition" / sid, cut, assets)
                     cuts.append(cut)
+                by_mode = {c["id"]: c for c in cuts}
+                full, main = by_mode["full"], by_mode["main"]
+                same_backing = (songs[choices["full"].source]["carrierBacking"]
+                                == songs[choices["main"].source]["carrierBacking"])
+                if (same_backing and full["seconds"] < 60 and full["start"] == main["start"]
+                        and full["seconds"] == main["seconds"]):
+                    full["label"] = "Full practice passage"
                 write_json(records / (sid + ".json"), dict(entry, cuts=cuts))
                 listing.append(entry)
     finally:

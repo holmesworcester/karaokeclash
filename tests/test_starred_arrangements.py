@@ -93,6 +93,32 @@ class StarredArrangements(unittest.TestCase):
         self.assertGreater(tone(1.18, 83), 3*tone(2.68, 83))
         self.assertGreater(tone(2.68, 78), 3*tone(1.18, 78))
 
+    def test_full_performance_uses_the_recording_clock_and_separate_practice_words(self):
+        from starred_arrangements import full_performance
+
+        # A local four-bar loop has its own word indices on the full video clock.
+        sections = [dict(grid=[48.274 + 2*i, 50.274 + 2*i],
+                         voice_ms=[48274 + 2000*i, 50274 + 2000*i], lines=[[i, 0, 1]])
+                    for i in range(4)]
+        recipe = dict(recording="full-take", recording_bars=dict(first=24.274,
+                      seconds_per_bar=2.0, count=110), cuts=[dict(sections=sections)],
+                      rows=[[["dance"], [[48300 + i*2000, 48900 + i*2000]]] for i in range(4)])
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp)
+            rows = [[["chorus"], [[90000, 90600]]]]
+            sidecar = source / "full-performance.json"
+            sidecar.write_text(json.dumps(dict(recording=recipe["recording"], rows=rows)))
+            grid, full_words = full_performance(recipe, source, 249.626)
+            self.assertEqual(full_words, rows)
+            self.assertAlmostEqual(grid[12], recipe["cuts"][0]["sections"][0]["grid"][0])
+            self.assertGreater(grid[-1], 240)
+            practice, words = arrangement(recipe["cuts"][0]["sections"], recipe["rows"])
+            self.assertEqual(len(practice) - 1, 4)
+            self.assertEqual(words_of(words), ["dance"] * 4)
+            sidecar.write_text(json.dumps(dict(recording="other-edition", rows=rows)))
+            with self.assertRaisesRegex(ValueError, "another recording"):
+                full_performance(recipe, source, 249.626)
+
     def test_saved_singing_edits(self):
         taio = cuts_of("dynamite")
         self.assertEqual(len(taio["main"][0]) - 1, 4)

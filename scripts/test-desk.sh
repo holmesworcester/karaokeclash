@@ -5,7 +5,8 @@ trap 'rm -rf "$work"' EXIT
 cases=(discover -v -s tests -p 'test*.py')
 if [[ ${1:-} == --source ]]; then
     export KARAOKE_DESK_ASSETS="$work/empty-desk-assets"
-    cases=(-v test_voice_state test_midi_versions test_held_effects test_audio_routing
+    cases=(-v test_repeating_parts test_local_midi_model test_starred_arrangements.StarredArrangements.test_full_performance_uses_the_recording_clock_and_separate_practice_words
+           test_voice_state test_midi_versions test_held_effects test_audio_routing
            test_polyphonic_carrier test_screens test_routing test_mic_effects test_vocal_toggle
            test_performance_midi test_catalog_rhythm test_midi_reference test_stem_phrasing test_scored_phrases test_stem_score_review test_import_bass test_song_import
            test_song_loops.SongLoops.test_import_preserves_pickup_and_gate_on_every_repeat

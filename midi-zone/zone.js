@@ -169,7 +169,7 @@ async function selectSong(id){
   await selectCut(s.cuts.find(c=>c.id==='full')||s.cuts[0]);
 }
 async function selectCut(c){
-  stop();cut=c;loop=false;loopFrom=0;el('loop').setAttribute('aria-pressed','false');recorded=false;el('sound').disabled=false;el('cut').value=c.id;position=0;
+  stop();cut=c;loop=false;loopFrom=0;el('loop').setAttribute('aria-pressed','false');recorded=false;el('sound').disabled=false;el('cut').value=c.id;position=c.musicStart||0;loopFrom=position;
   if(!c.bars||c.bars.length<2)c.bars=[0,240/c.bpm];
   c.firstBar??=1;
   el('tempo').textContent=c.bpm+' BPM';el('seek').max=c.seconds;

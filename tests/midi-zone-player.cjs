@@ -123,6 +123,9 @@ async function run() {
     await page.click('#compared');await page.type('#search','Another');
     await page.click('.entry');
     await page.waitForFunction(()=>document.querySelector('#title').textContent==='Second song');
+    await page.waitForFunction(()=>+document.querySelector('#seek').value===1.5);
+    await page.select('#cut','main');
+    await page.waitForFunction(()=>+document.querySelector('#seek').value===0);
     assert.deepEqual(errors,[]);
     console.log('Passed browser playback, audible MIDI, same-position comparisons, solo, loop, recording and library navigation.');
   } finally {
