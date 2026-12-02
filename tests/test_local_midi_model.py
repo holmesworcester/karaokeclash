@@ -27,9 +27,9 @@ class LocalMidiModel(unittest.TestCase):
             trial = root / "yourmt3.mid"
             write_parts(trial, "Example", parts, 2.32, 120)
             (root / "review.json").write_text('{"status":"trial","findings":[],"musicStart":0.5}')
-            cut = dict(versions=[dict(id="all", asset="prior")], seconds=2.32)
+            cut = dict(versions=[dict(id="all", asset="prior"), dict(id="raw", asset="other")], seconds=2.32)
             add_catalog_review(root, {}, cut, assets)
-            self.assertEqual([v["id"] for v in cut["versions"]], ["all", "yourmt3"])
+            self.assertEqual([v["id"] for v in cut["versions"]], ["all", "yourmt3", "raw"])
             self.assertEqual(cut["musicStart"], .5)
             tracks = {p["name"]: p for p in read_parts(assets / (cut["versions"][1]["asset"] + ".mid"))}
             self.assertEqual(set(tracks), {"Strings", "Singing Voice"})

@@ -196,7 +196,7 @@ def add_catalog_review(directory, entry, cut, assets):
         description = "Local CPU transcription. Solo a part and compare its pitches and attacks with the recording."
         if trial.get("input"):
             description += f' The input was the {trial["input"]}.'
-        cut["versions"].append(dict(
+        cut["versions"].insert(1, dict(
             id="yourmt3", label="YourMT3+ · local model", asset=asset(local, assets),
             description=description,
         ))
