@@ -175,9 +175,19 @@ async function selectCut(c){
   el('tempo').textContent=c.bpm+' BPM';el('seek').max=c.seconds;
   el('chorus').hidden=!c.chorus;el('recording').hidden=!c.recording;el('recording').textContent=c.recordingLabel||'Hear recording';el('recording').setAttribute('aria-pressed','false');
   if(c.recording)reference.src=c.recording;else reference.removeAttribute('src');
-  el('analysis').hidden=!c.measures?.length&&!c.findings?.length&&!c.leadCheck?.length;
+  el('analysis').hidden=!c.measures?.length&&!c.findings?.length&&!c.leadCheck?.length&&!c.sources?.length;
   const results=el('results');results.replaceChildren();
   for(const text of c.findings||[])results.append(make('p',text));
+  if(c.sources?.length){
+    const list=make('ul');
+    for(const source of c.sources){
+      const url=new URL(source.url,document.baseURI);
+      if(!['https:','http:'].includes(url.protocol))continue;
+      const link=make('a',source.title);link.href=url.href;link.target='_blank';link.rel='noreferrer';
+      const item=make('li');item.append(link);list.append(item);
+    }
+    if(list.childElementCount)results.append(make('h3','Arrangement references'),list);
+  }
   if(c.measures?.length){
     const table=make('table',''),head=table.insertRow();
     for(const text of ['Method','Sparse P / R','Dense P / R'])head.append(make('th',text));

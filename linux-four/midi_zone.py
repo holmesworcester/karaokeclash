@@ -166,6 +166,8 @@ def add_catalog_review(directory, entry, cut, assets):
     review = json.loads(file.read_text())
     entry["review"] = review["status"]
     cut["findings"] = review["findings"] + cut.get("findings", [])
+    if review.get("sources"):
+        cut["sources"] = review["sources"]
     if (directory / "candidate.mid").is_file():
         key = asset(directory / "candidate.mid", assets)
         if key != cut["versions"][0]["asset"]:
