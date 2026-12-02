@@ -128,7 +128,8 @@ function animation(stamp){
 }
 function library(){
   const query=el('search').value.toLocaleLowerCase();
-  const filtered=catalog.filter(s=>(!el('compared').checked||s.compared)&&(s.title+' '+s.artist).toLocaleLowerCase().includes(query));
+  const status=el('review-filter').value;
+  const filtered=catalog.filter(s=>(!status||s.review===status)&&(!el('compared').checked||s.compared)&&(s.title+' '+s.artist).toLocaleLowerCase().includes(query));
   el('count').textContent=filtered.length+' songs';const nav=el('library');nav.replaceChildren();
   for(const s of filtered){
     const b=make('button','');b.className='entry';b.dataset.id=s.id;b.setAttribute('aria-current',String(s.id===song?.id));
@@ -146,7 +147,7 @@ async function selectSong(id){
 async function selectCut(c){
   stop();cut=c;loop=false;loopFrom=0;el('loop').setAttribute('aria-pressed','false');recorded=false;el('cut').value=c.id;position=0;
   el('tempo').textContent=c.bpm+' BPM';el('seek').max=c.seconds;
-  el('chorus').hidden=!c.chorus;el('recording').hidden=!c.recording;el('recording').textContent='Hear recording';el('recording').setAttribute('aria-pressed','false');
+  el('chorus').hidden=!c.chorus;el('recording').hidden=!c.recording;el('recording').textContent=c.recordingLabel||'Hear recording';el('recording').setAttribute('aria-pressed','false');
   if(c.recording)reference.src=c.recording;else reference.removeAttribute('src');
   el('analysis').hidden=!c.measures?.length&&!c.findings?.length&&!c.leadCheck?.length;
   const results=el('results');results.replaceChildren();
@@ -198,13 +199,13 @@ async function selectVersion(v){
   if(wantPlay)await play();
 }
 el('play').onclick=()=>{if(wantPlay){stop();draw();}else play();};
-el('search').oninput=el('compared').onchange=library;
+el('search').oninput=el('review-filter').onchange=el('compared').onchange=library;
 el('cut').onchange=()=>selectCut(song.cuts.find(c=>c.id===el('cut').value)).catch(failure);
 el('seek').oninput=e=>userSeek(Number(e.target.value));el('chorus').onclick=()=>userSeek(cut.chorus);
 el('loop').onclick=()=>{loop=!loop;loopFrom=now();el('loop').setAttribute('aria-pressed',String(loop));};
 el('speed').onchange=()=>{const rate=Number(el('speed').value);if(sequencer)sequencer.playbackRate=rate;reference.playbackRate=rate;};
 el('recording').onclick=async()=>{const resume=wantPlay;stop();recorded=!recorded;
-  el('recording').textContent=recorded?'Return to MIDI':'Hear recording';el('recording').setAttribute('aria-pressed',String(recorded));
+  el('recording').textContent=recorded?'Return to MIDI':(cut.recordingLabel||'Hear recording');el('recording').setAttribute('aria-pressed',String(recorded));
   if(resume||recorded)await play();else draw();};
 el('roll').onclick=e=>{if(!cut)return;const r=e.target.getBoundingClientRect(),span=Math.min(14,cut.seconds);
   userSeek(Math.max(0,Math.min(cut.seconds-span,now()-span*.23))+(e.clientX-r.left)/r.width*span);};

@@ -41,6 +41,11 @@ async function run() {
     await page.goto('http://127.0.0.1:'+server.address().port);
     await page.waitForSelector('#play:enabled');
     assert.equal(await page.$eval('#count',e=>e.textContent),'2 songs');
+    await page.select('#review-filter','retained');
+    assert.deepEqual(await page.$$eval('.entry',rows=>rows.map(r=>r.dataset.id)),['other']);
+    await page.select('#review-filter','updated');
+    assert.deepEqual(await page.$$eval('.entry',rows=>rows.map(r=>r.dataset.id)),['firework-test']);
+    await page.select('#review-filter','');
     await page.click('#compared');
     assert.equal(await page.$eval('#count',e=>e.textContent),'1 songs');
     // Switch while the initial MIDI download is still in flight.

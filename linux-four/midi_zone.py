@@ -94,6 +94,46 @@ def write_region(path, title, notes, first, end, bpm, bars):
     write_parts(path, title, parts, end - first, bpm, clock)
 
 
+def add_catalog_review(directory, entry, cut, assets):
+    file = directory / "review.json"
+    if not file.is_file():
+        return
+    review = json.loads(file.read_text())
+    entry["review"] = review["status"]
+    cut["findings"] = review["findings"] + cut.get("findings", [])
+    if (directory / "candidate.mid").is_file():
+        key = asset(directory / "candidate.mid", assets)
+        if key != cut["versions"][0]["asset"]:
+            cut["versions"].append(
+                dict(
+                    id="catalog-review",
+                    label="Recording-timed trial",
+                    asset=key,
+                    description=review["description"],
+                )
+            )
+        else:
+            cut["versions"][0]["description"] = review["description"]
+        entry["compared"] = True
+    if (directory / "sparse.mid").is_file():
+        cut["versions"].append(
+            dict(
+                id="catalog-sparse",
+                label="Fewer unconfirmed notes",
+                asset=asset(directory / "sparse.mid", assets),
+                description="Removes short notes with no sustained fundamental in either stereo channel or the mono analysis. Bass and corroborated repeats are preserved.",
+            )
+        )
+        entry["compared"] = True
+    if not cut.get("recording") and (directory / "recording.mp3").is_file():
+        name = entry["id"] + "-review.mp3"
+        shutil.copy2(directory / "recording.mp3", assets / name)
+        cut["recording"] = "assets/" + name
+        cut["recordingLabel"] = review["recordingLabel"]
+    if not cut.get("chorus") and review.get("chorus"):
+        cut["chorus"] = review["chorus"]
+
+
 def publish(destination, experiments=None):
     from audio import BUILD, MEDIA
 
@@ -166,6 +206,19 @@ def publish(destination, experiments=None):
                             dict(id=version, label=label, asset=asset(source, assets))
                         )
                     if complete:
+                        for archived in sorted(
+                            (path.parent / "midi-part-history").glob("*/*.mid")
+                        ):
+                            role = archived.parent.name
+                            cut["versions"].append(
+                                dict(
+                                    id=f"archive-{role}-{archived.stem}",
+                                    label="Earlier lead melody"
+                                    if role == "lead"
+                                    else "Earlier backing vocals",
+                                    asset=asset(archived, assets),
+                                )
+                            )
                         for archived in sorted((path.parent / "midi-history").glob("*.mid")):
                             cut["versions"].append(
                                 dict(
@@ -200,6 +253,8 @@ def publish(destination, experiments=None):
                             cut["recording"] = "assets/" + ref
                         cut["chorus"] = spec.get("chorus", 0)
                         entry["compared"] = True
+                    if mode == "full" and experiments:
+                        add_catalog_review(experiments / "by-edition" / sid, entry, cut, assets)
                     cuts.append(cut)
                 write_json(records / (sid + ".json"), dict(entry, cuts=cuts))
                 listing.append(entry)

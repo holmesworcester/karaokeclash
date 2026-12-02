@@ -31,6 +31,9 @@ def desk_tracks(parts, performances, *, vocal_ensemble=False):
              'piano': ('Piano', 0), 'guitar': ('Guitar', 29), 'other': ('Keys and sustained instruments', 81),
              'choir': ('Backing vocals', 52), 'lead': ('Lead vocal melody', 53)}
     volumes = {'Lead vocal melody': 110, 'Backing vocals': 87, 'Keys and sustained instruments': 78}
+    for role, layer in parts.items():
+        if role not in names:
+            names[role] = (layer['name'], layer['program'])
     tracks = {}
     for role, (name, program) in names.items():
         notes = performances.get(role, [])
@@ -47,7 +50,7 @@ def desk_tracks(parts, performances, *, vocal_ensemble=False):
     return tracks, volumes
 
 
-def build(folder, destination, meta, parts, *, vocal_ensemble=False):
+def build(folder, destination, meta, parts, *, vocal_ensemble=False, previous_files=None):
     def copy_asset(src, dst):
         if Path(src).suffix == '.wav':
             os.link(src, dst)
@@ -65,13 +68,21 @@ def build(folder, destination, meta, parts, *, vocal_ensemble=False):
             raise ValueError(f'Stale source score for {backing}')
         full = cut['id'] == 'full'
         if not full:
-            if cut['id'] == 'teaser':
-                phrase = meta['teaser']
+            if cut['id'] in meta.get('sections', {}):
+                phrases = meta['sections'][cut['id']]
+            elif cut['id'] == 'teaser':
+                phrases = [meta['teaser']]
             elif cut['id'].startswith('hook-'):
-                phrase = meta['hooks'][int(cut['id'].split('-')[1])-1]
+                phrases = [meta['hooks'][int(cut['id'].split('-')[1])-1]]
             else:
                 raise ValueError(f'No source phrase for {cut["id"]}')
-            grid = phrase_grid(meta['downbeats'], phrase)
+            sections = []
+            for phrase in phrases:
+                grid = phrase['grid'] if 'grid' in phrase else phrase_grid(meta['downbeats'], phrase)
+                bars = cut['bars'] if len(phrases) == 1 else len(grid)-1
+                sections.append((phrase, grid, bars))
+            if sum(bars for _, _, bars in sections) != cut['bars']:
+                raise ValueError('Source sections do not cover the published cut')
 
         projected = {}
         performances = {}
@@ -80,10 +91,19 @@ def build(folder, destination, meta, parts, *, vocal_ensemble=False):
             if not full:
                 # The sung lead follows the same gated phrase as the guide. Ensemble
                 # vocals can form the accompaniment throughout the remaining bars.
-                if role == 'lead' and 'voice_ms' in phrase:
-                    a, b = phrase['voice_ms']
-                    notes = [[max(a, s), min(b, e), *note] for s, e, *note in notes if s < b and e > a]
-                notes = cut_bass(notes, grid, cut['bars'], BAR)
+                joined = []
+                elapsed = 0
+                for phrase, grid, bars in sections:
+                    absolute = notes
+                    if role == 'lead' and 'voice_ms' in phrase:
+                        a, b = phrase['voice_ms']
+                        absolute = [[max(a, s), min(b, e), *note] for s, e, *note in notes if s < b and e > a]
+                    offset = round(elapsed*BAR*1000)
+                    joined.extend([a+offset,min(b+offset,round(cut['end']*1000)),*tail]
+                                  for a,b,*tail in cut_bass(absolute, grid, bars, BAR)
+                                  if a+offset<round(cut['end']*1000))
+                    elapsed += bars
+                notes = joined
             projected[role] = merge_notes(n[:3] for n in notes)
             performances[role] = notes
         tracks, volumes = desk_tracks(parts, performances, vocal_ensemble=vocal_ensemble)
@@ -99,6 +119,8 @@ def build(folder, destination, meta, parts, *, vocal_ensemble=False):
         midi('all-parts.mid', tracks.values())
         former_midi = folder/cut['audio']/'all-parts.mid'
         previous = path/'previous-all-parts.mid'
+        if previous_files and cut['id'] in previous_files:
+            former_midi = Path(previous_files[cut['id']])
         if former_midi.read_bytes() != (path/'all-parts.mid').read_bytes() or not previous.exists():
             if previous.exists() and previous.read_bytes() != former_midi.read_bytes():
                 archive = path/'midi-history'
@@ -109,13 +131,28 @@ def build(folder, destination, meta, parts, *, vocal_ensemble=False):
             old['previousAllParts'] = {'notes': merge_notes(old['notes'] + old.get('leadMelody', []) +
                                                            cut.get('carrierNotesMs', [])),
                                        'pan': old.get('pan', {})}
+            if previous_files:
+                from midi_reference import read_parts
+                original = read_parts(former_midi)
+                old['previousAllParts'] = {
+                    'notes': merge_notes([round(a*1000), round(b*1000), k]
+                                         for p in original for a,b,k,_ in p['notes']),
+                    'pan': {str(k): (p['pan']-64)/64 for p in original for _,_,k,_ in p['notes']}}
         for role, filename in [('choir', 'backing-vocals.mid'), ('lead', 'lead-vocal.mid')]:
             if role in tracks:
                 midi(filename, [tracks[role]])
-            else:
-                (path/filename).unlink(missing_ok=True)
+            prior = folder/cut['audio']/filename
+            if prior.is_file() and (prior.read_bytes() != (path/filename).read_bytes() or role not in tracks):
+                history = path/'midi-part-history'/role
+                history.mkdir(parents=True, exist_ok=True)
+                digest = hashlib.sha256(prior.read_bytes()).hexdigest()[:16]
+                shutil.copy2(prior, history/(digest+'.mid'))
+                if role == 'lead' and role not in tracks:
+                    from midi_reference import read_parts
+                    old['soloMelody'] = [[round(a*1000),round(b*1000),k] for part in read_parts(prior)
+                                         for a,b,k,_ in part['notes']]
         inst = merge_notes(n for r, arr in projected.items() if r not in ('choir','lead') for n in arr)
-        save_score(backing, dict(old, source=signature(backing), notes=inst,
+        save_score(backing, dict(old, source=signature(backing), completeReview=True, notes=inst,
                                  leadMelody=projected['lead'], leadPan=parts['lead']['pan'],
                                  backingVocalPan=parts['choir']['pan'],
                                  pan={str(k):statistics.median(v) for k,v in positions.items()}))
@@ -124,8 +161,11 @@ def build(folder, destination, meta, parts, *, vocal_ensemble=False):
         else:
             cut.pop('carrierNotesMs', None)
             cut.pop('carrierNotesLabel', None)
-        cut['score'] = carrier(backing, clock)
-        cut['score']['bassNotesMs'] = projected['bass']
+        if 'scoreId' not in cut:
+            old_bass = cut.get('score', {}).get('bassNotesMs')
+            cut['score'] = carrier(backing, clock)
+            if projected['bass'] or old_bass is not None:
+                cut['score']['bassNotesMs'] = projected['bass'] or old_bass
     (destination/'song.json').write_text(json.dumps(doc, separators=(',', ':')))
     return doc
 

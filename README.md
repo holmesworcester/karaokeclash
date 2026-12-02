@@ -169,3 +169,16 @@ python3 linux-four/reviewed_arrangement.py "$published_song" "$staging_song" "$s
 ```
 
 Check the full MIDI against `rhythm.mid` and verify the per-cut melody and backing vocals before exchanging the staged and live song directories. Rebuild MIDI Zone after the exchange. The previous All parts score stays available for comparison.
+
+For a library-wide MIDI review, start from the MIDI Zone export that listeners actually hear. The inventory preserves each playable edition, its start offset, the current All parts MIDI, the timed vocal phrases and the matching desk backing. Save that inventory and its referenced MIDI assets before changing defaults.
+
+```sh
+/usr/bin/python3 linux-four/catalog_review_inventory.py "$PRIVATE_WEB/midi-zone" "$SOURCE_LIBRARY" "$WORK/editions.json"
+"$ANALYSIS_PYTHON" linux-four/review_catalog_song.py "$WORK/editions.json" "$WORK/review" --check-harmonics --piano-model "$PIANO_ONNX"
+```
+
+The review compares same-pitch attacks across four sections, checks rapid repeats independently, and measures a sung line against Praat on confident lyric frames. Each edition produces its own decision and, where supported, a playable candidate. A single-edition manifest can also use an album-specific MIDI with `--instrument-reference`. A duet can supply aligned 5 ms `f`, `world` and `rms` arrays with `--neural-f0` for agreement between RMVPE and WORLD. The stereo check preserves quiet corroborated repeats and bass when screening upper partials. A crowded mix can hide a genuine note. Check recognizable parts and rests against the recording before promoting the trial.
+
+Use `stage_catalog_review.py` with the published folder, a staging folder, the edition's source-cut metadata and `selected.json`. When an older edition has no MIDI file beside the backing, pass `--previous-files` with a JSON map from each cut ID to the actual exported MIDI. Check Full, Main and Teaser through the desk before replacing the live directory. A reviewed recording with an authored MIDI uses that performance on the native carrier and in the web player.
+
+MIDI Zone reads catalog review sessions under `experiments/by-edition/<library id>/`. Its `review.json` holds `status` (`updated`, `trial` or `retained`), a `findings` list, a `description` and the `recordingLabel`. A session may include `candidate.mid`, `sparse.mid` and `recording.mp3` on the Full clock. Label a vocal-removed reference **Hear recorded backing**. Keep all media and the audit's per-song outputs private.

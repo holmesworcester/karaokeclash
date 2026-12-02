@@ -123,6 +123,51 @@ def splice(source, dest, parts, vocal):
             out.writeframesraw(pcm[overlap:-overlap].tobytes())
 
 
+def install_authored_midi(midi, folder, cut, source_grid=None):
+    """Publish the named parts to the MIDI player and to the native carrier on the same clock."""
+    from carrier import save_score, signature
+    from import_bass import cut_bass
+    from midi_reference import read_parts
+    from performance_midi import write_parts
+    from reviewed_arrangement import merge_notes
+
+    tracks, pans = [], {}
+    for part in read_parts(midi):
+        if part["channel"] == 9:
+            continue
+        notes = [
+            [
+                round(a * 1000),
+                min(round(cut["end"] * 1000), round(b * 1000))
+                if source_grid is None
+                else round(b * 1000),
+                k,
+                velocity,
+            ]
+            for a, b, k, velocity in part["notes"]
+        ]
+        if source_grid is not None:
+            notes = cut_bass(notes, source_grid, cut["bars"], BAR)
+        notes = [n for n in notes if n[0] < n[1]]
+        tracks.append((part["name"], part["program"], part["pan"], notes))
+        pans.update({str(n[2]): (part["pan"] - 64) / 64 for n in notes})
+    clock = cut.get("downbeats") or [i * BAR for i in range(cut["bars"] + 1)]
+    write_parts(
+        folder / "all-parts.mid", midi.stem, tracks, cut["end"], cut["bpm"], clock
+    )
+    backing = folder / "backing.wav"
+    save_score(
+        backing,
+        dict(
+            source=signature(backing),
+            duration=cut["end"],
+            completeReview=True,
+            notes=merge_notes(n[:3] for *_, notes in tracks for n in notes),
+            pan=pans,
+        ),
+    )
+
+
 def prepare(recipe, source, imports):
     if json.loads((source / "master.info.json").read_text())["id"] != recipe["recording"]:
         raise ValueError("The selected bars use a different recording")
@@ -160,6 +205,8 @@ def prepare(recipe, source, imports):
                     score=scored or carrier(full / "backing.wav", downbeats),
                 )
             )
+            if scored:
+                install_authored_midi(RECIPES / recipe["midi"], full, cuts[-1])
         for choice in recipe["cuts"]:
             ident, parts = choice["id"], choice["sections"]
             grid, rows = arrangement(parts, recipe["rows"])
@@ -187,6 +234,7 @@ def prepare(recipe, source, imports):
                 (section,) = parts
                 source_grid = section["grid"]
                 cut["score"] = score_excerpt(scored, source_grid)
+                install_authored_midi(RECIPES / recipe["midi"], folder, cut, source_grid)
                 cut["scoreId"] = recipe["slug"] + "/full"
                 cut["album_bar_offset"] = float(np.interp(source_grid[0], downbeats, np.arange(len(downbeats))))
             else:

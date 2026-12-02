@@ -1,6 +1,8 @@
 """Export named, panned instrument parts on the desk recording's measured bar clock."""
 from bisect import bisect_right
 from collections import defaultdict
+from io import BytesIO
+from pathlib import Path
 
 import mido
 
@@ -10,7 +12,10 @@ PPQ = 960
 def write_parts(path, title, parts, duration, bpm, downbeats=(), *, levels=None):
     """Parts are (name, GM program, pan CC, notes in [start_ms, end_ms, pitch, optional velocity])."""
     mid = mido.MidiFile(type=1, ticks_per_beat=PPQ)
-    conductor = mid.add_track(title)
+    punctuation = str.maketrans({"–": "-", "—": "-", "’": "'", "“": '"', "”": '"'})
+    def label(text):
+        return text.translate(punctuation).encode("latin-1", "replace").decode("latin-1")
+    conductor = mid.add_track(label(title))
     conductor.append(mido.MetaMessage("time_signature", numerator=4, denominator=4))
     if duration <= 0 or bpm <= 0:
         raise ValueError("Expected a positive duration and tempo")
@@ -43,7 +48,7 @@ def write_parts(path, title, parts, duration, bpm, downbeats=(), *, levels=None)
         channel = next(channels, None)
         if channel is None:
             raise ValueError("A standard MIDI port has 15 melodic channels")
-        track = mid.add_track(name)
+        track = mid.add_track(label(name))
         track.append(mido.Message("program_change", program=program, channel=channel))
         track.append(mido.Message("control_change", control=10, value=pan, channel=channel))
         if levels and name in levels:
@@ -71,4 +76,6 @@ def write_parts(path, title, parts, duration, bpm, downbeats=(), *, levels=None)
                                       velocity=vel if on else 0, time=tick - previous))
             previous = tick
         track.append(mido.MetaMessage("end_of_track", time=end - previous))
-    mid.save(path)
+    encoded = BytesIO()
+    mid.save(file=encoded)
+    Path(path).write_bytes(encoded.getvalue())

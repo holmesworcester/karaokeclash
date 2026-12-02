@@ -292,6 +292,12 @@ class DeskAudio(Audio):
         extra = layers.get("extra", [])
         full = dict(focus, notes=focus["notes"] + extra,
                     pan={**layers.get("pan", {}), **focus.get("pan", {})})
+        if part.get("completeReview"):
+            # The reviewed score already contains the selected instruments on this
+            # cut's clock. Loading the old written layer doubles the violin, and
+            # loading default extras can reintroduce notes removed in review.
+            full = part
+            keep = False
         melody = part.get("leadMelody", [])
         combined = dict(full, notes=full["notes"] + melody) if melody else full
         main = self.load_backing_score(key, song, original, combined, keep, family)
@@ -317,8 +323,9 @@ class DeskAudio(Audio):
             add("focus", focus, original, keep, "Focused part", True)
             add("extra", dict(part, notes=extra, pan=layers.get("pan", {})), "", False,
                 layers.get("label", VERSIONS["extra"]))
-        if melody:
-            add("melody", dict(part, notes=melody, pan=part.get("leadPan", {})), "", False, VERSIONS["melody"])
+        solo = melody or part.get("soloMelody", [])
+        if solo:
+            add("melody", dict(part, notes=solo, pan=part.get("leadPan", {})), "", False, VERSIONS["melody"])
             add("backing", full, original, keep, VERSIONS["backing"], corrections=True)
         if part.get("previousAllParts"):
             add("previous", dict(part, **part["previousAllParts"]), original, keep, VERSIONS["previous"])

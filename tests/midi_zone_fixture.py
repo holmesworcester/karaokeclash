@@ -39,8 +39,9 @@ songs = [
         title="Firework fixture",
         artist="Test",
         compared=True,
+        review="updated",
     ),
-    dict(id="other", key="other/full", title="Second song", artist="Another artist"),
+    dict(id="other", key="other/full", review="retained", title="Second song", artist="Another artist"),
 ]
 (dest / "library.json").write_text(json.dumps(songs))
 for song in songs:
