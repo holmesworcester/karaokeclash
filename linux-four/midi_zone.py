@@ -166,7 +166,33 @@ def add_cut_history(directory, cut, assets):
         available.add(key)
 
 
+def add_model_trials(directory, entry, cut, assets):
+    models = (("dettato", "Dettato"), ("yourmt3", "YourMT3+"))
+    slot = 1
+    for model_id, name in models:
+        local = directory / (model_id + ".mid")
+        metadata = directory / (model_id + ".json")
+        trial = json.loads(metadata.read_text()) if metadata.is_file() else {}
+        if local.is_file():
+            description = "Local CPU transcription."
+            if trial.get("input"):
+                description += f' The input was the {trial["input"]}.'
+            if trial.get("finding"):
+                description += " " + trial["finding"]
+            else:
+                description += " Solo a part and compare its pitches and attacks with the recording."
+            cut["versions"].insert(slot, dict(
+                id=model_id, label=name + " · local model", asset=asset(local, assets),
+                description=description,
+            ))
+            slot += 1
+            entry["compared"] = True
+        elif trial.get("notes") == 0:
+            cut.setdefault("findings", []).append(f"{name} returned no pitched notes for this passage.")
+
+
 def add_catalog_review(directory, entry, cut, assets):
+    add_model_trials(directory, entry, cut, assets)
     file = directory / "review.json"
     if not file.is_file():
         return
@@ -189,20 +215,6 @@ def add_catalog_review(directory, entry, cut, assets):
         else:
             cut["versions"][0]["description"] = review["description"]
         entry["compared"] = True
-    local = directory / "yourmt3.mid"
-    trial_info = directory / "yourmt3.json"
-    trial = json.loads(trial_info.read_text()) if trial_info.is_file() else {}
-    if local.is_file():
-        description = "Local CPU transcription. Solo a part and compare its pitches and attacks with the recording."
-        if trial.get("input"):
-            description += f' The input was the {trial["input"]}.'
-        cut["versions"].insert(1, dict(
-            id="yourmt3", label="YourMT3+ · local model", asset=asset(local, assets),
-            description=description,
-        ))
-        entry["compared"] = True
-    elif trial.get("notes") == 0:
-        cut["findings"].append("YourMT3+ returned no pitched notes for this passage.")
     if (directory / "sparse.mid").is_file():
         cut["versions"].append(
             dict(

@@ -1,8 +1,11 @@
 from pathlib import Path
+import json
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+
+import mido
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from local_midi_model import melodic_parts
@@ -12,6 +15,34 @@ from performance_midi import write_parts
 
 
 class LocalMidiModel(unittest.TestCase):
+    def test_dettato_trial_keeps_drums_and_original_clock_alongside_previous_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            assets = root / "assets"
+            assets.mkdir()
+            mid = mido.MidiFile()
+            for name, channel, key in [("synth lead", 0, 67), ("Drums", 9, 42)]:
+                track = mid.add_track(name)
+                track.append(mido.Message("note_on", channel=channel, note=key, time=480))
+                track.append(mido.Message("note_off", channel=channel, note=key, time=120))
+            mid.save(root / "dettato.mid")
+            (root / "dettato.json").write_text(json.dumps(
+                dict(input="isolated backing", finding="Opening plucks measured separately.")))
+            write_parts(root / "yourmt3.mid", "Earlier trial",
+                        [("Keys", 0, 64, [[500, 620, 67]])], 1, 120)
+            cut = dict(versions=[dict(id="all", asset="default"), dict(id="raw", asset="archive")])
+            entry = {}
+            add_catalog_review(root, entry, cut, assets)
+            self.assertEqual([v["id"] for v in cut["versions"]], ["all", "dettato", "yourmt3", "raw"])
+            self.assertTrue(entry["compared"])
+            trial = cut["versions"][1]
+            self.assertIn("isolated backing", trial["description"])
+            self.assertIn("Opening plucks", trial["description"])
+            self.assertEqual((assets / (trial["asset"] + ".mid")).read_bytes(), (root / "dettato.mid").read_bytes())
+            tracks = json.loads((assets / (trial["asset"] + ".json")).read_text())["tracks"]
+            self.assertEqual([(t["name"], t["channel"], t["notes"][0][:3]) for t in tracks],
+                             [("synth lead", 0, [500, 625, 67]), ("Drums", 9, [500, 625, 42])])
+
     def test_two_strikes_across_a_segment_boundary_and_a_drum_on_the_same_pitch(self):
         def note(a, b, program, drum=False):
             return SimpleNamespace(onset=a, offset=b, program=program, is_drum=drum, pitch=67)
