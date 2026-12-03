@@ -120,6 +120,13 @@ async function run() {
     await page.waitForFunction(()=>document.querySelector('#play').textContent.includes('Pause')&&window.level?.()>.001);
     await page.select('#cut','main');
     await page.waitForFunction(()=>document.querySelector('#play').textContent.includes('Play')&&+document.querySelector('#seek').value<.1);
+    await page.click('#versions button:nth-child(3)');
+    await page.waitForSelector('button[aria-label="Solo Backing vocals"]');
+    await page.click('button[aria-label="Solo Backing vocals"]');
+    assert.equal(await page.$eval('#parts [aria-pressed="true"]',e=>e.dataset.channel),'1');
+    await page.click('#play');
+    await page.waitForFunction(()=>window.level?.()>.004);
+    await page.click('#play');
     await page.click('#compared');await page.type('#search','Another');
     await page.click('.entry');
     await page.waitForFunction(()=>document.querySelector('#title').textContent==='Second song');

@@ -166,29 +166,42 @@ def add_cut_history(directory, cut, assets):
         available.add(key)
 
 
+def model_directory(directory, cut_id):
+    if cut_id == "full":
+        return directory
+    # A cut ID can contain spaces, slashes and non-ASCII names.
+    return directory / "dettato-cuts" / hashlib.sha256(cut_id.encode()).hexdigest()[:20]
+
+
 def add_model_trials(directory, entry, cut, assets):
-    models = (("dettato", "Dettato"), ("yourmt3", "YourMT3+"))
+    cut_id = cut.get("id", "full")
+    local_dir = model_directory(directory, cut_id)
+    models = [("dettato", "Dettato · local model"), ("dettato-raw", "Dettato · model alone"),
+              ("dettato-pilot", "Dettato · earlier backing-only run")]
+    if cut_id == "full":
+        models.append(("yourmt3", "YourMT3+ · local model"))
     slot = 1
-    for model_id, name in models:
-        local = directory / (model_id + ".mid")
-        metadata = directory / (model_id + ".json")
+    for model_id, label in models:
+        local = local_dir / (model_id + ".mid")
+        metadata = local_dir / (model_id + ".json")
         trial = json.loads(metadata.read_text()) if metadata.is_file() else {}
         if local.is_file():
-            description = "Local CPU transcription."
+            description = "Local transcription."
             if trial.get("input"):
                 description += f' The input was the {trial["input"]}.'
             if trial.get("finding"):
                 description += " " + trial["finding"]
             else:
                 description += " Solo a part and compare its pitches and attacks with the recording."
+            if model_id == "dettato" and trial.get("voices"):
+                label = "Dettato · with vocals"
             cut["versions"].insert(slot, dict(
-                id=model_id, label=name + " · local model", asset=asset(local, assets),
-                description=description,
+                id=model_id, label=label, asset=asset(local, assets), description=description,
             ))
             slot += 1
             entry["compared"] = True
         elif trial.get("notes") == 0:
-            cut.setdefault("findings", []).append(f"{name} returned no pitched notes for this passage.")
+            cut.setdefault("findings", []).append(f"{label.split(' · ')[0]} returned no pitched notes for this passage.")
 
 
 def add_catalog_review(directory, entry, cut, assets):
@@ -375,6 +388,8 @@ def publish(destination, experiments=None):
                         entry["compared"] = True
                     if mode == "full" and experiments:
                         add_catalog_review(experiments / "by-edition" / sid, entry, cut, assets)
+                    elif experiments:
+                        add_model_trials(experiments / "by-edition" / sid, entry, cut, assets)
                     if experiments:
                         add_cut_history(experiments / "by-edition" / sid, cut, assets)
                     cuts.append(cut)

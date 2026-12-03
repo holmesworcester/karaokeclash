@@ -14,7 +14,7 @@ assets = dest / "assets"
 assets.mkdir()
 (dest / "songs").mkdir()
 versions = []
-for i, label in enumerate(("All parts", "Raw extraction")):
+for i, label in enumerate(("All parts", "Raw extraction", "Dettato · with vocals")):
     midi = mido.MidiFile()
     track = midi.add_track("Keys")
     for pulse in range(32):
@@ -22,9 +22,16 @@ for i, label in enumerate(("All parts", "Raw extraction")):
         track.append(mido.Message("note_on", note=60 + i * 7, velocity=100))
         track.append(mido.Message("note_off", note=60 + i * 7, time=240))
     name = hashlib.sha256(label.encode()).hexdigest()[:12]
+    tracks = [dict(name="Keys", channel=0, notes=[[0, 8000, 60 + i * 7, 100]])]
+    if i == 2:
+        choir = midi.add_track("Backing vocals")
+        choir.append(mido.Message("program_change", channel=1, program=52))
+        choir.append(mido.Message("note_on", channel=1, note=48, velocity=96))
+        choir.append(mido.Message("note_off", channel=1, note=48, time=7680))
+        tracks.append(dict(name=choir.name, channel=1, notes=[[0, 8000, 48, 96]]))
     midi.save(assets / (name + ".mid"))
     (assets / (name + ".json")).write_text(
-        json.dumps({"tracks": [dict(name="Keys", channel=0, notes=[[0, 8000, 60 + i * 7, 100]])]})
+        json.dumps({"tracks": tracks})
     )
     versions.append(dict(label=label, id=str(i), asset=name))
 with wave.open(str(assets / "recording.wav"), "wb") as stream:
