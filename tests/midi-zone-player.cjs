@@ -23,6 +23,11 @@ async function run() {
     const page=await browser.newPage();
     const errors=[];page.on('pageerror',error=>errors.push(error.message));
     await page.evaluateOnNewDocument(()=>{
+      const playMedia=HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play=function(...args){
+        window.lastPlayedReference=this.src;
+        return playMedia.apply(this,args);
+      };
       const connect=AudioNode.prototype.connect;
       AudioNode.prototype.connect=function(dest,...rest){
         const result=connect.call(this,dest,...rest);
@@ -122,11 +127,17 @@ async function run() {
     await page.waitForFunction(()=>document.querySelector('#play').textContent.includes('Play')&&+document.querySelector('#seek').value<.1);
     await page.click('#versions button:nth-child(3)');
     await page.waitForSelector('button[aria-label="Solo Backing vocals"]');
+    assert.equal(await page.$eval('#recording',e=>e.textContent),'Hear backing and vocals');
     await page.click('button[aria-label="Solo Backing vocals"]');
     assert.equal(await page.$eval('#parts [aria-pressed="true"]',e=>e.dataset.channel),'1');
     await page.click('#play');
     await page.waitForFunction(()=>window.level?.()>.004);
     await page.click('#play');
+    await page.click('#recording');
+    await page.waitForFunction(()=>window.lastPlayedReference?.endsWith('/assets/vocal-source.wav')&&document.querySelector('#recording').textContent==='Return to MIDI');
+    await page.click('#recording');
+    await page.click('#versions button:first-child');
+    await page.waitForFunction(()=>document.querySelector('#recording').textContent==='Hear recording');
     await page.click('#compared');await page.type('#search','Another');
     await page.click('.entry');
     await page.waitForFunction(()=>document.querySelector('#title').textContent==='Second song');

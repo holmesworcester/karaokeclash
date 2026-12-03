@@ -173,8 +173,7 @@ async function selectCut(c){
   if(!c.bars||c.bars.length<2)c.bars=[0,240/c.bpm];
   c.firstBar??=1;
   el('tempo').textContent=c.bpm+' BPM';el('seek').max=c.seconds;
-  el('chorus').hidden=!c.chorus;el('recording').hidden=!c.recording;el('recording').textContent=c.recordingLabel||'Hear recording';el('recording').setAttribute('aria-pressed','false');
-  if(c.recording)reference.src=c.recording;else reference.removeAttribute('src');
+  el('chorus').hidden=!c.chorus;
   el('analysis').hidden=!c.measures?.length&&!c.findings?.length&&!c.leadCheck?.length&&!c.sources?.length;
   const results=el('results');results.replaceChildren();
   for(const text of c.findings||[])results.append(make('p',text));
@@ -210,8 +209,22 @@ async function selectCut(c){
   }
   await selectVersion(c.versions[0]);
 }
+function updateReference(v){
+  const src=v.recording||cut.recording;
+  if(src){
+    if(reference.getAttribute('src')!==src)reference.src=src;
+  }else{
+    reference.removeAttribute('src');recorded=false;
+  }
+  const button=el('recording');
+  button.hidden=!src;
+  button.textContent=recorded?'Return to MIDI':(v.recordingLabel||cut.recordingLabel||'Hear recording');
+  button.setAttribute('aria-pressed',String(recorded));
+  el('sound').disabled=recorded;
+}
 async function selectVersion(v){
   const resume=wantPlay;stop();wantPlay=resume;const gen=++generation;version=v;soloChannel=null;applySolo();el('play').disabled=true;
+  updateReference(v);
   if(!recorded&&v.range){
     if(position<v.range[0]||position>=v.range[1])position=v.range[0];
     if(loopFrom<v.range[0]||loopFrom>=v.range[1])loopFrom=position;
@@ -244,8 +257,7 @@ el('sound').onchange=()=>{
   const t=now();applyVoice();sequencer.currentTime=t;
 };
 el('speed').onchange=()=>{const rate=Number(el('speed').value);if(sequencer)sequencer.playbackRate=rate;reference.playbackRate=rate;};
-el('recording').onclick=async()=>{const resume=wantPlay;stop();recorded=!recorded;el('sound').disabled=recorded;
-  el('recording').textContent=recorded?'Return to MIDI':(cut.recordingLabel||'Hear recording');el('recording').setAttribute('aria-pressed',String(recorded));
+el('recording').onclick=async()=>{const resume=wantPlay;stop();recorded=!recorded;updateReference(version);
   if(resume||recorded)await play();else draw();};
 el('roll').onclick=e=>{if(!cut)return;const r=e.target.getBoundingClientRect(),span=Math.min(14,cut.seconds);
   userSeek(Math.max(0,Math.min(cut.seconds-span,now()-span*.23))+(e.clientX-r.left)/r.width*span);};

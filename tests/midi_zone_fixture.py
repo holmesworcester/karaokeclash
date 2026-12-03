@@ -41,6 +41,11 @@ with wave.open(str(assets / "recording.wav"), "wb") as stream:
             struct.pack("<h", round(4000 * math.sin(2 * math.pi * 330 * i / 8000))) for i in range(64000)
         )
     )
+with wave.open(str(assets / "vocal-source.wav"), "wb") as stream:
+    stream.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+    stream.writeframes(b"".join(struct.pack("<h", round(4000*math.sin(2*math.pi*523*i/8000)))
+                                for i in range(64000)))
+versions[2].update(recording="assets/vocal-source.wav", recordingLabel="Hear backing and vocals")
 songs = [
     dict(
         id="firework-test",

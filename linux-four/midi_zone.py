@@ -180,6 +180,13 @@ def add_model_trials(directory, entry, cut, assets):
               ("dettato-pilot", "Dettato · earlier backing-only run")]
     if cut_id == "full":
         models.append(("yourmt3", "YourMT3+ · local model"))
+    preview = local_dir / "dettato-input.mp3"
+    reference = {}
+    if preview.is_file():
+        name = hashlib.sha256(preview.read_bytes()).hexdigest()[:24] + ".mp3"
+        if not (assets / name).exists():
+            shutil.copyfile(preview, assets / name)
+        reference = dict(recording="assets/" + name, recordingLabel="Hear backing and vocals")
     slot = 1
     for model_id, label in models:
         local = local_dir / (model_id + ".mid")
@@ -197,6 +204,7 @@ def add_model_trials(directory, entry, cut, assets):
                 label = "Dettato · with vocals"
             cut["versions"].insert(slot, dict(
                 id=model_id, label=label, asset=asset(local, assets), description=description,
+                **(reference if model_id in ("dettato", "dettato-raw") else {}),
             ))
             slot += 1
             entry["compared"] = True

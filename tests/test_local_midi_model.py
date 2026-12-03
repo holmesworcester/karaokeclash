@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import sys
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -92,9 +93,15 @@ class LocalMidiModel(unittest.TestCase):
             voice_edition(raw, d/"dettato.mid", .5, .4, stems)
             voice_edition(raw, d/"dettato-raw.mid", .5, .4, {})
             (d/"dettato.json").write_text(json.dumps(dict(voices={"Backing vocals":3,"Lead vocal":1})))
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                            "sine=frequency=246:duration=0.4", str(d/"dettato-input.mp3")], check=True)
             add_model_trials(root, {}, cut, assets)
             self.assertEqual([v["id"] for v in cut["versions"]], ["all", "dettato", "dettato-raw"])
             self.assertIn("vocals", cut["versions"][1]["label"])
+            reference = cut["versions"][1]["recording"]
+            self.assertEqual(reference, cut["versions"][2]["recording"])
+            self.assertEqual((root/reference).read_bytes(), (d/"dettato-input.mp3").read_bytes())
+            self.assertNotIn("recording", cut["versions"][0])
             def published(i):
                 return {t["name"]: t for t in json.loads(
                     (assets/(cut["versions"][i]["asset"]+".json")).read_text())["tracks"]}
