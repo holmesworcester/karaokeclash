@@ -7,7 +7,7 @@ if [[ ${1:-} == --source ]]; then
     export KARAOKE_DESK_ASSETS="$work/empty-desk-assets"
     cases=(-v test_midi_catalog test_repeating_parts test_local_midi_model test_starred_arrangements.StarredArrangements.test_full_performance_uses_the_recording_clock_and_separate_practice_words
            test_voice_state test_midi_versions test_held_effects test_audio_routing
-           test_polyphonic_carrier test_screens test_routing test_mic_effects test_vocal_toggle
+           test_polyphonic_carrier test_screens test_routing test_mic_effects test_dj_effects test_vocal_toggle
            test_performance_midi test_catalog_rhythm test_midi_reference test_stem_phrasing test_scored_phrases test_stem_score_review test_import_bass test_song_import
            test_song_loops.SongLoops.test_import_preserves_pickup_and_gate_on_every_repeat
            test_tempo.RoomTempo.test_global_tempo_edit_keeps_a_pending_fractional_handoff_and_pitch
@@ -17,7 +17,7 @@ if [[ ${1:-} == --source ]]; then
            test_recording_parts.RecordingParts.test_sliding_effect_drum_hits_and_guitar_partials_are_not_separate_keys
            test_recording_parts.RecordingParts.test_source_pan_reaches_the_monitor_clear_hold_and_tal_sidechain)
 elif [[ ${1:-} == --routing ]]; then
-    cases=(-v test_audio_routing test_tempo test_held_effects test_atc_carrier test_vocoder_bass test_voice_state)
+    cases=(-v test_audio_routing test_dj_effects test_tempo test_held_effects test_atc_carrier test_vocoder_bass test_voice_state)
 elif [[ ${1:-} == --import-scope ]]; then
     cases=(-v test_song_import.SongRequests.test_desk_service_stop_leaves_codex_in_its_own_scope)
     export KARAOKE_TEST_IMPORT_SCOPE=1

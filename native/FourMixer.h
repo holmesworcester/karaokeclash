@@ -79,7 +79,7 @@ struct FourMixer {
     }
     template <class Transform>
     void renderCaptured(float *left, float *right, unsigned n, Transform transform,
-                        unsigned testing = 0, int carrierLane = -1) {
+                        unsigned testing, int carrierLane, Block &backingLeft, Block &backingRight) {
         auto rev = revision.load();
         if (rev != lastRevision) {
             time = sync.load();
@@ -199,8 +199,8 @@ struct FourMixer {
                                  monitor ? carrierSide.data() : nullptr, side.data());
                 if (monitor)
                     for (unsigned i = 0; i < n; ++i) {
-                        left[i] += .5f * (rawCarrier[i]-carrierSide[i]);
-                        right[i] += .5f * (rawCarrier[i]+carrierSide[i]);
+                        backingLeft[i] = .5f * (rawCarrier[i]-carrierSide[i]);
+                        backingRight[i] = .5f * (rawCarrier[i]+carrierSide[i]);
                     }
             } else {
                 l.effect.deselect();

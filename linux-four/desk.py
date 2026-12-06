@@ -29,6 +29,7 @@ from routing import SongLibrary, SongTarget
 from song_import import SongImport
 from test_mode import TestMode, VOCAL_SOURCES
 from dial import Dial
+from dj_controls import DjControls
 from tal_controls import TalControls, TITLES
 from vocoder_controls import VocoderControls, VOCODER_PARAMS, VOCODER_HINTS, VOCODER_PRESETS
 from midi_versions import VERSIONS
@@ -327,6 +328,8 @@ class Desk:
             button("Audience ↗", self.show_stage),
         ]:
             header.pack_start(w, False, False, 0)
+        self.dj = DjControls(self.audio, self.session, self.save)
+        header.pack_end(self.dj, False, False, 0)
         outer.pack_start(header, False, False, 0)
         bar = Gtk.Box(spacing=8)
         self.time = Gtk.Label(label="0:00")

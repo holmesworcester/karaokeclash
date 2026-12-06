@@ -1,6 +1,7 @@
 // The PipeWire/JACK graph supplies planar 48 kHz audio. This callback never
 // enters Python, allocates, decodes a file, takes a mutex or waits for the GPU.
 #include "FourMixer.h"
+#include "DjEffects.h"
 #include "TempoWarp.h"
 #include "character.h"
 #include "TestSinger.h"
@@ -87,6 +88,7 @@ struct Timeline {
 };
 struct Engine {
     FourMixer mix;
+    DjEffects dj;
     CharacterLane characters[4];
     jack_client_t *client = nullptr;
     jack_port_t *in[4]{}, *out[2]{};
@@ -242,25 +244,34 @@ struct Engine {
             const int owner = run ? t->lane.load() : -1;
             const bool audibleBed = run && t->backingEnabled.load() &&
                 (owner < 0 || !(mutedBackings.load() & (1u << owner)));
+            Block musicLeft{}, musicRight{};
             mix.renderCaptured(
                 left + at, right + at, size,
                 [this](unsigned i, float *p, unsigned n) { characters[i].process(p, n); }, test,
-                audibleBed && t->carrierBacking ? owner : -1);
+                audibleBed && t->carrierBacking ? owner : -1, musicLeft, musicRight);
             if (audibleBed && t->recordedBacking) {
                 bool vocal = guide.load();
                 for (unsigned i = 0; i < size; ++i) {
                     double cursor = pos + i*speed;
                     float stereo[2];
                     backingWarp.read<2>(t->audio->bed.data(), t->start, t->end, cursor, speed, stereo);
+                    musicLeft[i] += stereo[0]/32768.f;
+                    musicRight[i] += stereo[1]/32768.f;
                     if (vocal && t->vocalAt(std::llround(cursor)) && !t->audio->guide.empty()) {
                         float guide[2];
                         guideWarp.read<2>(t->audio->guide.data(), std::max(t->start, t->voiceStart),
                                           std::min<int64_t>(t->voiceEnd, t->audio->guide.size()/2),
                                           cursor, speed, guide);
-                        for (int c=0; c<2; ++c) stereo[c] += .8f*guide[c];
+                        left[at+i] += .8f*guide[0]/32768.f;
+                        right[at+i] += .8f*guide[1]/32768.f;
                     }
-                    left[at+i] += stereo[0]/32768.f;
-                    right[at+i] += stereo[1]/32768.f;
+                }
+            }
+            dj.process(musicLeft.data(), musicRight.data(), size);
+            if (audibleBed) {
+                for (unsigned i = 0; i < size; ++i) {
+                    left[at+i] += musicLeft[i];
+                    right[at+i] += musicRight[i];
                 }
             }
             if (run) clock += size * step;
@@ -475,6 +486,7 @@ int desk_export_notes(Engine *e, const char *anchor, int version, int *out, int 
     return count;
 }
 int desk_has_carrier(Engine *e, const char *anchor) { return e->carrier(anchor) != nullptr; }
+void desk_dj(Engine *e, int control, float value) { e->dj.set(control, value); }
 void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int flags, const float *v) {
     auto &l = e->mix.lane[i];
     l.score = e->carrier(anchor);

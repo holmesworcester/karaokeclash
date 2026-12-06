@@ -75,6 +75,7 @@ class DeskAudio(Audio):
             "hear": (I, (P, I, I)),
             "hearing": (I, (P, I)),
             "peak": (F, (P, I)),
+            "dj": (None, (P, I, F)),
             "master": (None, (P, F, I)),
             "buffer": (None, (P, I)),
             "collect": (None, (P,)),
