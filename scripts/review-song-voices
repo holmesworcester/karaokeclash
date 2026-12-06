@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export TMPDIR=${TMPDIR:-/mnt/storage/holmes-tmp} OPENBLAS_NUM_THREADS=1
+if [[ -z ${KARAOKE_RUNTIME:-} ]]; then
+    IFS= read -r KARAOKE_RUNTIME < "${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime"
+fi
+export KARAOKE_RUNTIME
+scripts/install-tal-vst3
+scripts/install-chorale-vst3
+KARAOKE_DESK_ENGINE=$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")
+export KARAOKE_DESK_ENGINE PYTHONPATH="$PWD/tests:$PWD/linux-four:$KARAOKE_RUNTIME/linux-four"
+manifest=${KARAOKE_VOICE_REFERENCES:-/mnt/storage/holmes-karaoke/private/voice-preset-references-v1/manifest.json}
+exec /usr/bin/python3 tests/song_voice_review.py "$manifest" "${1:-build/evidence/song-voices}"

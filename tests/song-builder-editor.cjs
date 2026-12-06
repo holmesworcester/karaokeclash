@@ -158,6 +158,21 @@ async function run() {
     await page.select('#delay', '.5');
     await input('#decay', 37);
     await input('#reset', 7);
+    await page.click('#song-voices > summary');
+    await page.select('#song-voice-global', 'hide-and-seek');
+    await page.select('#song-voice-mic', 'voice-of-energy');
+    await page.click('#song-voice-global-on');
+    assert.match(await text('#song-voice-effective'), /Song override.*Hide and Seek/);
+    await page.click('#song-voice-fold-defaults');
+    assert.match(await text('#song-voice-effective'), /Copied to 0 parts/);
+    await page.click('#song-voice-global-on');
+    assert.match(await text('#song-voice-effective'), /The Voice of Energy/);
+    await page.select('#song-voice-mic', '');
+    await page.select('#song-voice-part', 'desk-clear');
+    await page.click('#song-voice-fold-defaults');
+    assert.match(await text('#song-voice-effective'), /Copied to 1 part/);
+    assert.equal(await value('#song-voice-part'), 'desk-clear', 'preserve explicitly selected default');
+    await page.click('#song-voice-global-on');
     await input('#name', 'Browser arrangement');
     await page.click('#final');
     await page.click('#save');
@@ -174,6 +189,8 @@ async function run() {
         [2, 5, 9],
       ],
     );
+    assert.deepEqual(lane.map(p => p.voicePreset), ['hide-and-seek', 'desk-clear']);
+    assert.equal(saved.globalVoiceOn, true);
     assert.equal(lane[0].rate, 2);
     assert.equal(lane[0].mode, 'hold');
     assert.equal(lane[1].delay.beats, 0.5);
@@ -200,6 +217,15 @@ async function run() {
     await input('#jump', 5);
     await page.select('#mic', '2');
     assert.equal(await value('#glide'), '145');
+    assert.match(await text('#song-voice-effective'), /Song override.*Hide and Seek/);
+    await page.click('#song-voice-global-on');
+    assert.match(await text('#song-voice-effective'), /Mic 2 · Desk default/);
+    await page.select('#song-voice-global', 'fragments-of-time');
+    await page.click('#song-voice-fold-all');
+    assert.match(await text('#song-voice-effective'), /Copied to 2 parts/);
+    assert.equal(await value('#song-voice-part'), 'fragments-of-time');
+    assert.equal(await page.$eval('#song-voice-global-on', el => el.checked), false);
+    await page.click('#song-voices > summary');
     await page.select('#source-filter', 'all');
     await input('#lyrics-search', 'firework Come', 'input');
     await page.waitForFunction(

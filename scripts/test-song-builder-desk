@@ -14,10 +14,12 @@ if [[ -z ${KARAOKE_RUNTIME:-} ]]; then
     KARAOKE_RUNTIME="$work/KaraokePlayground-4-linux-x86_64"
 fi
 export KARAOKE_RUNTIME
+scripts/install-tal-vst3
+scripts/install-chorale-vst3
 engine=$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")
 export KARAOKE_DESK_ENGINE="$engine" PYTHONPATH="$PWD/linux-four:$PWD/tests:$KARAOKE_RUNTIME/linux-four"
 export KARAOKE_DATA="$work/library" KARAOKE_IMPORTS="$work/library/songs" KARAOKE_STATE="$work/session.json"
 export KARAOKE_SONG_BUILDER_DB="$work/versions.sqlite3" KARAOKE_MIDI_ZONE="$work/zone"
 export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 mkdir -p build/evidence/song-builder
-xvfb-run -a /usr/bin/python3 -Wignore::DeprecationWarning -m unittest -v song_builder_desk_native_test test_audio_routing 2>&1 | tee build/evidence/song-builder/desk-test.log
+xvfb-run -a /usr/bin/python3 -Wignore::DeprecationWarning -m unittest -v song_builder_desk_native_test song_voice_test test_audio_routing 2>&1 | tee build/evidence/song-builder/desk-test.log

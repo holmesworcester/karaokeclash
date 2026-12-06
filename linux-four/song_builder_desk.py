@@ -11,6 +11,7 @@ import tempfile
 import numpy as np
 
 from song_builder_audio import compile_draft, render_preview
+from song_voice_presets import SOUNDS, effective_sound
 from song_builder_store import VersionStore, database_path
 
 
@@ -78,9 +79,11 @@ def prepare_version(path, version):
         notes = [[e['start'],e['end'],e['pitch'],e['previousPitch'],e['glideMs']/1000,e['velocity']/127]
                  for e in score['events'] if e['mic']==mic]
         effects = []
+        presets = []
         for p in draft['parts']:
             if p['mic']!=mic:
                 continue
+            presets.append(effective_sound(draft, p))
             delay = p.get('delay') or {}
             end = min(lead['seconds'],bars[p['endBar']])
             reset = delay.get('resetBar')
@@ -92,7 +95,7 @@ def prepare_version(path, version):
                           cuts=True, bed=bed, guide=None, start=0.,end=lead['seconds'],loop=False,
                           bpm=bpm, beat_zero=bars[0],downbeats=bars,rows={'lead':_rows(score['words'],mic)},
                           cue=[],key='',scoreId=key,backingScoreId=key, builderVersion=version,
-                          builderNotes=notes, builderEffects=effects, builderMic=mic)
+                          builderNotes=notes, builderEffects=effects, builderPresets=presets, builderMic=mic)
     return songs
 
 
@@ -104,8 +107,14 @@ def install_scores(audio, songs):
         notes = np.ascontiguousarray(song['builderNotes'], dtype=np.float64).reshape(-1,6)
         effects = np.ascontiguousarray(song['builderEffects'], dtype=np.float64).reshape(-1,6)
         bars = np.ascontiguousarray(song['downbeats'], dtype=np.float64)
-        audio.call('builder_score',key.encode(), notes.ctypes.data_as(pointer),len(notes),
-                   effects.ctypes.data_as(pointer),len(effects),song['bpm'],bars.ctypes.data_as(pointer),len(bars))
+        names = song['builderPresets']
+        patches = np.ascontiguousarray([SOUNDS[name].parameters() for name in names], dtype=np.float64)
+        for engine, label in [('TAL', 'TAL-Vocoder-2'), ('Chorale', 'Chorale')]:
+            if any(SOUNDS[name].engine == engine for name in names):
+                if not audio.call('builder_plugin', song['builderMic']-1, int(engine=='Chorale')):
+                    raise ValueError(f'{label} is required for this version on Mic {song["builderMic"]}')
+        audio.call('builder_score_voiced',key.encode(), notes.ctypes.data_as(pointer),len(notes),
+                   effects.ctypes.data_as(pointer),len(effects),patches.ctypes.data_as(pointer),song['bpm'],bars.ctypes.data_as(pointer),len(bars))
         audio.backing_ids[key]=key
         audio.version_labels[key]={'all':'Built arrangement'}
 
@@ -128,6 +137,7 @@ def activate(desk, songs):
     desk.active_path=None
     desk.active_assignment=None
     desk.backing=None
+    desk.duration=0
     desk.master_clock=None
     desk.playing_slot=None
     desk.slot_clocks.clear()

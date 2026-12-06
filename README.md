@@ -278,6 +278,16 @@ Gated notes require a sung note and a backing pitch at the same time. Gapless ho
 
 The initial matcher draws its three mic lanes from the lead recording. Musical variation, lyric variety and lyric relationship can be adjusted independently. Coverage counts the written note attacks reproduced at the corresponding pitch and time. Select **Save as version** to create an immutable named take. Open a take, edit it, and save again to create another. The final checkbox marks the particular take for performance.
 
+#### Song and mic voice presets
+
+Open **Mic voice presets** in the song builder. **Use one voice for the song** overrides the three mic lanes during performance. Turning it off restores each part’s selection, then its mic’s selection, then the original desk sound. **Copy song preset to default parts** skips a part with its own choice or a customized mic, even when that choice sounds like the desk default. **Copy song preset to all parts** writes every existing part. Save as a new version to keep the edits. Older versions open with their original sound.
+
+**Hear preset with recorded vocal** plays up to six seconds of the selected recording’s vocal guide through the native effect and the placed part’s notes. **Listen** plays the existing Synth Vox arrangement guide. The global switch, selectors and fold buttons have stable HTML IDs beginning with `song-voice-`. The mic and selected-part selectors also publish lane-specific `data-control-id` values.
+
+“Love Lockdown” uses fast single-note Tunelet correction. “Hide and Seek” uses Chorale with up to four written notes. “Doin’ It Right” holds the vocoder chord. “Fragments of Time” follows the upper note with a talk-box-style sliding carrier. “The Voice of Energy” uses a fixed carrier near 141 Hz, measured from the exposed voice. “O Superman” uses TAL’s internal synth for the vocal chords. To add the separate Eventide-style pulse, assign **O Superman (ha pulse)** to another mic part and sing one “ha” at its entrance. The desk captures that syllable and repeats it every beat until the part ends. The VP-330 strings and Juno-style presets also use TAL. The VC-10, EMS 2000, VSM 201 and microKORG styles use the adjustable native filter bank.
+
+The web service needs the Linux desk runtime and both pinned plugins for native auditions. The native Mise task installs them and exercises all presets offline. On the provisioned Framework, `mise run review-song-voices` renders a recorded microphone through the same callback, measures it against private isolated passages and exports short loudness-matched listening pairs under `build/evidence/song-voices`. The reference fixture defaults to `/mnt/storage/holmes-karaoke/private/voice-preset-references-v1/manifest.json`; select another with `KARAOKE_VOICE_REFERENCES`. Each preset entry names a relative `reference` and `mic` audio file, a `passage` description and `notes` as start seconds, end seconds and MIDI pitch, with optional `bpm`. Keep the excerpt audio on the tailnet. PR checks run the editor and native tasks. Scheduled and dispatched checks on the provisioned runner run the reference comparison.
+
 Start the web service on the machine hosting the private library:
 
 ```sh

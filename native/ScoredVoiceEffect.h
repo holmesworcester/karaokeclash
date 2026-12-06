@@ -52,6 +52,11 @@ private:
     }
 public:
     ScoredVst &talPlugin() { return tal; }
+    bool prepareBuilderPlugin(bool vstHarmony) {
+        if (!vstHarmony) return builder.prepareTal();
+        prepareChorale();
+        return choraleReady();
+    }
     void prepareChorale() { harmony.prepareChorale(unsigned(rate)); }
     bool choraleReady() const { return harmony.choraleReady(); }
     bool talReady() const { return tal.ready(); }
@@ -68,7 +73,12 @@ public:
             if (lastScore!=&score || lastMode!=mode) builder.reset();
             if (carrierSide) std::fill_n(carrierSide,n,0.f);
             std::fill_n(voiceSide,n,0.f);
-            builder.process(*score.builder,signal,carrierOut,n,time,speed,beatSeconds,targetClarity.load(),preview,lane,mode==0);
+            builder.process(*score.builder,signal,voiceSide,carrierOut,n,time,speed,beatSeconds,targetClarity.load(),preview,lane,mode==0,
+                [&](float *mid,float *side,unsigned count,double at,BuilderEngine engine,bool changed) {
+                    bool vst=engine==BuilderEngine::Chorale;
+                    if (changed) harmony.reset(vst);
+                    harmony.render(mid,side,count,score,at,speed/rate,vst ? 2 : 4,0,1,0,vst,changed);
+                });
             lastScore=&score; lastMode=mode;
             return;
         }

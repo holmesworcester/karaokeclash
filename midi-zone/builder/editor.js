@@ -1,3 +1,4 @@
+import { voiceControls } from './voice-presets.js';
 import { createRhythmPicker } from './rhythm-picker.js';
 import { atBar, correspondingBars, fitHints, place, resize } from './grid.js';
 
@@ -259,7 +260,7 @@ function dirty(audioChanged = true) {
   }
   drawChoices();
   $('save-status').textContent = 'Unsaved edits';
-  if (audioChanged && (audioState?.kind === 'mix' || pendingAudioKind === 'mix')) stopAudio();
+  if (audioChanged && (['mix','voice'].includes(audioState?.kind) || ['mix','voice'].includes(pendingAudioKind))) stopAudio();
 }
 function settings() {
   return {
@@ -375,6 +376,7 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
   if (!existing && !initial.options && (!saved || !drafts.length)) work.push(matchSong(!saved));
   await Promise.all(work);
 }
+let soundControls;
 function selectBar(value, lane) {
   bar = clamp(Math.round(value) || 0, 0, count() - 1);
   mic = lane;
@@ -575,6 +577,7 @@ function drawInspector() {
     section = selectedSection(),
     source = picked?.source;
   const editing = part && !pending;
+  soundControls.refresh();
   $('position').textContent = 'Bar ' + number(bar) + ' · Mic ' + mic;
   $('placed').textContent = part
     ? labelOf(part) + ' · bars ' + labelRange(part) + (part.reason ? ' · ' + part.reason : '')
@@ -1044,6 +1047,10 @@ $('stop').onclick = () => {
   stopAudio();
   message('');
 };
+$('song-voice-hear').onclick = action(() => startAudio('voice', async (signal) => {
+  const res = await request('mic-preview', { draft, mic, bar }, 'response', signal);
+  return {blob: await res.blob(), start: 0, lanes: new Map()};
+}));
 $('audition').onclick = action(() => playPhrase());
 $('hear-guide').onclick = action(() => playPhrase(true));
 $('save-tags').onclick = action(() => saveReview(false));
@@ -1186,6 +1193,7 @@ setInterval(() => {
   if (!document.hidden && rhythmPicker.watching()) refreshLibrary();
 }, 60000);
 await action(async () => {
+  soundControls = voiceControls(await request('voice-presets'), () => ({ draft, mic, part: active() }), dirty);
   indexCatalog(await request('songs'));
   drawSongList();
   const initial = catalog.find((s) => s.id === params.get('song')) || catalog[0];

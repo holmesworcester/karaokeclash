@@ -1,5 +1,6 @@
 #pragma once
 #include "ClearVoice.h"
+#include "ScoredVst.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -14,7 +15,20 @@ struct BuilderNote {
     float glide, level;
     unsigned slot=0;
 };
-struct BuilderFx { double start, end, reset, beats, decay, sustain; };
+enum class BuilderEngine { Clear, Hold, TalkBox, Fixed, Tal, Tunelet, Chorale, SyllableLoop };
+struct BuilderSound {
+    BuilderEngine engine=BuilderEngine::Clear;
+    unsigned bands=24;
+    float low=80, high=8400, formant=0, attack=5, release=40, consonants=.5f;
+    float brightness=.75f, unison=0, through=0, saw=.8f, pulse=.3f, chorus=0;
+    float bassDb=0, airDb=0;
+    BuilderSound() = default;
+    explicit BuilderSound(const double *p):
+        engine(BuilderEngine(int(p[0]))), bands(unsigned(p[1])), low(p[2]), high(p[3]),
+        formant(p[4]), attack(p[5]), release(p[6]), consonants(p[7]), brightness(p[8]),
+        unison(p[9]), through(p[10]), saw(p[11]), pulse(p[12]), chorus(p[13]), bassDb(p[14]), airDb(p[15]) {}
+};
+struct BuilderFx { double start, end, reset, beats, decay, sustain; BuilderSound sound; };
 struct BuilderScore {
     struct Frame { double at; std::vector<unsigned> notes; };
     std::vector<BuilderNote> notes;
@@ -23,7 +37,12 @@ struct BuilderScore {
     // Preallocate independent oscillator state for each live mic. A score can also
     // be routed onto a second mic. Only the audio callback writes these states.
     mutable std::array<std::vector<ClearChord::Oscillator>,4> oscillators;
+    bool needsTal=false, needsChorale=false;
     void compile() {
+        for (const auto &fx:effects) {
+            needsTal|=fx.sound.engine==BuilderEngine::Tal;
+            needsChorale|=fx.sound.engine==BuilderEngine::Chorale;
+        }
         struct Edge { double at; unsigned note; bool on; };
         std::vector<Edge> edges;
         for (unsigned i=0; i<notes.size(); ++i) {
@@ -53,74 +72,201 @@ struct BuilderScore {
     }
 };
 
+// The Eventide part on O Superman repeats one captured syllable underneath the
+// separately vocoded lead. Capture once per part and retrigger on the song clock.
+class SyllableLoop {
+    std::vector<float> sample;
+    size_t written=0;
+    size_t read=0;
+    double phase=0;
+    bool recording=false;
+public:
+    void prepare(double rate) { sample.resize(size_t(.22*rate)); reset(); }
+    void reset() { written=read=0; phase=0; recording=false; }
+    float process(float mic,double rate,double beatSeconds) {
+        if (!written && !recording) {
+            if (std::abs(mic)<.012f) return 0;
+            recording=true;
+        }
+        if (recording) {
+            sample[written++]=mic;
+            if (written==sample.size()) recording=false;
+        }
+        // Advance one sample at its recorded rate, even when transport tempo changes.
+        const size_t pos=read++;
+        phase+=1/(beatSeconds*rate);
+        if (phase>=1) { phase-=1; read=0; }
+        if (pos>=written) return 0;
+        const float edge=std::min(1.,std::min(double(pos),double(sample.size()-pos))/(.005*rate));
+        return sample[pos]*edge;
+    }
+};
+
 class BuilderVoice {
     ClearVoice voice;
     ClearChord chord;
+    SyllableLoop syllable;
     std::unique_ptr<float[]> delay;
     size_t capacity=0, written=0, cursor=0;
     double rate=0, next=-1;
     const BuilderScore *source=nullptr;
     const BuilderFx *fx=nullptr;
+    ScoredVst tal{VstKind::Tal};
+    int saw=-1, pulse=-1, chorus=-1, release=-1, esser=-1;
+    ClearChord::Oscillator solo{};
+    float soloPitch=-1, slide=0;
+    const BuilderScore::Frame *held=nullptr;
+
+    struct Tone {
+        float low=0, mid=0;
+        float apply(float x,float bass,float air,float lowCoef,float highCoef) {
+            low+=lowCoef*(x-low); mid+=highCoef*(x-mid);
+            return x+bass*low+air*(x-mid);
+        }
+    } midTone, sideTone;
+    float bassGain=0, airGain=0, lowCoef=0, highCoef=0;
+    void select(const BuilderFx *chunk) {
+        fx=chunk; syllable.reset(); written=0; held=nullptr; soloPitch=-1;
+        if (!fx) return;
+        const auto &sound=fx->sound;
+        bassGain=std::pow(10.f,sound.bassDb/20)-1;
+        airGain=std::pow(10.f,sound.airDb/20)-1;
+        midTone={}; sideTone={};
+        voice.prepare(rate,sound.bands,sound.low,sound.high,sound.through);
+        voice.formants(sound.formant);
+        voice.attack=1-std::exp(-1000/(sound.attack*rate));
+        const double ms=fx->sustain>0 ? 1000*fx->sustain : sound.release;
+        voice.release=1-std::exp(-1000/(ms*rate));
+        if (sound.engine==BuilderEngine::Tal) {
+            tal.setParameter(saw,sound.saw); tal.setParameter(pulse,sound.pulse);
+            tal.setParameter(chorus,sound.chorus); tal.setParameter(esser,sound.consonants);
+            tal.setParameter(release,std::clamp(float(ms/500),0.f,1.f));
+        }
+    }
 public:
+    bool prepareTal() {
+        if (tal.ready()) return true;
+        tal.prepare(rate);
+        if (!tal.ready()) return false;
+        saw=tal.parameterIndex("sawvolume"); pulse=tal.parameterIndex("pulsevolume");
+        chorus=tal.parameterIndex("chorus"); esser=tal.parameterIndex("esserintensity");
+        release=tal.parameterIndex("enveloperelease");
+        tal.setParameter(tal.parameterIndex("inputmode"),0);
+        tal.setParameter(tal.parameterIndex("polymode"),1);
+        return true;
+    }
     void prepare(double hz) {
-        rate=hz;
-        // 16 quarter notes at the desk's minimum 20 BPM. Pages are touched only by a delayed mic.
+        lowCoef=1-std::exp(-6.2831853f*700/hz);
+        highCoef=1-std::exp(-6.2831853f*2200/hz);
+        rate=hz; slide=1-std::exp(-1/(.034*hz));
         capacity=size_t(48*hz)+2;
         delay.reset(new float[capacity]);
-        voice.prepare(hz); chord.prepare(hz); source=nullptr;
+        voice.prepare(hz); chord.prepare(hz); syllable.prepare(hz); source=nullptr;
     }
     void reset() { source=nullptr; }
-    void process(const BuilderScore &score,float *signal,float *monitor,unsigned n,
-                 double time,double speed,double beatSeconds,float clarity,bool stopped,unsigned lane,bool monitorOnly) {
+    template<class Harmony>
+    void process(const BuilderScore &score,float *signal,float *side,float *monitor,unsigned n,
+                 double time,double speed,double beatSeconds,float clarity,bool stopped,unsigned lane,
+                 bool monitorOnly,Harmony harmonize) {
         if (stopped) {
             if (!monitorOnly) std::fill_n(signal,n,0.f);
             if (monitor) std::fill_n(monitor,n,0.f);
             reset(); return;
         }
+        bool discontinuity=source!=&score || std::abs(time-next)>.001;
         auto &osc=score.oscillators[lane];
-        if (&score!=source || std::abs(time-next)>.001) {
+        if (discontinuity) {
             voice.reset(); chord.reset(); std::fill(osc.begin(),osc.end(),ClearChord::Oscillator{});
-            cursor=written=0; fx=nullptr; source=&score;
+            cursor=written=0; fx=nullptr; held=nullptr; solo={}; soloPitch=-1; source=&score;
         }
+        const double step=speed/rate;
         auto frame=std::upper_bound(score.frames.begin(),score.frames.end(),time,
                                     [](double t,const auto &f){return t<f.at;});
         auto effect=std::upper_bound(score.effects.begin(),score.effects.end(),time,
                                      [](double t,const auto &f){return t<f.start;});
-        for (unsigned i=0;i<n;++i) {
-            double at=time+i*speed/rate;
-            while (frame!=score.frames.end() && frame->at<=at) ++frame;
-            while (effect!=score.effects.end() && effect->start<=at) ++effect;
+        std::array<float,ScoredVst::blockSize> carrier{}, wet{};
+        std::array<bool,ScoredVst::blockSize> sounding{};
+        for (unsigned begin=0;begin<n;) {
+            const double first=time+begin*step;
+            while (effect!=score.effects.end() && effect->start<=first) ++effect;
             const auto *chunk=effect==score.effects.begin()?nullptr:&*std::prev(effect);
-            if (chunk && at>=chunk->end) chunk=nullptr;
-            if (chunk!=fx) {
-                written=0; fx=chunk;
-                double release=(fx && fx->sustain>0)?fx->sustain:.035;
-                voice.release=1-std::exp(-1/(release*rate));
-            }
-            float carrier=0;
-            if (frame!=score.frames.begin()) {
-                const auto &keys=std::prev(frame)->notes;
-                for (auto idx:keys) {
-                    const auto &note=score.notes[idx];
-                    float mix=note.glide>0?std::min(1.,(at-note.start)/note.glide):1.;
-                    float pitch=note.from+(note.key-note.from)*mix;
-                    carrier+=chord.builderTone(osc[note.slot],pitch)*note.level;
+            if (chunk && first>=chunk->end) chunk=nullptr;
+            const double boundary=chunk ? chunk->end : effect!=score.effects.end() ? effect->start : INFINITY;
+            unsigned end=begin+1;
+            while (end<n && time+end*step<boundary) ++end;
+            bool changed=chunk!=fx || discontinuity;
+            if (changed) select(chunk);
+            discontinuity=false;
+            const BuilderSound sound=fx ? fx->sound : BuilderSound{};
+            auto engine=sound.engine;
+            for (unsigned i=begin;i<end;++i) {
+                const double at=time+i*step;
+                while (frame!=score.frames.end() && frame->at<=at) ++frame;
+                auto f=frame==score.frames.begin()?nullptr:&*std::prev(frame);
+                if (f && !f->notes.empty()) held=f;
+                if (engine==BuilderEngine::Hold && (!f || f->notes.empty())) {
+                    if (!held && f) {
+                        auto prior=frame;
+                        while (prior!=score.frames.begin() && std::prev(prior)->at>=fx->start) {
+                            if (!(--prior)->notes.empty()) { held=&*prior; break; }
+                        }
+                    }
+                    f=held;
                 }
-                carrier*=.65f/std::sqrt(float(std::max(size_t(1),keys.size())));
+                float sum=0, top=-1;
+                std::bitset<128> keys;
+                if (fx && f) {
+                    for (auto idx:f->notes) {
+                        const auto &note=score.notes[idx];
+                        const float glide=note.glide>0 ? std::clamp((at-note.start)/note.glide,0.,1.) : 1;
+                        const float pitch=note.from+(note.key-note.from)*glide;
+                        top=std::max(top,pitch); keys.set(note.key);
+                        sum+=chord.builderTone(osc[note.slot],pitch,sound.brightness,sound.unison)*note.level;
+                    }
+                    sum*=.65f/std::sqrt(float(std::max(size_t(1),f->notes.size())));
+                }
+                if (top>=0 && (engine==BuilderEngine::TalkBox || engine==BuilderEngine::Fixed)) {
+                    if (soloPitch<0) soloPitch=top;
+                    soloPitch+=slide*(top-soloPitch);
+                    sum=.65f*chord.builderTone(solo,engine==BuilderEngine::Fixed ? 49.32f : soloPitch,sound.brightness);
+                }
+                carrier[i]=sum; sounding[i]=top>=0;
+                if (monitor) monitor[i]=sum;
+                if (monitorOnly) continue;
+                if (engine==BuilderEngine::SyllableLoop) {
+                    wet[i]=syllable.process(signal[i],rate,beatSeconds);
+                    sounding[i]=true;
+                } else if (engine==BuilderEngine::Tal) tal.notes(keys,i-begin);
+                else if (engine!=BuilderEngine::Tunelet && engine!=BuilderEngine::Chorale) {
+                    const float detail=std::clamp(sound.consonants+(clarity-.5f),0.f,1.f);
+                    wet[i]=voice.process(signal[i],sum,true,1.f,detail);
+                }
             }
-            if (monitor) monitor[i]=carrier;
-            if (monitorOnly) continue;
-            float wet=voice.process(signal[i],carrier,carrier!=0,1.f,clarity);
-            if (carrier==0) wet=0;
-            if (fx && fx->beats>0 && fx->decay>0 && at<fx->reset) {
-                auto back=size_t(std::clamp(std::round(fx->beats*beatSeconds*rate),1.,double(capacity-1)));
-                if (written>=back) wet+=fx->decay*delay[(cursor+capacity-back)%capacity];
-                delay[cursor]=std::clamp(wet,-1.f,1.f);
-                cursor=(cursor+1)%capacity;
-                written=std::min(capacity,written+1);
+            if (!monitorOnly) {
+                if (engine==BuilderEngine::Tal) {
+                    tal.render(signal+begin,carrier.data()+begin,wet.data()+begin,end-begin,side+begin);
+                } else if (engine==BuilderEngine::Tunelet || engine==BuilderEngine::Chorale) {
+                    std::copy(signal+begin,signal+end,wet.begin()+begin);
+                    harmonize(wet.data()+begin,side+begin,end-begin,first,engine,changed);
+                }
+                for (unsigned i=begin;i<end;++i) {
+                    if (fx && (bassGain!=0 || airGain!=0)) {
+                        wet[i]=midTone.apply(wet[i],bassGain,airGain,lowCoef,highCoef);
+                        side[i]=sideTone.apply(side[i],bassGain,airGain,lowCoef,highCoef);
+                    }
+                    if (!sounding[i]) { wet[i]=0; side[i]=0; }
+                    if (fx && fx->beats>0 && fx->decay>0 && time+i*step<fx->reset) {
+                        auto back=size_t(std::clamp(std::round(fx->beats*beatSeconds*rate),1.,double(capacity-1)));
+                        if (written>=back) wet[i]+=fx->decay*delay[(cursor+capacity-back)%capacity];
+                        delay[cursor]=std::clamp(wet[i],-1.f,1.f);
+                        cursor=(cursor+1)%capacity;
+                        written=std::min(capacity,written+1);
+                    }
+                    signal[i]=std::clamp(wet[i],-1.f,1.f);
+                }
             }
-            signal[i]=std::clamp(wet,-1.f,1.f);
+            begin=end;
         }
-        next=time+n*speed/rate;
+        next=time+n*step;
     }
 };

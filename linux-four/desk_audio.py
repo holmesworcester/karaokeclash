@@ -49,6 +49,8 @@ class DeskAudio(Audio):
             "note": (None, (P, S, D, D, I)),
             "score": (None, (P, S, D, SP, I)),
             "backing_score_with_melody": (None, (P, S, S, S, C.POINTER(I), I, D, D, D, C.POINTER(D), I, D, I, I, FP, C.POINTER(I), I)),
+            "builder_plugin": (I, (P, I, I)),
+            "builder_score_voiced": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, C.POINTER(D), D, C.POINTER(D), I)),
             "builder_score": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, D, C.POINTER(D), I)),
             "score_variant": (None, (P, S, I, S)),
             "midi_version": (None, (P, I, I)),

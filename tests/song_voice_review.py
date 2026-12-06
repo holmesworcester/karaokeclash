@@ -1,0 +1,202 @@
+"""Measure short artist references and level-match auditions rendered by the live mic callback."""
+
+import argparse
+import json
+import subprocess
+from html import escape
+from pathlib import Path
+
+import numpy as np
+from scipy import signal
+from song_voice_presets import SOUNDS, SOURCES
+from song_voice_render import RATE, render_voice
+
+
+def decode(path):
+    raw = subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"]
+    )
+    return np.frombuffer(raw, "<f4")
+
+
+def describe(pcm):
+    # Compare the broad vowel envelope on a pitch-independent log-frequency grid.
+    hz, _t, z = signal.stft(pcm, RATE, nperseg=2048, noverlap=1808, boundary=None, padded=False)
+    power = abs(z) ** 2
+    amplitude = np.sqrt(power.sum(axis=0))
+    active = amplitude > 0.06 * np.max(amplitude)
+    if np.sum(active) < 8:
+        raise ValueError("Reference or microphone return is too quiet to measure")
+    power = power[:, active]
+    centroid = (hz[:, None] * power).sum(axis=0) / (power.sum(axis=0) + 1e-14)
+    ess = power[(hz >= 4000) & (hz < 9000)].sum(axis=0) / (power.sum(axis=0) + 1e-14)
+    edges = 150 * 2 ** (np.arange(32) / 6)
+    # Sum, rather than average, the energy in each sixth-octave band.
+    bins = np.clip(np.searchsorted(edges, hz, side="right") - 1, 0, len(edges) - 2)
+    inside = (hz >= edges[0]) & (hz < edges[-1])
+    spectrum = np.bincount(bins[inside], weights=power[inside].mean(axis=1), minlength=len(edges) - 1)
+    spectrum_db = 10 * np.log10(np.maximum(spectrum / spectrum.max(), 1e-9))
+    smooth = np.convolve(np.pad(spectrum_db, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid")
+    peaks = signal.find_peaks(smooth, prominence=2)[0]
+    widths = signal.peak_widths(smooth, peaks)[0] / 6 if len(peaks) else []
+    # 5-ms RMS windows, local syllable peaks and 20–80% crossings above each valley.
+    chunk = RATE // 200
+    env = np.sqrt(np.mean(pcm[: len(pcm) // chunk * chunk].reshape(-1, chunk) ** 2, axis=1))
+    peaks, info = signal.find_peaks(env, prominence=0.12 * env.max(), distance=12, wlen=101)
+    rise, fall = [], []
+    for peak, left, right in zip(peaks, info["left_bases"], info["right_bases"]):
+        for segment, times in [(env[left : peak + 1], rise), (env[peak : right + 1][::-1], fall)]:
+            low, high = segment[0] + (segment[-1] - segment[0]) * np.array([0.2, 0.8])
+            if high > low:
+                # Use the last crossing before the local peak for a nonmonotonic edge.
+                times.append(5 * (np.where(segment < high)[0][-1] - np.where(segment < low)[0][-1]))
+    return {
+        "centroidHz": round(float(np.median(centroid))),
+        "sibilanceDb": round(float(10 * np.log10(np.percentile(ess, 90) + 1e-12)), 1),
+        "envelopeWidthOctaves": round(float(np.median(widths)), 2) if len(widths) else None,
+        "riseMs": float(np.median(rise)) if rise else None,
+        "fallMs": float(np.median(fall)) if fall else None,
+        "edgeCount": len(rise),
+        "spectrumDb": np.round(spectrum_db, 1).tolist(),
+    }
+
+
+def encode(path, pcm):
+    if pcm.ndim == 1:
+        pcm = pcm[:, None]
+    raw = pcm.astype("<f4").tobytes()
+    ff = [
+        "ffmpeg",
+        "-nostdin",
+        "-hide_banner",
+        "-f",
+        "f32le",
+        "-ar",
+        str(RATE),
+        "-ac",
+        str(pcm.shape[1]),
+        "-i",
+        "pipe:",
+    ]
+    # Use BS.1770 programme loudness. A common target avoids rewarding the louder take.
+    report = subprocess.run(
+        ff + ["-af", "loudnorm=print_format=json", "-f", "null", "-"],
+        input=raw,
+        capture_output=True,
+        check=True,
+    ).stderr.decode()
+    loudness = float(json.JSONDecoder().raw_decode(report[report.rfind("{") :])[0]["input_i"])
+    gain = min(10 ** ((-27 - loudness) / 20), 0.95 / np.max(abs(pcm)))
+    subprocess.run(
+        ff
+        + [
+            "-y",
+            "-loglevel",
+            "error",
+            "-af",
+            f"volume={gain}",
+            "-codec:a",
+            "libmp3lame",
+            "-q:a",
+            "2",
+            str(path),
+        ],
+        input=raw,
+        check=True,
+    )
+    check = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-i", str(path), "-af", "loudnorm=print_format=json", "-f", "null", "-"],
+        check=True,
+        capture_output=True,
+    ).stderr.decode()
+    return float(json.JSONDecoder().raw_decode(check[check.rfind("{") :])[0]["input_i"])
+
+
+def player(file, label):
+    return f'<label>{escape(label)}<audio controls preload="none" src="{file}"></audio></label>'
+
+
+def review(manifest, out):
+    data = json.loads(manifest.read_text())
+    out.mkdir(parents=True, exist_ok=True)
+    results = {}
+    sections = []
+    for key, sound in SOUNDS.items():
+        if key == "desk-clear":
+            continue
+        row = data[key]
+        dry = decode(manifest.parent / row["mic"])
+        ref = decode(manifest.parent / row["reference"])
+        duration = min(len(dry), len(ref)) / RATE
+        dry, ref = dry[: round(duration * RATE)], ref[: round(duration * RATE)]
+        if duration < 2:
+            raise ValueError(f"{key}: too little reference audio")
+        wet = render_voice(dry, row["notes"], [(0, duration, key)], bpm=row.get("bpm", 120))
+        mid = wet.mean(axis=1)
+        if not np.isfinite(wet).all() or np.std(mid) < 0.001:
+            raise ValueError(f"{key}: the mic return is missing")
+        a, b = describe(ref), describe(mid)
+        error = np.mean(abs(np.maximum(a["spectrumDb"], -45) - np.maximum(b["spectrumDb"], -45)))
+        levels = {
+            label: encode(out / f"{key}-{label}.mp3", clip)
+            for label, clip in [("reference", ref), ("desk", wet), ("mic", dry)]
+        }
+        results[key] = {
+            "reference": a,
+            "desk": b,
+            "spectrumErrorDb": round(float(error), 2),
+            "outputLUFS": levels,
+            "referencePassage": row["passage"],
+            "mic": row["mic"],
+            "notes": row["notes"],
+        }
+        if max(levels.values()) - min(levels.values()) > 1:
+            raise ValueError(f"{key}: review levels differ by more than 1 LU ({levels})")
+        table = ""
+        for name, unit, title in [
+            ("centroidHz", "Hz", "Spectral centroid"),
+            ("envelopeWidthOctaves", "oct", "Spectral peak width"),
+            ("sibilanceDb", "dB", "Sibilant energy"),
+            ("riseMs", "ms", "Attack"),
+            ("fallMs", "ms", "Release"),
+        ]:
+
+            def fmt(v, unit=unit):
+                return "—" if v is None else f"{v:g} {unit}"
+
+            table += f"<tr><th>{title}</th><td>{fmt(a[name])}</td><td>{fmt(b[name])}</td></tr>"
+        credit = f' <a href="{SOURCES[key]}">Recording notes</a>' if key in SOURCES else ""
+        sections.append(
+            f'<section id="{key}"><h2>{escape(sound.label)}</h2><p>{escape(sound.source)} · {escape(sound.engine)}.{credit}</p>'
+            f"<p>{escape(row['passage'])}</p>"
+            + player(key + "-reference.mp3", "A · Reference")
+            + player(key + "-desk.mp3", "B · Desk")
+            + "<details><summary>Dry mic and measurements</summary>"
+            + player(key + "-mic.mp3", "Dry mic")
+            + f"<table><tr><th></th><th>Reference</th><th>Desk</th></tr>{table}</table><p>Mean spectrum difference {error:.1f} dB.</p></details></section>"
+        )
+        (out / "measurements.json").write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
+    (out / "index.html").write_text(
+        """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Song voice presets · listening room</title><style>body{max-width:44rem;margin:2rem auto;padding:0 1rem;background:#f6f2e9;color:#24251f;font:17px/1.5 system-ui}
+h1,h2{line-height:1.2}section{border-top:1px solid #918e84;padding:1rem 0}audio{display:block;width:100%;margin:.15rem 0 .6rem}
+summary{cursor:pointer}table{width:100%;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:.25rem}a{color:#005744}</style>
+<h1>Song voice presets</h1><p>A plays the reference passage. B plays a separate recorded mic through the desk, matched to the same listening level.
+The dry mic is available under each pair. The dry chant is the recorded karaoke take. The sung mic uses a separated “Closing Time” phrase. Different performances have different syllable timing.</p>
+<details><summary>How to read the measurements</summary><p>Sibilance is the upper tenth of active frames by 4–9 kHz energy share.
+Spectral peak width is the median half-prominence width of broad peaks on a sixth-octave grid. It measures audible spectral definition.
+The number of hardware filters cannot be recovered from a recording. Attack and release are median 20–80% syllable edges, in 5 ms frames.
+A dash means there was no measurable peak or edge. The spectrum difference averages peak-normalized band levels above a −45 dB floor.</p>
+<a href="measurements.json">Full measurements</a></details>"""
+        + "".join(sections)
+        + """<script>document.addEventListener('play',e=>{if(e.target.tagName==='AUDIO')for(const a of document.querySelectorAll('audio'))if(a!==e.target)a.pause()},true)</script></html>"""
+    )
+    return results
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("manifest", type=Path)
+    p.add_argument("output", type=Path)
+    args = p.parse_args()
+    review(args.manifest, args.output)

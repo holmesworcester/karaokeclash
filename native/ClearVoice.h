@@ -26,6 +26,8 @@ struct ClearVoice {
         unsigned lower=0, upper=0;
         Filter speech, synth, shaped, sideSynth, sideShaped;
     } bank[bands];
+    unsigned activeBands=bands;
+    float spanOctaves=std::log2(105.f), speechLow=0, hissCoef=0, pass=0;
     float attack, release, carrierRelease, carrierAttack, rate;
     float carrierPeak=0;
     uint32_t noiseState = 1;
@@ -33,31 +35,37 @@ struct ClearVoice {
     static float minimum(float x,float y) { return x < y ? x : y; }
 
     void reset() {
-        carrierPeak=0; noiseState=1;
+        carrierPeak=0; speechLow=0; noiseState=1;
         for (auto &f:bank) { f.speech={}; f.synth={}; f.shaped={}; f.sideSynth={}; f.sideShaped={}; f.level=f.envelope=0; }
     }
     void formants(float semitones) {
-        const float bandsPerSemitone = (bands-1)/(12*std::log2(105.f));
-        for (unsigned i=0; i<bands; ++i) {
-            float source=std::clamp(float(i)-semitones*bandsPerSemitone,0.f,float(bands-1));
+        const float bandsPerSemitone = (activeBands-1)/(12*spanOctaves);
+        for (unsigned i=0; i<activeBands; ++i) {
+            float source=std::clamp(float(i)-semitones*bandsPerSemitone,0.f,float(activeBands-1));
             auto &f=bank[i];
             f.lower=unsigned(source);
-            f.upper=std::min(f.lower+1,bands-1);
+            f.upper=std::min(f.lower+1,activeBands-1);
             f.fraction=source-f.lower;
         }
     }
-    void prepare(float hz) {
+    void prepare(float hz, unsigned count=bands, float low=80, float high=8400, float through=0) {
         rate=hz;
+        activeBands=std::clamp(count,2u,bands);
+        spanOctaves=std::log2(high/low);
+        const double spacing=std::pow(high/low,1./(activeBands-1));
+        const double q=count==bands && low==80 && high==8400 ? 3.3 : .67/(std::sqrt(spacing)-1/std::sqrt(spacing));
+        pass=through;
+        hissCoef=1-std::exp(-6.2831853f*4200/hz);
         attack=1-__builtin_exp(-1/(.005*hz));
         release=1-__builtin_exp(-1/(.040*hz));
         carrierAttack=1-__builtin_exp(-1/(.0015*hz));
         carrierRelease=1-__builtin_exp(-1/(.035*hz));
-        for (unsigned i=0; i<bands; ++i) {
+        for (unsigned i=0; i<activeBands; ++i) {
             auto &f=bank[i];
             f={};
-            const double hzCenter=80*__builtin_pow(105.,double(i)/(bands-1));
+            const double hzCenter=low*std::pow(spacing,double(i));
             const double angle=6.28318530718*minimum(hzCenter,.43f*hz)/hz;
-            const double alpha=__builtin_sin(angle)/(2*3.3);
+            const double alpha=__builtin_sin(angle)/(2*q);
             f.b=alpha/(1+alpha); f.a1=-2*__builtin_cos(angle)/(1+alpha);
             f.a2=(1-alpha)/(1+alpha);
             f.unvoiced=std::clamp(float((hzCenter-1700)/2200),0.f,1.f);
@@ -72,7 +80,8 @@ struct ClearVoice {
         // One shared noise excitation supplies high-band consonants for carriers
         // with little treble. It passes through the same speech-shaped filters.
         float high=0, total=0;
-        for (auto &f:bank) {
+        for (unsigned i=0;i<activeBands;++i) {
+            auto &f=bank[i];
             float mod=absf(f.speech.run(speech,f.b,f.a1,f.a2));
             f.envelope += (mod>f.envelope ? attack : release)*(mod-f.envelope);
             total += f.envelope;
@@ -85,7 +94,8 @@ struct ClearVoice {
         float noise=float(noiseState >> 8)*(2.f/16777216.f)-1.f;
         float hiss=consonants*minimum(1.f,5*high/(.0001f+total));
         float wet=0;
-        for (auto &f:bank) {
+        for (unsigned i=0;i<activeBands;++i) {
+            auto &f=bank[i];
             float blend=hiss*f.unvoiced;
             float band=f.synth.run(excitation*(1-blend)+noise*blend,f.b,f.a1,f.a2);
             band=f.shaped.run(band,f.b,f.a1,f.a2);
@@ -100,6 +110,8 @@ struct ClearVoice {
                 *wetSide+=gain*f.sideShaped.run(side,f.b,f.a1,f.a2);
             }
         }
+        speechLow+=hissCoef*(speech-speechLow);
+        wet+=pass*std::min(1.f,6*high/(total+.0001f))*(speech-speechLow);
         return active ? speech+mix*(wet-speech) : speech;
     }
 };
@@ -227,8 +239,8 @@ public:
         int k=int(pitch);
         return (step[k]+(step[std::min(127,k+1)]-step[k])*(pitch-k))*pitchRatio;
     }
-    float builderTone(Oscillator &osc,float pitch) {
-        return wave(osc, incrementAt(pitch), .75f, 0.f);
+    float builderTone(Oscillator &osc,float pitch,float brightness=.75f,float unison=0) {
+        return wave(osc, incrementAt(pitch), brightness, unison);
     }
     float next(float brightness,float unison=0,float riffPitch=-1,float riffGain=0,
                float leadPitch=-1,float leadGain=0, const float *pan=nullptr, float *sideOut=nullptr) {

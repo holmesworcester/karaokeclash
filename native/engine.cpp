@@ -382,8 +382,11 @@ void desk_score(Engine *e, const char *id, double loop, const int16_t *pcm, int 
     s.findSpeechRegister();
 }
 // Build once on the control thread, before any mic can select this immutable score.
-void desk_builder_score(Engine *e, const char *id, const double *notes, int n,
-                        const double *effects, int count, double bpm, const double *bars, int m) {
+int desk_builder_plugin(Engine *e, int lane, int chorale) {
+    return e->mix.lane[lane].effect.prepareBuilderPlugin(chorale);
+}
+void desk_builder_score_voiced(Engine *e, const char *id, const double *notes, int n,
+                        const double *effects, int count, const double *patches, double bpm, const double *bars, int m) {
     auto [entry, inserted]=e->mix.scores.try_emplace(id);
     if (!inserted) return;
     Score &s=entry->second;
@@ -395,10 +398,14 @@ void desk_builder_score(Engine *e, const char *id, const double *notes, int n,
     }
     for (int i=0;i<count;++i) {
         auto p=effects+6*i;
-        s.builder->effects.push_back({p[0],p[1],p[2],p[3],p[4],p[5]});
+        s.builder->effects.push_back({p[0],p[1],p[2],p[3],p[4],p[5], patches ? BuilderSound(patches+16*i) : BuilderSound{}});
     }
     s.builder->compile(); s.compile(); s.recordingGrid.bpm=bpm;
     s.recordingGrid.bars.assign(bars,bars+m);
+}
+void desk_builder_score(Engine *e, const char *id, const double *notes, int n,
+                        const double *effects, int count, double bpm, const double *bars, int m) {
+    desk_builder_score_voiced(e,id,notes,n,effects,count,nullptr,bpm,bars,m);
 }
 void desk_backing_score_with_melody(Engine *e, const char *id, const char *written, const char *family,
                        const int *notes, int count, double duration, double bpm, double origin,
@@ -505,7 +512,12 @@ int desk_export_notes(Engine *e, const char *anchor, int version, int *out, int 
 int desk_has_carrier(Engine *e, const char *anchor) { return e->carrier(anchor) != nullptr; }
 void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int flags, const float *v) {
     auto &l = e->mix.lane[i];
-    l.score = e->carrier(anchor);
+    const Score *score=e->carrier(anchor);
+    if (score && score->builder && voice==1) {
+        if (score->builder->needsTal) l.effect.prepareBuilderPlugin(false);
+        if (score->builder->needsChorale) l.effect.prepareBuilderPlugin(true);
+    }
+    l.score = score;
     if (voice==chorale) l.effect.prepareChorale(); // Construct the VST on the control thread.
     l.voice = voice;
     l.tuned = mask != 0;

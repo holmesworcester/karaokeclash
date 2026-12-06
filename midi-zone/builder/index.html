@@ -41,6 +41,17 @@
               </select></label
             >
           </div>
+          <details id="song-voices">
+            <summary>Mic voice presets</summary>
+            <label class="check"><input id="song-voice-global-on" type="checkbox" />Use one voice for the song</label>
+            <label>Song preset<select id="song-voice-global"></select></label>
+            <label id="mic-voice-label">Mic preset<select id="song-voice-mic"></select></label>
+            <label>Selected part<select id="song-voice-part"></select></label>
+            <button id="song-voice-hear">Hear preset with recorded vocal</button>
+            <p id="song-voice-effective" role="status"></p>
+            <button id="song-voice-fold-defaults">Copy song preset to default parts</button>
+            <button id="song-voice-fold-all">Copy song preset to all parts</button>
+          </details>
           <details id="preferences">
             <summary>Match preferences</summary>
             <div class="fields">

@@ -17,6 +17,8 @@ import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
 import song_builder_audio as audio
+from song_voice_presets import SOUNDS, validate_sounds
+from song_voice_audition import render_mic_preview
 from song_builder_match import donor_draft, suggest
 from song_builder_rhythm import donor_profile, rank_donors
 from song_builder_lyrics import annotate_sections
@@ -81,6 +83,7 @@ def validate(draft, lead, sources):
     chunks = draft.get("parts")
     if not isinstance(chunks, list) or len(chunks) > bars * 3:
         raise ValueError("Expected at most one chunk per mic per bar")
+    validate_sounds(draft)
     occupied = [set() for _ in range(3)]
     for part in chunks:
         mic = number(part["mic"], 1, 3, "Mic", integer=True)
@@ -329,6 +332,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def get(self, route, args):
         app = self.server.app
+        if route == "api/voice-presets":
+            return self.json([dict(id=key, label=v.label, source=v.source, engine=v.engine)
+                              for key, v in SOUNDS.items()])
         if route == "api/songs":
             return self.json(app.fun_catalog() if args.get("sort") == "fun" else app.catalog())
         if route.startswith("api/songs/"):
@@ -435,9 +441,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Give the version a name of up to 200 characters")
             return self.json(app.store.save({**data, "song": lead["id"], "arrangement": lead["arrangement"],
                                              "name": name}, sources), 201)
-        if route in ("api/preview", "api/lyrics"):
+        if route in ("api/preview", "api/lyrics", "api/mic-preview"):
             draft = data["draft"]
             song, sources = app.resolve(draft)
+            if route == "api/mic-preview":
+                mic=number(data.get("mic"), 1, 3, "Mic", integer=True)
+                bar=number(data.get("bar"), 0, len(song["bars"])-2, "Bar", integer=True)
+                return self.wav(render_mic_preview, song, sources, draft, mic, bar)
             if route == "api/lyrics":
                 with app.work():
                     words = audio.compile_draft(song, sources, draft, words_only=True)["words"]

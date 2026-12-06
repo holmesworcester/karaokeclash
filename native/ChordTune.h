@@ -86,7 +86,8 @@ public:
                 double step, int registerMode, float lead, float width, float glideMs, bool vst, bool jumped) {
         const bool scoreHarmony=registerMode==2;
         const bool nearSinger=registerMode==3;
-        const bool trackInput=nearSinger || (vst && scoreHarmony);
+        const bool soloTune=registerMode==4;
+        const bool trackInput=nearSinger || soloTune || (vst && scoreHarmony);
         if (trackInput && previousMode!=registerMode) {
             pitchTracker.reset();
             if (vst) chorale.resetSpeech();
@@ -130,7 +131,10 @@ public:
             const int bass=held ? sounding(score.bass,score.localTime(at),bassIndex) : -1;
             bool consonants=false;
             const int singer=trackInput ? pitchTracker.observe(mic+pos,count) : -1;
-            if (nearSinger) {
+            if (soloTune) {
+                if (singer>=0) { keys[0]=singer; gains[0]=1; used=1; }
+                consonants=singer<0;
+            } else if (nearSinger) {
                 const int reg=vst ? pitchTracker.speechRegister() : singer;
                 used=vocalNotes(reg,score,held,melody,bass,lead,width,keys,gains,pans);
                 previousVocalKeys=keys;

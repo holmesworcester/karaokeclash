@@ -60,13 +60,19 @@ class BuiltDesk(unittest.TestCase):
         rows=scroll.get_child().get_child()
         row=next(r for r in rows if r.key==self.version['id'])
         rows.emit('row-activated',row)
+        self.wait_loaded()
+
+    def wait_loaded(self):
         end=time.monotonic()+10
         ctx=GLib.MainContext.default()
-        while not self.desk.ready and time.monotonic()<end:
+        def loaded():
+            key=self.desk.strips[0]['lyrics']
+            return self.desk.ready and self.desk.songs.get(key,{}).get("builderVersion")==self.version["id"]
+        while not loaded() and time.monotonic()<end:
             while ctx.pending():
                 ctx.iteration(False)
             time.sleep(.015)
-        self.assertTrue(self.desk.ready,self.desk.info)
+        self.assertTrue(loaded(),self.desk.info)
 
     def render(self,lane,enabled,seconds=2):
         d=self.desk
@@ -123,6 +129,25 @@ class BuiltDesk(unittest.TestCase):
         # New saves are visible in the picker without changing the loaded version.
         self.store.save(dict(self.version,name='New revision'),self.store.sources(self.version['id']))
         self.assertEqual([s['lyrics'] for s in d.strips[:3]],keys)
+
+    def test_saved_global_reaches_physical_mics_and_releases_to_local(self):
+        # Two immutable takes share the same scores and local voices.
+        take=dict(self.version,globalVoice="voice-of-energy",globalVoiceOn=True,
+                  micVoices={"1":"vc10"})
+        take["parts"][1]["voicePreset"]="juno-poly"
+        sources=self.store.sources(self.version["id"])
+        def load(enabled):
+            self.version=self.store.save(dict(take,globalVoiceOn=enabled),sources)
+            self.desk.load_built_version(self.version["id"])
+            self.wait_loaded()
+            self.desk.audio.call("backing_enabled",False)
+            return [self.render(i,True) for i in range(3)]
+        overridden,local=load(True),load(False)
+        for i in range(3):
+            wet=overridden[i][4000:8500]
+            self.assertGreater(np.std(wet),.001)
+            self.assertGreater(np.std(wet-local[i][4000:8500]),.001)
+        self.assertEqual(self.store.read(take["id"])["parts"][1].get("voicePreset"),None)
 
     def test_dry_monitor_and_true_unison_pitch(self):
         self.choose()
