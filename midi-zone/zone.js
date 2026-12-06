@@ -84,17 +84,15 @@ async function play(){
 }
 function applyVoice(){
   if(!sound)return;
-  const vox=el('sound').value==='vox';
+  const mode=el('sound').value;
   for(const [i,channel] of sound.midiChannels.entries()){
     if(i%16===9)continue;
+    const parts=tracks.filter(p=>p.channel===i);
     channel.setSystemParameter('presetLock',false);
-    if(vox){
+    if(mode==='vox' || (mode==='lead' && parts.some(p=>vocalRole(p.name)==='lead'))){
       sound.programChange(i,54); // GM Synth Voice
       channel.setSystemParameter('presetLock',true);
-    }else{
-      const part=tracks.find(p=>p.channel===i);
-      if(part)sound.programChange(i,part.program??0);
-    }
+    }else if(parts.length)sound.programChange(i,parts[0].program??0);
   }
 }
 function barPosition(t){
@@ -668,7 +666,13 @@ el('beat-ambiguous').onchange=()=>{
 };
 el('seek').oninput=e=>userSeek(Number(e.target.value));el('chorus').onclick=()=>userSeek(cut.chorus);
 el('loop').onclick=()=>{if(patternEnd!==null){clearPatternLoop();return;}loop=!loop;loopFrom=now();el('loop').setAttribute('aria-pressed',String(loop));};
+const soundChoice='midi-zone-sound';
+try{
+  const saved=localStorage.getItem(soundChoice);
+  if([...el('sound').options].some(o=>o.value===saved))el('sound').value=saved;
+}catch{}
 el('sound').onchange=()=>{
+  try{localStorage.setItem(soundChoice,el('sound').value);}catch{}
   if(!sequencer||recorded)return;
   const t=now();applyVoice();sequencer.currentTime=t;
 };
