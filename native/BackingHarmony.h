@@ -5,7 +5,7 @@ struct LeadTuner;
 extern "C" {
 LeadTuner *lead_tuner_new(unsigned rate);
 void lead_tuner_free(LeadTuner *);
-void score_backing_intervals(ScoreHarmony *, const int intervals[4], unsigned mask);
+void score_backing_intervals(ScoreHarmony *, const int intervals[4], unsigned mask, float retuneMs);
 void lead_tuner_reset(LeadTuner *);
 void lead_tuner_render(LeadTuner *, unsigned mask, float ms, float *input, size_t frames);
 }
@@ -50,7 +50,7 @@ public:
     }
 
     void render(const float *input, float *out, unsigned n, const BackingLine &line,
-                double at, double step, unsigned mask) {
+                double at, double step, unsigned mask, float retuneMs) {
         if (!dsp) return;
         running=true;
         auto row=std::lower_bound(line.begin(),line.end(),at,
@@ -65,7 +65,7 @@ public:
             }
             constexpr std::array<int,4> rest{128,128,128,128};
             const auto &intervals=active ? row->intervals : rest;
-            score_backing_intervals(dsp.get(), intervals.data(), mask);
+            score_backing_intervals(dsp.get(), intervals.data(), mask, retuneMs);
             const unsigned voices=4-std::count(intervals.begin(),intervals.end(),128);
             const int keys[4]={-1,-1,-1,-1};
             float levels[4][2]{};

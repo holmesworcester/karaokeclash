@@ -185,7 +185,7 @@ struct FourMixer {
                     count=unsigned(std::clamp(std::ceil((end-at)/step-1e-7),1.,double(count)));
                 if (harmonize)
                     l.backingHarmony.render(l.signal.data()+pos,backingVoice.data()+pos,count,*line,
-                                            at,step,key ? key : l.harmonyMask.load());
+                                            at,step,key ? key : l.harmonyMask.load(),l.retuneMs);
                 if (tune) lead_tuner_render(l.tuner.get(),key ? key : l.mask.load(),l.retuneMs,
                                             l.signal.data()+pos,count);
                 pos+=count;

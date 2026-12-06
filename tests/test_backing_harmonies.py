@@ -119,13 +119,42 @@ class LiveHarmonies(unittest.TestCase):
         center = np.where(time < .30, 60., np.where(time < 1.40, 60.32, 62.))
         mic = vowel(center + .30 * np.sin(2 * np.pi * 5.4 * time))
         off = mic_render(mic, [], tune=False, harmonize=False)
-        wet = mic_render(mic, [[0, 2000, [4]]], tune=False) - off
-        held = [pitch(wet[round((t-.016)*RATE):round((t+.016)*RATE)])
-                for t in np.arange(.40, 1.39, .01)]
-        lo, hi = np.percentile(held, [5, 95])
-        self.assertGreater(lo, 63.85)
-        self.assertLess(hi, 64.15)
-        self.assertAlmostEqual(pitch(wet[-16000:]), 65, delta=.2)
+        for ms in (0, 40):
+            wet = mic_render(mic, [[0, 2000, [4]]], tune=False, ms=ms) - off
+            held = [pitch(wet[round((t-.016)*RATE):round((t+.016)*RATE)])
+                    for t in np.arange(.40, 1.39, .01)]
+            lo, hi = np.percentile(held, [5, 95])
+            if ms == 0:
+                self.assertGreater(lo, 63.85)
+                self.assertLess(hi, 64.15)
+            else:
+                # Natural tuning keeps some sung vibrato on the same E.
+                self.assertLess(hi - lo, .8)
+                self.assertGreater(hi - lo, .25)
+                self.assertAlmostEqual(np.median(held), 64, delta=.15)
+            self.assertAlmostEqual(pitch(wet[-16000:]), 65, delta=.2)
+
+    def test_retune_time_reaches_the_isolated_backing_without_delaying_its_entry(self):
+        mic = vowel(np.full(RATE * 2, 61.35))
+        chart = [[150, 2000, [5]]]
+        # This scale change moves only the requested backing target, F# to F.
+        # Bypass lead tuning and subtract the dry mic to measure the return.
+        options = dict(tune=False, key="D major", key_change=(1., "C major"))
+        dry = mic_render(mic, chart, harmonize=False, **options)
+        crossings = {}
+        for ms in (0, 20, 40, 80):
+            wet = mic_render(mic, chart, ms=ms, **options) - dry
+            self.assertAlmostEqual(pitch(wet[round(.18*RATE):round(.22*RATE)]), 66, delta=.45)
+            self.assertAlmostEqual(pitch(wet[-12000:]), 65, delta=.10)
+            centers = np.arange(.975, 1.40, .001)
+            notes = np.array([pitch(wet[round((t-.012)*RATE):round((t+.012)*RATE)])
+                              for t in centers])
+            crossings[ms] = [round(1000*(centers[np.flatnonzero(notes < target)[0]] - 1))
+                             for target in (65.9, 65.5, 65.1)]
+        self.assertLess(crossings[0][2] - crossings[0][0], 14)
+        for ms in (20, 40, 80):
+            self.assertAlmostEqual(crossings[ms][1] - crossings[0][1], ms, delta=5)
+        print("Backing retune 10%, 50%, 90% crossing times (ms)", crossings)
 
     def test_gate_releases_smoothly_without_dipping_at_adjacent_notes(self):
         mic = vowel(np.full(RATE, 60.0))
