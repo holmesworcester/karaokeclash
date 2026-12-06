@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Warm the actual builder database and first-play audio without modifying saved songs."""
+
+import argparse
+import fcntl
+from pathlib import Path
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
+from song_builder import Builder
+from song_builder_store import database_path
+
+
+def prepare(app, catalog, first):
+    for phase in ("playback", "ranking"):
+        ok = 0
+        for item in catalog:
+            try:
+                song = app.source(item["id"])
+                if phase == "playback":
+                    app.prepared.render(song, {"parts": []})
+                    matches = app.same_song_matches(song, {})
+                    if matches:
+                        app.prepared.render(song, matches[0])
+                if phase == "ranking" or item["id"] == first:
+                    app.rhythm_candidates(song)
+                ok += 1
+                if ok == 1 or ok % 20 == 0:
+                    print(phase, ok, "of", len(catalog), item["id"], flush=True)
+            except Exception as error:
+                print(phase, item["id"], str(error), file=sys.stderr, flush=True)
+        print(phase, "complete", ok, "of", len(catalog), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--zone", type=Path, required=True)
+    parser.add_argument("--db", type=Path, default=database_path())
+    parser.add_argument("--first", help="Prepare this recording before the rest of the library.")
+    parser.add_argument("--watch", action="store_true")
+    args = parser.parse_args()
+    app = Builder(args.zone, args.db)
+    with args.db.with_suffix(".prepare.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        while True:
+            catalog = sorted(app.catalog(), key=lambda s: s["id"] != args.first)
+            prepare(app, catalog, args.first)
+            if not args.watch:
+                return
+            time.sleep(900)
+
+
+if __name__ == "__main__":
+    main()

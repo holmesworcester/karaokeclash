@@ -1,5 +1,5 @@
 import { prepareWorkspace, createChoiceList } from './workspace.js';
-import { bindSongKeys } from './song-keys.js';
+import { keyLane } from './song-keys.js';
 import { createAudience, clockLabel } from './player.js';
 import { showRecording } from './recording.js';
 import { isSongPage, searchKey, recordingEditions } from './library.js';
@@ -16,6 +16,7 @@ let position = 0,
   reviewedSong,
   draggingBoundary = false;
 let targetRange = null;
+const targets = { section: new Map(), pattern: new Map() };
 const leadsFor = () => ({ shared: [0], duet: [0, 3], trio: [0, 3, 2] })[draft.leadLayout || 'shared'];
 const blankDrafts = new WeakSet();
 const params = new URLSearchParams(location.search);
@@ -85,6 +86,7 @@ function blankDraft() {
     arrangement: song.arrangement,
     leadLayout: 'shared',
     name: 'Blank arrangement',
+    previewAudio: song.blankPreview,
     parts: [],
     glideByBar: {},
     sourceRevisions: song.revision ? { [song.id]: song.revision } : {},
@@ -198,22 +200,17 @@ function drawChoices() {
   $('version').value = versionId || '';
 }
 function drawRankedSources() {
-  const query = searchKey($('match-filter').value).trim();
-  const filtered = rankedSources.filter((row) =>
-    matchesText(query, recordingLabel(row.song, row.title, row.artist)),
-  );
   items(
     'match-sources',
-    filtered.map((row) =>
+    rankedSources.map((row) =>
       opt(
         Math.round(row.score * 100) + '% · ' + recordingLabel(row.song, row.title, row.artist),
         'donor:' + row.song,
       ),
     ),
   );
-  $('match-sources').hidden = !filtered.length;
+  $('match-sources').hidden = !rankedSources.length;
   $('match-count').textContent =
-    (query ? filtered.length + ' of ' : '') +
     rankedSources.length +
     ' source recording' +
     (rankedSources.length === 1 ? '' : 's') +
@@ -237,7 +234,6 @@ async function loadRankedSources(force = false) {
   const controller = new AbortController();
   rankingRequest = controller;
   if (changed) {
-    $('match-filter').value = '';
     rankedSources = [];
     drawRankedSources();
     $('match-count').textContent = '';
@@ -402,25 +398,19 @@ function hydrateAudience() {
       }
     });
 }
-const drawKeys = bindSongKeys(
-  () => ({ song, draft, position }),
-  () => dirty(false),
-);
 function selectDraft(value, savedId = null) {
   draft = value;
   versionId = savedId;
   draft.parts ||= [];
   draft.leadLayout ||= 'shared';
   renderLeadLayout();
-  drawKeys(Math.round(position * 1000));
   if (reviewedSong !== song) {
     reviewedSong = song;
     targetRange = null;
     populateTargets();
-    showRecording(song, action(auditionOriginalPart), action(playFromSection), (section) =>
-      focusTarget('section', section.id),
-    );
+    showRecording(song, action(auditionOriginalPart), action(playFromSection), focusTarget);
   }
+  $('open-save').disabled = false;
   $('save-status').textContent = edited.has(draft) ? 'Unsaved edits' : '';
   $('final').checked = !!draft.final;
   $('name').value = draft.name || song.title;
@@ -432,7 +422,6 @@ function selectDraft(value, savedId = null) {
   $('summary').hidden = !summary;
   showSourceFilters();
   refreshSections();
-  if (targetRange) setTargetKeyRange();
   hydrateAudience();
   updateLink();
 }
@@ -441,6 +430,7 @@ function dirty(audioChanged = true) {
   if (!drafts.includes(draft) && !versionId) drafts.push(draft);
   edited.add(draft);
   if (audioChanged) {
+    delete draft.previewAudio;
     delete draft.summary;
     $('summary').hidden = true;
   }
@@ -470,7 +460,15 @@ async function matchSong(autoSelect = true) {
   if (generation !== matchGeneration || token !== songGeneration) return;
   const wasEditing = edited.has(original);
   drafts = [...options, ...drafts.filter((d) => edited.has(d) || libraryMatches.has(d))];
-  if (options.length && autoSelect && draft === original && !wasEditing && !pendingDonor) {
+  if (
+    options.length &&
+    autoSelect &&
+    draft === original &&
+    !wasEditing &&
+    !pendingDonor &&
+    !audioState &&
+    !pendingAudioKind
+  ) {
     stopAudio();
     selectDraft(options[0]);
   } else drawChoices();
@@ -505,6 +503,7 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
   stopAudio();
   message('Loading recording…');
   $('workspace').hidden = song?.id !== id;
+  $('open-save').disabled = true;
   $('workspace').setAttribute('aria-busy', 'true');
   if (!saved && !initial.options && !initial.blank && (initial.version || !arrangement)) {
     let prefer = initial.version;
@@ -609,7 +608,6 @@ function selectBar(value, lane) {
   if (oldBar !== bar && audioState?.kind !== 'mix') displayTime(Math.max(0, song.bars[bar]));
   if (targetRange && (bar < targetRange.startBar || bar >= targetRange.endBar)) {
     clearTarget();
-    drawKeys(Math.round(Math.max(0, song.bars[bar]) * 1000));
   }
   mic = leadsFor().includes(lane) ? 1 : lane;
   rhythmPicker.setBar();
@@ -692,6 +690,14 @@ function drawTimeline() {
         rail.append(block);
       }
     target.append(row);
+    if (!lane)
+      target.append(
+        keyLane(song, draft, page, size, number, (index) => {
+          dirty(false);
+          selectBar(index, mic);
+          target.querySelector('.bar-key[data-bar="' + index + '"] select')?.focus({ preventScroll: true });
+        }),
+      );
   }
 }
 function edge(rail, part, side, size) {
@@ -1237,6 +1243,8 @@ async function playMix(replace = false) {
   if (whole && versionId && !edited.has(draft)) {
     const url = 'api/versions/' + enc(versionId) + '/mix.mp3' + (solo ? '?solo=' + solo : '');
     await startAudio('mix', { url, start, first, end }, current);
+  } else if (whole && !solo && draft.previewAudio) {
+    await startAudio('mix', { url: draft.previewAudio, start, first, end }, current);
   } else {
     await startAudio(
       'mix',
@@ -1373,7 +1381,6 @@ $('blank').onclick = () => {
   message('');
 };
 $('match').onchange = action(chooseMatch);
-$('match-filter').oninput = drawRankedSources;
 $('match-retry').onclick = () => loadRankedSources(true);
 $('rematch').onclick = action(async () => {
   message('Finding same-song matches…');
@@ -1416,6 +1423,7 @@ $('seek').oninput = () => {
   updateTimelineClock(seek);
 };
 $('play').onclick = action(async () => {
+  if (pendingAudioKind === 'mix') return;
   if (!audioState || audioState.kind === 'phrase' || audio.ended) await playMix();
   else if (audio.paused) await audio.play();
   else audio.pause();
@@ -1520,6 +1528,7 @@ $('save').onclick = action(async () => {
   try {
     const copy = { ...draft, name, final: $('final').checked };
     delete copy.example;
+    delete copy.previewAudio;
     const saved = await request('versions', copy);
     if (generation !== songGeneration || original !== draft) return;
     await versions(saved.id);
@@ -1531,6 +1540,7 @@ $('save').onclick = action(async () => {
     }
     edited.delete(original);
     selectDraft(saved, saved.id);
+    $('save-version').hidePopover();
     $('save-status').textContent = 'Saved ' + name + (saved.final ? ' · Final for performance' : '');
   } finally {
     $('save').disabled = false;
@@ -1573,8 +1583,6 @@ addEventListener('focus', refreshLibrary);
 setInterval(() => {
   if (!document.hidden && song) refreshLibrary();
 }, 60000);
-for (const name of ['section', 'pattern'])
-  $(name + '-target').onchange = (e) => focusTarget(name, e.target.value);
 $('place-choice').onclick = () => $('add').click();
 
 await action(async () => {
@@ -1630,94 +1638,67 @@ function renderLeadLayout() {
   for (const option of $('mic').options) option.disabled = leads.includes(Number(option.value));
 }
 function populateTargets() {
-  const sections = $('section-target'),
-    patterns = $('pattern-target');
-  sections.length = patterns.length = 1;
-  function add(select, key, label, range) {
-    const option = opt(label + ' · ' + labelRange(range), key);
-    option.dataset.start = range.startBar;
-    option.dataset.end = range.endBar;
-    option.dataset.label = label;
-    select.append(option);
-  }
-  for (const s of song.sections) add(sections, s.id, s.label, s);
+  targets.section.clear();
+  targets.pattern.clear();
+  for (const s of song.sections) targets.section.set(s.id, s);
   const names = new Map(song.parts.map((p) => [p.id, p.label]));
-  (song.patterns || []).forEach((p, i) => {
-    const label = p.instruments.map((id) => names.get(id) || id).join(' + ') || 'Pattern ' + (i + 1);
-    for (const hit of p.hits)
-      if (hit >= 0 && hit + p.length <= count())
-        add(patterns, i + '-' + hit, label, { startBar: hit, endBar: hit + p.length });
+  (song.patterns || []).forEach((pattern, i) => {
+    const label = pattern.instruments.map((id) => names.get(id) || id).join(' + ') || 'Pattern ' + (i + 1);
+    for (const hit of pattern.hits)
+      if (hit >= 0 && hit + pattern.length <= count())
+        targets.pattern.set(i + '-' + hit, { label, startBar: hit, endBar: hit + pattern.length });
   });
-  patterns.disabled = patterns.length === 1;
-  sections.disabled = sections.length === 1;
   clearTarget();
+}
+function markTarget(kind, id) {
+  const host = $('original-recording');
+  host.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+  if (kind)
+    host
+      .querySelector('[data-target="' + kind + '"][data-id="' + CSS.escape(id) + '"]')
+      ?.setAttribute('aria-pressed', 'true');
 }
 function clearTarget() {
   targetRange = null;
-  $('section-target').value = $('pattern-target').value = '';
+  markTarget();
   if ($('range').value === 'selection') $('range').value = 'whole';
   $('range').querySelector('[value=selection]').hidden = true;
   choices.render();
 }
 function focusTarget(kind, id) {
-  const select = $(kind + '-target');
-  select.value = id;
-  const option = select.selectedOptions[0];
-  if (!option?.value) {
-    clearTarget();
-    selectBar(bar, mic);
-    return;
-  }
-  $(kind === 'section' ? 'pattern-target' : 'section-target').value = '';
-  targetRange = {
-    startBar: Number(option.dataset.start),
-    endBar: Number(option.dataset.end),
-    label: option.dataset.label,
-  };
+  const target = targets[kind].get(id);
+  if (!target) return;
+  targetRange = { ...target, kind, id };
+  markTarget(kind, id);
   choices.render();
   stopAudio();
   selectBar(targetRange.startBar, mic);
   displayTime(Math.max(0, song.bars[bar]));
   $('range').querySelector('[value=selection]').hidden = false;
   $('range').value = 'selection';
-  setTargetKeyRange();
-}
-function setTargetKeyRange() {
-  const first = Math.max(0, song.bars[targetRange.startBar]);
-  drawKeys(Math.round(first * 1000));
-  $('key-from').value = first.toFixed(3);
-  $('key-to').value = Math.min(song.seconds, song.bars[targetRange.endBar]).toFixed(3);
 }
 function drawTargetTracks(size) {
   const host = $('target-tracks');
   host.replaceChildren();
   for (const kind of ['section', 'pattern']) {
-    const select = $(kind + '-target');
     const lane = node('div', '', 'target-lane');
     lane.setAttribute('aria-label', kind === 'section' ? 'Lyric sections' : 'Note patterns');
     let previous = page;
-    const options = Array.from(select.options).slice(1);
-    options.sort(
-      (a, b) =>
-        Number(a.dataset.start) - Number(b.dataset.start) || Number(b.dataset.end) - Number(a.dataset.end),
+    const sorted = [...targets[kind]].sort(
+      (a, b) => a[1].startBar - b[1].startBar || b[1].endBar - a[1].endBar,
     );
-    for (const option of options) {
-      const start = Number(option.dataset.start),
-        end = Number(option.dataset.end);
-      if (
-        end <= page ||
-        start >= page + size ||
-        (Math.max(page, start) < previous && option.value !== select.value)
-      )
-        continue;
+    for (const [id, target] of sorted) {
+      const { startBar: start, endBar: end } = target;
+      const selected = targetRange?.kind === kind && targetRange.id === id;
+      if (end <= page || start >= page + size || (Math.max(page, start) < previous && !selected)) continue;
       const left = Math.max(page, start),
         right = Math.min(page + size, end);
-      const button = node('button', option.dataset.label);
+      const button = node('button', target.label);
       button.style.left = ((left - page) * 100) / size + '%';
       button.style.width = ((right - left) * 100) / size + '%';
-      button.setAttribute('aria-pressed', String(option.value === select.value));
-      button.title = option.textContent;
-      button.onclick = () => focusTarget(kind, option.value);
+      button.setAttribute('aria-pressed', String(selected));
+      button.title = target.label + ' · ' + labelRange(target);
+      button.onclick = () => focusTarget(kind, id);
       lane.append(button);
       previous = right;
     }

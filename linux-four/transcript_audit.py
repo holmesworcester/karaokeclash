@@ -70,16 +70,24 @@ def transcribe(audio, cli, model, language):
                         "-ml", "1", "-sow", "-oj", "-of", prefix, "-f", pcm],
                        check=True, stdout=subprocess.DEVNULL)
         raw = read(prefix.with_suffix(".json"))
+    return dict(language=raw["result"]["language"], words=recognition_words(raw["transcription"]))
+
+
+def recognition_words(rows):
+    # whisper.cpp's one-word segments can split "(no audio)" across timestamps.
+    # Mask complete annotations in the joined text, then project back to the exact rows.
+    joined = "\n".join(row["text"] for row in rows)
+    cleaned = re.sub(r"\[[^][()]*\]|\([^()\[\]]*\)", lambda m: " " * len(m[0]), joined)
     words = []
-    for row in raw["transcription"]:
-        text = row["text"].strip()
-        if re.fullmatch(r"\[[^\]]*\]|\([^)]*\)|♪+", text):
-            continue
+    start = 0
+    for row in rows:
+        stop = start + len(row["text"])
         lo, hi = row["offsets"]["from"], row["offsets"]["to"]
         if not 0 <= lo <= hi:
             raise ValueError("Invalid recognition timestamp")
-        words.extend([lo, hi, word] for word in tokens(text))
-    return dict(language=raw["result"]["language"], words=words)
+        words.extend([lo, hi, word] for word in tokens(cleaned[start:stop]))
+        start = stop + 1
+    return words
 
 
 def digest(path):
@@ -105,7 +113,7 @@ def recognizer(cache):
 
     def observe(audio):
         # Score edits reuse the independent observations. Audio, model, or decoder changes rerun ASR.
-        key = hashlib.sha256("|".join(("words-v1", digest(audio), model_hash, decoder_hash, language)).encode()).hexdigest()
+        key = hashlib.sha256("|".join(("words-v2", digest(audio), model_hash, decoder_hash, language)).encode()).hexdigest()
         saved = cache / (key + ".json")
         if not saved.exists():
             save(saved, transcribe(audio, cli, model, language))

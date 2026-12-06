@@ -524,6 +524,7 @@ async function verifyRecordingReview(page, lead) {
     lead.leadWords.map((word) => word.text).join(' '),
   );
   const instrument = lead.parts.find((p) => p.notes.length);
+  await page.$eval('#original-parts', e=>e.closest('details').open=true);
   const solo = await page.$(
     '#original-parts li[data-kind="instrument"][data-part="' + instrument.id + '"] button',
   );
@@ -534,7 +535,7 @@ async function verifyRecordingReview(page, lead) {
     return a.currentSrc.includes('/api/original-part?') && !a.paused && a.currentTime > 0.1;
   });
   const section = [...lead.sections].sort((a, b) => a.start - b.start)[1];
-  await page.click('#original-sections [data-section="' + section.id + '"] button');
+  await page.click('#original-sections [data-section="' + section.id + '"] .section-play');
   await page.waitForFunction(
     (t) => {
       const a = document.querySelector('#audio');
@@ -547,7 +548,7 @@ async function verifyRecordingReview(page, lead) {
 
 async function verifyMicRest(page, draft, lead, sourceTitle) {
   const sheet = await request(page, 'versions/' + draft.id + '/lyrics');
-  const rest = sheet.rests['3'].find((gap) => gap.returns && gap.start > 0 && gap.end - gap.start > 5);
+  const rest = sheet.rests['3'].find((gap) => gap.returns && gap.start > 0 && lead.bars.filter(t=>t>=gap.start && t<gap.end).length >= 4);
   assert.ok(rest, 'Expected a full-bar break in Blue’s ' + sourceTitle + ' lane');
   const index = lead.bars.findIndex((t, i) => t >= rest.start && lead.bars[i + 1] < rest.end);
   assert.ok(index >= 0);
@@ -581,6 +582,10 @@ async function verifyMicRest(page, draft, lead, sourceTitle) {
   assert.equal(await page.$eval(lane + ' .audience-source', (e) => e.textContent), '');
   const next = sheet.words.find((w) => w.mic === 3 && w.start >= rest.end && w.end - w.start > 0.08);
   assert.ok(next);
+  const early = lead.bars.findLast(t => t < rest.end - .05);
+  await page.$eval('#audio', (a,t)=>{ a.currentTime=t; }, early);
+  await page.waitForSelector(lane + ' .sung-word');
+  assert.equal(await page.$(lane + ' .current'), null);
   await page.$eval(
     '#audio',
     (a, t) => {

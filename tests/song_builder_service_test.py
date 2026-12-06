@@ -170,6 +170,19 @@ class ServiceTest(unittest.TestCase):
         for changes in [[dict(correction,endMs=boundary-1)], [correction,correction], [dict(correction,key="junk")]]:
             self.assertEqual(self.req("api/versions",dict(first,keyChanges=changes))[0], 400)
 
+    def test_bar_events_preserve_existing_changes_and_start_on_the_recording_grid(self):
+        source = self.req("api/songs/"+self.song)[1]
+        original = dict(song=self.song, arrangement=source["arrangement"],parts=[],name="Bar keys")
+        bars=source["bars"]
+        events=[{"bar":2,"key":"G minor"},{"bar":3,"key":"F major"}]
+        status,v=self.req("api/versions",dict(original,keyEvents=events))
+        self.assertEqual(status,201)
+        edits=[(r["startMs"],r["endMs"],r["key"]) for r in v["keyTimeline"] if r["source"]=="edited"]
+        self.assertEqual(edits,[(round(1000*bars[2]),round(1000*bars[3]),"G minor"),
+                                (round(1000*bars[3]),4000,"F major")])
+        self.assertEqual(v["keyTimeline"][-1]["key"],"Ab major")
+        self.assertEqual(self.req("api/versions",dict(original,keyEvents=events[::-1]))[0],400)
+
     def test_reopen_snapshot_and_duplicate(self):
         code, matches = self.req("api/matches", {"song": self.song})
         self.assertEqual(code, 200)
@@ -381,6 +394,53 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(singalong_estimate(timed_words)["estimate"], 4)
         self.assertIsNone(singalong_estimate(["the", "a", "the", "the"] * 30)["estimate"])
         self.assertIsNone(singalong_estimate(["[Instrumental]"] * 8)["estimate"])
+
+    def test_persistent_matches_and_first_play_audio(self):
+        from song_builder import Builder
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"builder.db"
+            app = Builder(os.environ["BUILDER_TEST_ZONE"], path)
+            lead = app.source(self.song)
+            options = app.same_song_matches(lead,{})
+            self.assertTrue(options)
+            app.prepared.render(lead,options[0])
+            ranked = app.rhythm_candidates(lead)
+            self.assertTrue(ranked)
+            reopened = Builder(app.zone,path)
+            with patch("song_builder.suggest",side_effect=AssertionError("Recalculated saved matches")), \
+                 patch.object(reopened,"_rank_library",side_effect=AssertionError("Re-ranked unchanged catalog")):
+                self.assertEqual(reopened.same_song_matches(lead,{}),options)
+                self.assertEqual(reopened.rhythm_candidates(lead),ranked)
+            stream = reopened.prepared.mix_path(lead,options[0])
+            self.assertGreater(stream.stat().st_size,10000)
+            pcm = subprocess.check_output(["ffmpeg","-v","error","-i",str(stream),"-f","s16le","-ac","1","pipe:1"])
+            self.assertTrue(any(pcm), "prepared whole-song audio is audible")
+            changed = next(r["song"] for r in ranked)
+            entries = [(r["id"],r["revision"] + ("x" if r["id"]==changed else ""))
+                       for r in reopened.catalog() if r["id"]!=lead["id"]]
+            with patch.object(reopened,"profile_cached", wraps=reopened.profile_cached) as profiles:
+                updated = reopened._rank_library(lead["id"],lead["arrangement"],lead["revision"],entries,None,0,None)
+            self.assertEqual([call.args[0] for call in profiles.call_args_list],[changed])
+            self.assertEqual(len({r["id"] for r in updated}),len(updated))
+
+    def test_complete_section_search_and_word_line_grouping(self):
+        from song_builder import Builder
+        from song_builder_playlist import phrase_rows
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            app=Builder(os.environ["BUILDER_TEST_ZONE"],Path(folder)/"builder.db")
+            entry=next(r for r in app.catalog() if r["id"]==self.song)
+            numerous=[dict(entry,id=str(i)) for i in range(145)]
+            with patch.object(app,"catalog",return_value=numerous), \
+                 patch("song_builder.audio.section_index",return_value=[dict(id="section",label="Chorus",
+                       text="Come home", startBar=0,endBar=4)]):
+                self.assertEqual(len(app.search("come")),145)
+        words=[[[w],[[t,t+200]]] for w,t in zip("come back to me now".split(),[0,220,440,680,2000])]
+        grouped=phrase_rows(words,120)
+        self.assertEqual([row[0] for row in grouped],[["come","back","to","me"],["now"]])
+        self.assertEqual([t for _,ts in grouped for t in ts],[ts[0] for _,ts in words])
+        self.assertEqual(phrase_rows(grouped,120),grouped)
 
     def test_blank_favorites_search_and_validation(self):
         draft = {"song": self.song, "arrangement": "2", "parts": [], "name": "Start empty"}

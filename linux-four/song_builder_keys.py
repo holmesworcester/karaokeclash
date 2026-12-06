@@ -31,9 +31,39 @@ def source_keys(observation, fallback, start, seconds):
     return result
 
 
-def built_keys(lead, changes):
+def valid_key(key):
+    return isinstance(key, str) and re.fullmatch(r"Unknown|[A-G][b#♭♯]? (major|minor|Dorian|Mixolydian)", key)
+
+
+def built_keys(lead, changes, events=None):
     duration = round(lead["seconds"] * 1000)
     base = lead.get("detectedKeys") or source_keys({}, None, 0, lead["seconds"])
+    baseline = overlay_keys(base, changes, duration)
+    if events is None or events == []:
+        return baseline
+    if not isinstance(events, list) or len(events) > len(lead["bars"]) - 1:
+        raise ValueError("Invalid number of bar key changes")
+    # Confidence can vary without a modulation. Only a musical change ends a bar event.
+    boundaries = [b["startMs"] for a,b in zip(baseline, baseline[1:]) if a["key"] != b["key"]]
+    boundaries.append(duration)
+    spans = []
+    for event in events:
+        if not isinstance(event, dict):
+            raise ValueError("Invalid bar key change")
+        bar = event.get("bar")
+        if type(bar) is not int or not 0 <= bar < len(lead["bars"]) - 1 or not valid_key(event.get("key")):
+            raise ValueError("Choose a recording bar and a valid key")
+        start = max(0, round(lead["bars"][bar] * 1000))
+        if start >= duration or lead["bars"][bar+1] <= 0 or (spans and start <= spans[-1]["startMs"]):
+            raise ValueError("Bar key changes must be ordered and inside the recording")
+        if spans:
+            spans[-1]["endMs"] = min(spans[-1]["endMs"],start)
+        end = boundaries[bisect_right(boundaries,start)]
+        spans.append(dict(startMs=start, endMs=end, key=event["key"]))
+    return overlay_keys(baseline, spans, duration)
+
+
+def overlay_keys(base, changes, duration):
     if not isinstance(changes, list) or len(changes) > 4096:
         raise ValueError("Invalid number of key corrections")
     last_end = 0
@@ -43,7 +73,7 @@ def built_keys(lead, changes):
         a, b, key = (row.get(field) for field in ("startMs", "endMs", "key"))
         if type(a) is not int or type(b) is not int or not last_end <= a < b <= duration:
             raise ValueError("Key corrections must be ordered, non-overlapping and inside the recording")
-        if not isinstance(key, str) or not re.fullmatch(r"Unknown|[A-G][b#♭♯]? (major|minor|Dorian|Mixolydian)", key):
+        if not valid_key(key):
             raise ValueError("Choose a valid musical key")
         last_end = b
     result = []

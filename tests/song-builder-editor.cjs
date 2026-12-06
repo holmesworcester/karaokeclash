@@ -31,6 +31,10 @@ async function run() {
       },
       [String(val), type],
     );
+  async function openSave() {
+    if (!(await page.$eval('#save-version', (e) => e.matches(':popover-open'))))
+      await page.click('#open-save');
+  }
   async function readyAudio() {
     await page.waitForFunction(() => {
       const a = document.querySelector('#audio');
@@ -169,7 +173,9 @@ async function run() {
     await input('#decay', 37);
     await input('#reset', 7);
     await input('#name', 'Browser arrangement');
+    await openSave();
     await page.click('#final');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved Browser arrangement'),
@@ -263,6 +269,7 @@ async function run() {
     );
     await page.click('#blank');
     await input('#name', 'Empty version');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved Empty version'),
@@ -283,6 +290,7 @@ async function run() {
       window.delayRoute = 'api/versions';
     });
     await input('#name', 'Save while editing');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() => typeof window.releaseResponse === 'function');
     await input('#glide', 270);
@@ -425,6 +433,7 @@ async function run() {
     assert.equal(await text('#title'), 'Firework fixture');
     assert.equal(await value('#version'), '', 'choosing a cross-song option does not save a version');
     await input('#name', 'One external vocal source', 'input');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved One external'),
@@ -651,10 +660,7 @@ async function run() {
     await page.waitForSelector(rankedOption);
     assert.equal((await page.$$('.block')).length, 0);
     assert.deepEqual(builds, [], 'loading ranked donor titles preserves a blank start');
-    await input('#match-filter', 'unavailable title', 'input');
-    assert.equal(await page.$(rankedOption), null);
-    await input('#match-filter', 'Pulse calls', 'input');
-    await page.waitForSelector(rankedOption);
+    assert.equal(await page.$('#match-filter'), null);
     assert.match(await text(rankedOption), /Fixture vocalist/);
     const draftResponse = page.waitForResponse((r) => r.url().endsWith('/api/rhythm-draft') && r.ok());
     await page.select('#match', 'donor:rhythm-donor');
@@ -694,6 +700,7 @@ async function run() {
     await page.click('#stop');
     assert.deepEqual(await savedRows(), beforeMatches, 'previewing a match creates no version');
     await input('#name', 'Player suggested Pulse calls', 'input');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved Player suggested'),
@@ -790,6 +797,7 @@ async function run() {
     await page.goto(donorPage + '&version=' + alternate.id);
     await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, alternate.id);
     await input('#name', 'My new rehearsal', 'input');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved My new rehearsal'),
@@ -830,27 +838,33 @@ async function run() {
     }
     assert.deepEqual(errors, []);
     await page.goto(base + '?song=' + song + '&blank=1');
-    await page.waitForSelector('#key-passage option:nth-child(2)');
-    await input('#key-passage', await page.$eval('#key-passage option:nth-child(2)', (o) => o.value));
-    await input('#key-to', '5.500');
-    await input('#key-choice', 'G minor');
-    await page.click('#key-apply');
-    assert.match(await text('#key-passage'), /G minor \(edited\)/);
+    async function changeKey(bar, key) {
+      const selector = '.bar-key[data-bar="' + bar + '"] select';
+      await page.focus(selector);
+      await page.select(selector, key);
+    }
+    await page.waitForSelector('.key-lane');
+    assert.equal(await page.$('#song-keys'), null);
+    await changeKey(2, 'G minor');
+    await changeKey(3, 'F major');
+    await changeKey(3, 'remove');
+    assert.match(await page.$eval('.bar-key[data-bar="3"]', (e) => e.title), /G minor/);
+    await page.click('#open-save');
     await input('#name', 'Key editor browser take', 'input');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.includes('Saved Key editor browser take'),
     );
     const keyTake = await value('#version');
-    await page.goto(base + '?song=' + song + '&version=' + keyTake);
-    await page.waitForFunction(() =>
-      document.querySelector('#key-passage').textContent.includes('G minor (edited)'),
-    );
-    assert.match(await text('#key-passage'), /Ab major \(detected\)/);
+    await page.goto(base + '?version=' + keyTake);
+    await page.waitForSelector('.bar-key.authored[data-bar="2"]');
+    if (!(await page.$('.bar-key[data-bar="5"]'))) await page.click('#next');
+    assert.match(await page.$eval('.bar-key[data-bar="5"]', (e) => e.title), /Ab major/);
     {
       await page.setViewport({ width: 1440, height: 900, isMobile: false });
       await page.goto(base + '?song=' + song + '&arrangement=2&blank=1');
-      await page.waitForSelector('#section-target option:nth-child(2)');
+      await page.waitForSelector('#original-sections .section-choice');
       await page.waitForSelector('.result');
       const bounds = (selector) =>
         page.$eval(selector, (el) => {
@@ -896,22 +910,24 @@ async function run() {
       await page.keyboard.press('ArrowRight');
       await page.keyboard.up('Alt');
       assert.equal(await page.$eval('#pick-columns .column-heading', (e) => e.dataset.field), 'artist');
-      const target = await page.$eval('#section-target option:nth-child(2)', (e) => ({
-        id: e.value,
+      const target = await page.$eval('#original-sections .section-choice', (e) => ({
+        id: e.dataset.id,
         first: +e.dataset.start,
         end: +e.dataset.end,
       }));
-      await input('#section-target', target.id);
+      await page.click('#original-sections .section-choice');
       assert.equal(await value('#range'), 'selection');
       await input('#lyrics-search', 'Come', 'input');
       await page.click('.result span:first-child');
       await page.waitForFunction(() => !document.querySelector('#place-choice').disabled);
       await page.click('#place-choice');
       assert.equal(await value('#end'), String(target.end + grid.firstBar - 1));
-      assert.equal(await value('#key-to'), Math.min(grid.seconds, grid.bars[target.end]).toFixed(3));
-      const pattern = await page.$eval('#pattern-target option:nth-child(2)', (o) => o.value);
-      await input('#pattern-target', pattern);
-      assert.equal(await value('#section-target'), '');
+      await page.click('#original-patterns .pattern-hits button');
+      assert.equal(
+        await page.$eval('#original-patterns .pattern-hits button', (e) => e.getAttribute('aria-pressed')),
+        'true',
+      );
+      assert.equal(await page.$('#original-sections [aria-pressed=true]'), null);
       assert.equal(await value('#range'), 'selection');
       await page.click('#lead-layout label:has([value=duet])');
       assert.equal(await text('#karaoke [data-mic="3"] h3'), 'Lead 2');
@@ -926,6 +942,7 @@ async function run() {
           : document.querySelector('#karaoke').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })),
       );
       await input('#name', 'Duet section take', 'input');
+      await openSave();
       await page.click('#save');
       await page.waitForFunction(() =>
         document.querySelector('#save-status').textContent.includes('Saved Duet section take'),
@@ -937,6 +954,59 @@ async function run() {
       await page.click('#back-songs');
       await page.waitForSelector('#song-list');
     }
+    // Exercise the normal Songs entry point with more than two pages of recordings.
+    await page.setRequestInterception(true);
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname.endsWith('/api/songs')) {
+        const songs = Array.from({ length: 145 }, (_, i) => ({
+          id: 's' + i,
+          title: 'Track ' + String(i).padStart(3, '0'),
+          artist: 'Test',
+        }));
+        req.respond({ contentType: 'application/json', body: JSON.stringify(songs) });
+      } else req.continue();
+    });
+    await page.goto(base);
+    await page.waitForSelector('#song-list a[data-song="s0"]');
+    for (const id of [60, 120]) {
+      await page.$eval('#song-list-end', (e) => e.scrollIntoView());
+      await page.waitForSelector('#song-list a[data-song="s' + id + '"]');
+    }
+    assert.equal(
+      await page.$$eval('#song-list a', (rows) => new Set(rows.map((r) => r.dataset.song)).size),
+      145,
+    );
+    await input('#song-search', '144', 'input');
+    assert.equal(await page.$$eval('#song-list a', (rows) => rows.map((r) => r.dataset.song).join()), 's144');
+    const cues = await page.evaluate(async () => {
+      const { createAudience } = await import('./player.js');
+      const host = document.createElement('div'),
+        audience = createAudience(host);
+      const bars = [0, 2, 4, 6.2, 8.2, 10.4];
+      audience.setLane(
+        1,
+        [{ text: 'Come', start: 8.2, end: 8.6, line: 0 }],
+        [{ title: 'Singer', start: 0, end: 10.4 }],
+        '',
+        [{ start: 0, end: 8.2, returns: true }],
+        bars,
+      );
+      return [1, 4.01, 7.9, 8.3].map((t) => {
+        audience.update(t);
+        const lane = host.querySelector('[data-mic="1"]');
+        return [
+          lane.querySelector('.mic-countdown')?.textContent,
+          lane.querySelector('.sung-word')?.textContent,
+          !!lane.querySelector('.current'),
+        ];
+      });
+    });
+    assert.deepEqual(cues, [
+      ['Back in 4 bars', null, false],
+      [null, 'Come', false],
+      [null, 'Come', false],
+      [null, 'Come', true],
+    ]);
     console.log('Song builder browser tests passed.');
   } catch (err) {
     const out = process.env.BUILDER_TEST_EVIDENCE || 'build/evidence/song-builder';

@@ -2,7 +2,7 @@
 const element = (tag, text, className = '') =>
   Object.assign(document.createElement(tag), { textContent: text, className });
 
-export function showRecording(song, hearPart, hearSection, editSection) {
+export function showRecording(song, hearPart, hearSection, selectTarget) {
   const parts = document.getElementById('original-parts');
   const verses = document.getElementById('original-sections');
   const barNumber = (i) => i + (song.firstBar ?? 1);
@@ -47,22 +47,58 @@ export function showRecording(song, hearPart, hearSection, editSection) {
   for (const section of sections) {
     const row = element('li', '');
     row.dataset.section = section.id;
-    const heading = element('div', '', 'review-section-head');
-    const play = element('button', 'Play from here');
+    const choose = element('button', '', 'section-choice');
+    choose.dataset.target = 'section';
+    choose.dataset.id = section.id;
+    choose.dataset.start = section.startBar;
+    choose.dataset.end = section.endBar;
+    choose.setAttribute('aria-pressed', 'false');
+    choose.append(
+      element('strong', section.label),
+      element('small', barNumber(section.startBar) + '–' + barNumber(section.endBar - 1)),
+      element('span', section.text),
+    );
+    choose.onclick = () => selectTarget('section', section.id);
+    const play = element('button', '▶', 'section-play');
     play.setAttribute('aria-label', 'Play from ' + section.label);
     play.onclick = () => hearSection(section);
-    const label = element('button', section.label);
-    label.setAttribute('aria-label', 'Edit ' + section.label);
-    label.onclick = () => editSection(section);
-    label.append(
-      element('small', 'Bars ' + barNumber(section.startBar) + '–' + barNumber(section.endBar - 1)),
-    );
-    heading.append(play, label);
-    heading.style.flexDirection = 'row-reverse';
-    row.append(heading, element('p', section.text));
+    row.append(choose, play);
     verses.append(row);
   }
   if (!sections.length) verses.append(element('li', 'No labeled lyric sections available.'));
+  const patterns = document.getElementById('original-patterns'),
+    names = new Map(song.parts.map((p) => [p.id, p.label]));
+  patterns.replaceChildren();
+  for (const [index, pattern] of (song.patterns || []).entries()) {
+    const row = element('li', ''),
+      heading = element('div', '', 'pattern-name');
+    heading.append(
+      element('strong', pattern.instruments.map((id) => names.get(id) || id).join(' + ')),
+      element(
+        'small',
+        pattern.length +
+          (pattern.length === 1 ? ' bar' : ' bars') +
+          ' · ' +
+          pattern.hits.length +
+          ' occurrences',
+      ),
+    );
+    const hits = element('div', '', 'pattern-hits');
+    for (const bar of pattern.hits) {
+      if (bar < 0 || bar + pattern.length >= song.bars.length) continue;
+      const label = barNumber(bar) + (pattern.length > 1 ? '–' + barNumber(bar + pattern.length - 1) : '');
+      const hit = element('button', label);
+      hit.dataset.target = 'pattern';
+      hit.dataset.id = index + '-' + bar;
+      hit.setAttribute('aria-pressed', 'false');
+      hit.setAttribute('aria-label', heading.firstChild.textContent + ' · bars ' + label);
+      hit.onclick = () => selectTarget('pattern', hit.dataset.id);
+      hits.append(hit);
+    }
+    row.append(heading, hits);
+    patterns.append(row);
+  }
+  if (!patterns.children.length) patterns.append(element('li', 'No repeating MIDI patterns found.'));
   const lines = document.getElementById('original-lines');
   lines.replaceChildren();
   const words = song.leadWords || [];

@@ -176,7 +176,7 @@ class SameSongArranger(unittest.TestCase):
         song["parts"] = song["parts"][:1]
         for spacing in (.125, .04):
             attacks = [.25 + i * spacing for i in range(8)]
-            section["words"] = [["hey", t, t + .03] for t in attacks]
+            section["words"] = [["hold" if j % 2 else "on", t, t + .03] for j,t in enumerate(attacks)]
             song["voices"][0]["notes"] = [[t, t + .03, 60, 100] for t in attacks]
             options = suggest(song)
             if spacing == .125:
@@ -220,7 +220,7 @@ class SameSongArranger(unittest.TestCase):
         self.assertTrue(all(p["startBar"] < p["endBar"] for p in draft["parts"]))
         self.assertEqual(len(song["parts"][0]["notes"]), covered["noteCount"])
 
-    def test_one_instrument_four_bars_makes_room_for_each_singer(self):
+    def test_four_bar_passage_keeps_one_singer_through_the_phrase(self):
         song = score()
         song["bars"] = song["bars"][:5]
         song["seconds"] = song["bars"][-1]
@@ -228,8 +228,33 @@ class SameSongArranger(unittest.TestCase):
         song["parts"] = song["parts"][:1]
         song["sections"][0].update(end=song["seconds"], endBar=4)
         draft = suggest(song, {"optionCount": 1})[0]
-        self.assertEqual({p["mic"] for p in draft["parts"]}, {1, 2, 3})
-        self.assertEqual(draft["parts"][-1]["endBar"], 4)
+        self.assertEqual([(p["mic"],p["startBar"],p["endBar"]) for p in draft["parts"]], [(1,0,4)])
+
+    def test_sections_and_returning_hook_on_an_uneven_bar_grid(self):
+        from song_builder_audio import compile_draft
+        from song_builder_match import musical_regions
+        song = score()
+        song["bars"] += [26, 28.3, 30, 32, 34.2, 36]
+        song["seconds"] = song["bars"][-1]
+        sec = song["sections"][0]
+        hook = [["Gucci", .50, .77], ["Gucci", 1.0, 1.29]]
+        sec.update(startBar=0, endBar=1, start=0, end=2, words=hook, text="Gucci Gucci")
+        song["sections"] = [sec] + [dict(sec,id=str(bar),startBar=bar,endBar=bar+1,
+                                      start=song["bars"][bar],end=song["bars"][bar+1],
+                                      label=label,words=[]) for bar,label in [(5,"Verse"),(11,"Chorus 2")]]
+        song["patterns"] = [dict(length=4,hits=[0,11],instruments=["bass"])]
+        self.assertEqual(list(musical_regions(song, {"bass"})), [(0,5),(5,11),(11,18)])
+        song["voices"][0]["notes"] = [[a,b,60,90] for _,a,b in hook]
+        for t in song["parts"]:
+            t["notes"] = [[a+(b-a)*.25, a+(b-a)*.68, 50, 100] for a,b in zip(song["bars"],song["bars"][1:])]
+        draft = suggest(song,{"optionCount":1})[0]
+        lane = [p for p in draft["parts"] if p["mic"] == 1]
+        self.assertEqual([(p["startBar"],p["endBar"]) for p in lane], [(0,5),(5,11),(11,18)])
+        self.assertTrue(all(p["repeat"] for p in lane))
+        self.assertEqual((lane[0]["section"],lane[0]["rate"]),(lane[-1]["section"],lane[-1]["rate"]))
+        words = compile_draft(song, {song["id"]:song}, {"parts":[lane[0]]})["words"]
+        self.assertGreaterEqual(len(words), 6)
+        self.assertEqual({word["text"] for word in words}, {"Gucci"})
 
     def test_missing_source_data_returns_no_automatch(self):
         for key in ("parts", "sections", "voices"):

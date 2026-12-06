@@ -19,6 +19,7 @@ import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
 import song_builder_audio as audio
+from song_builder_prepare import Prepared, digest, note_patterns
 from song_builder_match import donor_draft, suggest
 from song_builder_rhythm import donor_profile, rank_donors
 from song_builder_lyrics import annotate_sections
@@ -134,6 +135,7 @@ class Builder:
     def __init__(self, zone, db, recordings=None):
         self.zone = Path(zone)
         self.store = VersionStore(db)
+        self.prepared = Prepared(self.store)
         self.finished = FinishedRecordings(recordings or self.zone.parent.parent / "private/playlist-extraction/recordings", self.zone)
         self.workers = threading.BoundedSemaphore(2)
         self.song_cached = lru_cache(maxsize=16)(self._read_song)
@@ -199,18 +201,45 @@ class Builder:
 
     def _rank_library(self, key, arrangement, revision, entries, instrument, first, end):
         target = self.source(key, arrangement)
+        whole = not instrument and first == 0 and end in (None,len(target["bars"])-1)
+        stamp = digest([revision,arrangement])
+        previous = self.prepared.read("ranks",key,arrangement,stamp) if whole else None
+        known = previous["revisions"] if previous else {}
         profiles = []
         revisions = dict(entries)
-        for donor, stamp in entries:
+        for donor, version in entries:
+            if known.get(donor) == version:
+                continue
             try:
-                profiles.append(self.profile_cached(donor, stamp))
+                profiles.append(self.profile_cached(donor, version))
             except (KeyError, FileNotFoundError, ValueError):
                 # An incomplete recording may still lack a readable vocal score.
                 continue
         rows = rank_donors(target, profiles, limit=None, instrument_ids=[instrument] if instrument else None,
                            first_bar=first, end_bar=end)
-        return [dict(r, song=r["id"], sourceRevision=revisions[r["id"]], leadRevision=revision)
-                for r in rows]
+        ranked = [dict(r,song=r["id"],sourceRevision=revisions[r["id"]],leadRevision=revision) for r in rows]
+        if previous:
+            ranked.extend(r for r in previous["rows"] if revisions.get(r["song"]) == r["sourceRevision"])
+        ranked.sort(key=lambda r:(-r["score"],r["id"]))
+        if whole and (previous is None or known != revisions):
+            self.prepared.write("ranks",key,arrangement,stamp,dict(revisions=revisions,rows=ranked))
+        return ranked
+
+    def same_song_matches(self, song, preferences):
+        defaults = {"relationship":"fit","lyricVariety":"refrain","musicalVariation":"fixed"}
+        prefs = {k:preferences.get(k,v) for k,v in defaults.items()}
+        if "optionCount" in preferences:
+            prefs["optionCount"] = preferences["optionCount"]
+        scope = digest([song["arrangement"],prefs])
+        stamp = digest([song["revision"],[s.get("review") for s in song["sections"]]])
+        rows = self.prepared.read("same-song",song["id"],scope,stamp)
+        if rows is None:
+            with self.work():
+                rows = suggest(song,prefs)
+            for row in rows:
+                row["sourceRevisions"] = {song["id"]:song["revision"]}
+            self.prepared.write("same-song",song["id"],scope,stamp,rows)
+        return rows
 
     def cached_rank(self, key):
         with self.rank_cache_lock:
@@ -226,6 +255,11 @@ class Builder:
             return []
         key = (target["id"], target["arrangement"], target["revision"], entries, instrument, first, end)
         rows = self.cached_rank(key)
+        if rows is None and not instrument and first==0 and end in (None,len(target["bars"])-1):
+            old = self.prepared.read("ranks",target["id"],target["arrangement"],
+                                     digest([target["revision"],target["arrangement"]]))
+            if old and old["revisions"] == dict(entries):
+                return old["rows"][:limit]
         if rows is None:
             with self.rhythm_lock:
                 # Requests for the same cold recording share a computation;
@@ -263,7 +297,14 @@ class Builder:
 
     def _read_song(self, song, arrangement, stamp, minute):
         if song.startswith(PREFIX):
-            return self.finished.load(song, arrangement)
+            result = self.finished.load(song, arrangement)
+            token = digest(result["revision"])
+            patterns = self.prepared.read("patterns",song,result["arrangement"],token)
+            if patterns is None:
+                patterns = note_patterns(result)
+                self.prepared.write("patterns",song,result["arrangement"],token,patterns)
+            result["patterns"] = patterns
+            return result
         return dict(audio.load_song(self.zone, song, arrangement), revision=str(stamp))
 
     def source(self, song, arrangement=None, snapshots=None, *, original_parts=False):
@@ -405,8 +446,6 @@ class Builder:
             for search_text, result in index:
                 if all(term in search_text for term in terms):
                     rows.append(result)
-                    if len(rows) == 60:
-                        return rows
         return rows
 
 
@@ -443,8 +482,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command != "HEAD":
                     shutil.copyfileobj(stream, self.wfile)
 
-    def saved_audio(self, version, solo):
-        with self.server.app.open_saved_mix(version, solo) as stream:
+    def mp3(self, source):
+        with source as stream:
             size = os.fstat(stream.fileno()).st_size
             start, stop = 0, size
             requested = self.headers.get("Range")
@@ -490,9 +529,16 @@ class Handler(BaseHTTPRequestHandler):
             song = app.source(route.removeprefix("api/songs/"), args.get("arrangement"),
                               app.saved_sources(version, audio=False) if version else None, original_parts=True)
             public = {k: v for k, v in song.items() if not k.startswith("_")}
+            if not version:
+                public["blankPreview"] = app.prepared.audio_url(song,{})
             analysis = annotate_sections(song)
             public["sections"] = [dict(s, lyricAnalysis=analysis[s["id"]]) for s in song["sections"]]
             return self.json(public)
+        if route.startswith("api/prepared-audio/"):
+            filename = route.removeprefix("api/prepared-audio/")
+            if not re.fullmatch(r"[a-f0-9]{64}\.mp3",filename):
+                raise KeyError("Unknown preview")
+            return self.mp3((app.prepared.folder / filename).open("rb"))
         if route == "api/sections":
             return self.json(app.search(args.get("q", ""), args.get("song"), args.get("favorites") == "1"))
         if route == "api/versions":
@@ -501,7 +547,7 @@ class Handler(BaseHTTPRequestHandler):
             version, _, view = route.removeprefix("api/versions/").partition("/")
             if view == "mix.mp3":
                 solo = number(int(args["solo"]), 1, 3, "Solo mic", integer=True) if "solo" in args else None
-                return self.saved_audio(version, solo)
+                return self.mp3(app.open_saved_mix(version,solo))
             if view == "lyrics":
                 return self.json(app.saved_lyrics(version))
             if view:
@@ -591,11 +637,8 @@ class Handler(BaseHTTPRequestHandler):
             preferences = data.get("preferences", {})
             if not isinstance(preferences, dict):
                 raise ValueError("Invalid match preferences")
-            with app.work():
-                options = suggest(song, preferences)
-                for option in options:
-                    option["sourceRevisions"] = {song["id"]: song["revision"]}
-                return self.json(options)
+            options = app.same_song_matches(song,preferences)
+            return self.json([dict(o,previewAudio=app.prepared.audio_url(song,o)) for o in options])
         if route == "api/versions":
             lead, sources = app.resolve(data)
             name = data.get("name", "").strip()

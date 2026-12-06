@@ -16,6 +16,25 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def phrase_rows(rows, bpm):
+    """An ASR token per row carries timing, but no authored lyric-line boundaries."""
+    if len(rows) < 4 or not all(len(words) == len(spans) == 1 for words, spans in rows):
+        return rows
+    result = []
+    bar_ms = 240000 / max(1, bpm)
+    for words, spans in rows:
+        start, end = spans[0]
+        if result:
+            line, times = result[-1]
+            elapsed = start - times[0][0]
+            if (len(line) < 8 and start-times[-1][1] < 650 and not line[-1].endswith((".", "!", "?"))
+                    and (elapsed < bar_ms * 1.8 or len(line) < 3) and times[-1][1]-times[-1][0] < bar_ms):
+                line.append(words[0]); times.append([start,end])
+                continue
+        result.append(([words[0]],[[start,end]]))
+    return result
+
+
 def midi_lane(identifier, label, tracks):
     # Keep the saved carrier ID and its original sorted notes. Compound source
     # files can change patch while an earlier note is still sounding.
@@ -84,6 +103,8 @@ class FinishedRecordings:
         cut = dict(start=0, seconds=seconds, bars=grid, bpm=data["bpm"])
         words = data["rows"]
         aligned = {"rows": words if isinstance(words, dict) else {"lead": words}, "lyricPatterns": []}
+        if "whisper" in str(data.get("lyricTiming", {}).get("method","")).lower():
+            aligned["rows"] = {name: phrase_rows(rows, data["bpm"]) for name, rows in aligned["rows"].items()}
         regions = data.get("lyricRegions") or data.get("extraction", {}).get("regions")
         if regions:
             aligned["lyricRegions"] = regions

@@ -36,6 +36,26 @@ def _near(bits, ticks=2):
     return mask
 
 
+def is_phrase(words):
+    """Require two sung entrances in a continuous phrase on the source bar grid.
+
+    A quarter bar allows one grid tick of alignment slack at either end.
+    Identical words are valid when the singer actually sings both.
+    """
+    first = previous = None
+    release = 0.
+    for start, end, text in sorted(words):
+        if end <= start or not any(c.isalnum() for c in text):
+            continue
+        if first is None or start - release > 1:
+            first = previous = start
+        elif start != previous and end - first >= .25 - 2 / BAR:
+            return True
+        previous = start
+        release = max(release, end)
+    return False
+
+
 def _eligible_words(notes, section):
     # Notes and lyric alignments are both in original recording seconds. An
     # unvoiced initial consonant can precede the first pitched vowel. Allow
@@ -267,6 +287,8 @@ def donor_profile(song):
             notes = [(bar_phase(grid, a) - origin, bar_phase(grid, b) - origin) for a, b in source_notes]
             words = [(bar_phase(grid, a) - origin, bar_phase(grid, b) - origin, text)
                      for a, b, text in _eligible_words(source_notes, sec)]
+            if not is_phrase(words):
+                continue
             stride = max(1, sec["endBar"] - sec["startBar"])
             result["phrases"].append(dict(section=sec["id"], voice=voice["id"], sectionLabel=sec["label"],
                                           voiceLabel=voice["label"], sourceBars=stride,

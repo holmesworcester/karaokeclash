@@ -21,7 +21,7 @@
         </div>
         <p id="song-count" class="muted" role="status">Loading songs…</p>
         <button id="retry-library" hidden>Retry library</button>
-        <ul id="song-list" aria-label="Songs"></ul>
+        <ul id="song-list" aria-label="Songs"></ul><div id="song-list-end" aria-hidden="true" hidden></div>
       </main>
     </template>
     <main id="song-detail" hidden>
@@ -30,7 +30,16 @@
           <p id="artist"></p>
           <h1 id="title">Loading song…</h1>
         </div>
-        <button id="favorite" aria-pressed="false" disabled>☆ Top song</button>
+        <div class="song-actions">
+          <button id="favorite" aria-pressed="false" disabled>☆ Top song</button>
+          <button class="primary" id="open-save" popovertarget="save-version" disabled>Save version</button>
+          <div id="save-version" popover>
+            <label>Version name<input id="name" maxlength="120" placeholder="Version name" /></label>
+            <label class="check"><input type="checkbox" id="final" />Final for performance</label>
+            <button id="save" class="primary">Save</button>
+          </div>
+          <span id="save-status" class="muted" role="status"></span>
+        </div>
       </div>
       <label class="detail-arrangement">MIDI<select id="arrangement"></select></label>
       <p id="status" role="status">Loading recording…</p>
@@ -48,9 +57,7 @@
               <label>Saved version<select id="version">
                 <option value="">Choose a version</option>
               </select></label>
-              <label class="filter-matches">Filter vocal recordings
-                <input id="match-filter" type="search" placeholder="Recording or artist" />
-              </label>
+
               <div class="match-feedback">
                 <span id="match-count" class="muted"></span>
                 <span id="match-status" role="status"></span>
@@ -71,7 +78,7 @@
             <div id="picker" class="picker-column" role="region" aria-label="Vocal choices">
               <div class="pick-tools"><input id="lyrics-search" type="search" aria-label="Find vocal sections by lyric, title or artist" placeholder="Search lyrics, song or artist" />
                 <select id="source-filter" aria-label="Vocal source"><option value="current">This recording</option><option value="all">Song library</option><option value="favorites">Top songs</option></select></div>
-              <div class="list-scroll"><div id="pick-columns"></div><div id="sections" role="listbox" aria-label="Vocal choices"></div></div>
+              <div class="list-scroll"><div id="pick-columns"></div><div id="sections" role="listbox" aria-label="Vocal choices"></div><div id="choices-end" aria-hidden="true" hidden></div></div>
               <div class="pick-foot"><span id="section-count"></span><button id="place-choice" disabled>Place</button></div>
             </div>
             <div class="divider" role="separator" tabindex="0" aria-label="Resize arrangement" aria-orientation="vertical"></div>
@@ -87,10 +94,6 @@
               <canvas id="piano-roll" aria-label="Original MIDI pitches across the visible bars"></canvas>
               <div id="target-tracks" aria-label="Sections and patterns on these bars"></div>
               <div id="timeline" aria-label="Original song bars and three microphone lanes"></div>
-              <div id="target-list" aria-label="Edit a lyric section or pattern">
-                <select id="section-target" aria-label="Edit lyric section"><option value="">Lyric sections</option></select>
-                <select id="pattern-target" aria-label="Edit pattern occurrence"><option value="">Patterns</option></select>
-              </div>
               <div class="timeline-foot">
                 <p id="timeline-selection"></p>
                 <label class="check"><input id="follow-playback" type="checkbox" checked />Follow playback</label>
@@ -122,26 +125,14 @@
           </div>
           <audio controls id="audio" hidden></audio>
         </section>
-        <section id="song-keys" aria-labelledby="keys-heading">
-          <h2 id="keys-heading">Song keys</h2>
-          <label>Passage<select id="key-passage"></select></label>
-          <div class="fields">
-            <label>Start (seconds)<input id="key-from" type="number" min="0" step="0.001" required /></label>
-            <label>End (seconds)<input id="key-to" type="number" min="0" step="0.001" required /></label>
-            <label>Key<select id="key-choice"><option value="">Use automatic key</option><option value="Unknown">Chromatic</option></select></label>
+        <section id="original-recording" aria-label="Song structure">
+          <div class="structure-columns">
+            <div><h2>Lyric sections</h2><ol id="original-sections" class="structure-list"></ol></div>
+            <div><h2>Patterns</h2><ol id="original-patterns" class="structure-list"></ol></div>
           </div>
-          <button id="key-playhead">Start at playhead</button>
-          <button id="key-apply">Apply to draft</button>
-          <span id="key-status" role="status"></span>
-        </section>
-        <section id="original-recording" aria-labelledby="recording-heading">
-          <h2 id="recording-heading">Original recording</h2>
-          <div class="recording-columns">
-            <div><h3>All parts</h3><ul id="original-parts"></ul></div>
-            <div>
-              <h3>All lyric sections</h3><ol id="original-sections"></ol>
-              <details><summary>Full lyric sheet</summary><div id="original-lines"></div></details>
-            </div>
+          <div class="source-details">
+            <details><summary>Original parts</summary><ul id="original-parts"></ul></details>
+            <details><summary>Full lyric sheet</summary><div id="original-lines"></div></details>
           </div>
         </section>
         <section class="work">
@@ -326,15 +317,7 @@
             </details>
           </section>
         </div>
-        <section class="save">
-          <h2>Save a version</h2>
-          <div class="toolbar">
-            <label>Version name<input id="name" maxlength="120" placeholder="Version name" /></label
-            ><label class="check"><input type="checkbox" id="final" />Final for performance</label
-            ><button id="save" class="primary">Save as version</button>
-          </div>
-          <p id="save-status" class="muted" role="status"></p>
-        </section>
+
       </div>
     </main>
     <script type="module">

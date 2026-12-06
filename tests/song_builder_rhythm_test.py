@@ -18,7 +18,7 @@ def make_song(identifier, beats, length=.2, *, bars=4, target=False, words=True,
              for b in range(bars) for beat in beats]
     notes = [[a, z, 48 + j % 3, 100] for j, (a, z) in enumerate(times)]
     track = dict(id="keys" if target else "singer", label="Keys" if target else "Singer", notes=notes)
-    lyric = [["do", a, z] for a, z in times] if words else [["held", grid[0], grid[-1]]]
+    lyric = [["stay" if i % 2 else "close", a, z] for i,(a,z) in enumerate(times)] if words else [["held", grid[0], grid[-1]]]
     return dict(id=identifier, artist="Singer", title=identifier, arrangement="score",
                 bars=grid, seconds=grid[-1], parts=[track] if target else [], voices=[] if target else [track],
                 sections=[dict(id="phrase", label="Chorus", start=grid[0], end=grid[-1], startBar=0,
@@ -26,6 +26,21 @@ def make_song(identifier, beats, length=.2, *, bars=4, target=False, words=True,
 
 
 class DonorRhythm(unittest.TestCase):
+    def test_smallest_loop_is_a_phrase_in_the_original_performance(self):
+        donor = make_song("source", [0, .5, 1, 1.5], bars=1, real_grid=[0,2])
+        sec = donor["sections"][0]
+        donor["voices"][0]["notes"] = [[0,2,60,100]]
+        for words, accepted in [
+            ([["know",0,2]], False),
+            ([["know",0,2],["know",0,2]], False),
+            ([["one",0,.06],["two",.08,.14]], False),
+            ([["Gucci",0,.21],["Gucci",.25,.50]], True),
+            ([["work",0,.24],["it",.25,.48],["make",.5,.74],["it",.75,1]], True),
+        ]:
+            sec["words"] = words
+            with self.subTest(words=words):
+                self.assertEqual(bool(donor_profile(donor)["phrases"]), accepted)
+
     def test_sixteenths_choose_articulated_double_time_over_long_vowels(self):
         # Straight sixteenths here remain at or below the 120-BPM limit.
         grid = [sum([2., 2.3, 2.1, 2.15][i % 4] for i in range(n)) for n in range(68)]
@@ -70,7 +85,7 @@ class DonorRhythm(unittest.TestCase):
         pad['notes'] = sorted([a+j*.003,b,k+j,90] for a,b,k,_ in pad['notes'] for j in range(7))
         target["parts"].insert(0, pad)
         donor = make_song("donor", [i/2 for i in range(8)], .27, bars=1)
-        long = make_song("held", [0], 4, bars=1)
+        long = make_song("held", [0], 4, bars=2)
         profiles = list(map(donor_profile, (donor,long)))
         winner = rank_donors(target,profiles)[0]
         self.assertEqual(winner['id'], "donor")
@@ -97,6 +112,9 @@ class DonorRhythm(unittest.TestCase):
         target = make_song("keys", [i/4 for i in range(16)], .19, target=True, real_grid=[0, 2., 4.1, 6.3, 8.4])
         voiced = make_song("one vowel per hit", [i/4 for i in range(16)], .19, bars=1)
         tracking = make_song("fragmented sustained vowel", [i/4 for i in range(16)], .19, bars=1, words=False)
+        # Two long sung words suffice for a phrase, even when tracking splits them into many notes.
+        split=tracking["bars"][1]/2
+        tracking["sections"][0]["words"]=[["hold",0,split],["on",split,tracking["seconds"]]]
         a,b = rank_donors(target, list(map(donor_profile,(tracking,voiced))))
         self.assertEqual(a["id"], voiced["id"])
         self.assertGreater(a["wordCoverage"], b["wordCoverage"]+.7)

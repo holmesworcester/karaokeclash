@@ -105,8 +105,8 @@ class VersionStore:
         created = datetime.now(timezone.utc).isoformat()
         saved = {**draft, "id": uuid4().hex, "created": created, "final": bool(draft.get("final"))}
         if saved["song"] in sources:
-            saved["keyTimeline"] = built_keys(sources[saved["song"]], saved.get("keyChanges", []))
-        elif saved.get("keyChanges"):
+            saved["keyTimeline"] = built_keys(sources[saved["song"]], saved.get("keyChanges", []), saved.get("keyEvents"))
+        elif saved.get("keyChanges") or saved.get("keyEvents"):
             raise ValueError("Timed key corrections require a recording")
         else:
             saved["keyTimeline"] = []

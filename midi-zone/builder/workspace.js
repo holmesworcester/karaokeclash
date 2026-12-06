@@ -1,3 +1,4 @@
+import { scrollList } from './scroll-list.js';
 // Layout preferences belong to the operator's browser. They never change a saved song.
 const el = (id) => document.getElementById(id);
 const clamp = (v, min, max) => Math.max(min, Math.min(v, max));
@@ -239,11 +240,10 @@ export function createChoiceList(choose, targetLength) {
     }
     if (!matched && box.firstElementChild) box.firstElementChild.tabIndex = 0;
   }
-  function render() {
-    const view = [...rows];
-    if (sort) view.sort((a, b) => direction * compare(get(a, sort), get(b, sort)));
-    box.replaceChildren();
-    for (const row of view) {
+  const listing = scrollList(
+    box,
+    el('choices-end'),
+    (row) => {
       const b = document.createElement('button');
       b.className = 'result';
       b.setAttribute('role', 'option');
@@ -256,13 +256,24 @@ export function createChoiceList(choose, targetLength) {
         b.append(v);
       }
       b.onclick = () => choose(row);
-      box.append(b);
-    }
+      const selected = row.song === active?.source && row.id === active?.section;
+      b.classList.toggle('selected', selected);
+      b.setAttribute('aria-selected', String(selected));
+      b.tabIndex = selected ? 0 : -1;
+      return b;
+    },
+    box.closest('.list-scroll'),
+  );
+  function render(preserveDepth = true) {
+    const view = [...rows];
+    if (sort) view.sort((a, b) => direction * compare(get(a, sort), get(b, sort)));
+    listing.reset(view, preserveDepth);
     highlight(active?.source, active?.section);
   }
   box.onkeydown = (e) => {
     const b = e.target.closest('.result');
     if (!b) return;
+    if (e.key === 'ArrowDown' && !b.nextElementSibling) listing.append();
     const target = {
       ArrowUp: b.previousElementSibling,
       ArrowDown: b.nextElementSibling,
@@ -278,7 +289,8 @@ export function createChoiceList(choose, targetLength) {
   return {
     set(value) {
       rows = value;
-      render();
+      box.closest('.list-scroll').scrollTop = 0;
+      render(false);
     },
     render,
     highlight,

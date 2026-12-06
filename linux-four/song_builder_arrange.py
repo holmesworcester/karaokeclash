@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from song_builder_match import _groups, coverage
+from song_builder_match import _groups, coverage, musical_regions
 from song_builder_rhythm import rank_donors, rank_phrases, speed_window
 
 
@@ -45,30 +45,7 @@ def choose_for_lanes(target, groups, profiles, fixed_ids=None):
 
 def regions(song, instruments):
     """Prefer bar boundaries supported by target lyrics and returning instrumental phrases."""
-    total = len(song["bars"]) - 1
-    lyric_edges = {s[b] for s in song["sections"] for b in ("startBar", "endBar")}
-    returns = Counter()
-    for pattern in song.get("patterns", []):
-        if not set(instruments).intersection(pattern["instruments"]) or len(pattern["hits"]) < 2:
-            continue
-        for start in pattern["hits"]:
-            returns[start] += 1
-            returns[start + pattern["length"]] += 1
-    start = 0
-    while start < total:
-        if total - start <= 18:
-            end = total
-        else:
-            candidates = range(start + 7, min(start + 19, total - 3))
-            end = max(
-                candidates,
-                key=lambda bar: (
-                    4 * (bar in lyric_edges) + min(3, returns[bar]) - 0.4 * abs(bar - start - 12),
-                    -bar,
-                ),
-            )
-        yield start, end
-        start = end
+    yield from musical_regions(song, set(instruments), preferred=8)
 
 
 def matched_lane(target, donor, profile, default, mic, tracks, focus=None):
