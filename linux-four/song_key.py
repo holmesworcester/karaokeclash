@@ -18,6 +18,7 @@ LABELS = [f"{root} {mode}" for mode in ("major", "minor") for root in NAMES]
 RATE = 44100
 WINDOW = 8
 UNKNOWN = "Unknown"
+KEY_FIELDS = ("key", "keySource", "keyDetection", "previousMidiKey")
 
 
 def estimated_key(native):
@@ -66,11 +67,31 @@ def apply_detection(record, detection):
     previous = record.get("keyDetection", {})
     automatic = record.get("keySource") == "detected" and old == previous.get("key")
     provided = bool(old and old.strip() and old.casefold() != "unknown" and not automatic)
-    result = dict(detection)
+    result = {k: v for k, v in detection.items() if k != "disagreesWith"}
     if provided and (key_id(old) is None or key_id(old) != key_id(result["key"])):
         result["disagreesWith"] = old
     record.update(key=old if provided else result["key"],
                   keySource="provided" if provided else "detected", keyDetection=result)
+
+
+def published_keys(record):
+    """Reconcile a new hand edit before a cut replaces the recording-clock estimate."""
+    root = {k: record[k] for k in KEY_FIELDS if k in record}
+    if root.get("keyDetection"):
+        apply_detection(root, root["keyDetection"])
+    result = {}
+    for cut in record["cuts"]:
+        observation = cut.get("keyDetection", root.get("keyDetection"))
+        if not observation:
+            continue
+        fields = {k: cut[k] for k in KEY_FIELDS if k in cut}
+        apply_detection(fields, observation)
+        root_provided = root.get("keySource") == "provided" or (root.get("key") and not root.get("keySource"))
+        if root_provided and fields["keySource"] != "provided":
+            fields = {"key": root["key"]}
+            apply_detection(fields, observation)
+        result[cut["id"]] = fields
+    return result
 
 
 def playback_key(song, seconds=None):

@@ -32,7 +32,7 @@ from scripted_song import PLAN, analyze_song, master_for
 from import_arrangement import install_arrangement, load_arrangement
 from import_patterns import recording_patterns
 from transcript_audit import audit as audit_transcript
-from song_key import KeyDetector, apply_detection, audio_stamp, cached_measurement, migrate_midi_key
+from song_key import KEY_FIELDS, KeyDetector, apply_detection, audio_stamp, cached_measurement, migrate_midi_key
 from import_queue import enqueue, job_root, read, save, sync_dir
 
 RATE = 48000
@@ -478,13 +478,9 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
     section_loops = meta.get("loopScheme") == "song-sections-v1" or bool(request and request.get("mode") in ("scripted", "custom"))
     detector = KeyDetector()
     observation = cached_measurement(recording, job/"detected-key.json", detector, meta.get("downbeats", ()))
-    migrate_midi_key(meta, job, meta.get("extraction", {}).get("rawMidi"))
-    apply_detection(meta, observation)
+    if not meta.get("key"):
+        meta["key"] = observation["key"]
     validate(meta, seconds, section_loops)
-    saved = read(job / "analysis.json")
-    fields = {k: meta[k] for k in ("key", "keySource", "keyDetection", "previousMidiKey") if k in meta}
-    if any(saved.get(k) != v for k, v in fields.items()):
-        save(job / "analysis.json", {**saved, **fields})
     imports.mkdir(parents=True, exist_ok=True)
     # The scanner reads only */song.json. Stage one level deeper on the target filesystem.
     with publication_folder(imports, job if request else None) as staging:
@@ -602,11 +598,7 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
                                               * BAR * 1000) for ms in gate]
             cut["keyDetection"] = detector.measure(out / cut["audio"] / "backing.wav")
             cuts.append(cut)
-        record = {k: meta[k] for k in ("title", "artist", "key", "keySource", "keyDetection", "review")}
-        if "previousMidiKey" in meta:
-            record["previousMidiKey"] = meta["previousMidiKey"]
-        record["keyDetection"] = dict(record["keyDetection"], input="recording", referenceCut="full",
-                                      backingStamp=audio_stamp(out / "backing.wav"))
+        record = {k: meta[k] for k in ("title", "artist", "review")}
         if section_loops:
             record["loopScheme"] = "song-sections-v1"
         if request:
@@ -614,7 +606,6 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             if "plan" in request:
                 record["importRequest"]["plan"] = request["plan"]
         record["cuts"] = cuts
-        (out / "song.json").write_text(json.dumps(record, ensure_ascii=False))
         target = imports / (job.name if request else uuid.uuid4().hex)
         # Persist the completed media and manifests before exposing the catalog row.
         for directory, _, files in os.walk(out, topdown=False):
@@ -624,6 +615,17 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             sync_dir(directory)
         if request and (job / "cancel").exists():
             raise InterruptedError("Import cancelled")
+        # Reconcile hand edits after all decoding, cut renders and media fsyncs.
+        saved = read(job / "analysis.json")
+        current = dict(saved)
+        migrate_midi_key(current, job, current.get("extraction", {}).get("rawMidi"))
+        apply_detection(current, observation)
+        if current != saved:
+            save(job / "analysis.json", current)
+        record.update({k: current[k] for k in KEY_FIELDS if k in current})
+        record["keyDetection"] = dict(record["keyDetection"], input="recording", referenceCut="full",
+                                      backingStamp=audio_stamp(out / "backing.wav"))
+        save(out / "song.json", record)
         if request and target.exists() and not (target / "song.json").is_file():
             # Retire the incomplete publication only after its replacement is durable.
             target.rename(staging / "incomplete")

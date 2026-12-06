@@ -45,6 +45,16 @@ def symbolic(path, beats):
     return {"MIDI notes": profile(notes), "MIDI beat chords": profile(chords)}
 
 
+def scored_chords(score):
+    """Pool pitch classes from the desk's already extracted, timed chord events."""
+    events = score["events"]
+    chroma = np.zeros(12)
+    for (start, pitches), (end, _) in zip(events, [*events[1:], (score["duration"], [])]):
+        for pitch_class in {int(note) % 12 for note in pitches}:
+            chroma[pitch_class] += max(0, end-start)
+    return profile(chroma)
+
+
 def relation(reference, predicted):
     r, m = key_id(reference)
     p = key_id(predicted)
@@ -75,7 +85,11 @@ def compare(inputs):
         for name, extractor in extractors.items():
             root, mode, _ = extractor(signal)
             predictions[name] = f"{root} {mode}"
-        if job:
+        if dataset == "desk backing":
+            doc = json.loads((job/"song.json").read_text())
+            full = next(c for c in doc["cuts"] if c["id"] == "full")
+            predictions["Rendered score chords"] = scored_chords(full["score"])
+        elif job:
             grid = json.loads((job / "detected-bars.json").read_text())
             predictions.update(symbolic(job / "dettato-raw.mid", np.unique([0, *grid["beats"], len(signal)/RATE])))
         results.append(dict(dataset=dataset, track=track, reference=reference, predictions=predictions))
@@ -88,14 +102,22 @@ def main():
     p.add_argument("labels", type=Path, help="Schreiber and Müller gtzan_key.tsv")
     p.add_argument("output", type=Path)
     p.add_argument("--private", type=Path, help="Provisioned private folder containing playlist-extraction and playlist-masters")
+    p.add_argument("--desk-songs", type=Path, help="Optional published song folders for the six backing/chord checks")
     args = p.parse_args()
     inputs = []
+    cohort = set(Path(__file__).with_name("song-key-gtzan.txt").read_text().splitlines())
+    seen = set()
     for row in args.labels.read_text().splitlines():
         name, _, ref, _ = row.split("\t")
         path = args.audio / (name+".wav")
-        if path.is_file():
+        if name in cohort:
+            if name in seen:
+                raise ValueError(f"Duplicate GTZAN label for {name}")
+            seen.add(name)
             root, mode = key_id(ref)
             inputs.append(("GTZAN", name, KEYS[root + (12 if mode == "minor" else 0)], path, None))
+    if seen != cohort:
+        raise ValueError("Missing labels for the GTZAN comparison cohort")
     if args.private:
         jobs = {json.loads(p.read_text())["track"]: p.parent for p in
                 (args.private/"playlist-extraction/recordings").glob("*/source.json")}
@@ -104,6 +126,14 @@ def main():
             job = jobs[name]
             manifest = json.loads((job/"source.json").read_text())["manifest"]
             inputs.append(("playlist", name, ref, args.private/"playlist-masters"/manifest["file"], job))
+    if args.desk_songs:
+        for line in Path(__file__).with_name("song-key-desk-references.tsv").read_text().splitlines():
+            slug, ref, _ = line.split("\t")
+            job = args.desk_songs / slug
+            record = json.loads((job/"song.json").read_text())
+            full = next(c for c in record["cuts"] if c["id"] == "full")
+            inputs.append(("desk backing", record["artist"]+" - "+record["title"], ref,
+                           job/full["audio"]/"backing.wav", job))
     rows = compare(inputs)
     totals = {}
     for row in rows:

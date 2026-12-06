@@ -12,7 +12,7 @@ import numpy as np
 
 from backfill_song_keys import desk_import, job_name, playlist
 from import_queue import read, save
-from song_key import KeyDetector, key_id, playback_key
+from song_key import KeyDetector, key_id, playback_key, published_keys
 
 
 def cadence(root):
@@ -59,7 +59,12 @@ class Keys(unittest.TestCase):
             self.assertEqual(data["keySource"], "detected")
             self.assertEqual(data["cuts"][1]["keyDetection"]["sections"][0]["startMs"], 0)
             self.assertEqual(data["cuts"][1]["keyDetection"]["key"], "E major")
+            self.assertEqual(published_keys(data)["hook"]["key"], "E major")
             data["key"] = "G♭ major"
+            data["cuts"][1].update(key="E major", keySource="detected")
+            for cut in published_keys(data).values():
+                self.assertEqual(playback_key(cut, 0), "G♭ major")
+                self.assertEqual(cut["keyDetection"]["disagreesWith"], "G♭ major")
             manifest.write_text(json.dumps(data))
             with patch.object(detector, "measure", side_effect=AssertionError("unexpected decode")):
                 desk_import(manifest, detector)

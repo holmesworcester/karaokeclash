@@ -17,7 +17,7 @@ from lyric_sections import recording_regions, section_sheet
 from performance_midi import write_parts
 from recording import local_path
 from split_dettato import split_dettato
-from song_key import KeyDetector, apply_detection, cached_measurement, estimated_key  # batch driver API
+from song_key import KEY_FIELDS, KeyDetector, apply_detection, cached_measurement, estimated_key, migrate_midi_key
 
 KIT = Path(os.environ.get("KARAOKE_SKILL_TOOLS", "/mnt/storage/holmes-wt/karaoke-is-all-you-need"))
 HERE = Path(__file__).resolve().parent
@@ -210,8 +210,12 @@ def analyze_song(job, recording, request, seconds, stage):
     meta = dict(title=title, artist=artist, bpm=bpm, meter=4, rows=rows,
                 loopScheme="song-sections-v1", extraction=ext, review=review)
     stage("Measuring musical key and key changes in the recording")
-    apply_detection(meta, cached_measurement(recording, job/"detected-key.json",
-                                             KeyDetector(), grid["downbeats"]))
+    observation = cached_measurement(recording, job/"detected-key.json", KeyDetector(), grid["downbeats"])
+    if (job/"analysis.json").is_file():
+        previous = read(job/"analysis.json")
+        migrate_midi_key(previous, job, previous.get("extraction", {}).get("rawMidi"))
+        meta.update({k: previous[k] for k in KEY_FIELDS if k in previous})
+    apply_detection(meta, observation)
     if any(n != 4 for n in grid["beatsPerBar"]):
         meta["gridReview"] = "Scripted selection uses only complete runs with four measured beats per bar; other intervals are retained as uncertain."
     save(job/"analysis.json", meta)

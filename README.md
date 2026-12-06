@@ -297,6 +297,8 @@ The selection set used 13 original playlist editions with independent TheoryTab 
 | Dettato MIDI note profile | — | 8/13 (62%) | 3 / 0 / 2 / 0 |
 | Triads inferred on measured beats from that MIDI | — | 10/13 (77%) | 3 / 0 / 0 / 0 |
 
+After selection, all four audio methods and a duration-weighted profile of the desk’s existing chord events identified 6/6 additional original-edition backings. These six songs all have major reference keys. Use the benchmark script’s optional `--desk-songs` argument to include them. The 90 public evaluation IDs are pinned in `tests/song-key-gtzan.txt`.
+
 On GTZAN the selected CNN had 6 relative, 9 parallel, 6 fifth and 14 other errors, plus one abstention. “Fifth” counts either direction with the same mode. Enharmonic spellings match. The MIDI comparisons require a transcription. Reference song names, key labels and TheoryTab page slugs are in `tests/song-key-references.tsv`. The benchmark script writes per-track predictions and all confusion counts. [GTZAN key labels](https://github.com/hendriks73/directional_cnns/blob/095b6f524f666005adb138c4e336cf6da1f046e5/annotations/gtzan_key.tsv) · [GTZAN audio](https://huggingface.co/datasets/storylinez/gtzan-music-genre-dataset/tree/ddc37600cb4de661f1b6ba707dfcca45f56af6ee)
 
 For a provisioned desk use `mise run test-song-keys` for the deterministic rendered cadence and hand-key tests. `mise run test-installed-song-key` renders the Tony Moran edition without opening an audio device. It needs the Framework runtime, its prepared playback WAV and native build prerequisites. CI runs the first task on pull requests and the installed task on schedule or manual dispatch. The installed check saves its measured transition to `build/evidence/native-song-key.json`.
