@@ -12,7 +12,8 @@ import numpy as np
 
 from backfill_song_keys import desk_import, job_name, playlist
 from import_queue import read, save
-from song_key import KeyDetector, key_id, playback_key, published_keys
+from song_key import (KeyDetector, audio_stamp, key_id, key_timeline, load_key_changes,
+                      playback_key, published_keys, save_key_change)
 
 
 def cadence(root):
@@ -62,17 +63,51 @@ class Keys(unittest.TestCase):
             self.assertEqual(published_keys(data)["hook"]["key"], "E major")
             data["key"] = "G♭ major"
             data["cuts"][1].update(key="E major", keySource="detected")
-            for cut in published_keys(data).values():
-                self.assertEqual(playback_key(cut, 0), "G♭ major")
+            for cut_id, cut in published_keys(data).items():
+                self.assertEqual(playback_key(cut, 0), "E major" if cut_id == "hook" else "C major")
+                self.assertEqual(cut["key"], "G♭ major")
                 self.assertEqual(cut["keyDetection"]["disagreesWith"], "G♭ major")
             manifest.write_text(json.dumps(data))
             with patch.object(detector, "measure", side_effect=AssertionError("unexpected decode")):
                 desk_import(manifest, detector)
                 saved = manifest.read_bytes()
-                self.assertEqual(playback_key(json.loads(saved), 50), "G♭ major")
+                self.assertEqual(playback_key(json.loads(saved), 50), "E major")
                 self.assertEqual(json.loads(saved)["keyDetection"]["disagreesWith"], "G♭ major")
                 desk_import(manifest, detector)
                 self.assertEqual(manifest.read_bytes(), saved)
+
+    def test_edit_only_the_chosen_range_and_restore_detection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            backing = Path(temp) / "backing.wav"
+            wav(backing, np.r_[cadence(60), cadence(64)])
+            stamp = audio_stamp(backing)
+            detection = KeyDetector().measure(backing)
+            song = dict(key="B minor", keySource="provided", keyDetection=detection)
+            def edit(start, end, key):
+                save_key_change(backing, stamp, 64000, start, end, key)
+                song["keyChanges"] = load_key_changes(backing)
+            edit(28000, 42000, "G Dorian")
+            edit(32000, 36000, "Bb major")
+            edit(33500, 36500, None)
+            expected = [(0, 28000, "C major"), (28000, 32000, "G Dorian"),
+                        (32000, 33500, "Bb major"), (33500, 36500, "E major"),
+                        (36500, 42000, "G Dorian"), (42000, 64000, "E major")]
+            self.assertEqual([(s["startMs"], s["endMs"], s["key"]) for s in key_timeline(song, 64000)], expected)
+            for start, end, key in expected:
+                self.assertEqual(playback_key(song, start/1000), key)
+                self.assertEqual(playback_key(song, (end-1)/1000), key)
+            self.assertEqual(detection["sections"], song["keyDetection"]["sections"])
+            with self.assertRaises(ValueError):
+                edit(42000, 42000, "C major")
+            stale = list(stamp)
+            stale[0] += 1
+            with self.assertRaisesRegex(ValueError, "backing changed"):
+                save_key_change(backing, stale, 64000, 0, 80, "A minor")
+            self.assertEqual(playback_key(dict(key="A Dorian"), 0), "A Dorian")
+            for key, source, effective in [("Unknown", "detected", "Unknown"), ("D major", "provided", "D major")]:
+                song = dict(key=key, keySource=source, keyDetection=dict(key="C major", sections=[
+                    dict(startMs=0, endMs=1000, key="Unknown")]))
+                self.assertEqual(playback_key(song, .5), effective)
 
     def test_playlist_skips_active_job_and_keeps_later_hand_edit(self):
         import mido

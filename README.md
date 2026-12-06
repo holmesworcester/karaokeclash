@@ -262,12 +262,13 @@ Model and benchmark sources are [Beat This!](https://github.com/CPJKU/beat_this)
 
 ### Musical keys for Autotune and harmonies
 
-Add Song measures the complete recording on CPU and writes the effective `key` to both the job's `analysis.json` and the published `song.json`. `keySource` is `provided` or `detected`. A saved key keeps its spelling and takes precedence. The library row's tooltip shows a conflicting estimate. A separately rendered practice cut has its own `keyDetection` on its audio clock. The Full recording clock includes any intro skipped by the transport.
+Add Song measures the complete recording on CPU and writes the recording-level `key` to both the job's `analysis.json` and the published `song.json`. `keySource` is `provided` or `detected`. A saved key keeps its spelling and supplies a fallback when the detector has no key for a passage. The library row's tooltip shows a conflicting estimate. A separately rendered practice cut has its own `keyDetection` on its audio clock. The Full recording clock includes any intro skipped by the transport.
 
 ```json
 {
   "key": "E major",
   "keySource": "detected",
+  "keyChanges": [{"startMs": 192000, "endMs": 192623, "key": "E major"}],
   "keyDetection": {
     "method": "madmom-key-2018/8s-v2",
     "key": "E major",
@@ -280,7 +281,11 @@ Add Song measures the complete recording on CPU and writes the effective `key` t
 }
 ```
 
-Intervals include the start and exclude the end. Use the backing position in milliseconds after applying cuts, seeks, tempo changes and loop wraps. Automatic keys use ASCII flats and `major` or `minor`. Silence or insufficient model support yields `Unknown`, for which the desk uses chromatic tuning. Autotune follows the active section on the lane’s playback clock. Existing modal keys are supported as provided values. `keyDetection.disagreesWith` gives the saved value when it differs or requires manual interpretation. Confidence is the selected class's pooled model score on a 0–1 scale. A value of 0.8 does not establish 80% empirical accuracy.
+The example shows a resolved catalog entry. In the desk, choose **Edit keys…** beside the transport, select a passage or start at the playhead, adjust the start and end in seconds, choose a key, and save. **Use automatic key** removes corrections in the selected time range. **Chromatic** explicitly disables scale restriction for that passage.
+
+Corrections live in `backing.key-changes.json` beside the exact backing, as `{"audioStamp": [size, mtime_ns], "keyChanges": [...]}`. The catalog loads them into the track’s `keyChanges`. Loops and vocal parts sharing that backing, including hard-linked aliases, share edits. The resolved catalog field `keyChangeBacking` identifies the backing path that owns the sidecar. Separately rendered cuts have their own audio clock and corrections. Redetection can replace estimates independently. The desk applies a correction first, then the detected section, then a saved recording key if the section has no tonal estimate. Outside a measured interval the global estimate is the detection fallback. Call `song_key.playback_key(song, seconds)` for a point or `song_key.key_timeline(song, duration_ms)` for the resolved intervals including their source.
+
+Intervals include the start and exclude the end. Use the backing position in milliseconds after applying cuts, seeks, tempo changes and loop wraps. Automatic keys use ASCII flats and `major` or `minor`. Silence or insufficient model support yields `Unknown`. The desk uses chromatic tuning when no saved key is available. Autotune follows the active section on the lane’s playback clock. Existing modal keys are supported as provided values. `keyDetection.disagreesWith` gives the saved value when it differs or requires manual interpretation. Confidence is the selected class's pooled model score on a 0–1 scale. A value of 0.8 does not establish 80% empirical accuracy.
 
 The detector scores eight-second blocks with the 2018 madmom key CNN, pools log probabilities by audible duration for the recording key, and penalizes switches to retain sustained tonal sections. Boundaries are approximate. When a supplied bar grid places a downbeat within two seconds of a transition, the estimate snaps to it. On the Tony Moran mix of “My Heart Will Go On,” an offline stereo render through the native desk changed from E major to A-flat major at 192.000 s. The arrangement changes at 192.623 s. The Linux installer provisions the checksum-pinned OpenMIRLab ONNX conversion and spectral filters. The CPJKU/OFAI model and conversion use CC BY-NC-SA 4.0. [Model, credits and license](https://huggingface.co/openmirlab/madmom-onnx/tree/9073d159d6ff8973566ec528e7ec80614d8bf0a9)
 
@@ -301,7 +306,7 @@ After selection, all four audio methods and a duration-weighted profile of the d
 
 On GTZAN the selected CNN had 6 relative, 9 parallel, 6 fifth and 14 other errors, plus one abstention. “Fifth” counts either direction with the same mode. Enharmonic spellings match. The MIDI comparisons require a transcription. Reference song names, key labels and TheoryTab page slugs are in `tests/song-key-references.tsv`. The benchmark script writes per-track predictions and all confusion counts. [GTZAN key labels](https://github.com/hendriks73/directional_cnns/blob/095b6f524f666005adb138c4e336cf6da1f046e5/annotations/gtzan_key.tsv) · [GTZAN audio](https://huggingface.co/datasets/storylinez/gtzan-music-genre-dataset/tree/ddc37600cb4de661f1b6ba707dfcca45f56af6ee)
 
-For a provisioned desk use `mise run test-song-keys` for the deterministic rendered cadence and hand-key tests. `mise run test-installed-song-key` renders the Tony Moran edition without opening an audio device. It needs the Framework runtime, its prepared playback WAV and native build prerequisites. CI runs the first task on pull requests and the installed task on schedule or manual dispatch. The installed check saves its measured transition to `build/evidence/native-song-key.json`.
+For a provisioned desk use `mise run test-song-keys` for the deterministic rendered cadence and hand-key tests. `mise run test-installed-song-key` renders the Tony Moran edition without opening an audio device. The GTK editor check uses Xvfb, xauth and GTK 3. The installed render needs those tools, the Framework runtime, its prepared playback WAV and native build prerequisites. CI runs the first task on pull requests and the installed task on schedule or manual dispatch. The installed check saves its measured transition to `build/evidence/native-song-key.json`.
 
 For a private library backfill, run the following from the checkout. The runtime supplies desk worker modules. The optional `--follow` pass polls for finished playlist jobs, skips locked jobs and exits after the entire manifest is attached. It can resume from existing results. Each ready playlist master has a measurement in `private/playlist-keys/<recording-folder>.json` before its other extractions are published. Completed batch jobs retain their old automatic MIDI estimate in `previousMidiKey`. Legacy desk backings keep a source-stamped `backing.key.json` alongside the audio.
 

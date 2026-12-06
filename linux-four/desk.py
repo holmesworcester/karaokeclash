@@ -35,6 +35,7 @@ from midi_versions import VERSIONS
 from midi_catalog import current_song
 from pane_presets import PanePresets
 from library import lyric_position, position, resolve, scale_mask
+from key_editor import KeyEditor
 from song_key import playback_key
 
 BACKING_MIXES = {"full": "Full", "stripped": "Stripped", "carrier": "MIDI carrier",
@@ -353,8 +354,11 @@ class Desk:
         if not self.quant.set_active_id(self.session.get("quantization", "cycle")):
             self.quant.set_active_id("cycle")
         self.quant.connect("changed", self.quant_changed)
+        self.key_editor_button = button("Edit keys…", self.edit_keys)
+        self.key_editor_button.set_sensitive(False)
         bar.add(self.time)
         bar.add(self.seek)
+        bar.add(self.key_editor_button)
         bar.add(Gtk.Label(label="BPM"))
         bar.add(self.tempo)
         bar.add(Gtk.Label(label="Launch on"))
@@ -1001,6 +1005,36 @@ class Desk:
     def set_song_assignment(self, lane, field, value):
         self.strips[lane][field] = value
 
+    def edit_keys(self):
+        clip = self.backing
+        if not self.ready or not clip or clip.get("id") not in self.songs:
+            return
+        song = self.songs[clip["id"]]
+        audio = song["carrierBacking"]
+        playhead = clip["start"] + position(clip, self.elapsed())
+        try:
+            duration_ms = round(self.wave_duration(audio) * 1000)
+            if duration_ms < 1:
+                return
+            dialog = KeyEditor(self.window, song, duration_ms, round(playhead * 1000))
+        except (OSError, ValueError, wave.Error) as exc:
+            self.info = str(exc)
+            return
+        try:
+            while dialog.run() == Gtk.ResponseType.OK:
+                try:
+                    edits = dialog.apply()
+                except (ValueError, OSError) as exc:
+                    dialog.message.set_text(str(exc))
+                    continue
+                song["keyChanges"][:] = edits
+                for entry in self.songs.values():
+                    if entry.get("keyChangeBacking", entry.get("carrierBacking")) == dialog.audio:
+                        entry["keyChanges"][:] = edits
+                break
+        finally:
+            dialog.destroy()
+
     def tuning_key(self, lane):
         source = resolve(self.strips, lane)
         if source["anchor"] != "autotune":
@@ -1010,7 +1044,7 @@ class Desk:
             leader = next(i for i, strip in enumerate(self.strips) if strip is source)
             clip, elapsed, _ = self.pane_transport(leader)
             if clip and family_key(clip) == family_key(song):
-                return playback_key(clip, clip["start"] + position(clip, elapsed))
+                return playback_key(self.songs.get(clip.get("id"), clip), clip["start"] + position(clip, elapsed))
             if clip:
                 return playback_key(song, lyric_position(song, clip, elapsed))
         return playback_key(song)
@@ -1493,6 +1527,7 @@ class Desk:
         self.updating = False
         update_label(self.time, f"{int(pos) // 60}:{int(pos) % 60:02}")
         self.seek.set_sensitive(self.ready)
+        self.key_editor_button.set_sensitive(bool(self.ready and self.backing.get("id") in self.songs))
         playing = self.resume_playing if self.loading and not self.ready else self.audio.call("playing")
         update_label(self.play, "Pause" if playing else "Play")
         for i, (_, _, _, live, hear, meter, label) in enumerate(self.cells):

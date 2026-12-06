@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 
 from moran_chords import score as moran_score
-from song_key import apply_detection, audio_stamp
+from song_key import apply_detection, audio_stamp, load_key_changes
 
 PRESET_FILE = Path(__file__).with_name("loop-presets.json")
 PRESETS = json.loads(PRESET_FILE.read_text()) if PRESET_FILE.is_file() else {}
@@ -37,6 +37,7 @@ def reviewed_clock(song_id, backing):
 def calibrated_catalog(songs):
     """Apply the desk's authored presets and measured album clocks to runtime editions."""
     result = {}
+    aliases = {}
     for key, song in songs.items():
         preset = PRESETS.get(key, {})
         if preset.get("supersededBy") in songs:
@@ -66,6 +67,9 @@ def calibrated_catalog(songs):
                         rows[role].append(tuple(zip(*part)))
             song["rows"] = rows
         backing = song.get("carrierBacking")
+        if backing and Path(backing).is_file():
+            st = Path(backing).stat()
+            aliases.setdefault((st.st_dev, st.st_ino), []).append(song)
         if backing and not song.get("cuts"):
             sidecar = Path(backing).with_suffix(".key.json")
             if sidecar.is_file() and Path(backing).is_file():
@@ -79,6 +83,14 @@ def calibrated_catalog(songs):
             if clock.get("windows"):
                 song["reviewedWindows"] = clock["windows"]
         result[key] = song
+    for group in aliases.values():
+        paths = sorted({Path(song["carrierBacking"]) for song in group})
+        # Separate catalog paths can be hard links to the same recording. Prefer an
+        # existing review even if another alias was added earlier in the sort order.
+        backing = next((p for p in paths if p.with_suffix(".key-changes.json").is_file()), paths[0])
+        changes = load_key_changes(backing)
+        for song in group:
+            song.update(keyChangeBacking=backing, keyChanges=changes)
     return result
 
 
