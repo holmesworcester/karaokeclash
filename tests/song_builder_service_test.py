@@ -82,6 +82,21 @@ class ServiceTest(unittest.TestCase):
             manifest.write_bytes(prior)
             guide.write_bytes(prior_guide)
 
+    def test_review_is_shared_and_resettable(self):
+        initial = self.req("api/songs/" + self.song)[1]["sections"][0]
+        request = {"song": self.song, "section": initial["id"]}
+        code, update = self.req("api/section-reviews", dict(request, mood=["Hopeful"], themes=["Reunion"]))
+        self.assertEqual(code, 200, update)
+        self.assertEqual(update["lyricAnalysis"]["confidence"], "reviewed")
+        sections = self.req("api/songs/" + self.song)[1]["sections"]
+        current = next(s for s in sections if s["id"] == initial["id"])
+        self.assertEqual(current["review"], {"mood": ["hopeful"], "themes": ["reunion"]})
+        self.assertTrue(current["lyricAnalysis"]["themesReviewed"])
+        self.req("api/section-reviews", dict(request, reset=True))
+        reverted = self.req("api/songs/" + self.song)[1]["sections"][0]
+        self.assertNotIn("review", reverted)
+        self.assertEqual(reverted["lyricAnalysis"], initial["lyricAnalysis"])
+
     def test_finished_playlist_joins_running_service(self):
         folder = Path(os.environ["KARAOKE_DATA"]) / "private/playlist-extraction/recordings/demo--123abc"
         folder.mkdir(parents=True)

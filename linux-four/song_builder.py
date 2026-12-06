@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import song_builder_audio as audio
 from song_builder_match import suggest
+from song_builder_lyrics import annotate_sections
 from song_builder_playlist import FinishedRecordings, PREFIX
 from song_builder_store import VersionStore, database_path
 
@@ -228,7 +229,10 @@ class Handler(BaseHTTPRequestHandler):
             version = args.get("version")
             song = app.source(route.removeprefix("api/songs/"), args.get("arrangement"),
                               app.store.sources(version) if version else None)
-            return self.json({k: v for k, v in song.items() if not k.startswith("_")})
+            public = {k: v for k, v in song.items() if not k.startswith("_")}
+            analysis = annotate_sections(song)
+            public["sections"] = [dict(s, lyricAnalysis=analysis[s["id"]]) for s in song["sections"]]
+            return self.json(public)
         if route == "api/sections":
             return self.json(app.search(args.get("q", ""), args.get("song"), args.get("favorites") == "1"))
         if route == "api/versions":
@@ -276,7 +280,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not tags:
                     raise ValueError("Choose moods or themes to review")
             app.store.review(song["id"], section, tags)
-            return self.json(tags or {})
+            reviewed = app.source(song["id"], song["arrangement"])
+            return self.json({**(tags or {}), "lyricAnalysis": annotate_sections(reviewed)[section["id"]]})
         if route == "api/favorites":
             app.check_song(data["song"])
             if type(data["favorite"]) is not bool:
