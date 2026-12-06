@@ -66,7 +66,7 @@ SOUNDS = {
         "Vocoder chant, attributed to the Sennheiser VSM 201",
         "Articulated Hold",
         bands=20,
-        low=145,
+        low=60,
         high=6400,
         formant=0.7,
         attack=1.2,

@@ -9,14 +9,22 @@ from pathlib import Path
 
 import numpy as np
 from audio import FP, PARAMS
+from clip_clock import ClipClock
 from desk_audio import DeskAudio
 from song_builder_desk import install_scores
 
 RATE = 48000
 
 
-def render_voice(mic, notes, parts, *, seek=0, bpm=120):
+def render_voice(mic, notes, parts, *, seek=0, bpm=120, tempo_changes=()):
     """parts contains (start seconds, end seconds, resolved voice ID) for one mic."""
+    # Automation is on the input sample clock, just like an operator moving
+    # the tempo control during a performance. Split blocks at event boundaries.
+    events = {}
+    for seconds, tempo in tempo_changes:
+        if not np.isfinite([seconds, tempo]).all() or seconds < 0 or tempo <= 0:
+            raise ValueError("Tempo events need a nonnegative time and positive BPM")
+        events[round(seconds * RATE)] = tempo
     audio = DeskAudio()
     try:
         end = max(p[1] for p in parts) + 0.1
@@ -31,9 +39,12 @@ def render_voice(mic, notes, parts, *, seek=0, bpm=120):
         }
         install_scores(audio, {"audition": lane})
         audio.prepare_track(np.zeros(2 * round(end * RATE), "i2"), None, song)
+        song["downbeats"] = lane["downbeats"]
+        audio.call("stage_clock", *audio.clock_args(ClipClock(song)))
         audio.call("launch_at", -1, 0)
         values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
         audio.call("config", 0, 1, b"audition", 0, 0, values)
+        audio.call("carrier_clock", 0, 0, bpm)
         audio.call("live", 0, 1)
         audio.call("backing_enabled", False)
         audio.call("tempo", bpm)
@@ -42,15 +53,19 @@ def render_voice(mic, notes, parts, *, seek=0, bpm=120):
         pcm = np.ascontiguousarray(mic, dtype="f4")
         inputs = (FP * 4)()
         left, right = np.zeros((2, len(pcm)), "f4")
-        for i in range(0, len(pcm), 256):
-            inputs[0] = pcm[i:].ctypes.data_as(FP)
-            audio.call(
-                "render",
-                inputs,
-                left[i:].ctypes.data_as(FP),
-                right[i:].ctypes.data_as(FP),
-                min(256, len(pcm) - i),
-            )
+        boundaries = sorted({0, len(pcm), *(at for at in events if at < len(pcm))})
+        for begin, end in zip(boundaries, boundaries[1:]):
+            if begin in events:
+                audio.call("tempo", events[begin])
+            for i in range(begin, end, 256):
+                inputs[0] = pcm[i:].ctypes.data_as(FP)
+                audio.call(
+                    "render",
+                    inputs,
+                    left[i:].ctypes.data_as(FP),
+                    right[i:].ctypes.data_as(FP),
+                    min(256, end - i),
+                )
         return np.stack((left, right), axis=1)
     finally:
         audio.close()

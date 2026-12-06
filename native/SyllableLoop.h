@@ -51,9 +51,9 @@ class SyllableLoop {
         const auto older=(newer+history.size()-1)%history.size();
         return history[newer]+(lag-k)*(history[older]-history[newer]);
     }
-    void captureCycle(Cycle &cycle,float end,float period) {
+    void captureCycle(Cycle &cycle,float end,float period,bool release) {
         float mean=0;
-        std::array<float,3> re{}, im{};
+        std::array<float,4> re{}, im{};
         for (unsigned i=0;i<bins;++i) {
             const float u=float(i)/bins;
             const float lag=end+(1-u)*period;
@@ -65,31 +65,37 @@ class SyllableLoop {
                 re[h]+=cycle[i]*cosine[phase]; im[h]+=cycle[i]*sine[phase];
             }
         }
-        // Round the captured vowel near middle C. Keep the singer's phases,
-        // upper partials and breath, and limit the lift of a weak partial.
-        constexpr float balance[]={.89f,.16f,.24f};
+        // Keep each partial tied to energy in the captured mic. The exposed
+        // pulse has a rounded front and loses most of its overtones on release.
+        constexpr float balance[]={.89f,.18f,.28f,.19f};
+        constexpr float relativePhase[]={0.f,1.55f,-2.68f,-1.48f};
         const float rms=.80f*std::sqrt(power);
-        std::array<float,3> gains{};
-        for (unsigned h=0;h<gains.size();++h) {
-            const float level=1.41421356f*std::hypot(re[h],im[h])/bins;
-            gains[h]=std::min(h==0 ? 48.f : 3.f,balance[h]*rms/std::max(level,1e-8f));
+        const float fundamentalPhase=std::atan2(im[0],re[0]);
+        std::array<float,4> real{}, imag{};
+        for (unsigned h=0;h<real.size();++h) {
+            const float magnitude=std::hypot(re[h],im[h]);
+            const float limit=(release && h>0 ? .24f : 1.f)*balance[h]*rms*bins*.70710678f;
+            const float target=std::min((h==0 ? 48.f : 3.f)*magnitude,limit);
+            const float angle=fundamentalPhase*(h+1)-relativePhase[h];
+            // Leave some of the original phase and the high-frequency residual.
+            real[h]=target*(.85f*std::cos(angle)+.15f*re[h]/std::max(magnitude,1e-8f));
+            imag[h]=target*(.85f*std::sin(angle)+.15f*im[h]/std::max(magnitude,1e-8f));
         }
         Cycle shaped{};
         float residualPower=0;
         for (unsigned i=0;i<bins;++i) {
             float residual=cycle[i]-mean/bins;
-            for (unsigned h=0;h<gains.size();++h) {
+            for (unsigned h=0;h<real.size();++h) {
                 const auto phase=(i*(h+1))&(bins-1);
-                const float partial=2*(re[h]*cosine[phase]+im[h]*sine[phase])/bins;
-                shaped[i]+=gains[h]*partial;
-                residual-=partial;
+                shaped[i]+=2*(real[h]*cosine[phase]+imag[h]*sine[phase])/bins;
+                residual-=2*(re[h]*cosine[phase]+im[h]*sine[phase])/bins;
             }
             cycle[i]=residual; residualPower+=residual*residual;
         }
-        const float residualGain=std::min(1.f,.23f*rms/std::sqrt(residualPower/bins+1e-9f));
+        const float residualGain=std::min(1.f,(release ? .05f : .14f)*rms/std::sqrt(residualPower/bins+1e-9f));
         for (unsigned i=0;i<bins;++i) shaped[i]+=residualGain*cycle[i];
         shaped[bins]=shaped[0];
-        const float offset=bins*(1+std::atan2(im[0],re[0])/6.2831853f);
+        const float offset=bins*(1+fundamentalPhase/6.2831853f);
         for (unsigned i=0;i<bins;++i) {
             const float pos=i+offset;
             const unsigned j=unsigned(pos)&(bins-1);
@@ -123,9 +129,13 @@ public:
         double cycles=0;
         for (size_t i=0;i<shape.size();++i) {
             const float t=i/hz;
-            const float hzAt=257.5f+6.5f*smooth((t-.065f)/.075f);
-            const float gain=smooth(t/.040f)*(1-.20f*smooth((t-.045f)/.075f))*smooth((.185f-t)/.079f);
-            shape[i]={float(cycles)*bins,smooth((t-.025f)/.105f),gain,.14f*smooth(t/.008f)*smooth((.037f-t)/.021f)};
+            const float hzAt=245.f+17.f*smooth((t-.018f)/.014f)
+                             -4.f*smooth((t-.032f)/.012f)-1.7f*smooth((t-.055f)/.020f)
+                             +7.4f*smooth((t-.077f)/.040f)-2.f*smooth((t-.120f)/.029f)
+                             +5.f*smooth((t-.152f)/.027f);
+            const float gain=(.11f*smooth(t/.015f)+.89f*smooth((t-.015f)/.018f))
+                            *(1-.15f*smooth((t-.045f)/.066f))*smooth((.186f-t)/.091f);
+            shape[i]={float(cycles)*bins,smooth((t-.068f)/.078f),gain,.14f*smooth(t/.008f)*smooth((.037f-t)/.021f)};
             cycles+=hzAt/hz; cycles-=std::floor(cycles);
         }
         reset();
@@ -152,7 +162,7 @@ public:
                 qualified=period>0 ? qualified+1 : 0;
                 if (qualified>=2 && change>=1 && power>1.18f*bestPower) {
                     oldFirst=first; oldLast=last;
-                    captureCycle(first,2*period,period); captureCycle(last,0,period);
+                    captureCycle(first,2*period,period,false); captureCycle(last,0,period,true);
                     for (unsigned i=0;i<breath.size();++i) breath[i]=ago(.054f*rate-i);
                     bestPower=power;
                     if (!captured) {

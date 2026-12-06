@@ -393,8 +393,10 @@ void desk_builder_score_voiced(Engine *e, const char *id, const double *notes, i
     s.builder=std::make_unique<BuilderScore>();
     for (int i=0;i<n;++i) {
         auto p=notes+6*i;
-        s.builder->notes.push_back({p[0],p[1],int(p[2]),int(p[3]),float(p[4]),float(p[5])});
-        s.notes.push_back({p[0],p[1],int(p[2])});
+        const float key=std::clamp(float(p[2]),0.f,127.f), from=std::clamp(float(p[3]),0.f,127.f);
+        if (!std::isfinite(key) || !std::isfinite(from)) continue;
+        s.builder->notes.push_back({p[0],p[1],key,from,float(p[4]),float(p[5])});
+        s.notes.push_back({p[0],p[1],int(std::lround(key))});
     }
     for (int i=0;i<count;++i) {
         auto p=effects+6*i;

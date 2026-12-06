@@ -11,4 +11,10 @@ scripts/install-chorale-vst3
 KARAOKE_DESK_ENGINE=$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")
 export KARAOKE_DESK_ENGINE PYTHONPATH="$PWD/tests:$PWD/linux-four:$KARAOKE_RUNTIME/linux-four"
 manifest=${KARAOKE_VOICE_REFERENCES:-/mnt/storage/holmes-karaoke/private/voice-preset-references-v1/manifest.json}
-exec /usr/bin/python3 tests/song_voice_review.py "$manifest" "${1:-build/evidence/song-voices}"
+output=${1:-build/evidence/song-voices}
+/usr/bin/python3 tests/song_voice_review.py "$manifest" "$output"
+neural=${KARAOKE_NEURAL_SCORES:-/mnt/storage/holmes-karaoke/private/voice-regeneration-v1/manifest.json}
+if [[ -f "$neural" || -n ${KARAOKE_NEURAL_SCORES:-} ]]; then
+    model=${KARAOKE_PIPER_MODEL:-$(dirname "$neural")/en_US-libritts_r-medium.onnx}
+    /usr/bin/python3 tests/song_voice_regenerate.py "$neural" "$model" "$output/neural"
+fi

@@ -12,7 +12,7 @@
 // owns its oscillator phases, speech envelopes and feedback samples.
 struct BuilderNote {
     double start, end;
-    int key, from;
+    float key, from;
     float glide, level;
     unsigned slot=0;
 };
@@ -230,7 +230,7 @@ public:
                         const float glide=note.glide>0 ? std::clamp((at-note.start)/note.glide,0.,1.) : 1;
                         const float pitch=note.from+(note.key-note.from)*glide;
                         if (pitch>top) { top=pitch; lead=&note; }
-                        keys.set(note.key);
+                        keys.set(int(std::lround(note.key)));
                         sum+=chord.builderTone(osc[note.slot],pitch,sound.brightness,sound.unison)*note.level;
                     }
                     sum*=.65f/std::sqrt(float(std::max(size_t(1),f->notes.size())));

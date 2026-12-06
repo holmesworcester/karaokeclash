@@ -253,6 +253,76 @@ class SongSounds(unittest.TestCase):
         self.assertGreater(outputs[0][0], 2 * outputs[0][1])
         self.assertGreater(outputs[1][1], 2 * outputs[1][0])
 
+    def test_captured_ha_has_a_bright_attack_and_rounded_release(self):
+        from scipy import signal
+
+        t = np.arange(2 * RATE) / RATE
+        phase = 2 * np.pi * 167 * t
+        mic = sum(a * np.sin(k * phase) for k, a in enumerate([0, .10, .06, .05, .025]))
+        mic *= (t > .10) & (t < .31)
+        wet = render_voice(mic, [], [(0, 2, "o-superman-ha")], bpm=150).mean(axis=1)
+        bands = []
+        for harmonic in (1, 2, 3):
+            center = harmonic * 258
+            sos = signal.butter(4, [center-70, center+70], fs=RATE, btype="bandpass", output="sos")
+            bands.append(signal.hilbert(signal.sosfiltfilt(sos, wet)))
+        fundamental = bands[0]
+        after = round(.45 * RATE)
+        onset = after + np.flatnonzero(abs(fundamental[after:]) > .45 * max(abs(fundamental)))[0]
+        def window(ms):
+            i = onset + round(ms * RATE / 1000)
+            return slice(i, i + RATE // 100)
+        attack, tail = window(30), window(110)
+        for k, angle in ((2, 1.55), (3, -2.68)):
+            upper = bands[k-1]
+            early = np.median(abs(upper[attack] / fundamental[attack]))
+            late = np.median(abs(upper[tail] / fundamental[tail]))
+            self.assertGreater(early, 2.5 * late)
+            phase = np.angle(np.mean(upper[attack] * np.exp(-1j * k * np.angle(fundamental[attack]))))
+            self.assertAlmostEqual(phase, angle, delta=.35)
+
+    def test_tempo_events_move_captured_pulses_during_a_silent_mic(self):
+        from scipy.signal import find_peaks
+        from scipy.ndimage import uniform_filter1d
+
+        t = np.arange(3*RATE)/RATE
+        mic = .19*np.sin(2*np.pi*173*t)*((t > .025) & (t < .19))
+        wet = render_voice(mic, [], [(0, 4, "o-superman-ha")], bpm=150,
+                           tempo_changes=[(1.0073, 200)]).mean(axis=1)
+        energy = uniform_filter1d(wet.astype(float)**2, RATE//35)
+        peaks, _ = find_peaks(energy, height=.3*energy.max(), distance=.22*RATE)
+        gaps = np.diff(peaks)/RATE
+        np.testing.assert_allclose(gaps[:2], .4, atol=.002)
+        np.testing.assert_allclose(gaps[3:], .3, atol=.002)
+        self.assertGreaterEqual(len(gaps), 7)
+
+    def test_scored_fractional_talk_box_bend_survives_native_install(self):
+        t = np.arange(RATE)/RATE
+        dry = sum(.12/k * np.sin(2*np.pi*150*k*t) for k in range(1, 9))
+        slices = np.arange(0, 1.01, .125)
+        notes = [(a, b, 69.55, 69.55, b-a, 1) for a, b in zip(slices, slices[1:])]
+        wet = render_voice(dry, notes, [(0, 1, "fragments-of-time")]).mean(axis=1)
+        freqs, power = welch(wet[RATE//4:], RATE, nperseg=16384, nfft=65536)
+        band = (freqs > 425) & (freqs < 475)
+        hz = freqs[band][np.argmax(power[band])]
+        self.assertAlmostEqual(hz, 440*2**(.55/12), delta=1.5)
+
+    def test_waveform_score_freezes_latency_gain_and_polarity(self):
+        from song_voice_regenerate import compare_waveforms
+
+        rng = np.random.default_rng(772)
+        ref = rng.normal(0, .10, 2*RATE)
+        delayed = np.concatenate((np.zeros(631), ref[:-631]))*.34
+        clean, _ = compare_waveforms(ref, delayed, .7)
+        self.assertEqual(clean["delaySamples"], 631)
+        self.assertAlmostEqual(clean["correlation"], 1)
+        self.assertLess(clean["relativeStftError"], 1e-8)
+        delayed[RATE:] *= -1
+        spoiled, _ = compare_waveforms(ref, delayed, .7)
+        self.assertEqual(clean["delaySamples"], spoiled["delaySamples"])
+        self.assertLess(spoiled["correlation"], -.65)
+        self.assertLess(spoiled["residualSnrDb"], 0)
+
     def test_bar_boundary_and_seek_select_fixed_pitch(self):
         t = np.arange(2 * RATE) / RATE
         dry = 0.14 * np.sin(2 * np.pi * 193 * t) + 0.045 * np.sin(2 * np.pi * 579 * t)
