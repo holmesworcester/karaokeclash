@@ -108,6 +108,7 @@ class ServiceTest(unittest.TestCase):
             shutil.copyfile(assets[1], folder / "singer.mid")
             data = dict(title="The new demo", artist="Test", downbeats=[.1, 2.1, 4.0, 6, 7.9], bpm=120,
                         rows=[[["new", "verse"], [[200, 750], [800, 1500]]]], extraction=dict(lyricPart="voice",
+                        detectedGrid=dict(downbeats=[.1, 2.1, 4., 6., 7.9], beatsPerBar=[4, 3, 4, 4]),
                         parts={"voice":dict(role="mixed-vocals", midi="singer.mid", label="Recorded vocal"),
                                "keys":dict(role="instrument", midi="keys.mid", label="Keys")}))
             (folder / "analysis.json").write_text(json.dumps(data))
@@ -118,6 +119,7 @@ class ServiceTest(unittest.TestCase):
             score = self.req("api/songs/" + source_id)[1]
             self.assertLessEqual(score["bars"][0], 0)
             self.assertGreaterEqual(score["bars"][-1], score["seconds"])
+            self.assertEqual(score["observedBeatsByBar"]["2"], 3)
             matches = self.req("api/matches", {"song": source_id})[1]
             self.assertTrue(matches)
             self.assertTrue(all(p["sourceSong"] == source_id for d in matches for p in d["parts"]))

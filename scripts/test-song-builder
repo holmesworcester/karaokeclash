@@ -10,7 +10,19 @@ if [[ ${1:-} == --library ]]; then
     export SONG_BUILDER_TEST_ZONE="$KARAOKE_BUILDER_REAL_ZONE"
     /usr/bin/python3 -m unittest discover -s tests -p 'song_builder_audio_test.py' -v
     /usr/bin/python3 -m unittest discover -s tests -p 'song_builder_match_test.py' -v
-    exec /usr/bin/python3 tests/song_builder_library.py
+    /usr/bin/python3 tests/song_builder_library.py
+    if [[ -z ${KARAOKE_RUNTIME:-} ]]; then
+        IFS= read -r KARAOKE_RUNTIME < "${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime"
+    fi
+    export KARAOKE_RUNTIME
+    KARAOKE_DESK_ENGINE=$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")
+    export KARAOKE_DESK_ENGINE PYTHONPATH="$PYTHONPATH:$KARAOKE_RUNTIME/linux-four"
+    export KARAOKE_DATA="${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}"
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    export KARAOKE_STATE="$work/state.json" KARAOKE_SONG_BUILDER_DB="$work/rehearsal.sqlite3"
+    xvfb-run -a /usr/bin/python3 tests/song_builder_real_performance.py
+    exit
 fi
 work=$(mktemp -d)
 service=

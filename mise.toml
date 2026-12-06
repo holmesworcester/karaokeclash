@@ -86,3 +86,7 @@ run = "bash scripts/test-song-builder"
 [tasks.test-song-builder-library]
 description = "Verify full arrangements and saved audio against the provisioned private MIDI Zone library"
 run = "bash scripts/test-song-builder --library"
+
+[tasks.test-song-builder-desk]
+description = "Build the native mixer and perform a saved web arrangement in a private GTK desk with synthetic mic input"
+run = "bash scripts/test-song-builder-desk"

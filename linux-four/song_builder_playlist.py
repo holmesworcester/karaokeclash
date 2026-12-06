@@ -69,7 +69,13 @@ class FinishedRecordings:
         if regions:
             aligned["lyricRegions"] = regions
         cut.update(karaoke_data(aligned, cut))
-        return dict(bars=grid, firstBar=1-leading, seconds=seconds, sections=sections_from_cut(cut))
+        detector = data.get("extraction", {}).get("detectedGrid", {})
+        counts = detector.get("beatsPerBar", []) if isinstance(detector, dict) else []
+        observed = {}
+        if isinstance(detector, dict) and detector.get("downbeats") == data["downbeats"]:
+            observed = {str(leading+i): n for i, n in enumerate(counts) if isinstance(n, int) and n > 0}
+        return dict(bars=grid, firstBar=1-leading, seconds=seconds, sections=sections_from_cut(cut),
+                    observedBeatsByBar=observed)
 
     def load(self, song, arrangement):
         if arrangement and arrangement != "playlist-vocals":

@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import tempfile
 import time
+import subprocess
+import sys
 import wave
 
 import numpy as np
@@ -46,7 +48,26 @@ def verify(root, zone, song_id):
         assert abs(seconds - (min(song["seconds"], song["bars"][end])-max(0, song["bars"][first]))) < .001
         rms = float(np.sqrt(np.mean(stereo ** 2)))
         assert .002 < rms < .9
+    full_seconds = None
+    if song_id == "stand-by-me-orchestral-full-b246bd":
+        render_preview(song, {song_id: song}, draft, 0, len(song["bars"]) - 1, None, before)
+        # Reopen the SQLite file in a new process with a fresh synthesizer and entire song transport.
+        player = """from song_builder_audio import render_preview
+from song_builder_store import VersionStore
+import sys
+store=VersionStore(sys.argv[1])
+draft=store.read(sys.argv[2])
+sources=store.sources(draft['id'])
+song=sources[draft['song']]
+render_preview(song,sources,draft,0,len(song['bars'])-1,None,sys.argv[3])
+"""
+        subprocess.run([sys.executable, "-c", player, str(store.path), saved["id"], str(after)], check=True)
+        assert before.read_bytes() == after.read_bytes(), "Complete mix changed across service restart"
+        with wave.open(str(after)) as pcm:
+            full_seconds = pcm.getnframes()/pcm.getframerate()
+        assert abs(full_seconds - song["seconds"]) < .001
     return dict(song=song_id, choices=len(drafts), matchSeconds=round(elapsed, 3), firstBar=first,
+                fullSeconds=full_seconds,
                 reviewedSeconds=round(seconds, 3), stereoRms=round(rms, 4), digest=sha256(after.read_bytes()).hexdigest())
 
 
