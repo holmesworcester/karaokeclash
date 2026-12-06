@@ -35,5 +35,46 @@ run = """
 set -eu
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+node tests/midi-patterns.mjs
 scripts/build-midi-zone "$work" --test-player
+"""
+
+[tasks.test-downbeats]
+description = "Install the pinned CPU models and measure bar-phase accuracy against a rendered score"
+run = """
+scripts/install-downbeat-model
+PYTHONPATH=linux-four /usr/bin/python3 tests/downbeat_accuracy.py
+"""
+
+[tasks.audit-downbeats]
+description = "Measure all installed import backings against their stored recording-clock bars"
+run = """
+scripts/install-downbeat-model
+/usr/bin/python3 linux-four/audit_downbeats.py "${KARAOKE_IMPORTS:-${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}/private/linux-four/songs}" build/evidence/downbeats
+"""
+
+[tasks.test-downbeats-gtzan]
+description = "Fetch pinned GTZAN audio and bar labels and check held-out real recordings"
+run = """
+scripts/install-downbeat-model
+PYTHONPATH=linux-four /usr/bin/python3 tests/downbeat_gtzan.py
+"""
+
+
+[tasks.test-transcript-audit]
+description = "Build CPU Whisper and compare independent speech with altered timed lyrics"
+run = """
+set -eu
+scripts/install-transcript-model
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=linux-four /usr/bin/python3 tests/check_transcript_audit.py
+"""
+
+[tasks.test-scripted-add-song]
+description = "Import a provisioned music excerpt with local CPU models into a private temporary library"
+run = """
+set -eu
+scripts/install-transcript-model
+scripts/install-downbeat-model
+scripts/install-pitch-model
+/usr/bin/python3 tests/scripted_import_smoke.py
 """

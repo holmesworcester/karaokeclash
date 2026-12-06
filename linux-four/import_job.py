@@ -23,8 +23,14 @@ from library import IMPORTS
 from audio import DATA
 from recording import local_path, fetch
 from carrier import carrier
+from bar_agreement import matching_runs
+from downbeats import BeatTracker
 from extraction import check_rows, independent_lyrics, preserve_extraction
 from import_bass import recording_bass, cut_bass as project_notes
+from scripted_song import PLAN, analyze_song, master_for
+from import_arrangement import install_arrangement, load_arrangement
+from import_patterns import recording_patterns
+from transcript_audit import audit as audit_transcript
 from import_queue import enqueue, job_root, read, save, sync_dir
 
 RATE = 48000
@@ -79,7 +85,7 @@ or an artist, song title and edition search query. Then stop so the desk can fet
     else:
         source_instructions = f"Use {recording.name!r} from this folder. Requested song or original filename: {original_name!r}. Check that the edition matches the request before preparing it."
     prompt = f"""Prepare a recording for a private live karaoke desk. {source_instructions}
-Use the attached karaoke-is-all-you-need skill and the local scripts at {tools}.
+Use the current recording recipe {PLAN}: whole-mix Dettato once and Basic Pitch on available vocal stems. Historical reference trials, model comparisons and catalog sweeps are separate tools. Use only relevant guidance from the attached karaoke-is-all-you-need skill and the local scripts at {tools}.
 Work only in this song directory. The recording and any stems stay local. Cloud reasoning may use text and musical measurements.
 Use CPU only. Keep the local Radeon available for performance. Do not publish, upload, or modify other directories.
 Identify the actual edition. Obtain or separate a clean vocal and a matching instrumental, use the skill's local alignment tools,
@@ -115,6 +121,27 @@ If the real meter is incompatible, report that instead of passing it off as 4/4.
 summary in the JSON field review. Operator's song notes: {notes}
 
 {skill.read_text()}"""
+    if recording is not None:
+        prompt += """
+Use detected-bars.json (local Beat This! output) as the starting grid. Choose all phrase
+indices on that grid. Omit analysis.downbeats to accept it. Listen for wrong bar phase,
+missed bars, non-four-beat intervals, and long untracked intros or endings. If correction
+is necessary, supply the complete corrected downbeats and a gridReview string explaining
+the recording evidence. For irregular beat counts, explicitly review meter and phase
+in gridReview before using the grid. Do not force an incompatible meter into 4/4."""
+    if read(job / "request.json").get("mode") == "custom":
+        prompt = f"""Custom review for {original_name!r}. Current extraction recipe: {PLAN}.
+{source_instructions}
+Operator's requested attention: {notes}
+Work only in this private job. For title resolution, return the requested recording or source-request.json.
+When a recording is present, run the desk's scripted_song.analyze_song(job, recording, request, seconds, print)
+as the baseline, using the desk's Python module directory {Path(__file__).resolve().parent}, its configured runtime,
+and this job's request.json and detected-bars.json. Get seconds from import_job.duration(recording).
+Inspect or correct only the passages and stem roles that need custom attention. Keep the audio on the same
+recording clock, preserve the raw extraction and accepted downbeats, and describe any corrections in review.
+For a documented change in the grid, save the complete corrected array in analysis.downbeats with gridReview.
+The publisher performs the independent transcript audit and MIDI pattern analysis.
+Historical catalog plans and model-comparison trials are outside this recipe."""
     if (job / "error.json").is_file():
         prompt += "\nThe last attempt failed this check. Correct the deliverables: " + read(job / "error.json")
     cmd = [
@@ -403,6 +430,23 @@ def publication_folder(imports, job):
 
 def publish(job, recording, imports, bars, sections=False, *, request=None):
     meta = json.loads((job / "analysis.json").read_text())
+    detected = job / "detected-bars.json"
+    if detected.is_file():
+        grid = read(detected)
+        chosen = meta.setdefault("downbeats", grid["downbeats"])
+        review = meta.get("gridReview", "")
+        if (chosen != grid["downbeats"] or any(n != 4 for n in grid["beatsPerBar"])) and not (
+            isinstance(review, str) and review.strip()
+        ):
+            raise ValueError("Explain the meter or corrected bar phase in gridReview")
+        extraction = meta.setdefault("extraction", {})
+        extraction["detectedGrid"] = grid
+        extraction["fourBeatRuns"] = matching_runs(chosen, grid)
+        extraction.setdefault("beats", grid["beats"])
+        if extraction["beats"] == grid["beats"]:
+            extraction["beatSource"] = grid["beatSource"]
+        if review:
+            extraction["gridReview"] = review
     seconds = duration(recording)
     validate(meta, seconds)
     imports.mkdir(parents=True, exist_ok=True)
@@ -433,6 +477,15 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             full["extraction"] = preserve_extraction(meta["extraction"], job, out, seconds, duration)
             lanes = independent_lyrics(full["extraction"])
             full["rows"].update(lanes)
+        stage("Comparing sung words with independent local speech recognition")
+        audit = audit_transcript(full, job, job / "transcript-observations", original_sources=True)
+        save(out / "transcript-audit.json", audit)
+        full["transcriptAudit"] = "transcript-audit.json"
+        stage("Finding recurring MIDI phrases on the accepted bar grid")
+        patterns = recording_patterns(full.get("extraction", {}), out, meta["downbeats"], seconds)
+        if patterns is not None:
+            save(out / "midi-patterns.json", patterns)
+            full["extraction"]["patternReport"] = "midi-patterns.json"
         if "fullStartMs" in meta:
             start = meta["fullStartMs"]
             if type(start) is not int or not 0 <= start < seconds * 1000:
@@ -442,10 +495,18 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
         if voices:
             full.update(carrierNotesMs=voices, carrierNotesLabel="Backing vocals")
         full["downbeats"] = meta["downbeats"]
+        arrangement = full.get("extraction", {}).get("arrangementMidi")
+        parts = None
+        if arrangement:
+            parts = load_arrangement(out / arrangement)
+            primary = full["extraction"].get("lyricPart")
+            bass = install_arrangement(parts, out / arrangement, out / "backing.wav", seconds,
+                                       meta["bpm"], primary)
         full["score"] = carrier(out / "backing.wav", meta["downbeats"])
-        stage("Scoring the vocoder bass on the original recording clock")
-        bass = recording_bass(out / "backing.wav", out / "drums.wav",
-                              job / "bass.wav", full["score"], meta["bpm"])
+        if parts is None:
+            stage("Scoring the vocoder bass on the original recording clock")
+            bass = recording_bass(out / "backing.wav", out / "drums.wav",
+                                  job / "bass.wav", full["score"], meta["bpm"])
         full["score"]["bassNotesMs"] = bass
         cuts = [full]
         # A chorus with a pickup can occupy e.g. 17 bars. Repeat only whole
@@ -470,6 +531,9 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             rows = selected_rows(meta["rows"], *gate) if gate else meta["rows"]
             for name in ("backing.wav", "drums.wav", "guide.wav"):
                 warped_stem(out / name, part / name, grid, length, gate if name == "guide.wav" else None)
+            if parts is not None:
+                install_arrangement(parts, out / arrangement, part / "backing.wav", length * BAR, BPM,
+                                    primary, grid=grid, bars=length, gate=gate)
             cut = {
                 "id": ident, "label": f"{label} · {length} bars", "audio": ident,
                 "start": 0, "end": round(length * BAR * RATE) / RATE,
@@ -494,7 +558,9 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             cuts.append(cut)
         record = {k: meta[k] for k in ("title", "artist", "key", "review")}
         if request:
-            record["importRequest"] = {k: request[k] for k in ("source", "notes")}
+            record["importRequest"] = dict(source=request["source"], notes=request["notes"], mode=request.get("mode", "custom"))
+            if "plan" in request:
+                record["importRequest"]["plan"] = request["plan"]
         record["cuts"] = cuts
         (out / "song.json").write_text(json.dumps(record, ensure_ascii=False))
         target = imports / (job.name if request else uuid.uuid4().hex)
@@ -534,6 +600,15 @@ def resolve_recording(job, source, ask, progress):
             raise ValueError("Recording file not found.")
         recording = job / ("recording" + path.suffix)
         shutil.copyfile(path, recording)
+    elif ask is None:
+        master = master_for(source)
+        if master:
+            path = master[1]
+            recording = job / ("recording" + path.suffix)
+            shutil.copyfile(path, recording)
+        else:
+            progress("Fetching the requested recording")
+            recording = fetch(source, job)
     else:
         progress("Codex is identifying the requested recording")
         ask(None)
@@ -567,11 +642,31 @@ def prepare(job):
     def ask(recording):
         analyze(job, recording, request["model"], request["bars"], request["notes"], request["source"])
 
-    recording = resolve_recording(job, request["source"], ask, stage)
+    # Requests created by older desktops retain their original preparation on retry.
+    mode = request.get("mode")
+    if mode is None:
+        # A desktop opened before this update can still submit a new unmarked request.
+        started = any((job / name).is_file() for name in ("workflow.log", "analysis.json", "prepared.json"))
+        mode = "custom" if started else "scripted"
+        if mode == "scripted":
+            request.update(mode=mode, plan=PLAN)
+            save(job / "request.json", request)
+    if mode not in ("scripted", "custom"):
+        raise ValueError("Unknown song preparation mode")
+    recording = resolve_recording(job, request["source"], ask if mode == "custom" else None, stage)
     prepared = job / "prepared.json"
+    detected = job / "detected-bars.json"
+    if not detected.is_file():
+        stage("Measuring beats and bar starts on the full recording with Beat This!")
+        prepared.unlink(missing_ok=True)
+        save(detected, BeatTracker().measure(recording))
     if not prepared.is_file():
-        stage("Codex is preparing stems, lyric timing and the bar grid")
-        ask(recording)
+        if mode == "scripted":
+            stage("Running the current scripted song recipe")
+            analyze_song(job, recording, request, duration(recording), stage)
+        else:
+            stage("Running custom song preparation")
+            ask(recording)
         save(prepared, True)
     stage("Checking the grid and preparing playable cuts")
     try:
@@ -582,11 +677,11 @@ def prepare(job):
         raise
 
 
-def run(source, model, bars, notes, sections=False):
+def run(source, model, bars, notes, sections=False, mode="scripted"):
     source = str(source).strip()
     if not source:
         raise ValueError("Enter a song, link or recording path.")
-    job = enqueue(IMPORTS, source, notes, model, bars, sections)
+    job = enqueue(IMPORTS, source, notes, model, bars, sections, mode)
     stage(f"Job folder {job}")
     from import_queue import supervise, status
     supervise(job, wait=True)
@@ -623,12 +718,13 @@ if __name__ == "__main__":
     p.add_argument(
         "recording", help="Song and artist, HTTP(S) link or local recording path"
     )
+    p.add_argument("--mode", choices=("scripted", "custom"), default="scripted")
     p.add_argument("--model", default="")
     p.add_argument("--bars", type=int, choices=LENGTHS, default=32)
     p.add_argument("--notes", default="")
     p.add_argument("--sections", action="store_true")
     a = p.parse_args()
     try:
-        run(a.recording, a.model, a.bars, a.notes, a.sections)
+        run(a.recording, a.model, a.bars, a.notes, a.sections, a.mode)
     except Exception as e:
         sys.exit(str(e))

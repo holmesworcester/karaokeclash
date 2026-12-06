@@ -14,6 +14,9 @@ import tempfile
 import time
 
 
+CURRENT_PLAN = "dettato-stem-vocals-v1"
+
+
 def save(path, value):
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
         try:
@@ -52,12 +55,14 @@ def job_root(imports):
     return library.parent / ".songs.requests" if library.name == "songs" else library / ".requests"
 
 
-def enqueue(imports, source, notes, model, bars, sections):
+def enqueue(imports, source, notes, model, bars, sections, mode="scripted"):
+    if mode not in ("scripted", "custom"):
+        raise ValueError("Expected scripted or custom preparation")
     root = job_root(imports)
     root.mkdir(parents=True, exist_ok=True)
     job = Path(tempfile.mkdtemp(prefix="song-", dir=root))
     save(job / "request.json", dict(source=source, notes=notes, model=model, bars=bars,
-                                    sections=sections, created=time.time()))
+                                    sections=sections, mode=mode, plan=CURRENT_PLAN, created=time.time()))
     sync_dir(root)
     return job
 

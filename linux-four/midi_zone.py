@@ -18,6 +18,7 @@ from backing_loops import backing_loops, calibrated_catalog
 from clip_clock import grid_position
 from carrier import read_score
 from desk_audio import DeskAudio
+from import_patterns import midi_tracks
 from midi_reference import read_parts
 from midi_versions import VERSIONS
 from performance_midi import write_parts
@@ -44,23 +45,7 @@ def asset(file, assets):
         target.write_bytes(data)
     meta = assets / (name + ".json")
     if not meta.exists():
-        parts = read_parts(target)
-        write_json(
-            meta,
-            {
-                "tracks": [
-                    dict(
-                        name=p["name"] or f"Channel {p['channel'] + 1}",
-                        channel=p["channel"],
-                        program=p["program"],
-                        notes=sorted(
-                            [round(a * 1000), round(b * 1000), k, v] for a, b, k, v in p["notes"]
-                        ),
-                    )
-                    for p in parts
-                ]
-            },
-        )
+        write_json(meta, {"tracks": midi_tracks(target)})
     return name
 
 
@@ -257,6 +242,21 @@ def add_catalog_review(directory, entry, cut, assets):
         cut["chorus"] = review["chorus"]
 
 
+def add_standalone_charts(destination, experiments, listing):
+    """Include private MIDI-only sessions alongside the desk's recording-backed catalog."""
+    for manifest in sorted((experiments / "standalone").glob("*/song.json")):
+        song = json.loads(manifest.read_text())
+        sid = manifest.parent.name
+        if any(entry["id"] == sid for entry in listing):
+            raise ValueError(f"Duplicate MIDI Zone song ID: {sid}")
+        entry = dict(id=sid, key="chart/" + sid, title=song["title"], artist=song["artist"])
+        cut = song["cut"]
+        for version in cut["versions"]:
+            version["asset"] = asset(manifest.parent / version.pop("midi"), destination / "assets")
+        write_json(destination / "songs" / (sid + ".json"), dict(entry, cuts=[cut]))
+        listing.append(entry)
+
+
 def publish(destination, experiments=None):
     from audio import BUILD, MEDIA
 
@@ -412,6 +412,8 @@ def publish(destination, experiments=None):
                 listing.append(entry)
     finally:
         desk.close()
+    if experiments:
+        add_standalone_charts(destination, experiments, listing)
     write_json(
         destination / "library.json",
         sorted(listing, key=lambda row: (row["title"].casefold(), row["artist"].casefold())),

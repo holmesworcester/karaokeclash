@@ -22,7 +22,15 @@ for i, label in enumerate(("All parts", "Raw extraction", "Dettato · with vocal
         track.append(mido.Message("note_on", note=60 + i * 7, velocity=100))
         track.append(mido.Message("note_off", note=60 + i * 7, time=240))
     name = hashlib.sha256(label.encode()).hexdigest()[:12]
-    tracks = [dict(name="Keys", channel=0, notes=[[0, 8000, 60 + i * 7, 100]])]
+    tracks = [dict(name="Keys", channel=0, notes=[[j*250, (j+1)*250, 60 + i * 7, 100] for j in range(32)])]
+    if i == 0:
+        bass = midi.add_track("Bass")
+        bass.append(mido.Message("program_change", channel=1, program=33))
+        for pulse in range(32):
+            bass.append(mido.Message("note_on", channel=1, note=36, velocity=90))
+            bass.append(mido.Message("note_off", channel=1, note=36, time=240))
+        tracks.append(dict(name="Bass", channel=1, program=33,
+                           notes=[[j*250, (j+1)*250, 36, 90] for j in range(32)]))
     if i == 2:
         choir = midi.add_track("Backing vocals")
         choir.append(mido.Message("program_change", channel=1, program=52))

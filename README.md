@@ -9,7 +9,7 @@ GitHub carries the desk source and karaoke preparation skill. The runtime and re
 Install the runtime dependencies and build tools on Ubuntu 26.04 x86-64:
 
 ```sh
-sudo apt install curl g++ rustc patch libasound2t64 libfreetype6 libjack-jackd2-dev pipewire-jack pipewire-bin python3-gi-cairo gir1.2-gtk-3.0 python3-numpy python3-mido python3-scipy python3-onnxruntime ffmpeg
+sudo apt install curl cmake make g++ nodejs rustc patch libasound2t64 libfreetype6 libjack-jackd2-dev pipewire-jack pipewire-bin python3-gi-cairo gir1.2-gtk-3.0 python3-numpy python3-mido python3-scipy python3-onnxruntime ffmpeg
 ```
 
 Extract the [pinned Linux runtime](https://github.com/holmesworcester/karaokeclash/releases/tag/four-way-linux-clean), then run the installer from this checkout:
@@ -19,7 +19,7 @@ scripts/install-linux-four /path/to/KaraokePlayground-4-linux-x86_64
 karaoke-playground-4
 ```
 
-The desktop application and command use the same checkout. Its mixer builds on first launch. The runtime supplies audio preparation, worker support and the pitch processor. The old eight-list control desk is deprecated. On the Framework, keep the provisioned runtime and media in place. A clean runtime starts with an empty library; use **Add song** or set `KARAOKE_IMPORTS` to existing prepared songs. Automated preparation requires a signed-in Codex CLI and the local karaoke tools. Character voices require their local models.
+The desktop application and command use the same checkout. Its mixer builds on first launch. The runtime supplies audio preparation, worker support and the pitch processor. The old eight-list control desk is deprecated. On the Framework, keep the provisioned runtime and media in place. A clean runtime starts with an empty library; use **Add song** or set `KARAOKE_IMPORTS` to existing prepared songs. Scripted preparation uses the local song-analysis environment. Custom preparation also uses a signed-in Codex CLI. Character voices require their local models.
 
 ## Operator desk
 
@@ -111,7 +111,15 @@ Reopen the desk, choose **Computer** on a song with timed lyrics, and enable **T
 
 ## Song requests
 
-**Add song** saves the song, prompt and import options in the private library before starting Codex with the karaoke-is-all-you-need skill. The library row shows progress and keeps the prompt searchable after the track is ready. Closing the desk leaves the worker running. Reopening it reconnects to live work and resumes interrupted requests from their saved recordings. Failed or cancelled requests keep their prompt and offer **Retry**.
+**Add song** runs the **Karaoke Playground 4 scripted Add Song pass** by default. The same command is `karaoke-playground-4 --add-song "/path/to/Artist - Title.flac"`. Each new request uses the single current recipe, `dettato-stem-vocals-v1`. It measures Beat This on the full recording, uses available edition-matched stems or separates six HT-Demucs parts, aligns the edition's words and measures releases, runs Dettato once on the whole mix, and supplements the voices with Basic Pitch on vocal stems. The desk derives Main and Teaser from that one performance. Previous extraction experiments stay available in the review library. The scripted pass uses local inference and automated checks throughout. To request targeted LLM attention, enable **Custom preparation with Codex** in Import options or pass `--mode custom --notes "…"`.
+
+An exact local recording can carry a same-basename `.lrc` with `[ar:Artist]`, `[ti:Title]` and optional `[la:en]`. Otherwise the worker looks up a duration- and title-matched synced sheet. The English path uses wav2vec2 CTC; other detected languages use MMS forced alignment with Roman-alphabet lyrics. Supply same-basename `.guide.wav`, `.backing.wav`, `.drums.wav`, `.bass.wav`, `.guitar.wav`, `.piano.wav` and `.other.wav` when available. Optional `.lead.wav`, `.backing-vocals.wav`, `.harmony.wav` and `.vocal-loop.wav` provide named vocal parts. A corresponding part-specific `.lrc` supplies independent words. Ambiguous voices remain on the combined guide. Eligible cuts contain complete sung lines over a measured four-beat run. The worker saves its model outputs, transcript evidence and recording-relative boundaries in the private job. A retry reuses completed stages.
+
+The operator's progress row survives closing the desk. Historical requests retain their original preparation when retried. For model setup and runner requirements see [the song-analysis environment](linux-four/extraction.md#scripted-song-analysis-environment).
+
+During publication the worker runs independent, unprompted multilingual whisper.cpp recognition on the combined vocal guide and any isolated singers with scored words. Full's `transcriptAudit` points to private `transcript-audit.json`. For each audio source the report saves the recognized words, language, match count, heard-only words, and score-only words with their singer lane. Times are milliseconds on the full recording. Ordered matching uses a 1.5-second tolerance for the recognizer; it does not measure sung onset accuracy. Flags leave the word sheet intact and require no listening pass. Retries reuse observations for identical audio, decoder, model and language. The installer provisions the CPU recognizer and multilingual small weights. Existing installations can run `scripts/install-transcript-model`; `KARAOKE_WHISPER_CLI` and `KARAOKE_WHISPER_MODEL` select an alternative local installation. Run `mise run test-transcript-audit` with FFmpeg, espeak-ng and the build prerequisites above to exercise recognition against an altered transcript.
+
+When an import supplies MIDI, the same publisher runs the MIDI Zone detector on the untouched whole-recording MIDI, the vocal-inclusive arrangement and the supplied part MIDIs together when present. Full's `extraction.patternReport` points to `midi-patterns.json`. Its `bars` are the accepted Beat This or corrected boundaries in recording seconds. Hits index these boundaries from zero. MIDI Zone also computes patterns separately for every exported cut and arrangement using its own playback grid. Both paths use the same detector, omit GM channel 10, and retain the performed note times.
 
 The GTK handoff, worker crash, queue and retry tests run in `mise run test-desk` with a local Codex fixture. On Linux with a systemd user manager, run `mise run test-import-scope` to stop a real desk service during preparation and verify the track still arrives. This uses the same GTK, Xvfb and audio runtime prerequisites as the desk suite and runs on the Framework runner weekly and on manual dispatch.
 
@@ -139,6 +147,8 @@ Run `mise run test-homer-identity` on the same Framework runner to check charact
 ### MIDI Zone
 
 The private MIDI Zone uses the desk’s song library, editions and cuts. Select a song and a section, then use the arrangement buttons to switch at the current playback time. Each part can be soloed. **Comparison sessions** filters to recordings with experimental extractions, a time-aligned reference recording, a chorus jump and method comparisons. The browser plays the MIDI files directly with a bundled General MIDI soundfont.
+
+For phrase audition, matching rules, the saved JSON fields, and the export and refresh commands, see the [MIDI Zone pattern matching guide](midi-zone/patterns/guide.html). The pattern export publishes that same guide beside the saved results.
 
 Build into a private web root with Node.js, npm, the desk’s Python dependencies and the TimGM6mb soundfont installed. Chrome and Python mido are required for the browser test. The player needs HTTPS or localhost for AudioWorklet. Serve the generated directory and its assets together.
 
@@ -204,3 +214,47 @@ For a published score, express each note as `[start_bar, end_bar, pitch, velocit
 MIDI Zone opens in **Synth Vox**. **Written instruments** plays the programs from the selected MIDI. Both use the same notes, stereo pan and playhead. The piano roll marks the recording's downbeats and the quarter-note beats between them. It uses the desk grid unless the review session supplies a measured `recording-bars.json` for that exact backing and cut. This lets an edited cue begin before the audible downbeat. A section can start with a pickup or partway through a bar.
 
 When a line sounds chopped up, compare the release and the next attack on its isolated stem. For a bending synth bass, `stem_phrasing.py STEM OUTPUT --bent-bass` uses Praat to find the settled pitch. For a repeated vowel, `--syllables` checks the amplitude between syllables. For guitar or synth figures, `--downbeats GRID.json` checks short attacks against nearby repetitions on the measured grid. Audition the resulting part against the recording before making it the default. A by-edition session can retain its earlier cut versions in `cut-history.json` with the corresponding MIDI in `archive/<asset>.mid`.
+
+### Downbeat detection and song matching
+
+Add Song measures the full local recording with the CPU Beat This! small0 model before choosing Main and Teaser. The Linux installer provisions checksum-pinned ONNX weights. A job retains its measured beats, bar starts in seconds and observed beat count between successive downbeats in `detected-bars.json`. The accepted bar grid drives phrase extraction, desk playback and the MIDI Zone bar roll. If the model misses a bar or puts beat one on the backbeat, the import analysis can provide a corrected grid and must record its reasoning in `gridReview`. The desk currently prepares four-beat arrangements. A model beat count by itself does not establish the time signature.
+
+#### Calling Beat This from the song pipeline
+
+The Add Song worker already runs this stage in `linux-four/import_job.py` after it resolves the recording and before it chooses phrase indices. For a separate driver, run the following from the checkout root. Set `RECORDING` to the exact edition's full audio file and `JOB` to its private job directory. The model installer can run once during setup. Detection runs locally on CPU and includes any leading silence or pickup in the timestamps.
+
+```bash
+scripts/install-downbeat-model
+mkdir -p "$JOB"
+PYTHONPATH=linux-four /usr/bin/python3 - "$RECORDING" "$JOB/detected-bars.json" <<'PYTHON'
+from pathlib import Path
+import sys
+from downbeats import BeatTracker
+from import_queue import save
+
+recording, output = map(Path, sys.argv[1:])
+grid = BeatTracker().measure(recording)
+save(output, grid)
+PYTHON
+```
+
+In a Python batch driver, construct one `BeatTracker()` before the song loop and call `measure(recording)` for each file. The desk's retry path reuses the job's saved measurement. Give a different edition, trim, or speed change its own measurement and job.
+
+| Output field | Meaning |
+|---|---|
+| `beatSource` | Model identifier for the measurement. |
+| `beats` | Detected beats in seconds from the start of the input audio. |
+| `downbeats` | Detected bar starts in seconds on the same clock. The first can fall after zero. |
+| `beatsPerBar[i]` | Number of detected beat intervals from `downbeats[i]` to `downbeats[i+1]`. Only bounded bars have a count. |
+
+**Phrase selection.** For eight complete bars starting at zero-based index `i`, the start time is `downbeats[i]` and the exclusive end time is `downbeats[i+8]`. This requires nine boundaries. Eight successive counts of four identify a four-beat candidate. Audition beat one and the following bar starts on the recording before accepting the passage. A steady four-count can still start on the wrong beat. Empty or insufficient detections leave the passage unresolved.
+
+**Publication and MIDI.** Keep `detected-bars.json` as the raw observation. Omit `analysis.json`'s `downbeats` field to accept the model grid. To correct it, supply the complete revised array in that field, choose phrase indices on the revised grid, and describe the audible evidence in `gridReview`. The publisher also requires `gridReview` when any detected bar has a count other than four. The published Full cut stores the accepted array in `downbeats` and the raw result in `extraction.detectedGrid`. For `local_midi_model.py --bars`, write the accepted array alone to a JSON file and use MIDI input audio on that same recording clock.
+
+#### Testing the measurement
+
+Run `mise run test-downbeats` for the generated tempo-changing groove and `mise run test-downbeats-gtzan` for 30 GTZAN clips against published bar labels. Both use FFmpeg, Python 3 with NumPy, SciPy and ONNX Runtime, and curl to provision pinned assets. The GTZAN test requires network access on its first run. It reports one-to-one event F1 per recording at 70 ms in `build/evidence/gtzan-downbeats.json`. GTZAN was held out of small0 training.
+
+Run `mise run audit-downbeats` on a provisioned library to analyze each imported Full backing (or its longest available cut). Per-edition JSON in `build/evidence/downbeats` includes predicted beat and bar times, beat counts per bar, agreement with any stored downbeats, and `matchingRuns`. Each run begins at `firstIndex` and ends at the boundary `endIndex` in the model downbeat array. For an eight-bar match, select a run at least eight bars long in each song. Check musical phrasing at both entry points. Catalog agreement is a cross-check whose value depends on the existing grid. To audition the measurements, run `python3 linux-four/downbeat_review.py "$KARAOKE_IMPORTS" build/evidence/downbeats "$PRIVATE_WEB/midi-zone/downbeats"`.
+
+Model and benchmark sources are [Beat This!](https://github.com/CPJKU/beat_this), the [small0 ONNX network](https://huggingface.co/openmirlab/beat-this-onnx), the [log-mel frontend](https://huggingface.co/tuneperfect/beat-this-onnx), and the [GTZAN beat annotations](https://github.com/TempoBeatDownbeat/gtzan_tempo_beat).

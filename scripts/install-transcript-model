@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(dirname "$(dirname "$(realpath "$0")")")
+dest="$root/build/transcript-audit"
+mkdir -p "$dest"
+exec 9>"$dest/install.lock"
+flock 9
+work=$(mktemp -d "$dest/.install.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+rev=6680804f99c3982b7d59f27ae315ce880570017e
+if [[ ! -x "$dest/whisper-cli-$rev" ]]; then
+    curl -fsSL --retry 3 "https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/$rev" -o "$work/source.tar.gz"
+    echo "dfda6b1618e3d808b5d2d1e4e9c5efcb8c7ff68625726ece803a75667910a1e7  $work/source.tar.gz" | sha256sum -c -
+    mkdir "$work/src"
+    tar -xf "$work/source.tar.gz" -C "$work/src" --strip-components=1
+    cmake -S "$work/src" -B "$work/build" -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DGGML_NATIVE=OFF -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$work/build" --target whisper-cli --parallel 4
+    mv "$work/build/bin/whisper-cli" "$dest/whisper-cli-$rev"
+fi
+ln -sfn "whisper-cli-$rev" "$dest/whisper-cli"
+model=ggml-small-q5_1.bin
+sha=ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb
+if ! echo "$sha  $dest/$model" | sha256sum --check --status 2>/dev/null; then
+    curl -fsSL --retry 3 "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/$model" -o "$work/$model"
+    echo "$sha  $work/$model" | sha256sum -c -
+    mv "$work/$model" "$dest/$model"
+fi

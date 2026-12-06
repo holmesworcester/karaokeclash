@@ -1,6 +1,7 @@
 """Exercise Add song, the detached worker, Codex handoff and recovery through the GTK list."""
 
 import json
+import shutil
 import os
 from pathlib import Path
 import signal
@@ -91,7 +92,7 @@ class SongRequests(unittest.TestCase):
         for name, hz in [("backing", [220, 110]), ("drums", [110]), ("guide", [660])]:
             write_tones(self.root / (name + ".wav"), 8, hz)
         self.meta = dict(title="Recovered edition", artist="Singer", key="C major", meter=4,
-                    bpm=120, review="Fixture", downbeats=[0, 2, 4, 6, 8], fullStartMs=350,
+                    bpm=120, review="Fixture", gridReview="Known four-bar fixture clock", downbeats=[0, 2, 4, 6, 8], fullStartMs=350,
                     rows=[[["Found"], [[500, 900]]]],
                     teaser=dict(label="Teaser phrase", start_bar=0, bars=4, voice_ms=[400, 1000]),
                     hooks=[dict(label="Whole chorus", start_bar=0, bars=4, voice_ms=[0, 8000])])
@@ -137,6 +138,7 @@ class SongRequests(unittest.TestCase):
         self.fail(f"Import timed out: {desk.jobs.progress.get_text()} {logs}")
 
     def submit(self, desk):
+        desk.jobs.custom.set_active(True)
         desk.jobs.source.set_text("miss new booty")
         desk.jobs.notes.set_text("Teaser with a break. Full without intro.")
         desk.jobs.model.set_text("chosen-model")
@@ -153,6 +155,71 @@ class SongRequests(unittest.TestCase):
         prompt.set_expanded(True)
         self.assertEqual(prompt.get_child().get_text(), "Teaser with a break. Full without intro.")
         return job
+
+    def test_new_song_uses_one_recipe_and_projects_it_to_each_cut(self):
+        import mido
+        import import_job
+        from midi_reference import read_parts
+        from carrier import read_score
+        from scripted_song import PLAN
+
+        desk = self.open()
+        desk.jobs.source.set_text(str(self.root / "backing.wav"))
+        desk.jobs.model.set_text("stale custom setting")
+        desk.jobs.bars.set_active_id("4")
+        with patch.object(desk.jobs, "poll"):
+            desk.jobs.action.clicked()
+        job, = import_queue.requests(self.imports)
+        request = import_queue.read(job / "request.json")
+        self.assertEqual((request["mode"], request["model"], request["notes"]), ("scripted", "", ""))
+        import_queue.save(job / "detected-bars.json", dict(beatSource="fixture", beatsPerBar=[4]*4,
+                          downbeats=[0,2,4,6,8], beats=[n/2 for n in range(16)]))
+        (self.root / "backing.lrc").write_text("[ar:Singer]\n[ti:Song]\n[la:en]\n[00:00.5]Found")
+        calls = []
+
+        def model(args):
+            if args[0] == "-m":
+                self.assertEqual(args[:4], ["-m", "dettato.cli", "--device", "cpu"])
+                self.assertEqual(args[4], job / "recording.wav")
+                midi = mido.MidiFile()
+                midi.add_track("Clock").append(mido.MetaMessage("set_tempo", tempo=500000))
+                for name,ch,key in [("Bass", 0, 43), ("Drums", 9, 36)]:
+                    lane = midi.add_track(name)
+                    lane.append(mido.Message("program_change", channel=ch, program=33))
+                    for index in range(4):
+                        lane.append(mido.Message("note_on", channel=ch, note=key, time=1920-240 if index else 160))
+                        lane.append(mido.Message("note_off", channel=ch, note=key, time=240))
+                midi.save(args[-1]/"recording.mid")
+                calls.append("dettato")
+            elif args[1] == "separate":
+                for stem in ("guide", "backing", "drums", "bass", "piano", "guitar", "other"):
+                    source = self.root / (stem + ".wav")
+                    shutil.copyfile(source if source.exists() else self.root/"backing.wav", args[3]/(stem+".wav"))
+                calls.append("demucs")
+            elif args[1] == "align":
+                for name, content in (("ctc", []),("releases", []),("rows", self.meta["rows"])):
+                    import_queue.save(args[3]/(name+".json"), content)
+                calls.append("ctc")
+            else:
+                self.fail(f"Unexpected model {args}")
+
+        with (patch.object(import_job, "IMPORTS", self.imports),
+              patch("scripted_song.model_command", side_effect=model),
+              patch("scripted_song.hear_voices", return_value=[[500, 900, 62, 90]]) as vocals,
+              patch("import_job.analyze", side_effect=AssertionError("Unexpected cloud request")),
+              patch("carrier.note_candidates", side_effect=AssertionError("Ran a legacy transcription"))):
+            target = import_job.prepare(job)
+        self.assertEqual(request["plan"], PLAN)
+        self.assertEqual(calls, ["demucs","ctc","dettato"])
+        vocals.assert_called_once()
+        full, main, teaser = import_queue.read(target/"song.json")["cuts"]
+        self.assertEqual(full["extraction"]["plan"], PLAN)
+        self.assertEqual((target/"all-parts.mid").read_bytes(), (target/full["extraction"]["arrangementMidi"]).read_bytes())
+        self.assertEqual([p["channel"] for p in read_parts(target/main["audio"]/"all-parts.mid") if p["channel"] == 9], [9])
+        for cut in (full, main, teaser):
+            score = read_score(target/cut["audio"]/"backing.wav")
+            self.assertTrue(score["completeReview"])
+            self.assertIn(62, [k for a,b,k in score["leadMelody"]])
 
     def test_reopen_and_worker_crash_resume_and_publish_one_assignable_song(self):
         desk = self.open()
@@ -175,13 +242,19 @@ class SongRequests(unittest.TestCase):
         self.until(replacement, lambda: key in replacement.songs)
         self.assertFalse(replacement.library.request_rows)
         self.assertEqual([p.name for p in self.imports.iterdir()], [job.name])
+        self.assertEqual(import_queue.read(job / "detected-bars.json")["beatSource"],
+                         "Beat This! small0 (50 fps)")
+        published = import_queue.read(self.imports / job.name / "song.json")
+        self.assertEqual(published["cuts"][0]["extraction"]["detectedGrid"],
+                         import_queue.read(job / "detected-bars.json"))
         calls = [json.loads(line) for line in (job / "calls").read_text().splitlines()]
         self.assertEqual(len(calls), 3)
         self.assertEqual(sum("Song requested:" in prompt for _, prompt in calls), 1)
         for args, prompt in calls:
             self.assertEqual(args[0], "exec")
             self.assertEqual(args[args.index("-m") + 1], "chosen-model")
-            self.assertIn("Karaoke skill fixture", prompt)
+            self.assertIn("dettato-stem-vocals-v1", prompt)
+            self.assertNotIn("For a Dettato trial", prompt)
             self.assertIn("Teaser with a break. Full without intro.", prompt)
         song = replacement.songs[key]
         self.assertEqual(song["fullStartMs"], 350)
@@ -193,6 +266,22 @@ class SongRequests(unittest.TestCase):
         import_queue.save(job / "status.json", {"state":"running", "attempt":2})
         self.assertEqual(import_queue.requests(self.imports)[job]["state"], "ready")
         self.assertEqual(len(list(self.imports.glob("*/song.json"))), 1)
+
+    def test_phrase_publication_defaults_to_measured_bars_and_requires_review_for_a_meter_change(self):
+        grid = dict(beatSource="fixture", downbeats=self.meta.pop("downbeats"),
+                    beats=[i / 2 for i in range(17)], beatsPerBar=[4] * 4)
+        self.meta.pop("gridReview")
+        import_queue.save(self.root / "analysis.json", self.meta)
+        import_queue.save(self.root / "detected-bars.json", grid)
+        release = publish(self.root, self.root / "backing.wav", self.imports, 4)
+        full = import_queue.read(release / "song.json")["cuts"][0]
+        self.assertEqual(full["downbeats"], grid["downbeats"])
+        self.assertEqual(full["extraction"]["fourBeatRuns"],
+                         [dict(firstIndex=0, endIndex=4, start=0, end=8)])
+        grid["beatsPerBar"][1] = 3
+        import_queue.save(self.root / "detected-bars.json", grid)
+        with self.assertRaisesRegex(ValueError, "gridReview"):
+            publish(self.root, self.root / "backing.wav", self.imports, 4)
 
     def test_published_five_bar_chorus_is_selectable_and_playable_in_the_running_desk(self):
         # Open the operator window before either recording is installed.
@@ -252,12 +341,20 @@ class SongRequests(unittest.TestCase):
 
         write_tones(self.root / "keys.wav", 8, [330, 495])
         write_tones(self.root / "harmony.wav", 8, [550])
+        native = mido.MidiFile()
         for filename, channel, pitch in (("kit.mid", 9, 38), ("keys.mid", 0, 64), ("harmony.mid", 1, 72)):
             midi = mido.MidiFile()
-            track = midi.add_track()
-            track.append(mido.Message("note_on", channel=channel, note=pitch, time=137))
-            track.append(mido.Message("note_off", channel=channel, note=pitch, time=233))
+            track = midi.add_track(filename[:-4])
+            for bar in range(4):
+                track.append(mido.Message("note_on", channel=channel, note=pitch,
+                                          time=137 if bar == 0 else 1920 - 233))
+                track.append(mido.Message("note_off", channel=channel, note=pitch, time=233))
             midi.save(self.root / filename)
+            native.tracks.append(track)
+        native.save(self.root / "native.mid")
+        predicted = dict(beatSource="measured fixture", downbeats=[0, 1.94, 4.05, 5.98, 7.99],
+                         beats=[i / 2 for i in range(16)], beatsPerBar=[4]*4)
+        import_queue.save(self.root / "detected-bars.json", predicted)
         sample = [[["one", "more"], [[300, 650], [700, 1200]]], [["again"], [[6250, 6900]]]]
         parts = {
             "singer": {"role": "lead-vocal", "audio": "guide.wav"},
@@ -267,7 +364,7 @@ class SongRequests(unittest.TestCase):
             "keys": {"role": "instrument", "audio": "keys.wav", "midi": "keys.mid"},
             "kit": {"role": "percussion", "audio": "drums.wav", "midi": "kit.mid"},
         }
-        self.meta["extraction"] = dict(parts=parts, lyricPart="singer", beats=[.17, .655, 1.15],
+        self.meta["extraction"] = dict(rawMidi="native.mid", parts=parts, lyricPart="singer", beats=[.17, .655, 1.15],
             regions=[dict(kind="verse", startMs=170, endMs=2800), dict(kind="chorus", startMs=2800, endMs=5200),
                      dict(kind="verse", startMs=5200, endMs=7400)])
         import_queue.save(self.root / "analysis.json", self.meta)
@@ -286,7 +383,21 @@ class SongRequests(unittest.TestCase):
                                      (self.root / part[fmt]).read_bytes())
         percussion = mido.MidiFile(release / ext["parts"]["kit"]["midi"])
         self.assertEqual([(m.channel, m.note, m.time) for m in percussion.tracks[0] if m.type == "note_on"],
-                         [(9, 38, 137)])
+                         [(9, 38, 137)] + [(9, 38, 1920 - 233)] * 3)
+        report = import_queue.read(release / ext["patternReport"])
+        self.assertEqual(report["bars"], self.meta["downbeats"])
+        self.assertNotEqual(report["bars"], ext["detectedGrid"]["downbeats"])
+        self.assertEqual([a["id"] for a in report["arrangements"]], ["rawMidi", "parts"])
+        for version in report["arrangements"]:
+            ensemble, = version["groupPatterns"]
+            self.assertEqual(ensemble["hits"], [0, 1, 2, 3])
+            self.assertEqual(len(ensemble["tracks"]), 2)
+            self.assertTrue(all("kit" not in version["patternParts"][i] for i in ensemble["tracks"]))
+        transcript = import_queue.read(release / full["transcriptAudit"])
+        guide = next(item for item in transcript["sources"] if item["audio"] == "guide.wav")
+        self.assertEqual(guide["lanes"], ["lead", "part:sample"])
+        self.assertIn("part:harmony", [lane for item in transcript["sources"] for lane in item["lanes"]])
+        self.assertEqual(full["rows"]["lead"], self.meta["rows"])
         self.assertEqual(set(full["rows"]), {"lead", "part:sample"})
         self.assertEqual(ext["parts"]["harmony"]["rows"][0][1], [[520, 930]])
         ext["parts"]["harmony"]["separateLyrics"] = True
@@ -365,7 +476,7 @@ class SongRequests(unittest.TestCase):
             (self.root / "release").touch()
             return job
         with patch("import_job.IMPORTS", self.imports), patch("import_job.enqueue", side_effect=claim):
-            target = run("miss new booty", "", 4, "CLI request")
+            target = run("miss new booty", "", 4, "CLI request", mode="custom")
         self.assertTrue((target / "song.json").is_file())
 
     def test_resume_rejects_external_or_symlink_recording(self):
@@ -420,6 +531,7 @@ class SongRequests(unittest.TestCase):
         unit = "karaoke-test-" + self.root.name
         launch = """from test_song_import import TestDesk, Gtk
 desk = TestDesk()
+desk.jobs.custom.set_active(True)
 desk.jobs.source.set_text("miss new booty")
 desk.jobs.notes.set_text("Survive service stop")
 desk.jobs.bars.set_active_id("4")

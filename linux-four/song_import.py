@@ -16,6 +16,10 @@ class SongImport(Gtk.Box):
         self.notes.get_accessible().set_name("Song preparation prompt")
         self.model = Gtk.Entry(placeholder_text="Default Codex model", width_chars=10)
         self.model.get_accessible().set_name("Cloud model")
+        self.custom = Gtk.CheckButton(label="Custom preparation with Codex")
+        self.custom.connect("toggled", self.custom_toggled)
+        for field in (self.notes, self.model):
+            field.set_no_show_all(True)
         self.bars = Gtk.ComboBoxText()
         for n in (4, 8, 16, 32):
             self.bars.append(str(n), f"{n} bars")
@@ -23,7 +27,7 @@ class SongImport(Gtk.Box):
         self.bars.get_accessible().set_name("Loop length at 126 BPM")
         self.sections = Gtk.CheckButton(label="Split whole song")
         options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        for w in (self.model, self.bars, self.sections):
+        for w in (self.custom, self.notes, self.model, self.bars, self.sections):
             options.add(w)
         self.options = Gtk.Expander(label="Import options")
         self.options.add(options)
@@ -35,11 +39,15 @@ class SongImport(Gtk.Box):
             xalign=0, wrap=True, selectable=True, max_width_chars=24
         )
         self.progress.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        for w in (self.source, self.notes, self.options, self.action, self.progress):
+        for w in (self.source, self.options, self.action, self.progress):
             self.pack_start(w, False, False, 0)
         self.workers = {}
         self.timer = GLib.timeout_add(800, self.poll)
         self.seen_publications = set()
+
+    def custom_toggled(self, control):
+        self.notes.set_visible(control.get_active())
+        self.model.set_visible(control.get_active())
 
     def activate(self, _):
         source = self.source.get_text().strip()
@@ -47,8 +55,10 @@ class SongImport(Gtk.Box):
             self.progress.set_text("Enter a song, link or recording path.")
             return
         try:
-            import_queue.enqueue(IMPORTS, source, self.notes.get_text(), self.model.get_text(),
-                                 int(self.bars.get_active_id()), self.sections.get_active())
+            custom = self.custom.get_active()
+            import_queue.enqueue(IMPORTS, source, self.notes.get_text() if custom else "",
+                                 self.model.get_text() if custom else "", int(self.bars.get_active_id()),
+                                 self.sections.get_active(), "custom" if custom else "scripted")
         except OSError as exc:
             self.progress.set_text(f"Could not save request: {exc}")
             return

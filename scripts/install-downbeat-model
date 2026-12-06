@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(dirname "$(dirname "$(realpath "$0")")")
+dest="$root/build/downbeat-model"
+mkdir -p "$dest"
+work=$(mktemp -d "$dest/.install.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+fetch() {
+    local name=$1 hash=$2 url=$3
+    if echo "$hash  $dest/$name" | sha256sum --check --status 2>/dev/null; then return; fi
+    curl --fail --silent --show-error --location --retry 3 "$url" -o "$work/$name"
+    echo "$hash  $work/$name" | sha256sum --check
+    mv "$work/$name" "$dest/$name"
+}
+fetch logmel.onnx 161bf43d3c258a3f5e98c609721dca6d259b8c75404a56c4c135ddd36dcdd8ad https://huggingface.co/tuneperfect/beat-this-onnx/resolve/93b53ffd41d7c69044b658a298b12278318c614d/logmel.onnx
+fetch small0.onnx 74b5d843cf6ace5fd67045b3fa3825a1ed1d4c04ccc6063631484efa2455846d https://huggingface.co/openmirlab/beat-this-onnx/resolve/1677583e5382330c61ea206c5b84a1460f5cbe0a/beat_this_small0.onnx

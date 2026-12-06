@@ -24,6 +24,10 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--prepare-carriers", action="store_true", help="transcribe all playable backings")
     modes.add_argument("--audit-carriers", action="store_true", help="compare all carrier scores with their audio")
+    modes.add_argument("--add-song", metavar="RECORDING", help="import one recording with the current song recipe")
+    parser.add_argument("--mode", choices=("scripted", "custom"), default="scripted")
+    parser.add_argument("--bars", type=int, choices=(4, 8, 16, 32), default=32)
+    parser.add_argument("--notes", default="", help="instructions for custom preparation")
     parser.add_argument("--workers", type=int, default=2, help="parallel CPU transcription workers")
     parser.add_argument("--report", type=Path, help="write the library measurements as JSON")
     args = parser.parse_args()
@@ -32,6 +36,9 @@ def main():
     report = args.report.resolve() if args.report else None
     root = args.installation.resolve()
     desk_modules = Path(__file__).resolve().parent / "linux-four"
+    source = args.add_song
+    if source and Path(source).expanduser().is_file():
+        source = str(Path(source).expanduser().resolve())
     os.chdir(root)
     sys.path[:0] = [str(desk_modules), str(root / "linux-four")]
     # Add Song starts the importer in a child interpreter.
@@ -43,6 +50,10 @@ def main():
         data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
         os.environ.setdefault("KARAOKE_DATA", str(data_home / "karaoke-playground-4"))
 
+    if source:
+        from import_job import run
+        run(source, "", args.bars, args.notes, mode=args.mode)
+        return
     if args.prepare_carriers or args.audit_carriers:
         from prepare_carriers import run
         run(args.workers, args.audit_carriers, report)

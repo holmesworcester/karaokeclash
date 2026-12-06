@@ -95,8 +95,9 @@ def preserve_extraction(extraction, job, out, seconds, duration):
                 raise ValueError(f"Expected a lead vocal for the harmony {name} to follow")
 
     result = dict(extraction, parts=parts)
-    if "rawMidi" in result:
-        result["rawMidi"] = asset(result["rawMidi"], midi=True)
+    for name in ("rawMidi", "arrangementMidi"):
+        if name in result:
+            result[name] = asset(result[name], midi=True)
     if "beats" in result:
         beats = result["beats"]
         if (any(type(t) not in (int, float) or not math.isfinite(t) or not 0 <= t <= seconds + .02 for t in beats)

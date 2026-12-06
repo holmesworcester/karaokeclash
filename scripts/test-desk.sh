@@ -42,6 +42,8 @@ if [[ $# == 0 ]]; then
     scripts/install-speech-model "$KARAOKE_TTS_MODEL_DIR"
 fi
 if [[ ${1:-} != --source ]]; then scripts/desk-data link; fi
+scripts/install-downbeat-model
+scripts/install-transcript-model
 scripts/install-pitch-model
 scripts/install-tal-vst3
 scripts/install-chorale-vst3

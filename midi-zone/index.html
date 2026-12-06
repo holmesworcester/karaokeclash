@@ -7,5 +7,9 @@
 <canvas id="roll" aria-label="Piano roll showing MIDI pitches and their timing"></canvas><input id="seek" type="range" min="0" max="1" step=".01" value="0" aria-label="Playback position">
 <div class="transport"><button id="play" class="accent" disabled>▶ Play</button><span id="bar"></span><span id="time">0:00 / 0:00</span><button id="chorus" hidden>Chorus</button><button id="loop" aria-pressed="false">Loop 4 bars</button><select id="sound" aria-label="MIDI preview sound"><option value="vox">Synth Vox</option><option value="written">Written instruments</option></select><select id="speed" aria-label="Playback speed"><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option></select></div><div id="state" role="status"></div></section>
 <section><div class="section-head"><h2>Arrangements</h2><a id="download" download>Download MIDI ↓</a></div><div id="versions"></div><p id="note"></p><button id="recording" hidden aria-pressed="false">Hear recording</button></section>
+<section id="patterns"><div class="section-head"><h2>Repeated patterns</h2><a id="saved-patterns" href="./patterns/">View saved patterns</a></div>
+<div class="pattern-tools"><p id="pattern-count" role="status"></p><select hidden id="pattern-part" aria-label="Filter patterns by part"></select></div>
+<p hidden id="pattern-help" class="pattern-help">Groups with the most parts appear first. The strip shows every return across the section. The preview below shows the selected loop, with one lane per listed instrument and a vertical line on each beat. Choose a bar to hear that occurrence.</p>
+<div id="pattern-list"></div></section>
 <section id="parts-section"><h2>Parts</h2><div id="parts"></div></section><section id="analysis" hidden><h2>Extraction comparison</h2><div id="results"></div></section></main></div>
 <script type="module" src="./zone.js"></script></body></html>

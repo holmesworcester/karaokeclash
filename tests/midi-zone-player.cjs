@@ -20,6 +20,38 @@ async function run() {
   try {
     browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,
       args:['--no-sandbox','--disable-dev-shm-usage','--password-store=basic','--autoplay-policy=no-user-gesture-required']});
+    const base='http://127.0.0.1:'+server.address().port;
+    const saved=await browser.newPage();
+    await saved.setJavaScriptEnabled(false);
+    await saved.goto(base+'/patterns/firework-test.html#main-2');
+    const exported=JSON.parse(fs.readFileSync(path.join(root,'songs/firework-test.json')));
+    for(const cut of exported.cuts){
+      for(const version of cut.versions){
+        assert.ok(Array.isArray(version.patterns));
+        const section='#'+cut.id+'-'+version.id;
+        assert.equal(await saved.$$eval(section+' tbody tr',rows=>rows.length),version.patterns.length+version.groupPatterns.length);
+      }
+    }
+    const deepLink=await saved.$eval('#main-2 a',a=>a.href);
+    assert.equal(new URL(deepLink).searchParams.get('view'),'patterns');
+    const guide=await saved.$eval('a[href="guide.html"]',a=>a.href);
+    assert.equal((await saved.goto(guide)).status(),200);
+    assert.equal(await saved.$eval('#export h2',e=>e.textContent),'Where matching belongs in export');
+    const preview=await browser.newPage();
+    await preview.setRequestInterception(true);
+    let notes;
+    preview.on('request',req=>{
+      if(req.url().includes('/assets/')&&req.url().endsWith('.json'))notes=req;
+      else req.continue();
+    });
+    await preview.goto(deepLink,{waitUntil:'domcontentloaded'});
+    await preview.waitForSelector('.pattern-row');
+    assert.equal(await preview.$eval('#cut',e=>e.value),'main');
+    assert.equal(await preview.$eval('#variant-title',e=>e.textContent),'Dettato · with vocals');
+    assert.equal(await preview.$eval('.pattern-row button',e=>e.disabled),true);
+    await notes.continue();
+    await preview.waitForSelector('.pattern-row button:enabled');
+    await saved.close();await preview.close();
     const page=await browser.newPage();
     const errors=[];page.on('pageerror',error=>errors.push(error.message));
     await page.evaluateOnNewDocument(()=>{
@@ -51,6 +83,9 @@ async function run() {
     await page.goto('http://127.0.0.1:'+server.address().port);
     await page.waitForSelector('#play:enabled');
     assert.equal(await page.$eval('#count',e=>e.textContent),'2 songs');
+    await page.waitForSelector('#patterns .pattern-row button',{visible:true});
+    assert.equal(await page.$('#patterns summary'),null);
+    assert.equal(await page.$eval('#patterns .pattern-row select',e=>e.selectedOptions[0].text.startsWith('Bar ')),true);
     assert.equal(await page.$eval('#results li a', e=>e.href),'https://example.org/score');
     await page.select('#review-filter','retained');
     assert.deepEqual(await page.$$eval('.entry',rows=>rows.map(r=>r.dataset.id)),['other']);
@@ -144,6 +179,26 @@ async function run() {
     await page.waitForFunction(()=>+document.querySelector('#seek').value===1.5);
     await page.select('#cut','main');
     await page.waitForFunction(()=>+document.querySelector('#seek').value===0);
+    await page.waitForSelector('.pattern-row');
+    const row='.pattern-row:first-child';
+    await page.select('#pattern-part','groups');
+    assert.match(await page.$eval(row+' strong',e=>e.textContent),/Keys \+ Bass/);
+    assert.match(await page.$eval(row+' canvas',e=>e.getAttribute('aria-label')),/Keys, Bass/);
+    const occurrences=await page.$$eval(row+' option',options=>options.map(o=>o.value));
+    assert.ok(occurrences.length>=2);
+    assert.equal(await page.$$eval(row+' .pattern-strip i',marks=>marks.length),occurrences.length);
+    await page.select(row+' select',occurrences[1]);
+    await page.waitForFunction(()=>window.level?.()>.004 && document.querySelector('#loop').textContent==='Loop phrase');
+    assert.equal(await page.$eval('#parts button',e=>e.getAttribute('aria-pressed')),'true');
+    assert.equal(await page.$$eval('#parts button[aria-pressed=true]',els=>els.length),2);
+    const start=[-.75,.25,1.25,2.5,3.5,4.5,5.5,6.5,7.5][Number(occurrences[1])];
+    await page.waitForFunction(start=>{
+      const t=Number(document.querySelector('#seek').value);
+      if(t>start+.7)window.reachedPhraseEnd=true;
+      return window.reachedPhraseEnd && t>=start-.01 && t<start+.15;
+    },{timeout:5000,polling:20},start);
+    await page.click(row+' button');
+    assert.equal(await page.$eval('#loop',e=>e.textContent),'Loop 4 bars');
     assert.deepEqual(errors,[]);
     console.log('Passed browser playback, audible MIDI, same-position comparisons, solo, loop, recording and library navigation.');
   } finally {

@@ -1,5 +1,6 @@
 """Recording-clock regressions for dense chords, short reattacks and authoritative score publication."""
 
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -24,6 +25,32 @@ from starred_arrangements import install_authored_midi
 
 
 class CatalogRhythm(unittest.TestCase):
+    def test_standalone_chart_keeps_its_own_clock_and_playable_asset(self):
+        from midi_zone import add_standalone_charts
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            chart = root / "standalone" / "test-chart"
+            chart.mkdir(parents=True)
+            (root / "songs").mkdir()
+            (root / "assets").mkdir()
+            write_parts(chart / "band.mid", "Band", [("Bass", 33, 64, [[0, 500, 40, 90]])],
+                        2, 120, [0])
+            cut = dict(id="full", firstBar=0, bars=[0, 2], seconds=2,
+                       versions=[dict(id="chart", midi="band.mid")])
+            (chart / "song.json").write_text(json.dumps(dict(title="Test", artist="Band", cut=cut)))
+            listing = [dict(id="existing")]
+            add_standalone_charts(root, root, listing)
+            self.assertEqual([row["id"] for row in listing], ["existing", "test-chart"])
+            song = json.loads((root / "songs/test-chart.json").read_text())
+            saved = song["cuts"][0]
+            self.assertEqual(saved["bars"], [0, 2])
+            asset_id = saved["versions"][0]["asset"]
+            self.assertEqual((root / "assets" / (asset_id + ".mid")).read_bytes(),
+                             (chart / "band.mid").read_bytes())
+            notes = json.loads((root / "assets" / (asset_id + ".json")).read_text())
+            self.assertEqual(notes["tracks"][0]["notes"], [[0, 500, 40, 90]])
+
     def test_roll_and_trimmed_midi_follow_the_same_offbeat_cut(self):
         from midi_zone import roll_grid, write_part_region
         from midi_reference import read_parts

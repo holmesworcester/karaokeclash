@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Repeated patterns · MIDI Zone guide</title>
+  <link rel="stylesheet" href="../zone.css">
+</head>
+<body><main class="saved-patterns">
+<h1>Repeated patterns in MIDI Zone</h1>
+<p>A pattern is a phrase that recurs on one MIDI part or several parts together within one arrangement and section of a song. Export finds the matches and saves them. Opening the player, switching arrangements, or filtering the list reads those saved results.</p>
+
+<section id="listen">
+<h2>Find and listen to a phrase</h2>
+<ol>
+  <li>Select the song, choose its <strong>Section</strong>, then choose an arrangement. Use the full song to find later returns. Main and Teaser each have their own results.</li>
+  <li>Under <strong>Repeated patterns</strong>, groups with the most instruments appear first. Choose <strong>Multiple parts together</strong> to focus on groups, or choose an instrument to see its solo and group phrases. Each row represents one phrase. Its length is shown in bars and in seconds at its first occurrence. The strip spans the entire selected section. Touching marks show consecutive passes. Gaps show how long you wait for the phrase to return. The part filter appears when multiple parts have matches.</li>
+  <li>Press <strong>Loop 1 bar</strong>, <strong>Loop 2 bars</strong>, or the length shown to hear the selected occurrence. Click another mark or choose another bar from the occurrence menu to compare it. The note preview has one lane per instrument in title order, with pitch increasing upwards within each lane. Bright vertical lines mark bars and dimmer ones mark beats. Playback solos the listed MIDI channels and loops between the two downbeats bounding that occurrence. Press the same loop button again to stop.</li>
+  <li>Use <strong>View saved patterns</strong> to read the tables without JavaScript or audio. <strong>Bars covered</strong> combines consecutive occurrences into an inclusive bar range. <strong>Audition in MIDI Zone</strong> opens the corresponding cut and arrangement.</li>
+</ol>
+</section>
+
+<section id="examples">
+<h2>Listen for a return or a continuous run</h2>
+<p>In the full Dettato extraction of <strong>Bellissima</strong>, the synth lead and double bass play an eight-bar phrase starting at bars 50 and 66. Press <strong>Loop 8 bars</strong>, then choose bar 66 in that row to compare the return. The strip shows eight bars between the two passages. The saved arrangement has 20 single-part patterns and 10 groups, with up to two parts per group. <a href="../?cut=full&amp;arrangement=dettato&amp;view=patterns#bellissima-2f0c9a">Open Bellissima’s loops</a>.</p>
+<p>In Yazoo’s <strong>Only You</strong>, find the four-bar row for Marimba + Bass + Sequencer + Strings. Its four starts at bars 68, 72, 76 and 80 form one continuous 16-bar run through bar 83. For a more widely spaced return, listen to Marimba + Bass + Sequencer + Vocal melody. That eight-bar phrase starts at bars 27, 43 and 59. This sequenced MIDI chart has 18 single-part patterns and 26 groups, with up to four parts per group. <a href="../?cut=full&amp;arrangement=chart&amp;view=patterns#only-you-yazoo">Open Only You’s loops</a>.</p>
+<p>Each row counts once regardless of how often it returns. A passage can appear in both a solo row and a group row, so adding the rows’ covered bars can exceed the length of the song. Counts describe the selected arrangement and can change with its transcription or bar grid.</p>
+</section>
+
+<section id="matching">
+<h2>What counts as a match?</h2>
+<p>This is a deterministic MIDI comparison. It runs offline on the notes and bar boundaries supplied by the arrangement. The detector rounds each note attack to the nearest sixteenth of its measured bar and records its MIDI pitch. Multiple attacks at the same pitch and grid position count once. The original MIDI timing remains available for playback. Velocity and note release do not contribute to the match score.</p>
+<p>The detector skips the General MIDI drum channel (channel 10, stored as index 9). Pitched percussion on melodic channels is eligible. On each eligible track the detector compares complete windows of 1, 2, 4, and 8 bars within the arrangement’s time range. The first and last bars must contain attacks. Similarity is twice the number of shared pitch-and-position pairs divided by the total pair counts in both windows. A score of 0.76 or higher qualifies. For example, if two windows each have ten distinct attacks and eight agree in pitch, bar offset and grid position, the score is 16 / 20 = 0.80. A phrase needs at least two nonoverlapping occurrences, so a few missing or extra attacks can still yield a match.</p>
+<p>To limit duplicates, the detector skips longer windows whose two halves already match. It greedily selects the candidate with the most additional repeated bars, scored as <code>(occurrences − 1) × length</code>, then reserves those bars on that track. Other tracks can have patterns at the same time. Single-part rows are ranked by total bars covered. Its count depends on the transcription, grid, window lengths, and threshold. Transposition, a pickup crossing a downbeat, or differences in note sustain can make the detected grouping differ from what you hear.</p>
+<p>For ensembles the detector compares aligned pairs of complete windows of the same lengths, independently of the single-part selections. Each part must have attacks and meet the same 0.76 threshold against its own seed phrase. For every pair it takes all qualifying parts together. The group must have attacks in its opening and closing bars, but individual parts can enter late or rest. Additional nonoverlapping windows can join a group when every member matches the seed. A smaller group can recur in more places than a larger one. The exporter prefers more parts, then more covered bars, then shorter loops, and reserves bars separately for each exact group. “Up to” reports the largest matching group under these rules.</p>
+</section>
+
+<section id="export">
+<h2>Where matching belongs in export</h2>
+<p>Run the standard private export from the repository root. Set <code>PRIVATE_WEB</code> to the private web root and <code>PRIVATE_DATA</code> to the private library data root.</p>
+<pre><code>scripts/build-midi-zone "$PRIVATE_WEB/midi-zone" --experiments "$PRIVATE_DATA/midi-zone/experiments"</code></pre>
+<ol>
+  <li><code>linux-four/midi_zone.py</code> exports the catalog, cuts, arrangements, and MIDI assets. Each arrangement identifies its own note asset. The cut supplies the arrangement’s bar boundaries in seconds and its first displayed bar number.</li>
+  <li><code>midi-zone/export-patterns.mjs</code> reads the finished catalog and runs <code>findPatterns</code> from <code>midi-zone/patterns.js</code> for every cut and arrangement. It reads <code>assets/&lt;asset&gt;.json</code> and applies the arrangement’s optional coverage range. Existing Dettato or other MIDI extractions are sufficient input.</li>
+  <li>The exporter writes the results into each arrangement in <code>songs/&lt;song-id&gt;.json</code>. It also writes <code>patterns/index.html</code> and one static table page per song at <code>patterns/&lt;song-id&gt;.html</code>. The build publishes the player entry page after the pattern step succeeds. Keep the song records, static pages, and playback assets together in the private export.</li>
+</ol>
+<p>A MIDI-only session such as <em>Only You</em> enters through <code>--experiments</code>. Put its MIDI file beside <code>standalone/&lt;song-id&gt;/song.json</code> inside the experiments directory. The manifest supplies <code>title</code>, <code>artist</code> and a <code>cut</code> with the chart’s time grid and versions. Each version’s <code>midi</code> field names its local MIDI file. The exporter converts it into the same playback and note assets used by the matcher. For <em>Only You</em>, parallel lines on one instrument channel were grouped before export so a solo button auditions the part shown.</p>
+<p>Each arrangement stores <code>patternParts</code> in asset track order and a <code>patterns</code> array. For example, <code>{"track":0,"length":2,"hits":[4,6,20]}</code> means track index 0 has a two-bar phrase starting at three zero-based positions in <code>cut.bars</code>. The separate <code>groupPatterns</code> array uses <code>"tracks":[0,2]</code> in place of <code>"track":0</code>. Both instrument indices refer to the same arrangement asset and share the listed occurrence boundaries. For a hit at <code>i</code>, the displayed bar is <code>cut.firstBar + i</code> and playback spans <code>cut.bars[i]</code> through <code>cut.bars[i + length]</code> in seconds.</p>
+</section>
+
+<section id="maintenance">
+<h2>Refresh and verify an export</h2>
+<p>Run the full export after changing MIDI, track order, cut boundaries, the recording grid, or arrangement coverage. For a detector or guide change on an otherwise current, complete export, regenerate the saved results and run the MIDI Zone tests.</p>
+<pre><code>node midi-zone/export-patterns.mjs "$PRIVATE_WEB/midi-zone"
+mise run test-midi-zone</code></pre>
+<p>The named Mise task also runs in CI. It checks a returning riff with timing jitter and a missing attack, exports a fixture library, reads its static tables with JavaScript disabled, and exercises phrase playback in Chromium.</p>
+<p><strong>Zero repeated patterns</strong> is a valid saved result, especially on a short cut. <strong>Saved patterns are unavailable</strong> means the player could not find the expected arrays for that arrangement. Check the exact song, cut, and version in the exported JSON and rerun the appropriate export. If rows appear but playback stays disabled, check the arrangement’s note asset. The list can render before that asset finishes loading.</p>
+<p>Maintain this guide in <code>midi-zone/patterns/guide.html</code>. When matching rules, saved fields, export order, or audition controls change, update the corresponding section and its tests in the same change. The pattern export publishes this source as the private site’s <code>patterns/guide.html</code>.</p>
+</section>
+</main></body></html>
