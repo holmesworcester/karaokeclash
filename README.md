@@ -112,6 +112,8 @@ Reopen the desk, choose **Computer** on a song with timed lyrics, and enable **T
 
 ### Map a hardware MIDI controller
 
+To try mapping with an on-screen piano, follow the [keyboard walkthrough with screenshots](linux-four/midi-guide/README.md).
+
 Click **MIDI Map** or press **Ctrl+M**. Click a highlighted dial, fader, button or selector, then move the hardware control. The desk shows its device, channel and message on hover and in the mapping bar. The selector in the bar also reaches hidden or disabled controls. Leave Map Mode to play. Mappings are saved in the desk session and reconnect by JACK source port name.
 
 Knobs, faders and the mod wheel default to absolute CC. For an endless encoder choose its relative format (two’s complement, binary offset or sign/magnitude). Pitch bend uses the full 14-bit range. **Min %** and **Max %** set the endpoints within the desk control’s range. Swap them to reverse direction. Notes default to **Toggle**. Choose **Momentary** for a control that should return on key release. Action buttons such as “next bar” fire once per press. To replace a binding, select the control and move the new source. **Clear** removes just the selected binding.
