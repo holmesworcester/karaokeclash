@@ -163,7 +163,9 @@ public:
 };
 
 class ClearChord {
+public:
     struct Oscillator { float phase=0, second=.37f, mellow=0; };
+private:
     Oscillator keys[128]{}, riff{}, lead{};
     float step[128]{}, power=0, scale=0;
     float gains[128]{};
@@ -224,6 +226,9 @@ public:
     float incrementAt(float pitch) const {
         int k=int(pitch);
         return (step[k]+(step[std::min(127,k+1)]-step[k])*(pitch-k))*pitchRatio;
+    }
+    float builderTone(Oscillator &osc,float pitch) {
+        return wave(osc, incrementAt(pitch), .75f, 0.f);
     }
     float next(float brightness,float unison=0,float riffPitch=-1,float riffGain=0,
                float leadPitch=-1,float leadGain=0, const float *pan=nullptr, float *sideOut=nullptr) {

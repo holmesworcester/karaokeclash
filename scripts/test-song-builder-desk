@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+config=${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime
+if [[ -z ${KARAOKE_RUNTIME:-} && -f $config ]]; then IFS= read -r KARAOKE_RUNTIME < "$config"; fi
+if [[ -z ${KARAOKE_RUNTIME:-} ]]; then
+    archive=KaraokePlayground-4-linux-x86_64.tar.gz
+    curl -fsSL --retry 3 "https://github.com/holmesworcester/karaokeclash/releases/download/four-way-linux-clean/$archive" -o "$work/$archive"
+    (cd "$work" && echo "1328377b3cf47723d053606252f416dbcd226b2556586056a2d41b4620884048  $archive" | sha256sum -c -)
+    tar -xzf "$work/$archive" -C "$work"
+    KARAOKE_RUNTIME="$work/KaraokePlayground-4-linux-x86_64"
+fi
+export KARAOKE_RUNTIME
+engine=$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")
+export KARAOKE_DESK_ENGINE="$engine" PYTHONPATH="$PWD/linux-four:$PWD/tests:$KARAOKE_RUNTIME/linux-four"
+export KARAOKE_DATA="$work/library" KARAOKE_IMPORTS="$work/library/songs" KARAOKE_STATE="$work/session.json"
+export KARAOKE_SONG_BUILDER_DB="$work/versions.sqlite3" KARAOKE_MIDI_ZONE="$work/zone"
+export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+mkdir -p build/evidence/song-builder
+xvfb-run -a /usr/bin/python3 -Wignore::DeprecationWarning -m unittest -v song_builder_desk_native_test test_audio_routing 2>&1 | tee build/evidence/song-builder/desk-test.log

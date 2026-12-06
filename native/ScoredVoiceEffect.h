@@ -18,6 +18,7 @@ class ScoredVoiceEffect {
     CarrierStereo talStereo;
     int lastMode=0;
     unsigned quietFrames=0, quietHold=0;
+    BuilderVoice builder;
     ClearVoice vocoder;
     VocalBass bass;
     ClearChord chord;
@@ -55,12 +56,28 @@ public:
     bool talReady() const { return tal.ready(); }
 
     void prepare(double hz) {
+        builder.prepare(hz);
         rate=hz; quietHold=unsigned(.012*hz); lastScore=nullptr; previous=nullptr; gate=0;
         vocoder.prepare(hz); chord.prepare(hz); tal.prepare(hz); harmony.prepare(hz); talStereo.prepare(hz); bass.prepare(hz);
     }
 
     void process(float *signal, unsigned n, double time, const Score &score, int mode, double speed,
-                 bool preview, float *carrierOut, float *carrierSide, float *voiceSide) {
+                 bool preview, float *carrierOut, float *carrierSide, float *voiceSide, double beatSeconds=.5, unsigned lane=0) {
+        if (score.builder && (mode==1 || mode==0)) {
+            if (lastScore!=&score || lastMode!=mode) builder.reset();
+            if (carrierSide) std::fill_n(carrierSide,n,0.f);
+            std::fill_n(voiceSide,n,0.f);
+            builder.process(*score.builder,signal,carrierOut,n,time,speed,beatSeconds,targetClarity.load(),preview,lane,mode==0);
+            lastScore=&score; lastMode=mode;
+            return;
+        }
+        builder.reset();
+        if (score.chords.empty()) {
+            std::fill_n(signal,n,0.f); std::fill_n(voiceSide,n,0.f);
+            if (carrierOut) std::fill_n(carrierOut,n,0.f);
+            if (carrierSide) std::fill_n(carrierSide,n,0.f);
+            return;
+        }
         bool changed=lastScore!=&score || mode!=lastMode || preview!=previewing;
         // With the transport stopped there is no backing clock to follow.
         // Let the mic or Hear sample audition the new score from its first attack.
@@ -175,5 +192,5 @@ public:
             }
         }
     }
-    void deselect() { lastScore=nullptr; }
+    void deselect() { builder.reset(); lastScore=nullptr; }
 };
