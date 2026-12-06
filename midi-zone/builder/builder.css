@@ -428,8 +428,6 @@ audio {
   background: linear-gradient(to right, #fff var(--sweep), #cdcfcd var(--sweep));
   background-clip: text;
   -webkit-text-fill-color: transparent;
-  text-decoration: underline solid white 2px;
-  text-underline-offset: 0.14em;
 }
 .audience-rest {
   font-size: 0.85rem;

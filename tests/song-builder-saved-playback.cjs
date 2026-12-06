@@ -156,6 +156,20 @@ async function audition(page, entry, version) {
       { timeout: 4500 },
       { mic, word, time },
     );
+    const paint = await page.$eval('#karaoke [data-mic="' + mic + '"] .current', (el) => {
+      const style = getComputedStyle(el);
+      return {
+        decoration: style.textDecorationLine,
+        clip: style.backgroundClip,
+        gradient: style.backgroundImage,
+      };
+    });
+    assert.equal(paint.decoration, 'none');
+    assert.equal(paint.clip, 'text');
+    assert.match(paint.gradient, /linear-gradient\(to right,/);
+    const stops = [...paint.gradient.matchAll(/([\d.]+)%/g)].map((stop) => Number(stop[1]));
+    assert.equal(stops.length, 2);
+    assert.ok(stops.every((stop) => Math.abs(stop - 50) < 3), 'Sweep bisects the word at its midpoint');
     activeWords.push({ mic, time, text: word.text });
   }
   // Sample the decoded mix at a bar where the seed verified an audible carrier.
