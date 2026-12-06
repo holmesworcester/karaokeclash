@@ -1,88 +1,21 @@
 """Compose three accompaniment mic lanes from the lead recording's vocal MIDI.
 
 Times are compared on the measured bar map at 32 positions per bar. Playback
-still uses the original unquantized MIDI and lyric times. The lyric comparison
-is a small, local English word/theme index; scores are audition suggestions.
+still uses the original unquantized MIDI and lyric times. Lyric relationships
+use section reviews and an offline recording-local TF-IDF context model.
 """
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from functools import lru_cache
 import math
 import re
 from statistics import median
-import unicodedata
 
 from song_builder_audio import bar_phase, bar_time, compile_draft
+from song_builder_lyrics import LyricModel, annotate_sections, tokens
 
 GRID = 32
 FULL_BAR = (1 << GRID) - 1
-TOKEN = re.compile(r"[^\W_]+(?:['’][^\W_]+)*", re.UNICODE)
-STOP = set("a an the my your their his her our i me we you he she it they them to of at in and or as is am are was be been this that oh yeah la doo ah".split())
-NEGATE = {"no", "not", "never", "without", "won't", "don't", "can't"}
-# Contrasts have two poles. Both sets also supply the *same* theme.
-MOODS = {
-    "closeness": ("together stay stays hold holds hug kiss love close embrace welcome", "alone lonely gone goodbye leave leaves left apart distant abandoned"),
-    "joy": ("happy joy glad smile smiles laugh laughing delight celebrate pleasure", "sad sorrow cry crying tears misery hurt hurts pain grief miserable"),
-    "hope": ("hope dream dreams dawn bright believe faith tomorrow courage", "despair hopeless doubt surrender defeated"),
-    "calm": ("calm quiet safe peace rest still gentle relief ease", "afraid fear dread panic frantic rage angry chaos scream terrified"),
-}
-THEMES = {
-    "contact": "call called calling calls phone telephone ring answer answered letter message text dial",
-    "home": "home house room door window family bed street hometown",
-    "time": "yesterday tomorrow forever clock minute hour memory remember again tonight night",
-    "travel": "road leave drive train car ride away miles run wander walk",
-    "music": "sing song beat drum dance dancing rhythm play hear sound",
-    "water": "water rain ocean river sea wave flood tears",
-    "light": "sun moon light dark stars night day dawn shadow",
-    "love": "love lover heart romance kiss darling sweetheart",
-}
-POLES = {word: (theme, sign) for theme, poles in MOODS.items()
-         for sign, words in zip((1, -1), poles) for word in words.split()}
-TOPICS = {key: set(values.split()) for key, values in THEMES.items()}
-
-
-@dataclass(frozen=True)
-class Lyrics:
-    words: frozenset
-    themes: frozenset
-    mood: tuple
-
-
-@lru_cache(maxsize=4096)
-def _lyrics(text):
-    tokens = TOKEN.findall(unicodedata.normalize("NFKC", text).lower().replace("’", "'"))
-    words = frozenset(word for word in tokens if word not in STOP)
-    themes = {theme for theme, items in TOPICS.items() if words & items}
-    mood = Counter()
-    for i, word in enumerate(tokens):
-        if word not in POLES:
-            continue
-        theme, sign = POLES[word]
-        negated = any(w in NEGATE or w.endswith("n't") for w in tokens[max(0, i - 2):i])
-        mood[theme] += -sign if negated else sign
-        themes.add(theme)
-    return Lyrics(words, frozenset(themes), tuple(sorted(mood.items())))
-
-
-@lru_cache(maxsize=8192)
-def _relationship(a, b, mode):
-    if mode == "words":
-        overlap = a.words & b.words
-        score = len(overlap) / math.sqrt(max(1, len(a.words) * len(b.words)))
-        return score, ("shared words “" + ", ".join(sorted(overlap)[:3]) + "”") if overlap else ""
-    if mode == "themes":
-        overlap = a.themes & b.themes
-        score = len(overlap) / math.sqrt(max(1, len(a.themes) * len(b.themes)))
-        return score, ("shared theme: " + ", ".join(sorted(overlap)[:2])) if overlap else ""
-    if mode == "opposite":
-        left, right = dict(a.mood), dict(b.mood)
-        conflicts = {k for k in left.keys() & right.keys() if left[k] * right[k] < 0}
-        same = {k for k in left.keys() & right.keys() if left[k] * right[k] > 0}
-        if conflicts:
-            return min(1.0, 0.8 + 0.2 * len(a.themes & b.themes)), "contrasting " + ", ".join(sorted(conflicts)) + " cues"
-        return (-0.25 if same else 0.0), ""
-    return 0.0, ""
 
 
 def _run(first, end):
@@ -109,7 +42,7 @@ class Clip:
     rate: float
     length: int
     rhythm: Rhythm
-    lyrics: Lyrics
+    words: frozenset
 
 
 def _note_features(notes, word_starts=()):
@@ -145,7 +78,7 @@ def _clips(song):
             continue
         origin = sec["startBar"]
         words = sorted(bar_phase(bars, w[1]) - origin for w in sec.get("words", [])
-                       if w[1] < sec["end"] and w[2] > sec["start"] and _lyrics(w[0]).words)
+                       if w[1] < sec["end"] and w[2] > sec["start"] and tokens(w[0]))
         end_phase = bar_phase(bars, sec["end"]) - origin
         for voice_id, rows, starts, max_len in voices:
             first = bisect_left(starts, sec["start"] - max_len)
@@ -171,7 +104,7 @@ def _clips(song):
                         rhythm.down |= attack
                 if rhythm.sounding:
                     clips.append(Clip(sec, voice_id, rate, max(1, math.ceil(end_phase / rate - 1e-8)),
-                                      rhythm, _lyrics(sec["text"])))
+                                      rhythm, frozenset(tokens(sec["text"]))))
     return clips
 
 
@@ -233,16 +166,16 @@ def _lead_at(song, first, end):
     current = max(secs, key=lambda s: max(0, min(hi, s["end"]) - max(lo, s["start"])))
     words = [w[0] for w in current.get("words", []) if w[1] < hi and w[2] > lo]
     if words:
-        return current, _lyrics(" ".join(words))
+        return current, " ".join(words)
     previous = [s for s in secs if s["start"] <= lo]
     if previous:
         current = max(previous, key=lambda s: s["start"])
         preceding = [w[0] for w in current.get("words", []) if w[1] <= lo]
         if preceding:
-            return current, _lyrics(" ".join(preceding[-10:]))
+            return current, " ".join(preceding[-10:])
     if previous or current["start"] < hi:
-        return current, _lyrics(current["text"])
-    return None, _lyrics("")
+        return current, current["text"]
+    return None, ""
 
 
 def _local(rhythm, start, length):
@@ -260,7 +193,7 @@ class Fit:
     relation: str
 
 
-def _fits(song, rhythm, clips, start, limit, pref, seen, remembered):
+def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model):
     target_cache, lead_cache, best = {}, {}, []
     first = song["bars"][start]
     duration = max(song["seconds"], 1)
@@ -279,11 +212,12 @@ def _fits(song, rhythm, clips, start, limit, pref, seen, remembered):
         contour = (_recall(_close(vocal.up), target.up) + _recall(_close(vocal.down), target.down)) / 2
         sound_time = _recall(vocal.sounding, target.sounding)
         lead, lyrics = lead_cache[length]
-        heard = clip.lyrics
+        heard = clip.section["text"]
         if length < clip.length and clip.section.get("words"):
             cutoff = bar_time(song["bars"], clip.section["startBar"] + length * clip.rate)
-            heard = _lyrics(" ".join(w for w, a, _ in clip.section["words"] if a < cutoff))
-        relation, explanation = _relationship(lyrics, heard, pref["relationship"])
+            heard = " ".join(w for w, a, _ in clip.section["words"] if a < cutoff)
+        relation, explanation = (model.compare(lead["id"], lyrics, clip.section["id"], heard, pref["relationship"])
+                                 if model and lead else (0., ""))
         structure = bool(lead and _section_kind(lead) == _section_kind(clip.section))
         progression = max(0, 1 - abs(clip.section["start"] - first) / duration)
         # Score a placement as a whole so chopping phrases at a boundary is
@@ -293,11 +227,11 @@ def _fits(song, rhythm, clips, start, limit, pref, seen, remembered):
         score -= 0.38 * (1 - length / clip.length)
         if clip.rate != 1:
             score -= 0.12 if pref["musicalVariation"] == "varied" else 0.3
-        count = seen[clip.lyrics.words]
+        count = seen[clip.words]
         if pref["lyricVariety"] == "varied":
             score -= min(2.5, 0.9 * count)
         else:
-            score += 0.55 * (remembered == clip.lyrics.words)
+            score += 0.55 * (remembered == clip.words)
         best.append(Fit(score, clip, start + length, coverage, accents, explanation))
     return sorted(best, key=lambda f: -f.score)
 
@@ -317,7 +251,7 @@ def _fx(fit, varied):
     return mode, sustain, {"beats": beats, "decay": decay, "resetBar": fit.end}
 
 
-def _group_parts(song, tracks, target, clips, prefs, option, group, group_count):
+def _group_parts(song, tracks, target, clips, prefs, option, group, group_count, model):
     rhythm, events = target
     bars = song["bars"]
     first, last = 0, len(bars) - 1
@@ -347,7 +281,7 @@ def _group_parts(song, tracks, target, clips, prefs, option, group, group_count)
         if 0 < singers_waiting < len(active_bars) and active_bars[-singers_waiting] > first:
             limit = min(limit, active_bars[-singers_waiting])
         signature = pattern_at.get(first, ((rhythm.onsets >> (first * GRID)) & FULL_BAR,))
-        ranked = _fits(song, rhythm, clips, first, limit, prefs, seen, pattern_memory.get(signature))
+        ranked = _fits(song, rhythm, clips, first, limit, prefs, seen, pattern_memory.get(signature), model)
         if not ranked:
             first += 1
             continue
@@ -373,8 +307,8 @@ def _group_parts(song, tracks, target, clips, prefs, option, group, group_count)
                       "instruments": [t["id"] for t in tracks], "rate": clip.rate, "mode": mode,
                       "glideMs": 40 if varied else 0, "sustainMs": sustain, "offsetBeats": 0,
                       "delay": delay, "reason": " · ".join(reasons)})
-        seen[clip.lyrics.words] += 1
-        pattern_memory[signature] = clip.lyrics.words
+        seen[clip.words] += 1
+        pattern_memory[signature] = clip.words
         first = fit.end
     return parts
 
@@ -445,6 +379,7 @@ def suggest(song, preferences=None):
     clips = _clips(song)
     if not clips:
         return []
+    model = LyricModel(song["sections"]) if prefs["relationship"] in ("words", "themes", "opposite") else None
     target_layouts = {}
     drafts = []
     for option in range(count):
@@ -457,7 +392,7 @@ def suggest(song, preferences=None):
             return []
         parts = []
         for i, (tracks, target) in enumerate(targets):
-            parts.extend(_group_parts(song, tracks, target, clips, prefs, option, (i + layout) % len(targets), len(targets)))
+            parts.extend(_group_parts(song, tracks, target, clips, prefs, option, (i + layout) % len(targets), len(targets), model))
         parts.sort(key=lambda p: (p["startBar"], p["mic"]))
         drafts.append({"name": f"Same song {option + 1}", "song": song["id"], "arrangement": song["arrangement"],
                        "parts": parts, "preferences": prefs.copy(), "summary": _coverage(song, parts)})

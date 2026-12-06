@@ -6,7 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
-from song_builder_match import suggest
+from song_builder_match import suggest, annotate_sections
 
 
 def score():
@@ -84,6 +84,74 @@ class SameSongArranger(unittest.TestCase):
         self.assertIn("contrasting closeness", answer["reason"])
         theme = suggest(song, {"relationship": "themes"})[0]["parts"][0]
         self.assertIn("shared theme", theme["reason"])
+
+    def test_recording_trains_theme_matches_beyond_word_overlap(self):
+        song = score()
+        # The lead line has no scored source voice here. Two candidate sung
+        # parts elsewhere have identical notes. A third lyric passage supplies
+        # the recording-specific association between otherwise unrelated words.
+        for section, text in zip(song["sections"], ("capsule beacon", "candy toffee",
+                                                    "launchpad rocket", "capsule beacon launchpad rocket")):
+            section.update(text=text, words=[], label="Verse")
+        a, b = song["bars"][3], song["bars"][7]
+        song["voices"][0]["notes"] = [n for n in song["voices"][0]["notes"] if a <= n[0] < b]
+        basic = suggest(song, {"optionCount": 1})[0]["parts"][0]
+        model = suggest(song, {"relationship": "themes", "optionCount": 1})[0]["parts"][0]
+        self.assertEqual(basic["section"], "s1")
+        self.assertEqual(model["section"], "s2")
+        self.assertIn("related words in this song", model["reason"])
+        song["sections"][3]["text"] = "capsule beacon candy toffee"
+        changed = suggest(song, {"relationship": "themes", "optionCount": 1})[0]["parts"][0]
+        self.assertEqual(changed["section"], "s1")
+
+    def test_operator_review_controls_same_song_ranking(self):
+        song = score()
+        moods = [["calm"], ["calm"], ["tense"], []]
+        themes = [["late-night calls"], [], ["late-night calls"], []]
+        for s, mood, tags in zip(song["sections"], moods, themes):
+            s.update(words=[], text="I am happy", review={"mood": mood, "themes": tags})
+        # The lead text and pitches are identical. Only the listening review
+        # distinguishes the intended ironic interpretation and recurring topic.
+        # Keep the lead as the comparison target, but not an eligible donor.
+        song["voices"][0]["notes"] = [n for n in song["voices"][0]["notes"] if n[0] >= song["bars"][3]]
+        for pref in ("themes", "opposite"):
+            top = suggest(song, {"relationship": pref, "optionCount": 1})[0]["parts"][0]
+            self.assertEqual(top["section"], "s2")
+        tags = annotate_sections(song)
+        self.assertEqual(tags["s1"]["themes"], [])
+        self.assertEqual(tags["s2"]["mood"], ["tense"])
+        self.assertEqual(tags["s3"]["mood"], [])
+        self.assertTrue(tags["s1"]["themesReviewed"])
+        self.assertEqual(tags["s3"]["confidence"], "reviewed")
+        # A later review is read fresh and the newly generated choices change.
+        song["sections"][1]["review"]["mood"] = ["tense"]
+        song["sections"][2]["review"]["mood"] = ["calm"]
+        changed = suggest(song, {"relationship": "opposite", "optionCount": 1})[0]["parts"][0]
+        self.assertEqual(changed["section"], "s1")
+
+    def test_mood_negation_intensity_and_uncertainty(self):
+        song = score()
+        for s, text in zip(song["sections"], ("not happy, stay calm", "not sad but very afraid", "capsule rocket", "glad but very sad")):
+            s.update(text=text, words=[])
+        notes = annotate_sections(song)
+        self.assertEqual(set(notes["s0"]["mood"]), {"sad", "calm", "affectionate"})
+        self.assertEqual(set(notes["s1"]["mood"]), {"joyful", "tense"})
+        self.assertEqual(notes["s2"]["confidence"], "uncertain")
+        self.assertEqual(notes["s3"]["mood"], ["sad"])
+
+    def test_reviewed_example_labels_an_unrated_return_and_can_be_suppressed(self):
+        song = score()
+        for s in song["sections"]:
+            s.update(text="capsule launch orbit", words=[])
+        song["sections"][0]["review"] = {"mood": ["hopeful"], "themes": ["space flight"]}
+        song["sections"][2]["review"] = {"mood": [], "themes": []}
+        reviewed = annotate_sections(song)
+        self.assertEqual(reviewed["s1"]["mood"], ["hopeful"])
+        self.assertEqual(reviewed["s1"]["themes"], ["space flight"])
+        self.assertIn("Mood inferred from reviewed Chorus 1", reviewed["s1"]["evidence"])
+        self.assertFalse(reviewed["s1"]["moodReviewed"])
+        self.assertEqual(reviewed["s2"]["mood"], [])
+        self.assertEqual(reviewed["s2"]["themes"], [])
 
     def test_density_can_pick_half_or_double_speed(self):
         song = score()
