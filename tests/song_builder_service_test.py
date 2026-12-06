@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import shutil
+import subprocess
 import tempfile
 import unittest
 from urllib.parse import urlsplit
@@ -31,6 +32,61 @@ class ServiceTest(unittest.TestCase):
             body = res.read()
             return res.status, json.loads(body) if res.getheader("Content-Type").startswith("application/json") else body
 
+    def test_saved_mix_is_seekable_and_lead_sheet_survives_unmarked_bars(self):
+        manifest = Path(os.environ["BUILDER_TEST_ZONE"]) / "songs/firework-test.json"
+        before = manifest.read_bytes()
+        book = json.loads(before)
+        full = next(c for c in book["cuts"] if c["id"] == "full")
+        # The final word has reliable timing, but occurs outside every donor
+        # lyric section. It must still be visible to the lead singer.
+        full["lyricLines"].append([["Goodnight", 7600, 7870]])
+        try:
+            manifest.write_text(json.dumps(book))
+            lead = self.req("api/songs/" + self.song)[1]
+            self.assertFalse(any(w[0] == "Goodnight" for s in lead["sections"] for w in s["words"]))
+            coda = [w for w in lead["leadWords"] if w["text"] == "Goodnight"]
+            self.assertEqual([(w["start"], w["end"], w["mic"]) for w in coda], [(7.6, 7.87, 0)])
+            draft = dict(song=self.song, arrangement="dettato", parts=[], name="Full song",
+                         example={"collection": "Examples", "style": "matched"})
+            code, saved = self.req("api/versions", draft)
+            self.assertEqual(code, 201, saved)
+        finally:
+            manifest.write_bytes(before)
+        version = saved["id"]
+        listed = self.req("api/versions?song=" + self.song)[1]
+        self.assertEqual(next(row for row in listed if row["id"] == version)["example"], draft["example"])
+        lyrics = self.req("api/versions/" + version + "/lyrics")[1]
+        self.assertEqual(lyrics["words"], [])
+        self.assertEqual([w for w in lyrics["leadWords"] if w["text"] == "Goodnight"], coda)
+        path = "/api/versions/" + version + "/mix.mp3"
+        host = urlsplit(os.environ["BUILDER_TEST_URL"])
+
+        def fetch(method="GET", span=None):
+            with closing(HTTPConnection(host.hostname, host.port, timeout=60)) as conn:
+                conn.request(method, path, headers={"Range": span} if span else {})
+                response = conn.getresponse()
+                return response.status, dict(response.getheaders()), response.read()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            initial, tail = pool.map(lambda span: fetch(span=span), ("bytes=0-63", "bytes=-64"))
+        status, headers, complete = fetch()
+        self.assertEqual((status, headers["Content-Type"], headers["Accept-Ranges"]), (200, "audio/mpeg", "bytes"))
+        size = len(complete)
+        self.assertGreater(size, 1000)
+        self.assertEqual(initial[0], 206)
+        self.assertEqual(initial[1]["Content-Range"], f"bytes 0-63/{size}")
+        self.assertEqual(initial[2], complete[:64])
+        self.assertEqual(tail[2], complete[-64:])
+        self.assertEqual(fetch(span=f"bytes={size}-")[0], 416)
+        self.assertEqual(fetch("HEAD")[1]["Content-Length"], str(size))
+        self.assertEqual(fetch("HEAD")[2], b"")
+        # Decode all the way through the saved file and verify the lead still
+        # has audible material in the final second, where a user can seek.
+        pcm = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-f", "mp3", "-i", "pipe:0",
+                                       "-f", "s16le", "-ar", "24000", "-ac", "1", "pipe:1"], input=complete)
+        self.assertGreaterEqual(len(pcm), round(7.87 * 24000) * 2)
+        self.assertTrue(any(pcm[-48000:]))
+
     def test_reopen_snapshot_and_duplicate(self):
         code, matches = self.req("api/matches", {"song": self.song})
         self.assertEqual(code, 200)
@@ -39,6 +95,8 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(draft["parts"])
         code, version = self.req("api/versions", draft)
         self.assertEqual(code, 201, version)
+        self.assertNotIn("example", next(row for row in self.req("api/versions?song=" + self.song)[1]
+                                         if row["id"] == version["id"]))
         code, first = self.req("api/preview", {"draft": version, "first": 2, "end": 4})
         self.assertEqual(code, 200, first[:160])
         with wave.open(io.BytesIO(first)) as stream:
@@ -71,6 +129,9 @@ class ServiceTest(unittest.TestCase):
                 copy = VersionStore(Path(folder) / "backup.sqlite3")
                 with closing(store.connect()) as src, closing(copy.connect()) as dest:
                     src.backup(dest)
+                metadata = copy.sources(version["id"], audio=False)[self.song]
+                self.assertTrue(metadata["sections"])
+                self.assertFalse(copy.media_cache.exists(), "Reading a backed-up chart must not copy media BLOBs")
                 frozen = copy.sources(version["id"])[self.song]
                 self.assertEqual(Path(frozen["_stems"]["guide"]).read_bytes(), prior_guide)
                 self.assertTrue(Path(frozen["_soundfont"]).is_file())
@@ -158,7 +219,9 @@ class ServiceTest(unittest.TestCase):
             shutil.copyfile(assets[0], folder / "keys.mid")
             shutil.copyfile(assets[1], folder / "singer.mid")
             data = dict(title="The new demo", artist="Test", downbeats=[.1, 2.1, 4.0, 6, 7.9], bpm=120,
-                        rows=[[["new", "verse"], [[200, 750], [800, 1500]]]], extraction=dict(lyricPart="voice",
+                        rows={"voice": [[["new"], [[200,750]]], [["verse"], [[800,1500]]], [["outro"], [[7600,7800]]]],
+                              "response": [[["echo"], [[2200,2600]]]]},
+                        lyricRegions=[{"kind":"verse", "startMs":200, "endMs":1500}], extraction=dict(lyricPart="voice",
                         detectedGrid=dict(downbeats=[.1, 2.1, 4., 6., 7.9], beatsPerBar=[4, 3, 4, 4]),
                         parts={"voice":dict(role="mixed-vocals", midi="singer.mid", label="Recorded vocal"),
                                "keys":dict(role="instrument", midi="keys.mid", label="Keys")}))
@@ -173,6 +236,10 @@ class ServiceTest(unittest.TestCase):
             self.assertLessEqual(score["bars"][0], 0)
             self.assertGreaterEqual(score["bars"][-1], score["seconds"])
             self.assertEqual(score["observedBeatsByBar"]["2"], 3)
+            self.assertEqual([(w["text"], w["line"]) for w in score["leadWords"]],
+                             [("new", 0), ("verse", 1), ("outro", 2)])
+            self.assertEqual(score["leadWords"][-1]["end"], 7.8)
+            self.assertFalse(any("outro" in s["text"] for s in score["sections"]))
             matches = self.req("api/matches", {"song": source_id})[1]
             self.assertTrue(matches)
             self.assertTrue(all(p["sourceSong"] == source_id for d in matches for p in d["parts"]))

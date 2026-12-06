@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+import threading
 from uuid import uuid4
 import zlib
 
@@ -20,6 +21,7 @@ def database_path():
 class VersionStore:
     def __init__(self, path):
         self.path = Path(path)
+        self._restore_lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
             db.executescript("""
@@ -74,6 +76,11 @@ class VersionStore:
         return digest
 
     def materialize(self, db, digest):
+        # Two browser requests can reopen the same backed-up asset concurrently.
+        with self._restore_lock:
+            return self._restore(db, digest)
+
+    def _restore(self, db, digest):
         folder = self.media_cache
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         target = folder / digest
@@ -112,12 +119,22 @@ class VersionStore:
         return saved
 
     def list_versions(self, song=None):
-        query = "SELECT id,song,name,created,final FROM versions"
+        query = """SELECT id,song,name,created,final,
+                   CASE WHEN json_type(draft,'$.example')='object' THEN json_extract(draft,'$.example') END AS example
+                   FROM versions"""
         if song is not None:
             query += " WHERE song=?"
         with closing(self.connect()) as db:
             rows = db.execute(query + " ORDER BY created DESC,id", (song,) if song is not None else ())
-            return [dict(dict(row), final=bool(row["final"])) for row in rows]
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["final"] = bool(item["final"])
+                raw = item.pop("example")
+                if raw is not None:
+                    item["example"] = json.loads(raw)
+                result.append(item)
+            return result
 
     def read(self, version):
         with closing(self.connect()) as db:
@@ -126,17 +143,19 @@ class VersionStore:
                 raise KeyError("Unknown version")
             return json.loads(row[0])
 
-    def sources(self, version):
+    def sources(self, version, *, audio=True):
         with closing(self.connect()) as db:
             rows = db.execute("""SELECT song,data FROM sources JOIN snapshots USING(hash)
                                  WHERE version=?""", (version,))
             result = {}
             for song, data in rows:
                 snap = json.loads(zlib.decompress(data))
-                if "_media" in snap:
-                    snap["_stems"] = {r: self.materialize(db, digest) for r, digest in snap.pop("_media").items()}
-                if "_fontDigest" in snap:
-                    snap["_soundfont"] = self.materialize(db, snap.pop("_fontDigest"))
+                media, font = snap.pop("_media", {}), snap.pop("_fontDigest", None)
+                if audio:
+                    if media:
+                        snap["_stems"] = {r: self.materialize(db, digest) for r, digest in media.items()}
+                    if font:
+                        snap["_soundfont"] = self.materialize(db, font)
                 result[song] = snap
         if not result:
             raise KeyError("Unknown version")

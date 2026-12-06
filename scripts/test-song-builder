@@ -5,6 +5,7 @@ export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="$PWD/linux-four${PYTHONPATH:+:$PYTHONPATH}"
 if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
 mkdir -p build/evidence/song-builder
+/usr/bin/python3 -m unittest discover -s tests -p 'song_builder_arrange_test.py' -v
 if [[ ${1:-} == --library ]]; then
     export KARAOKE_BUILDER_REAL_ZONE="${KARAOKE_MIDI_ZONE:-/mnt/storage/holmes-karaoke/tracks/midi-zone}"
     export SONG_BUILDER_TEST_ZONE="$KARAOKE_BUILDER_REAL_ZONE"
@@ -23,6 +24,7 @@ if [[ ${1:-} == --library ]]; then
     trap 'rm -rf "$work"' EXIT
     export KARAOKE_STATE="$work/state.json" KARAOKE_SONG_BUILDER_DB="$work/rehearsal.sqlite3"
     xvfb-run -a /usr/bin/python3 tests/song_builder_real_performance.py
+    mise run test-song-builder-playback
     exit
 fi
 work=$(mktemp -d)

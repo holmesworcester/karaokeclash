@@ -6,7 +6,7 @@ from pathlib import Path
 
 from lyric_sections import karaoke_data
 from midi_reference import read_parts
-from song_builder_audio import sections_from_cut
+from song_builder_audio import lead_words, sections_from_cut
 
 PREFIX = "playlist-"
 
@@ -69,13 +69,19 @@ class FinishedRecordings:
         if regions:
             aligned["lyricRegions"] = regions
         cut.update(karaoke_data(aligned, cut))
+        # Preserve the actual lead lane when a multivoice edition has one.
+        lanes = aligned["rows"]
+        lead = lanes.get(data.get("extraction", {}).get("lyricPart"), lanes.get("lead"))
+        lead_lines = cut["lyricLines"] if lead is None else [
+            [[word, a, b] for word, (a, b) in zip(tokens, spans)] for tokens, spans in lead
+        ]
         detector = data.get("extraction", {}).get("detectedGrid", {})
         counts = detector.get("beatsPerBar", []) if isinstance(detector, dict) else []
         observed = {}
         if isinstance(detector, dict) and detector.get("downbeats") == data["downbeats"]:
             observed = {str(leading+i): n for i, n in enumerate(counts) if isinstance(n, int) and n > 0}
         return dict(bars=grid, firstBar=1-leading, seconds=seconds, sections=sections_from_cut(cut),
-                    observedBeatsByBar=observed)
+                    leadWords=lead_words(lead_lines, seconds), observedBeatsByBar=observed)
 
     def lyric_lines(self, song):
         rows = read(self.folder(song) / "analysis.json").get("rows", [])

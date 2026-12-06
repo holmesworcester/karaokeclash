@@ -1,0 +1,89 @@
+// Each audience pane has its own lyric sheet, all expressed on the lead recording's clock.
+const make = (tag, cls, text = '') =>
+  Object.assign(document.createElement(tag), { className: cls, textContent: text });
+
+export function clockLabel(t) {
+  const secs = Math.max(0, Math.floor(t) || 0);
+  return Math.floor(secs / 60) + ':' + String(secs % 60).padStart(2, '0');
+}
+
+function phrases(words) {
+  const rows = [];
+  for (const word of [...words].sort((a, b) => a.start - b.start)) {
+    if (!word.text || !Number.isFinite(word.start) || !Number.isFinite(word.end)) continue;
+    const row = rows.at(-1),
+      previous = row?.words.at(-1);
+    if (!previous || word.line !== previous.line || word.start - previous.end > 0.6 || row.words.length >= 8)
+      rows.push({ words: [word], end: word.end });
+    else {
+      row.words.push(word);
+      row.end = Math.max(row.end, word.end);
+    }
+  }
+  return rows;
+}
+
+export function createAudience(container) {
+  const lanes = [];
+  for (const mic of [1, 2, 3, 0]) {
+    const panel = make('article', 'audience-pane');
+    panel.dataset.mic = String(mic);
+    const title = mic === 0 ? 'Lead' : 'Mic ' + mic;
+    panel.setAttribute('aria-label', title + ' lyrics');
+    const header = make('header', 'audience-heading'),
+      label = make('h3', '', title);
+    const source = make('span', 'audience-source'),
+      body = make('div', 'audience-lines');
+    header.append(label, source);
+    panel.append(header, body);
+    container.append(panel);
+    lanes[mic] = { source, body, panel, rows: [], assignments: [], nodes: [] };
+  }
+  function setLane(mic, words, assignments, emptyLabel) {
+    const lane = lanes[mic];
+    lane.rows = phrases(words);
+    lane.assignments = assignments;
+    lane.emptyLabel = emptyLabel;
+    lane.rowIndex = -1;
+  }
+  function update(t) {
+    for (const lane of lanes) {
+      // Keep the upcoming source visible through rests and changes between source songs.
+      const source = (lane.assignments.find((a) => a.end > t) || lane.assignments.at(-1))?.title || '';
+      if (source !== lane.source.textContent) lane.source.textContent = source;
+      let lo = 0,
+        hi = lane.rows.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (lane.rows[mid].end <= t) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo !== lane.rowIndex) {
+        lane.rowIndex = lo;
+        lane.nodes = [];
+        const fragment = document.createDocumentFragment();
+        for (const row of lane.rows.slice(lo, lo + 4)) {
+          const line = make('div', 'audience-line');
+          for (const word of row.words) {
+            const span = make('span', 'sung-word', word.text);
+            span.dataset.start = String(word.start);
+            span.dataset.end = String(word.end);
+            line.append(span, ' ');
+            lane.nodes.push({ span, word });
+          }
+          fragment.append(line);
+        }
+        if (!lane.nodes.length)
+          fragment.append(make('p', 'audience-rest', lane.rows.length ? 'Finished' : lane.emptyLabel));
+        lane.body.replaceChildren(fragment);
+      }
+      for (const { span, word } of lane.nodes) {
+        const on = t >= word.start && t < word.end;
+        span.classList.toggle('current', on);
+        span.classList.toggle('swept', t >= word.end);
+        if (on) span.style.setProperty('--sweep', ((t - word.start) * 100) / (word.end - word.start) + '%');
+      }
+    }
+  }
+  return { setLane, update };
+}

@@ -47,6 +47,16 @@ class Audio(unittest.TestCase):
     def segment(self, data, first, end):
         return data[round(first*SAMPLE_RATE):round(end*SAMPLE_RATE)]
 
+    def test_long_sustained_audio_is_sample_continuous_across_buffer_boundaries(self):
+        self.song.update(bars=[0, 2, 4, 6, 8, 10], seconds=10)
+        self.song["parts"][0]["notes"] = [[0, 10, 64, 110]]
+        self.source["voices"][0]["notes"] = [[.4,3.,72,100]]
+        self.part.update(startBar=0, endBar=5, mode="hold", rate=1)
+        full = self.render([self.part], first=0, end=5)
+        interior = self.render([self.part], first=1, end=4)
+        self.assertGreater(np.max(abs(full[4*SAMPLE_RATE:4*SAMPLE_RATE+20])), .001)
+        np.testing.assert_array_equal(full[2*SAMPLE_RATE:8*SAMPLE_RATE], interior)
+
     def test_pitch_changes_under_held_syllable_and_gaps(self):
         output = self.render([self.part])
         self.assertEqual(len(output), 2*SAMPLE_RATE)

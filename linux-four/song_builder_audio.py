@@ -1,5 +1,6 @@
 """Compile bar-anchored singer parts and render them with MIDI Zone's Synth Voice."""
 from bisect import bisect_left, bisect_right
+from contextlib import ExitStack, contextmanager
 import ctypes
 import ctypes.util
 from functools import lru_cache
@@ -39,6 +40,34 @@ def _edition(zone_path, song_id):
     if cut is None:
         raise ValueError('This recording has no full cut')
     return data, cut
+
+
+def lead_words(lines, seconds):
+    """Keep full-sheet line IDs, even where no selectable lyric section exists."""
+    words = []
+    seen = set()
+    for line_id, line in enumerate(lines):
+        for text, start_ms, stop_ms in line:
+            a, b = max(0., start_ms / 1000), min(seconds, stop_ms / 1000)
+            key = text, a, b
+            if a < b and text.strip() and key not in seen:
+                words.append(dict(mic=0, text=text, start=a, end=b, line=line_id))
+                seen.add(key)
+    return sorted(words, key=lambda w: (w["start"], w["line"]))
+
+
+def saved_lead_words(song):
+    if "leadWords" in song:
+        return song["leadWords"]
+    # Old immutable snapshots may predate saving the complete lyric sheet.
+    seen = set()
+    result = []
+    for section in song.get("sections", ()):
+        for text, a, b in section["words"]:
+            if (text, a, b) not in seen and b > a:
+                seen.add((text, a, b))
+                result.append(dict(mic=0, text=text, start=a, end=b))
+    return sorted(result, key=lambda w: w["start"])
 
 
 def sections_from_cut(cut):
@@ -183,6 +212,7 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
                 key=data.get('key', song_id), asset=version['asset'], bars=cut['bars'],
                 firstBar=cut.get('firstBar', 1), seconds=cut['seconds'], cutStart=cut.get('start', 0),
                 parts=parts, voices=voices, sections=sections_from_cut(cut), patterns=patterns,
+                leadWords=lead_words(cut.get("lyricLines", []), cut["seconds"]),
                 stemStatus={k: k in stems for k in ('guide', 'drums')}, _stems=stems,
                 _soundfont=str(zone / 'soundfont.sf2'))
 
@@ -442,15 +472,16 @@ def _font(song):
     raise ValueError('Install the MIDI Zone soundfont to play Synth Vox')
 
 
-def _synth_events(song, events, start, end, audio):
+def _synth_events(song, events, start, end, audio, *, origin=None, frame_offset=0):
+    origin = start if origin is None else origin
     synth = None
     for e in events:
         if e['end'] <= start or e['start'] >= end:
             continue
         if synth is None:
             synth = _vox(_font(song))
-        first = round((e['start']-start)*SAMPLE_RATE)
-        last = round((e['end']-start)*SAMPLE_RATE)
+        first = round((e['start']-origin)*SAMPLE_RATE) - frame_offset
+        last = round((e['end']-origin)*SAMPLE_RATE) - frame_offset
         a, b = max(0, first), min(len(audio), last)
         if b <= a:
             continue
@@ -492,6 +523,23 @@ def _write(output_path, audio):
         wav.writeframes(np.rint(32767*np.tanh(audio)).astype('<i2').tobytes())
 
 
+@contextmanager
+def _stem_reader(path, start, span):
+    args = ['ffmpeg', '-nostdin', '-v', 'error', '-ss', str(start), '-i', str(path), '-t', str(span),
+            '-vn', '-ac', '2', '-ar', str(SAMPLE_RATE), '-f', 'f32le', 'pipe:1']
+    with subprocess.Popen(args, stdout=subprocess.PIPE) as proc:
+        try:
+            yield proc.stdout
+            # Rounding the cut's frame count can leave one frame in the pipe.
+            proc.stdout.read()
+            if proc.wait():
+                raise ValueError(f'Could not decode {Path(path).name}')
+        finally:
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.terminate()
+
+
 def render_preview(song, sources, draft, first, end, solo, output_path):
     if not 0 <= first < end < len(song['bars']):
         raise ValueError('Invalid preview bars')
@@ -502,16 +550,31 @@ def render_preview(song, sources, draft, first, end, solo, output_path):
     if stop <= start:
         raise ValueError('Selected bars lie outside the recording')
     frames = round((stop-start)*SAMPLE_RATE)
-    mix = np.zeros((frames, 2), np.float32)
-    if solo is None:
-        for role, level in [('drums', .70), ('guide', .78)]:
-            path = song.get('_stems', {}).get(role)
-            if path:
-                samples = _stem(path, start+song.get('cutStart', 0), stop-start, frames, allow_short=role == 'guide')
-                mix[:len(samples)] += samples * level
     arranged = _arranged_parts(song, sources, draft, start, stop, solo)
-    _synth_events(song, _note_events(song, draft, arranged, start, stop), start, stop, mix)
-    _write(output_path, mix)
+    events = list(_note_events(song, draft, arranged, start, stop))
+    # A long duet with a recorded lead and drums should take the same bounded
+    # PCM working memory as a short rehearsal loop, including during encoding.
+    block = 4 * SAMPLE_RATE
+    with ExitStack() as exits, wave.open(str(output_path), 'wb') as wav:
+        wav.setparams((2, 2, SAMPLE_RATE, frames, 'NONE', 'not compressed'))
+        beds = []
+        if solo is None:
+            for role, level in [('drums', .70), ('guide', .78)]:
+                path = song.get('_stems', {}).get(role)
+                if path:
+                    reader = exits.enter_context(_stem_reader(path, start + song.get('cutStart', 0), stop - start))
+                    beds.append((reader, role, level))
+        for offset in range(0, frames, block):
+            length = min(block, frames - offset)
+            mix = np.zeros((length, 2), np.float32)
+            for reader, role, level in beds:
+                samples = np.frombuffer(reader.read(length * 8), '<f4').reshape(-1, 2)
+                if role == 'drums' and len(samples) < length and offset + len(samples) < frames - SAMPLE_RATE * .05:
+                    raise ValueError('The drum recording ends before the selected bars')
+                mix[:len(samples)] += samples * level
+            _synth_events(song, events, start + offset / SAMPLE_RATE, start + (offset + length) / SAMPLE_RATE,
+                          mix, origin=start, frame_offset=offset)
+            wav.writeframesraw(np.rint(32767 * np.tanh(mix)).astype('<i2').tobytes())
 
 
 def render_phrase(song, section_id, voice_id, output_path):

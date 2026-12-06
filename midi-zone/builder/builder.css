@@ -140,7 +140,7 @@ p:empty {
   gap: 10px;
 }
 .song-controls {
-  grid-template-columns: 1fr 1.3fr 1fr;
+  grid-template-columns: 0.65fr 1fr 1.35fr 1fr;
 }
 .section-heading {
   margin-bottom: 13px;
@@ -333,12 +333,125 @@ audio {
   height: 36px;
   margin-bottom: 6px;
 }
+#workspace[aria-busy='true'] > :not(.performance),
+#workspace[aria-busy='true'] .performance > :not(.performance-head) {
+  display: none;
+}
+.performance {
+  margin-bottom: 12px;
+}
+.performance-head,
+.song-seek {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.performance-head {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.performance-head label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.performance-head select {
+  width: auto;
+  max-width: min(65vw, 340px);
+}
 #karaoke {
-  background: #101e18;
-  border-radius: 6px;
-  padding: 8px 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.audience-pane {
+  --band: #b65c49;
+  background: #22100f;
+  border-top: 6px solid var(--band);
+  border-radius: 5px;
+  padding: 10px clamp(10px, 2vw, 20px);
+  min-width: 0;
+}
+.audience-pane[data-mic='2'] {
+  --band: #477ba3;
+  background: #0d1924;
+}
+.audience-pane[data-mic='3'] {
+  --band: #4f8564;
+  background: #0d1d14;
+}
+.audience-pane[data-mic='0'] {
+  --band: #ad7d30;
+  background: #211908;
+}
+.audience-heading {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.audience-heading h3 {
+  white-space: nowrap;
+  font-size: 0.91rem;
+  color: #fff;
+}
+.audience-source {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #c4c4c2;
+  font-size: 0.76rem;
+}
+.audience-lines {
+  display: grid;
+  align-content: start;
+  gap: 0.22em;
+  padding-top: 0.5em;
+  min-height: 7.6em;
+  line-height: 1.18;
+  font-weight: 660;
+  font-size: clamp(16px, 2.2vw, 24px);
+  overflow-wrap: anywhere;
+}
+.audience-line {
+  color: #aaa;
+}
+.audience-line:first-child {
+  color: #d2d2d2;
+}
+.sung-word.swept {
+  color: white;
+}
+.sung-word.current {
+  color: #fff;
+  background: linear-gradient(to right, #fff var(--sweep), #cdcfcd var(--sweep));
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  text-decoration: underline solid white 2px;
+  text-underline-offset: 0.14em;
+}
+.audience-rest {
+  font-size: 0.85rem;
+  color: #b2bab4;
+  font-weight: 400;
+}
+.song-seek {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.8rem;
+  color: var(--quiet);
   margin: 7px 0;
-  min-height: 32px;
+}
+.song-seek input {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--mint);
+  padding: 0;
+  cursor: pointer;
+}
+.performance .transport {
+  padding: 4px 0;
+  border: 0;
 }
 .lyrics-line {
   line-height: 1.6;
@@ -468,6 +581,37 @@ input {
   touch-action: manipulation;
 }
 @media (max-width: 680px) {
+  .performance-head {
+    align-items: end;
+  }
+  .performance-head label {
+    display: grid;
+    gap: 3px;
+    font-size: 0.76rem;
+    flex: 1;
+    max-width: 58%;
+  }
+  .performance-head select {
+    width: 100%;
+    max-width: 100%;
+  }
+  .audience-heading {
+    display: grid;
+    gap: 1px;
+  }
+  .audience-source {
+    min-height: 1.2em;
+  }
+  .audience-pane {
+    padding: 6px 8px 9px;
+    border-top-width: 5px;
+  }
+  .audience-lines {
+    min-height: 5.7em;
+  }
+  .audience-line:nth-child(n + 3) {
+    display: none;
+  }
   main,
   .mast {
     padding-left: 12px;
@@ -482,9 +626,7 @@ input {
   .song-controls {
     grid-template-columns: 1fr 1fr;
   }
-  .song-controls > label:first-child {
-    grid-column: 1/-1;
-  }
+
   .edit-columns {
     grid-template-columns: 1fr;
   }
@@ -539,12 +681,15 @@ label > input {
   width: 16px;
 }
 
-.mast .fun-view { margin-left: auto; color: var(--mint); text-underline-offset: .17em; }
-
 #rhythm-options {
   display: grid;
   gap: 8px;
   margin-top: 8px;
 }
-#rhythm-options button { justify-self: start; }
-#rhythm-status, #rhythm-fit { margin-top: 6px; }
+#rhythm-options button {
+  justify-self: start;
+}
+#rhythm-status,
+#rhythm-fit {
+  margin-top: 6px;
+}

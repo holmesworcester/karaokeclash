@@ -11,7 +11,6 @@ import argparse
 from functools import lru_cache
 from collections import Counter
 from hashlib import sha256
-from html import escape
 import json
 import os
 from pathlib import Path
@@ -561,82 +560,6 @@ def chant_regression(cases):
     return dict(recordings=ranks, upperQuarter=upper_quarter, passes=upper_quarter >= 4)
 
 
-def audio_tag(audio):
-    if not audio:
-        return ""
-    return '<audio controls preload="none" src="' + escape(audio["file"], quote=True) + '"></audio>'
-
-
-def review_page(out, report):
-    body = [
-        '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">',
-        "<title>Rhythm match listening tests</title><style>body{max-width:46rem;margin:auto;padding:1rem;font:1rem/1.5 system-ui;background:#16181e;color:#f2f2f2}h2{margin-top:2rem}audio{display:block;max-width:100%}a{color:#a5d9ff}article{border-top:1px solid #555;padding:.7rem 0}p{margin:.6rem 0}</style>",
-        "<h1>Rhythm match listening tests</h1><p>Compare the MIDI riff, a donor’s recorded vocal guide, and its gated Synth Vox over the recording’s lead and drums. Each take uses the matcher’s measured rate and phase. A source guide may include multiple singers.</p>",
-        '<nav><a href="#continuous">Hear full-song arrangements side by side</a> · <a href="#i-feel-love">Jump to a sixteenth-note arp</a></nav>',
-    ]
-    for r in report["cases"]:
-        body += [
-            '<section id="'
-            + escape(r["anchor"], quote=True)
-            + '"><h2>'
-            + escape(r["label"])
-            + " · "
-            + escape(r["track"])
-            + "</h2>",
-            f"<p>Bar {r['displayBar']} · {r['targetAttacks']} target attacks in four bars · {r['focusedPool']} eligible recordings</p>",
-            "<p>Target notes</p>",
-            audio_tag(r.get("targetAudio")),
-        ]
-        for e in r["examples"]:
-            a = e["attackAudit"]["fitted"]
-            body += [
-                "<article><strong>"
-                + escape(e["title"])
-                + " · "
-                + escape(e["section"])
-                + "</strong><br>"
-                + escape(e["voice"]),
-                f"<p>#{e['rank']} · {e['rate']}× · phase {e['phaseBeats']:+g} beats. {a['aligned']} of {a['targetAttacks']} target attacks land on a distinct timed word.</p>",
-                "<p>Lead, drums and matched Vox</p>",
-                audio_tag(e["mix"]),
-                "<p>Matched Vox solo</p>",
-                audio_tag(e["vox"]),
-                "<p>Original recorded guide</p>",
-                audio_tag(e["guide"]),
-                "</article>",
-            ]
-        body += ["<details><summary>Named donor ranks</summary><ul>"]
-        for label, e in r["named"].items():
-            full = e["whole"]
-            window = e["focused"]
-            rankstr = (
-                f"whole song #{full['rank']}, selected part #{window['rank']}"
-                if full and window
-                else "unavailable"
-            )
-            body += ["<li>" + escape(label) + " · " + rankstr + "</li>"]
-        body += ['</ul></details><p><a href="' + r["rankFile"] + '">Full ranks and scores</a></p></section>']
-    body += [
-        '<h2 id="continuous">Whole-song sequencing</h2>',
-        "<p>The loop repeats one Technologic phrase for the whole arrangement. The ordered version follows Technologic’s lyric sections in order and cycles after its last section. Both examples start on the same target bar and cross a section change. Either take can leave some notes uncovered.</p>",
-    ]
-    for row in report["sequences"]:
-        body += [
-            "<p>"
-            + escape(row["targetTitle"])
-            + " × "
-            + escape(row["donorTitle"])
-            + " · "
-            + escape(row["mode"])
-            + f" · {row['distinctSections']} source sections, {row['chunks']} placements, excerpt from bar {row['displayBar']}</p>",
-            audio_tag(row.get("mix")),
-        ]
-    body += [
-        '<p>The one-to-one word check uses original lyric timing and allows up to 0.12 beat or 75 ms, whichever is shorter. A word can contain several syllables. A separate estimate detects energy increases in the recorded vocal guide and can include breaths or other singers.</p><p><a href="report.json">Measurements and source availability</a></p></html>'
-    ]
-    (out / "index.html").write_text("\n".join(body))
-
-
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument(
@@ -646,7 +569,7 @@ def main():
     )
     cli.add_argument("--output-dir", type=Path, default=Path("build/evidence/song-builder/rhythm"))
     cli.add_argument(
-        "--audio", action="store_true", help="Render matched/reference MP3s and a listening page"
+        "--audio", action="store_true", help="Render matched/reference MP3s for verification"
     )
     args = cli.parse_args()
     verify_transient_detector()
@@ -696,8 +619,6 @@ def main():
         report["sixteenthAcceptance"] = sixteenth_regression(report["cases"])
         report["chantAcceptance"] = chant_regression(report["cases"])
         save(args.output_dir / "report.json", report)
-        if args.audio:
-            review_page(args.output_dir, report)
         print("Sixteenth cohort:", json.dumps(report["sixteenthAcceptance"]), flush=True)
         print("Get Low across backing recordings:", json.dumps(report["chantAcceptance"]), flush=True)
         assert report["chantAcceptance"]["passes"], report["chantAcceptance"]
