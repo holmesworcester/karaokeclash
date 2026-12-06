@@ -1,0 +1,24 @@
+.mast a, .rankings a { color: var(--mint); }
+.rankings { max-width: 940px; padding-top: 28px; padding-bottom: 48px; }
+.rankings h1 { margin-bottom: 8px; }
+.rank-controls { display: grid; grid-template-columns: minmax(10rem, 1fr) minmax(9rem, 14rem); gap: 12px; margin: 24px 0 12px; }
+.rank-summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.rank-summary button { font-size: .8rem; min-height: 34px; }
+.rankings table { width: 100%; border-collapse: collapse; text-align: left; }
+.rankings th { color: var(--quiet); font-size: .8rem; font-weight: 600; }
+.rankings th, .rankings td { border-bottom: 1px solid var(--stroke); padding: 10px 10px 10px 0; }
+.rankings th:last-child, .rankings td:last-child { padding-right: 0; text-align: right; }
+.rankings td:first-child { width: 58%; }
+.rankings td:nth-child(2) { font-variant-numeric: tabular-nums; }
+.rankings td a { font-weight: 650; text-underline-offset: .17em; overflow-wrap: anywhere; }
+.rankings td small { display: block; margin-top: 3px; color: var(--quiet); }
+.rankings select { min-height: 42px; }
+#feedback { color: var(--amber); }
+#feedback:not(:empty) { margin: .6rem 0; }
+@media(max-width: 560px) {
+  .rankings { padding: 18px 12px 32px; }
+  .rank-controls { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 8px; }
+  .rankings td:first-child { width: 52%; }
+  .rankings td, .rankings th { padding-right: 6px; }
+  .rankings td small { font-size: .75rem; }
+}

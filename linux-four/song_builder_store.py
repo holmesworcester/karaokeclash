@@ -1,0 +1,178 @@
+"""Immutable song-builder versions shared by the browser and the operator desk."""
+from contextlib import closing
+from datetime import datetime, timezone
+from hashlib import file_digest, sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import tempfile
+from uuid import uuid4
+import zlib
+
+
+def database_path():
+    data = Path(os.environ.get("KARAOKE_DATA", "/mnt/storage/holmes-karaoke"))
+    return Path(os.environ.get("KARAOKE_SONG_BUILDER_DB", data / "private/song-builder/versions.sqlite3"))
+
+
+class VersionStore:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self.connect()) as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS versions (
+                    id TEXT PRIMARY KEY, song TEXT NOT NULL, name TEXT NOT NULL,
+                    final INTEGER NOT NULL, created TEXT NOT NULL, draft TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS versions_by_song ON versions(song, created);
+                CREATE TABLE IF NOT EXISTS snapshots (hash TEXT PRIMARY KEY, data BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS sources (
+                    version TEXT REFERENCES versions(id), song TEXT, hash TEXT REFERENCES snapshots(hash),
+                    PRIMARY KEY(version, song)
+                );
+                CREATE TABLE IF NOT EXISTS media (
+                    id INTEGER PRIMARY KEY, digest TEXT NOT NULL UNIQUE, contents BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS favorites (song TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS fun_ratings (
+                    song TEXT PRIMARY KEY, rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5)
+                );
+                CREATE TABLE IF NOT EXISTS lyric_reviews (
+                    song TEXT, section TEXT, lyric TEXT NOT NULL, review TEXT NOT NULL, PRIMARY KEY(song,section)
+                );
+            """)
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=15)
+        db.execute("PRAGMA foreign_keys=ON")
+        db.row_factory = sqlite3.Row
+        return db
+
+    @property
+    def media_cache(self):
+        return self.path.with_suffix(self.path.suffix + ".media")
+
+    def archive(self, db, filename):
+        path = Path(filename)
+        if path.parent == self.media_cache and db.execute(
+                "SELECT 1 FROM media WHERE digest=?", (path.name,)).fetchone():
+            return path.name
+        with path.open("rb") as source:
+            stamp = os.fstat(source.fileno())
+            digest = file_digest(source, "sha256").hexdigest()
+            source.seek(0)
+            if not db.execute("SELECT 1 FROM media WHERE digest=?", (digest,)).fetchone():
+                row = db.execute("INSERT INTO media(digest, contents) VALUES (?,zeroblob(?))",
+                                 (digest, stamp.st_size))
+                with db.blobopen("media", "contents", row.lastrowid) as blob:
+                    shutil.copyfileobj(source, blob, length=1024 * 1024)
+            if os.fstat(source.fileno()).st_mtime_ns != stamp.st_mtime_ns:
+                raise ValueError("The recording changed during the save. Reload it and try again.")
+        return digest
+
+    def materialize(self, db, digest):
+        folder = self.media_cache
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target = folder / digest
+        if target.is_file():
+            return str(target)
+        row = db.execute("SELECT id FROM media WHERE digest=?", (digest,)).fetchone()
+        if not row:
+            raise ValueError("The saved version is missing an audio asset")
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+            temp = Path(out.name)
+            try:
+                with db.blobopen("media", "contents", row[0], readonly=True) as blob:
+                    shutil.copyfileobj(blob, out, length=1024 * 1024)
+                out.flush()
+                temp.replace(target)
+            finally:
+                temp.unlink(missing_ok=True)
+        return str(target)
+
+    def save(self, draft, sources):
+        created = datetime.now(timezone.utc).isoformat()
+        saved = {**draft, "id": uuid4().hex, "created": created, "final": bool(draft.get("final"))}
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT INTO versions VALUES (?,?,?,?,?,?)",
+                       (saved["id"], saved["song"], saved["name"], saved["final"], created,
+                        json.dumps(saved, ensure_ascii=False, allow_nan=False)))
+            for key, song in sources.items():
+                snap = {k: v for k, v in song.items() if k not in ("_stems", "_soundfont")}
+                snap["_media"] = {role: self.archive(db, path) for role, path in song.get("_stems", {}).items()}
+                if song.get("_soundfont"):
+                    snap["_fontDigest"] = self.archive(db, song["_soundfont"])
+                score = json.dumps(snap, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+                digest = sha256(score).hexdigest()
+                db.execute("INSERT OR IGNORE INTO snapshots VALUES (?,?)", (digest, zlib.compress(score, 3)))
+                db.execute("INSERT INTO sources VALUES (?,?,?)", (saved["id"], key, digest))
+        return saved
+
+    def list_versions(self, song=None):
+        query = "SELECT id,song,name,created,final FROM versions"
+        if song is not None:
+            query += " WHERE song=?"
+        with closing(self.connect()) as db:
+            rows = db.execute(query + " ORDER BY created DESC,id", (song,) if song is not None else ())
+            return [dict(dict(row), final=bool(row["final"])) for row in rows]
+
+    def read(self, version):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT draft FROM versions WHERE id=?", (version,)).fetchone()
+            if row is None:
+                raise KeyError("Unknown version")
+            return json.loads(row[0])
+
+    def sources(self, version):
+        with closing(self.connect()) as db:
+            rows = db.execute("""SELECT song,data FROM sources JOIN snapshots USING(hash)
+                                 WHERE version=?""", (version,))
+            result = {}
+            for song, data in rows:
+                snap = json.loads(zlib.decompress(data))
+                if "_media" in snap:
+                    snap["_stems"] = {r: self.materialize(db, digest) for r, digest in snap.pop("_media").items()}
+                if "_fontDigest" in snap:
+                    snap["_soundfont"] = self.materialize(db, snap.pop("_fontDigest"))
+                result[song] = snap
+        if not result:
+            raise KeyError("Unknown version")
+        return result
+
+    def review(self, song, section, tags):
+        with closing(self.connect()) as db, db:
+            if tags is None:
+                db.execute("DELETE FROM lyric_reviews WHERE song=? AND section=?", (song, section["id"]))
+            else:
+                db.execute("INSERT OR REPLACE INTO lyric_reviews VALUES (?,?,?,?)",
+                           (song, section["id"], section["text"], json.dumps(tags, ensure_ascii=False)))
+
+    def reviews(self, song):
+        with closing(self.connect()) as db:
+            return {section: (text, json.loads(tags)) for section, text, tags in db.execute(
+                "SELECT section,lyric,review FROM lyric_reviews WHERE song=?", (song,))}
+
+    def favorite(self, song, enabled):
+        with closing(self.connect()) as db, db:
+            if enabled:
+                db.execute("INSERT OR IGNORE INTO favorites VALUES (?)", (song,))
+            else:
+                db.execute("DELETE FROM favorites WHERE song=?", (song,))
+
+    def favorites(self):
+        with closing(self.connect()) as db:
+            return {row[0] for row in db.execute("SELECT song FROM favorites")}
+
+    def set_fun_rating(self, song, rating):
+        with closing(self.connect()) as db, db:
+            if rating is None:
+                db.execute("DELETE FROM fun_ratings WHERE song=?", (song,))
+            else:
+                db.execute("INSERT OR REPLACE INTO fun_ratings VALUES (?, ?)", (song, rating))
+
+    def fun_ratings(self):
+        with closing(self.connect()) as db:
+            return dict(db.execute("SELECT song,rating FROM fun_ratings"))

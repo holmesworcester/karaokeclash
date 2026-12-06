@@ -395,6 +395,25 @@ void desk_score(Engine *e, const char *id, double loop, const int16_t *pcm, int 
     s.compile(pcm, n / 2);
     s.findSpeechRegister();
 }
+// Build once on the control thread, before any mic can select this immutable score.
+void desk_builder_score(Engine *e, const char *id, const double *notes, int n,
+                        const double *effects, int count, double bpm, const double *bars, int m) {
+    auto [entry, inserted]=e->mix.scores.try_emplace(id);
+    if (!inserted) return;
+    Score &s=entry->second;
+    s.builder=std::make_unique<BuilderScore>();
+    for (int i=0;i<n;++i) {
+        auto p=notes+6*i;
+        s.builder->notes.push_back({p[0],p[1],int(p[2]),int(p[3]),float(p[4]),float(p[5])});
+        s.notes.push_back({p[0],p[1],int(p[2])});
+    }
+    for (int i=0;i<count;++i) {
+        auto p=effects+6*i;
+        s.builder->effects.push_back({p[0],p[1],p[2],p[3],p[4],p[5]});
+    }
+    s.builder->compile(); s.compile(); s.recordingGrid.bpm=bpm;
+    s.recordingGrid.bars.assign(bars,bars+m);
+}
 void desk_backing_score_with_melody(Engine *e, const char *id, const char *written, const char *family,
                        const int *notes, int count, double duration, double bpm, double origin,
                        const double *bars, int n, double offsetBars, int keepWritten, int repeat, const float *pan,

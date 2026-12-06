@@ -225,7 +225,7 @@ struct FourMixer {
                 if (preview && tempo > 0) speed = bpm.load()/tempo;
                 l.effect.process(l.signal.data(), n, start, *score, vocode ? voice : 0, speed,
                                  preview, monitor ? rawCarrier.data() : nullptr,
-                                 monitor ? carrierSide.data() : nullptr, side.data());
+                                 monitor ? carrierSide.data() : nullptr, side.data(), beat, j);
                 if (monitor)
                     for (unsigned i = 0; i < n; ++i) {
                         left[i] += .5f * (rawCarrier[i]-carrierSide[i]);

@@ -318,6 +318,11 @@ function draw(){
   }
   const phase=barPosition(t), number=cut.firstBar+Math.floor(phase);
   const beat=1+Math.floor((phase-Math.floor(phase))*4);
+  const full=song.cuts.find(c=>c.id==='full');
+  const positionInFull=t+(cut.start||0)-(full?.start||0);
+  const builder=new URLSearchParams({song:song.id,bar:Math.floor(phase),time:positionInFull.toFixed(2)});
+  if(full?.versions.some(v=>v.id===version?.id))builder.set('arrangement',version.id);
+  el('open-builder').href='./builder/?'+builder;
   el('bar').textContent=number<1?'Pickup':'Bar '+number+' · Beat '+beat;
   for(let q=Math.ceil(barPosition(left)*4);q<=Math.floor(barPosition(left+span)*4);q++){
     const xx=Math.round(x(barTime(q/4)))+.5,down=q%4===0;

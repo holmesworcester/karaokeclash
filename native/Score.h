@@ -1,5 +1,6 @@
 #pragma once
 #include "TestSinger.h"
+#include "BuilderVoice.h"
 #include "CarrierNotes.h"
 #include <algorithm>
 #include <array>
@@ -25,6 +26,7 @@ struct Score {
             if (auto alternative = versions[slot-1].load()) return alternative;
         return playable() ? this : nullptr;
     }
+    std::unique_ptr<BuilderScore> builder;
     std::string backingFamily;
     std::vector<Note> notes;
     std::vector<Note> upper, lead, bass;
@@ -34,7 +36,7 @@ struct Score {
     std::array<float, 128> gains;
     Score() { gains.fill(1.f); }
     SingerClock recordingGrid{};
-    bool playable() const { return !chords.empty(); }
+    bool playable() const { return builder || !chords.empty(); }
     std::vector<Frame> frames;
     std::vector<CarrierChord> chords;
     Pitches loopTies;  // keys sustained across the join of an extracted MIDI loop

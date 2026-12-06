@@ -103,3 +103,15 @@ export KARAOKE_RUNTIME="${KARAOKE_RUNTIME:-$(cat ~/.config/karaokeclash/runtime)
 export KARAOKE_DESK_ENGINE="${KARAOKE_DESK_ENGINE:-$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")}"
 PYTHONPATH="linux-four:$KARAOKE_RUNTIME/linux-four" OPENBLAS_NUM_THREADS=1 /usr/bin/python3 tests/check_installed_song_key.py
 """
+
+[tasks.test-song-builder]
+description = "Build a timed MIDI and stem fixture, then exercise the arranger, PCM renderer, SQLite service and Chromium editor"
+run = "bash scripts/test-song-builder"
+
+[tasks.test-song-builder-library]
+description = "Verify full arrangements and saved audio against the provisioned private MIDI Zone library"
+run = "bash scripts/test-song-builder --library"
+
+[tasks.test-song-builder-desk]
+description = "Build the native mixer and perform a saved web arrangement in a private GTK desk with synthetic mic input"
+run = "bash scripts/test-song-builder-desk"
