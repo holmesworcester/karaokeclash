@@ -332,8 +332,7 @@ def _sounding(windows, key, t):
     return i >= 0 and t < ends[i] - 1e-7
 
 
-def _coverage(song, parts):
-    sources = {song["id"]: song}
+def coverage(song, parts, sources):
     # Compare the actual preview schedule with the same singer placements in
     # pure gated mode. An echo on the wrong pitch cannot credit a backing note.
     wet = _audible_windows(compile_draft(song, sources, {"parts": parts})["events"])
@@ -395,5 +394,61 @@ def suggest(song, preferences=None):
             parts.extend(_group_parts(song, tracks, target, clips, prefs, option, (i + layout) % len(targets), len(targets), model))
         parts.sort(key=lambda p: (p["startBar"], p["mic"]))
         drafts.append({"name": f"Same song {option + 1}", "song": song["id"], "arrangement": song["arrangement"],
-                       "parts": parts, "preferences": prefs.copy(), "summary": _coverage(song, parts)})
+                       "parts": parts, "preferences": prefs.copy(), "summary": coverage(song, parts, {song["id"]: song})})
     return drafts
+
+
+def donor_draft(song, donor, match, sequence="loop", reference_bar=0):
+    """Play one donor on the lead bar clock, preserving its vocal line and speed."""
+    if sequence not in ("loop", "ordered"):
+        raise ValueError("Choose loop or ordered for the source sections")
+    groups = _groups(song["parts"])
+    voice = next(v for v in donor["voices"] if v["id"] == match["voice"])
+    if sequence == "loop":
+        sections = [next(s for s in donor["sections"] if s["id"] == match["section"])]
+    else:
+        notes = sorted((a, b) for a, b, _, _ in voice["notes"])
+        starts = [a for a, b in notes]
+        # Prefix maximum includes notes held across a section boundary.
+        ends = []
+        for _, b in notes:
+            ends.append(max(ends[-1], b) if ends else b)
+        sections = []
+        for s in sorted(donor["sections"], key=lambda s: s["start"]):
+            index = bisect_left(starts, s["end"]) - 1
+            if s["text"].strip() and index >= 0 and ends[index] > s["start"]:
+                sections.append(s)
+    if not sections or not groups:
+        raise ValueError("This source needs sung sections and the lead needs a pitched instrument")
+    total = len(song["bars"]) - 1
+    parts = []
+    first = 0
+    index = 0
+    while first < total:
+        s = sections[index % len(sections)]
+        offset = match["phaseBeats"]
+        if sequence == "loop":
+            # Restart the loop at the measured passage on exactly the phase the member auditioned.
+            end = reference_bar if first < reference_bar else total
+        else:
+            # Preserve the first and final syllables when the suggested pickup
+            # crosses a bar boundary. Only the end of the lead cuts a phrase short.
+            origin = s["startBar"]
+            entry = (bar_phase(donor["bars"], s["start"]) - origin) / match["rate"]
+            if entry + offset / 4 < -1e-8:
+                offset += 4 * math.ceil(-entry - offset / 4)
+            release = (bar_phase(donor["bars"], s["end"]) - origin) / match["rate"]
+            end = min(total, first + max(1, math.ceil(release + offset / 4 - 1e-8)))
+        for mic, tracks in enumerate(groups, 1):
+            parts.append(dict(mic=mic, startBar=first, endBar=end, sourceSong=donor["id"],
+                              section=s["id"], voice=voice["id"], instruments=[t["id"] for t in tracks],
+                              rate=match["rate"], offsetBeats=offset, repeat=(sequence == "loop"),
+                              mode="gated", sustainMs=0, glideMs=0, delay={"beats": 0, "decay": 0},
+                              reason=match["reason"] if sequence == "loop" else s["label"]))
+        first = end
+        index += 1
+    sources = {song["id"]: song, donor["id"]: donor}
+    return dict(name=donor["title"] + (" · loop" if sequence == "loop" else " · in order"),
+                song=song["id"], arrangement=song["arrangement"], parts=parts,
+                sourceRevisions={k: v["revision"] for k, v in sources.items()},
+                summary=coverage(song, parts, sources), rhythmMatch=match, sequence=sequence)

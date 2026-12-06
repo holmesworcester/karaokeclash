@@ -35,3 +35,15 @@ for manifest in (zone / "songs").glob("*.json"):
         voice["patterns"] = [{"track": 0, "length": 2, "hits": [3, 5]}]
         cut["versions"].append(dict(voice, id="dettato"))
     manifest.write_text(json.dumps(book))
+
+# A second playable, word-timed recording for cross-library draft/reload checks.
+donor = {"id": "rhythm-donor", "key": "rhythm-donor/full", "title": "Pulse calls", "artist": "Fixture vocalist"}
+book = json.loads((zone / "songs/firework-test.json").read_text())
+book.update(donor)
+for cut in book["cuts"]:
+    for line in cut["lyricLines"]:
+        for word in line:
+            word[0] = "Pulse" if word[0] != "line" else "calls"
+(zone / "songs/rhythm-donor.json").write_text(json.dumps(book))
+index = zone / "library.json"
+index.write_text(json.dumps([*json.loads(index.read_text()), donor]))

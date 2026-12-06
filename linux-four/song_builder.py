@@ -17,7 +17,8 @@ import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
 import song_builder_audio as audio
-from song_builder_match import suggest
+from song_builder_match import donor_draft, suggest
+from song_builder_rhythm import donor_profile, rank_donors
 from song_builder_lyrics import annotate_sections
 from song_builder_playlist import FinishedRecordings, PREFIX
 from song_builder_store import VersionStore, database_path
@@ -99,6 +100,8 @@ def validate(draft, lead, sources):
             raise ValueError("Unknown source vocal")
         if part.get("mode", "gated") not in ("gated", "hold"):
             raise ValueError("Unknown gate setting")
+        if type(part.get("repeat", False)) is not bool:
+            raise ValueError("Choose whether the lyric section repeats")
         if part.get("rate", 1) not in (.5, 1, 2):
             raise ValueError("Choose half, normal or double speed")
         number(part.get("glideMs", 0), 0, 5000, "Glide")
@@ -129,6 +132,9 @@ class Builder:
         self.workers = threading.BoundedSemaphore(2)
         self.song_cached = lru_cache(maxsize=16)(self._read_song)
         self.fun_cached = lru_cache(maxsize=2048)(self._fun_evidence)
+        self.profile_cached = lru_cache(maxsize=1024)(self._rhythm_profile)
+        self.ranked_cached = lru_cache(maxsize=8)(self._rank_library)
+        self.rhythm_lock = threading.Lock()
         self.section_cache = {}
         self.index_lock = threading.Lock()
 
@@ -172,6 +178,48 @@ class Builder:
                              rating=rating, score=score, **evidence))
         return sorted(rows, key=lambda r: (-(r["score"] or 0), r["rating"] is None, not r["favorite"],
                                            normalized(r["title"]), normalized(r["artist"]), r["id"]))
+
+    def _rhythm_profile(self, key, revision):
+        if key.startswith(PREFIX):
+            song = self.finished.load(key, None, vocals_only=True)
+        else:
+            song = audio.load_song(self.zone, key, vocals_only=True)
+        return donor_profile(song)
+
+    def _rank_library(self, key, arrangement, revision, entries, instrument, first, end):
+        target = self.source(key, arrangement)
+        profiles = []
+        revisions = dict(entries)
+        for donor, stamp in entries:
+            try:
+                profiles.append(self.profile_cached(donor, stamp))
+            except (KeyError, FileNotFoundError, ValueError):
+                # An incomplete recording may still lack a readable vocal score.
+                continue
+        rows = rank_donors(target, profiles, limit=None, instrument_ids=[instrument] if instrument else None,
+                           first_bar=first, end_bar=end)
+        return [dict(r, song=r["id"], sourceRevision=revisions[r["id"]], leadRevision=revision)
+                for r in rows]
+
+    def rhythm_candidates(self, target, limit=None, instrument=None, first=0, end=None):
+        # The cache key changes when a recording finishes or its timing changes.
+        entries = tuple(sorted((s["id"], s["revision"]) for s in self.catalog() if s["id"] != target["id"]))
+        if not entries:
+            return []
+        with self.rhythm_lock:
+            rows = self.ranked_cached(target["id"], target["arrangement"], target["revision"],
+                                      entries, instrument, first, end)
+        return rows[:limit]
+
+    def rhythm_draft(self, target, donor, sequence="loop", instrument=None, first=0, end=None):
+        if target["id"] == donor["id"]:
+            raise ValueError("Choose a different recording for a library rhythm match")
+        profile = self.profile_cached(donor["id"], donor["revision"])
+        matches = rank_donors(target, [profile], limit=1, instrument_ids=[instrument] if instrument else None,
+                              first_bar=first, end_bar=end)
+        if not matches:
+            raise ValueError("No playable vocal rhythm found for this recording")
+        return donor_draft(target, donor, matches[0], sequence, first)
 
     def check_song(self, song):
         if not isinstance(song, str) or not song or Path(song).name != song:
@@ -353,6 +401,23 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Choose whether this is a top song")
             app.store.favorite(data["song"], data["favorite"])
             return self.json({"favorite": data["favorite"]})
+        if route in ("api/rhythm-candidates", "api/rhythm-draft"):
+            target = app.source(data["song"], data.get("arrangement"))
+            if data.get("leadRevision") is not None and data["leadRevision"] != target["revision"]:
+                raise StaleSource("The lead recording was updated. Reopen it to find rhythm matches.")
+            with app.work():
+                instrument = data.get("instrument") or None
+                if instrument is not None and instrument not in [p["id"] for p in target["parts"]]:
+                    raise ValueError("Choose a pitched instrument from this arrangement")
+                bars = len(target["bars"]) - 1
+                first = number(data.get("firstBar", 0), 0, bars - 1, "First bar", integer=True)
+                end = number(data.get("endBar", bars), first + 1, bars, "End bar", integer=True)
+                if route == "api/rhythm-candidates":
+                    return self.json(app.rhythm_candidates(target, instrument=instrument, first=first, end=end))
+                donor = app.source(data["donor"])
+                if data.get("donorRevision") is not None and data["donorRevision"] != donor["revision"]:
+                    raise StaleSource("The source recording was updated. Find rhythm matches again.")
+                return self.json(app.rhythm_draft(target, donor, data.get("sequence", "loop"), instrument, first, end))
         if route == "api/matches":
             song = app.source(data["song"], data.get("arrangement"))
             preferences = data.get("preferences", {})

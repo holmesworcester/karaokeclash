@@ -130,7 +130,7 @@ def _tracks(zone, version):
     return json.loads((zone / 'assets' / (version['asset'] + '.json')).read_text())['tracks']
 
 
-def load_song(zone_path, song_id, arrangement=None):
+def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
     zone = Path(zone_path)
     data, cut = _edition(zone, song_id)
     versions = cut['versions']
@@ -156,7 +156,7 @@ def load_song(zone_path, song_id, arrangement=None):
             if not vocal_only:
                 by_track[i] = lane['id']
 
-    read_version(version)
+    read_version(version, vocal_only=vocals_only)
     if not voices:
         # An instrumental arrangement can borrow the edition's scored vocal on the same cut clock.
         for alternate_id in ('dettato', 'melody'):
@@ -173,7 +173,8 @@ def load_song(zone_path, song_id, arrangement=None):
         ids = [by_track[i] for i in p.get('tracks', [p.get('track')]) if i in by_track]
         if ids:
             patterns.append(dict(length=p['length'], hits=p['hits'], instruments=ids))
-    stems = _find_stems(Path(os.environ.get('KARAOKE_DATA', zone.parent.parent)), data.get('key', song_id), cut)
+    stems = {} if vocals_only else _find_stems(
+        Path(os.environ.get('KARAOKE_DATA', zone.parent.parent)), data.get('key', song_id), cut)
     if 'guide' in stems:
         for voice in voices:
             voice['sourceAudioLabel'] = 'Recorded vocal guide (may include other singers)'

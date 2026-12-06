@@ -83,7 +83,7 @@ class FinishedRecordings:
             rows = rows.get("lead", next(iter(rows.values()), []))
         return [" ".join(words) for words, _ in rows]
 
-    def load(self, song, arrangement):
+    def load(self, song, arrangement, *, vocals_only=False):
         if arrangement and arrangement != "playlist-vocals":
             raise ValueError("Unknown playlist arrangement")
         folder = self.folder(song)
@@ -94,12 +94,15 @@ class FinishedRecordings:
         for ident, source in ext["parts"].items():
             if not source.get("midi") or source.get("role") in ("percussion", "accompaniment"):
                 continue
+            is_voice = ident == ext.get("lyricPart") or "vocal" in source.get("role", "")
+            if vocals_only and not is_voice:
+                continue
             tracks = read_parts(folder / source["midi"])
             notes = sorted(n for t in tracks if t["channel"] != 9 for n in t["notes"])
             if not notes:
                 continue
             lane = dict(id=ident, label=source["label"], notes=notes)
-            if ident == ext.get("lyricPart") or "vocal" in source.get("role", ""):
+            if is_voice:
                 voices.append(lane)
             else:
                 parts.append(lane)

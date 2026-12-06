@@ -11,6 +11,7 @@ if [[ ${1:-} == --library ]]; then
     /usr/bin/python3 -m unittest discover -s tests -p 'song_builder_audio_test.py' -v
     /usr/bin/python3 -m unittest discover -s tests -p 'song_builder_match_test.py' -v
     /usr/bin/python3 tests/song_builder_library.py
+    /usr/bin/python3 tests/song_builder_rhythm_library.py
     if [[ -z ${KARAOKE_RUNTIME:-} ]]; then
         IFS= read -r KARAOKE_RUNTIME < "${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime"
     fi
@@ -46,6 +47,7 @@ for _ in {1..100}; do
 done
 read -r port < "$work/port"
 export BUILDER_TEST_URL="http://127.0.0.1:$port/"
+/usr/bin/python3 -m unittest discover -s tests -p 'song_builder_rhythm_test.py' -v
 /usr/bin/python3 tests/song_builder_service_test.py -v
 cp midi-zone/{package.json,package-lock.json} "$work/"
 npm ci --prefix "$work" --no-audit --no-fund

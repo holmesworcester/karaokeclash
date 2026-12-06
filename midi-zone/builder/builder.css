@@ -540,3 +540,11 @@ label > input {
 }
 
 .mast .fun-view { margin-left: auto; color: var(--mint); text-underline-offset: .17em; }
+
+#rhythm-options {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+#rhythm-options button { justify-self: start; }
+#rhythm-status, #rhythm-fit { margin-top: 6px; }

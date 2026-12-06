@@ -82,6 +82,57 @@ class ServiceTest(unittest.TestCase):
             manifest.write_bytes(prior)
             guide.write_bytes(prior_guide)
 
+    def test_one_donor_across_the_lead_and_reload(self):
+        request = {"song": self.song, "arrangement": "dettato"}
+        code, options = self.req("api/rhythm-candidates", request)
+        self.assertEqual(code, 200, options)
+        self.assertEqual([item["song"] for item in options], ["rhythm-donor"])
+        best = options[0]
+        self.assertGreater(best["score"], 0)
+        params = dict(request, donor=best["song"], leadRevision=best["leadRevision"],
+                      donorRevision=best["sourceRevision"])
+        code, draft = self.req("api/rhythm-draft", params)
+        self.assertEqual(code, 200, draft)
+        self.assertTrue(draft["parts"])
+        self.assertEqual({part["sourceSong"] for part in draft["parts"]}, {"rhythm-donor"})
+        self.assertEqual({part["section"] for part in draft["parts"]}, {best["section"]})
+        self.assertEqual({part["rate"] for part in draft["parts"]}, {best["rate"]})
+        self.assertTrue(all(part["repeat"] for part in draft["parts"]))
+        invalid = dict(draft, parts=[dict(draft["parts"][0], repeat="false")])
+        self.assertEqual(self.req("api/lyrics", {"draft": invalid})[0], 400)
+        target = self.req("api/songs/" + self.song)[1]
+        self.assertTrue(all(part["endBar"] == len(target["bars"])-1 for part in draft["parts"]))
+        window = dict(request, firstBar=2, endBar=6, instrument=target["parts"][0]["id"])
+        focused = self.req("api/rhythm-candidates", window)[1][0]
+        self.assertEqual(focused["targetInstruments"], [window["instrument"]])
+        self.assertGreaterEqual(focused["strongestStartBar"], 2)
+        focused_draft = self.req("api/rhythm-draft", dict(window, donor=best["id"]))[1]
+        self.assertEqual(focused_draft["rhythmMatch"]["score"], focused["score"])
+        self.assertEqual({p["startBar"] for p in focused_draft["parts"]}, {0, 2})
+        self.assertEqual(self.req("api/rhythm-candidates", dict(window, firstBar=7))[0], 400)
+        self.assertEqual(self.req("api/rhythm-candidates", dict(window, instrument="missing"))[0], 400)
+        code, ordered = self.req("api/rhythm-draft", dict(params, sequence="ordered"))
+        self.assertEqual(code, 200, ordered)
+        lane = [p for p in ordered["parts"] if p["mic"] == 1]
+        source = self.req("api/songs/rhythm-donor")[1]
+        self.assertEqual([p["section"] for p in lane[:2]], [s["id"] for s in source["sections"][:2]])
+        self.assertTrue(all(a["endBar"] == b["startBar"] for a,b in zip(lane,lane[1:])))
+        self.assertEqual(lane[-1]["endBar"], len(target["bars"])-1)
+        self.assertGreater(ordered["summary"]["directNotes"], 0)
+        code, saved = self.req("api/versions", dict(ordered, name="Pulse across the lead"))
+        self.assertEqual(code, 201, saved)
+        def listen(d):
+            code, body = self.req("api/preview", {"draft": d, "first": 2, "end": 5, "solo": 1})
+            self.assertEqual(code, 200)
+            with wave.open(io.BytesIO(body)) as stream:
+                self.assertGreater(len(set(stream.readframes(stream.getnframes()))), 4)
+            return body
+        self.assertEqual(listen(ordered), listen(saved))
+        self.assertEqual(self.req("api/rhythm-draft", dict(params, donorRevision="outdated"))[0], 409)
+        self.assertEqual(self.req("api/rhythm-draft", dict(params, sequence="invalid"))[0], 400)
+        self.assertEqual(self.req("api/rhythm-draft", dict(request, donor=self.song))[0], 400)
+        self.assertEqual(self.req("api/rhythm-draft", dict(request, donor="other"))[0], 400)
+
     def test_review_is_shared_and_resettable(self):
         initial = self.req("api/songs/" + self.song)[1]["sections"][0]
         request = {"song": self.song, "section": initial["id"]}
@@ -114,8 +165,10 @@ class ServiceTest(unittest.TestCase):
             (folder / "analysis.json").write_text(json.dumps(data))
             (folder / "source.json").write_text('{"seconds":8}')
             self.assertNotIn(source_id, [r["id"] for r in self.req("api/songs")[1]])
+            self.assertNotIn(source_id, [r["song"] for r in self.req("api/rhythm-candidates", {"song": self.song})[1]])
             (folder / "complete.json").write_text('{}')
             self.assertIn(source_id, [r["id"] for r in self.req("api/songs")[1]])
+            self.assertIn(source_id, [r["song"] for r in self.req("api/rhythm-candidates", {"song": self.song})[1]])
             score = self.req("api/songs/" + source_id)[1]
             self.assertLessEqual(score["bars"][0], 0)
             self.assertGreaterEqual(score["bars"][-1], score["seconds"])

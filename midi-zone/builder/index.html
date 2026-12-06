@@ -68,6 +68,38 @@
             </div>
             <button id="rematch">Find same-song matches</button>
           </details>
+          <details id="rhythm-picker">
+            <summary>Match vocals from another song</summary>
+            <p>Find one recording whose vocal rhythm fits the lead song across all three mics.</p>
+            <label
+              >Match rhythm of<select id="rhythm-instrument">
+                <option value="">Automatic</option>
+              </select></label
+            >
+            <label
+              >Reference passage<select id="rhythm-scope">
+                <option value="whole">Whole lead song</option>
+                <option value="local">Four bars from selected bar</option>
+              </select></label
+            >
+            <p id="rhythm-bars" class="muted" hidden></p>
+            <button id="rhythm-find">Find rhythm matches in the library</button>
+            <p id="rhythm-status" class="muted" role="status"></p>
+            <div id="rhythm-options" hidden>
+              <label
+                >Filter recordings<input type="search" id="rhythm-search" placeholder="Song or artist"
+              /></label>
+              <label>Vocal source<select id="rhythm-song"></select></label>
+              <p id="rhythm-fit" class="muted"></p>
+              <label
+                >Song progression<select id="rhythm-sequence">
+                  <option value="loop">Loop best-fitting section</option>
+                  <option value="ordered">Follow source sections in order</option>
+                </select></label
+              >
+              <button id="rhythm-apply" class="primary">Build with this vocal source</button>
+            </div>
+          </details>
           <p id="summary" class="muted" hidden></p>
           <div class="transport">
             <button id="play" class="primary">▶ Listen</button><button id="stop" disabled>Stop</button

@@ -309,27 +309,173 @@ async function run() {
     await input('#jump', 4);
     assert.equal(await value('#start'), '4');
     assert.equal(await value('#end'), '5');
+    // Find an external sung line while keeping the lead and an unsaved manual option.
+    await input('#name', 'My unsaved mic edits', 'input');
+    await page.click('#rhythm-picker > summary');
+    await page.evaluate(() => {
+      const original = window.fetch.bind(window);
+      window.fetch = async (path, ...args) => {
+        if (path === 'api/rhythm-candidates' && !window.triedRhythm) {
+          window.triedRhythm = true;
+          return new Response(JSON.stringify({ error: 'Temporarily unavailable' }), { status: 503 });
+        }
+        return original(path, ...args);
+      };
+    });
+    await page.click('#rhythm-find');
+    await page.waitForFunction(
+      () => document.querySelector('#rhythm-status').textContent === 'Temporarily unavailable',
+    );
+    assert.equal(await value('#name'), 'My unsaved mic edits');
+    await page.click('#rhythm-find');
+    await page.waitForSelector('#rhythm-song option[value="rhythm-donor"]');
+    const keys = await page.$eval(
+      '#rhythm-instrument',
+      (s) => [...s.options].find((o) => o.text === 'Keys').value,
+    );
+    const reranked = page.waitForResponse(
+      (r) =>
+        r.url().endsWith('api/rhythm-candidates') &&
+        JSON.parse(r.request().postData()).instrument === keys &&
+        r.ok(),
+    );
+    await page.select('#rhythm-instrument', keys);
+    await reranked;
+    await page.waitForSelector('#rhythm-song option[value="rhythm-donor"]');
+    await page.select('#rhythm-scope', 'local');
+    assert.ok(
+      await page.$eval('#rhythm-options', (e) => e.hidden),
+      'changing the search passage clears its stale scores',
+    );
+    await input('#jump', 3);
+    assert.match(await text('#rhythm-bars'), /Lead bars 3–6/);
+    async function findLocal(first, end) {
+      const request = page.waitForResponse((r) => {
+        if (!r.url().endsWith('api/rhythm-candidates')) return false;
+        const data = JSON.parse(r.request().postData());
+        return data.firstBar === first && data.endBar === end && data.instrument === keys && r.ok();
+      });
+      await page.click('#rhythm-find');
+      await request;
+      await page.waitForSelector('#rhythm-song option[value="rhythm-donor"]');
+    }
+    await findLocal(3, 7);
+    await input('#jump', 4);
+    assert.ok(
+      await page.$eval('#rhythm-options', (e) => e.hidden),
+      'selecting a different reference bar clears its candidates',
+    );
+    await findLocal(4, 8);
+    await input('#rhythm-search', 'not in this library', 'input');
+    assert.equal(await page.$eval('#rhythm-apply', (el) => el.disabled), true);
+    await input('#rhythm-search', 'Fixture vocalist', 'input');
+    await page.select('#rhythm-song', 'rhythm-donor');
+    assert.match(await text('#rhythm-fit'), /% matched section fit.*× vocal speed/);
+    await page.evaluate(() => {
+      window.delayRoute = 'api/rhythm-draft';
+    });
+    const loopRequest = page.waitForResponse((r) => {
+      if (!r.url().endsWith('api/rhythm-draft')) return false;
+      const data = JSON.parse(r.request().postData());
+      return (
+        data.firstBar === 4 &&
+        data.endBar === 8 &&
+        data.instrument === keys &&
+        data.sequence === 'loop' &&
+        r.ok()
+      );
+    });
+    await page.click('#rhythm-apply');
+    await loopRequest;
+    await page.waitForFunction(() => typeof window.releaseResponse === 'function');
+    await input('#name', 'Still editing mic 3', 'input');
+    await page.evaluate(() => {
+      window.releaseResponse();
+      delete window.releaseResponse;
+    });
+    await page.waitForFunction(() =>
+      document.querySelector('#rhythm-status').textContent.includes('Ready in Auto match'),
+    );
+    assert.equal(await value('#name'), 'Still editing mic 3');
+    const loopOption = await page.$eval('#match', (el) => el.options[el.options.length - 1].value);
+    await page.select('#match', loopOption);
+    await page.waitForFunction(() => document.querySelector('#name').value !== 'Still editing mic 3');
+    assert.equal(await text('#title'), 'Firework fixture');
+    assert.equal(await value('#version'), '', 'choosing a cross-song option does not save a version');
+    await input('#name', 'One external vocal source', 'input');
+    await page.click('#save');
+    await page.waitForFunction(() =>
+      document.querySelector('#save-status').textContent.startsWith('Saved One external'),
+    );
+    const externalId = await value('#version'),
+      savedCross = await (await fetch(base + 'api/versions/' + externalId)).json();
+    assert.ok(savedCross.parts.length > 0 && savedCross.parts.every((p) => p.sourceSong === 'rhythm-donor'));
+    assert.equal(savedCross.song, song);
+    const audible = savedCross.parts[0];
+    await input('#jump', audible.startBar);
+    await page.select('#mic', String(audible.mic));
+    assert.match(await text('#source-name'), /Pulse calls/);
+    assert.ok(await page.$('#source-filter option[value="donor:rhythm-donor"]'));
+    await page.select('#range', '1');
+    await page.select('#solo', '');
+    await page.click('#play');
+    await readyAudio();
+    await page.click('#stop');
+    const manualOption = await page.$eval(
+      '#match',
+      (s) => [...s.options].find((o) => o.text.includes('Still editing mic 3')).value,
+    );
+    await page.select('#match', manualOption);
+    assert.equal(await value('#name'), 'Still editing mic 3');
+    assert.equal((await page.$$('.rail.m3 .block')).length, 2);
+    await input('#jump', 4);
+    await findLocal(4, 8);
+    await page.select('#rhythm-song', 'rhythm-donor');
+    await page.select('#rhythm-sequence', 'ordered');
+    const ordered = page.waitForResponse(
+      (r) =>
+        r.url().endsWith('api/rhythm-draft') &&
+        JSON.parse(r.request().postData()).sequence === 'ordered' &&
+        JSON.parse(r.request().postData()).instrument === keys &&
+        r.ok(),
+    );
+    await page.click('#rhythm-apply');
+    await ordered;
+    await page.waitForFunction(() =>
+      document.querySelector('#rhythm-status').textContent.includes('Using vocals from'),
+    );
+    await page.click('#blank');
+    await page.select('#version', externalId);
+    await page.waitForFunction(() => document.querySelector('#name').value === 'One external vocal source');
+    await input('#jump', audible.startBar);
+    await page.select('#mic', String(audible.mic));
+    assert.match(await text('#source-name'), /Pulse calls/);
     const funPage = await browser.newPage();
-    funPage.on('pageerror', e => errors.push(e.message));
+    funPage.on('pageerror', (e) => errors.push(e.message));
     await funPage.setViewport({ width: 390, height: 844, isMobile: true });
-    const funLink = await page.$eval('a.fun-view', a => a.href);
+    const funLink = await page.$eval('a.fun-view', (a) => a.href);
     await funPage.goto(funLink);
     const other = '#ranked tr[data-song="other"] select';
     await funPage.waitForSelector(other);
     await funPage.select(other, '5');
-    await funPage.waitForFunction(() => document.querySelector('#ranked tr').dataset.song === 'other'
-      && document.querySelector('#feedback').textContent.startsWith('Saved 5'));
+    await funPage.waitForFunction(
+      () =>
+        document.querySelector('#ranked tr').dataset.song === 'other' &&
+        document.querySelector('#feedback').textContent.startsWith('Saved 5'),
+    );
     await funPage.reload();
     await funPage.waitForSelector(other);
-    assert.equal(await funPage.$eval(other, e => e.value), '5');
+    assert.equal(await funPage.$eval(other, (e) => e.value), '5');
     await funPage.select('#sort', 'title');
-    assert.equal(await funPage.$eval('#ranked tr', e => e.dataset.song), song);
+    assert.equal(await funPage.$eval('#ranked tr', (e) => e.dataset.song), song);
     await funPage.type('#find', 'another artist');
-    assert.equal(await funPage.$$eval('#ranked tr', es => es.length), 1);
-    assert.equal(await funPage.$eval('#ranked a', e => new URL(e.href).searchParams.get('song')), 'other');
+    assert.equal(await funPage.$$eval('#ranked tr', (es) => es.length), 1);
+    assert.equal(await funPage.$eval('#ranked a', (e) => new URL(e.href).searchParams.get('song')), 'other');
     assert.ok(await funPage.evaluate(() => document.documentElement.scrollWidth <= 390));
     await funPage.select(other, '');
-    await funPage.waitForFunction(() => document.querySelector('#feedback').textContent.includes('automatic score'));
+    await funPage.waitForFunction(() =>
+      document.querySelector('#feedback').textContent.includes('automatic score'),
+    );
     await funPage.click('#ranked a');
     await funPage.waitForFunction(() => document.querySelector('#title')?.textContent === 'Second song');
     await funPage.close();
