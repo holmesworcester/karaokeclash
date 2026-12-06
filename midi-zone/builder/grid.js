@@ -66,3 +66,63 @@ export function correspondingBars(patterns, bar, instruments) {
   }
   return [...result].sort((a, b) => a - b);
 }
+
+function phaseAt(bars, t) {
+  const i = Math.max(
+    0,
+    Math.min(
+      bars.length - 2,
+      bars.findLastIndex((b) => b <= t),
+    ),
+  );
+  return i + (t - bars[i]) / (bars[i + 1] - bars[i]);
+}
+function timeAt(bars, phase) {
+  const i = Math.max(0, Math.min(bars.length - 2, Math.floor(phase)));
+  return bars[i] + (phase - i) * (bars[i + 1] - bars[i]);
+}
+
+// Match the renderer's bar-phase mapping, including pickups and both tempo maps.
+export function fitHints(lead, source, section, startBar, endBar, rate, offsetBeats) {
+  const hints = [];
+  const project = (phase) => startBar + offsetBeats / 4 + (phase - section.startBar) / rate;
+  const from = phaseAt(source.bars, section.start),
+    to = phaseAt(source.bars, section.end);
+  const targetStart = timeAt(lead.bars, project(from)),
+    targetEnd = timeAt(lead.bars, project(to));
+  const speed = (section.end - section.start) / (targetEnd - targetStart);
+  if (Number.isFinite(speed) && (speed >= 1.25 || speed <= 0.8)) {
+    hints.push('The phrase plays at ' + speed.toFixed(2) + '× its recorded speed.');
+  }
+  const cutoff = Math.min(lead.seconds, lead.bars[endBar]);
+  if (targetEnd > cutoff + 0.025) {
+    const where =
+      endBar === lead.bars.length - 1 ? 'the end of the song' : 'bar ' + (endBar + (lead.firstBar ?? 1));
+    hints.push('The end of the phrase is trimmed at ' + where + '.');
+  }
+
+  for (let s = Math.max(0, Math.floor(from)); s < Math.min(source.bars.length - 1, Math.ceil(to)); s++) {
+    const destFirst = Math.max(startBar, Math.floor(project(Math.max(s, from))));
+    const destEnd = Math.min(endBar, Math.ceil(project(Math.min(s + 1, to)) - 1e-9));
+    for (let d = destFirst; d < destEnd; d++) {
+      const a = source.observedBeatsByBar?.[s],
+        b = lead.observedBeatsByBar?.[d];
+      if ((a == null && b == null) || (a ?? 4) === (b ?? 4)) continue;
+      const sourceCount = a == null ? 'the 4-beat playback grid' : a + ' detected beats';
+      const leadCount = b == null ? 'the 4-beat playback grid' : b + ' detected beats';
+      hints.push(
+        'Source bar ' +
+          (s + (source.firstBar ?? 1)) +
+          ' uses ' +
+          sourceCount +
+          ' and lead bar ' +
+          (d + (lead.firstBar ?? 1)) +
+          ' uses ' +
+          leadCount +
+          '. The tracker estimates beats per bar. The meter still needs a listening check.',
+      );
+      return hints;
+    }
+  }
+  return hints;
+}

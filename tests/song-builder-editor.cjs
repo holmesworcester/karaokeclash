@@ -107,9 +107,34 @@ async function run() {
       ).review,
       undefined,
     );
+    assert.equal(
+      await page.$eval('#fit-hint', (el) => el.hidden),
+      true,
+      'an exact tempo and grid match needs no advisory',
+    );
     await page.select('#mode', 'hold');
     await page.select('#rate', '2');
+    // A longer measured bar makes nominal double speed 1.86× over this phrase.
+    assert.match(await text('#fit-hint'), /1\.86×/);
     await page.click('#add');
+    await input('#end', 2);
+    assert.match(await text('#fit-hint'), /trimmed at bar 3/);
+    await input('#end', 8);
+    assert.doesNotMatch(await text('#fit-hint'), /trimmed/);
+    const meter = await page.evaluate(async () => {
+      const { fitHints } = await import('./grid.js');
+      const lead = { bars: [0, 2, 4], observedBeatsByBar: { 0: 4 }, seconds: 4 };
+      return fitHints(
+        lead,
+        { ...lead, observedBeatsByBar: { 0: 3 } },
+        { start: 0, end: 2, startBar: 0 },
+        0,
+        1,
+        1,
+        0,
+      ).join(' ');
+    });
+    assert.match(meter, /3 detected beats.*4 detected beats.*tracker/i);
     assert.equal(await value('#start'), '2');
     assert.equal(await value('#end'), '8');
     await input('#jump', 4);

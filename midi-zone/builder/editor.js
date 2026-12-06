@@ -1,4 +1,4 @@
-import { atBar, correspondingBars, place, resize } from './grid.js';
+import { atBar, correspondingBars, fitHints, place, resize } from './grid.js';
 
 const $ = (id) => document.getElementById(id);
 const audio = $('audio');
@@ -509,6 +509,25 @@ function showSheetNote() {
     : '';
   $('hear-guide').title = line?.sourceAudioLabel || 'The recorded guide may include several singers.';
 }
+function showFit() {
+  const section = selectedSection(),
+    el = $('fit-hint');
+  let hints = [];
+  if (section) {
+    const part = active();
+    const first = part && !pending ? part.startBar : bar;
+    const same = part?.startBar === first;
+    const end = same
+      ? part.endBar
+      : Math.min(
+          count(),
+          ...draft.parts.filter((p) => p.mic === mic && p.startBar > first).map((p) => p.startBar),
+        );
+    hints = fitHints(song, picked.source, section, first, end, num('rate'), num('offset'));
+  }
+  el.textContent = hints.join(' ');
+  el.hidden = !hints.length;
+}
 function drawInspector() {
   const part = active(),
     section = selectedSection(),
@@ -569,6 +588,7 @@ function drawInspector() {
       el.value = option?.value ?? String(value);
     } else el.value = value;
   }
+  showFit();
   $('reset').min = number(0);
   $('reset').max = number(count());
   $('edges').hidden = !editing;
@@ -613,6 +633,7 @@ function inputPart() {
   };
 }
 function applySettings() {
+  showFit();
   const part = active();
   if (pending || !part || !picked) return;
   try {
