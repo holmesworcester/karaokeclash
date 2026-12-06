@@ -16,7 +16,7 @@ from song_builder_desk import install_scores
 RATE = 48000
 
 
-def render_voice(mic, notes, parts, *, seek=0, bpm=120, tempo_changes=()):
+def render_voice(mic, notes, parts, *, seek=0, bpm=120, tempo_changes=(), carrier=None):
     """parts contains (start seconds, end seconds, resolved voice ID) for one mic."""
     # Automation is on the input sample clock, just like an operator moving
     # the tempo control during a performance. Split blocks at event boundaries.
@@ -37,6 +37,8 @@ def render_voice(mic, notes, parts, *, seek=0, bpm=120, tempo_changes=()):
             "bpm": bpm,
             "downbeats": list(np.arange(0, end + 240 / bpm, 240 / bpm)),
         }
+        if carrier is not None:
+            lane["builderCarrier"] = carrier
         install_scores(audio, {"audition": lane})
         audio.prepare_track(np.zeros(2 * round(end * RATE), "i2"), None, song)
         song["downbeats"] = lane["downbeats"]

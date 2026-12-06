@@ -113,8 +113,20 @@ def install_scores(audio, songs):
             if any(SOUNDS[name].engine == engine for name in names):
                 if not audio.call('builder_plugin', song['builderMic']-1, int(engine=='Chorale')):
                     raise ValueError(f'{label} is required for this version on Mic {song["builderMic"]}')
-        audio.call('builder_score_voiced',key.encode(), notes.ctypes.data_as(pointer),len(notes),
-                   effects.ctypes.data_as(pointer),len(effects),patches.ctypes.data_as(pointer),song['bpm'],bars.ctypes.data_as(pointer),len(bars))
+        args = (key.encode(), notes.ctypes.data_as(pointer), len(notes), effects.ctypes.data_as(pointer),
+                len(effects), patches.ctypes.data_as(pointer), song['bpm'], bars.ctypes.data_as(pointer), len(bars))
+        carrier = song.get('builderCarrier')
+        if carrier is None:
+            audio.call('builder_score_voiced', *args)
+        else:
+            partials = np.asarray(carrier, dtype=np.float64).reshape(-1, 5)
+            indices = partials[:, :3]
+            if (not np.isfinite(partials).all() or np.any(indices != np.floor(indices))
+                    or np.any(np.abs(partials[:,3:]) > np.finfo(np.float32).max)
+                    or np.any(indices < [0, 1, 0]) or np.any(indices >= [len(notes), 65, 24])):
+                raise ValueError('Invalid note index, harmonic or speech band in carrier')
+            partials = np.ascontiguousarray(partials[np.argsort(indices[:, 0], kind='stable')])
+            audio.call('builder_score_carrier', *args, partials.ctypes.data_as(pointer), len(partials))
         audio.backing_ids[key]=key
         audio.version_labels[key]={'all':'Built arrangement'}
 

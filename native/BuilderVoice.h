@@ -10,11 +10,15 @@
 
 // Immutable event lists live on the saved version's score. Each physical mic
 // owns its oscillator phases, speech envelopes and feedback samples.
+// A fixed harmonic spectrum on a MIDI note. The mic supplies every amplitude envelope.
+struct CarrierPartial { unsigned harmonic, band; float cosine, sine; };
 struct BuilderNote {
     double start, end;
     float key, from;
     float glide, level;
     unsigned slot=0;
+    std::vector<CarrierPartial> partials;
+    double frequency=0;
 };
 enum class BuilderEngine { Clear, Hold, TalkBox, Fixed, Tal, Tunelet, Chorale, SyllableLoop, ArticulatedHold };
 struct BuilderSound {
@@ -31,14 +35,16 @@ struct BuilderSound {
 };
 struct BuilderFx { double start, end, reset, beats, decay, sustain; BuilderSound sound; };
 struct BuilderScore {
-    struct Frame { double at; std::vector<unsigned> notes; };
+    struct Frame { double at; std::vector<unsigned> notes; bool shaped=false; };
     std::vector<BuilderNote> notes;
     std::vector<BuilderFx> effects;
     std::vector<Frame> frames;
     // Preallocate independent oscillator state for each live mic. A score can also
     // be routed onto a second mic. Only the audio callback writes these states.
     mutable std::array<std::vector<ClearChord::Oscillator>,4> oscillators;
-    bool needsTal=false, needsChorale=false;
+    struct Phase { const BuilderNote *note=nullptr; double cycles=0; };
+    mutable std::array<std::vector<Phase>,4> phases;
+    bool needsTal=false, needsChorale=false, shapedCarrier=false;
     void compile() {
         for (const auto &fx:effects) {
             needsTal|=fx.sound.engine==BuilderEngine::Tal;
@@ -47,6 +53,8 @@ struct BuilderScore {
         struct Edge { double at; unsigned note; bool on; };
         std::vector<Edge> edges;
         for (unsigned i=0; i<notes.size(); ++i) {
+            notes[i].frequency=440*std::exp2((notes[i].key-69)/12.);
+            shapedCarrier|=!notes[i].partials.empty();
             edges.push_back({notes[i].start,i,true});
             edges.push_back({notes[i].end,i,false});
         }
@@ -66,9 +74,11 @@ struct BuilderScore {
                     active.erase(std::remove(active.begin(),active.end(),e.note), active.end());
                 }
             } while (i<edges.size() && edges[i].at==at);
-            frames.push_back({at,active});
+            const bool shaped=std::any_of(active.begin(),active.end(),[&](unsigned k){return !notes[k].partials.empty();});
+            frames.push_back({at,active,shaped});
         }
         for (auto &mic:oscillators) mic.resize(slots);
+        if (shapedCarrier) for (auto &mic:phases) mic.resize(slots);
         std::sort(effects.begin(),effects.end(),[](auto a,auto b) { return a.start<b.start; });
     }
 };
@@ -92,13 +102,21 @@ class ChantPresence {
             z2=b0*x-a2*y;
             return y;
         }
-    } highpass, lowpass;
+    } highpass, lowpass, articulation, detailLowpass;
 public:
     void prepare(double rate) {
         highpass.prepare(rate,800,true);
         lowpass.prepare(rate,2900,false);
+        // Keep the singer's articulation in the 1.7–2.8 kHz region without
+        // pushing the much higher hiss above the exposed record's consonants.
+        articulation.prepare(rate,1700,true);
+        detailLowpass.prepare(rate,2800,false);
     }
-    void reset() { highpass.z1=highpass.z2=lowpass.z1=lowpass.z2=0; }
+    void reset() {
+        highpass.z1=highpass.z2=lowpass.z1=lowpass.z2=0;
+        articulation.z1=articulation.z2=detailLowpass.z1=detailLowpass.z2=0;
+    }
+    float speechDetail(float mic) { return detailLowpass.process(articulation.process(mic)); }
     float process(float vocoded,float mic) {
         return vocoded+lowpass.process(highpass.process(1.7f*vocoded+1.1f*mic));
     }
@@ -129,6 +147,54 @@ class BuilderVoice {
             return x+bass*low+air*(x-mid);
         }
     } midTone, sideTone;
+    static constexpr unsigned tableSize=2048;
+    std::array<float,tableSize+1> sineTable{};
+    float tableAt(unsigned index,float fraction) const {
+        const unsigned i=index&(tableSize-1);
+        return sineTable[i]+fraction*(sineTable[i+1]-sineTable[i]);
+    }
+    float partialReturn(const BuilderScore &score,const BuilderScore::Frame &f,unsigned lane,double at,double speed,float *monitor) {
+        float sum=0, raw=0, norm=0;
+        for (auto index:f.notes) {
+            const auto &note=score.notes[index];
+            if (note.partials.empty()) continue;
+            auto &phase=score.phases[lane][note.slot];
+            if (phase.note!=&note) {
+                phase.note=&note;
+                phase.cycles=(at-note.start)*note.frequency/std::max(.01,speed);
+                phase.cycles-=std::floor(phase.cycles);
+            }
+            double hz=note.frequency;
+            if (note.glide>0 && at<note.start+note.glide) {
+                const double glide=std::clamp((at-note.start)/note.glide,0.,1.);
+                hz=440*std::exp2((note.from+(note.key-note.from)*glide-69)/12.);
+            }
+            unsigned lastHarmonic=0;
+            float sine=0, cosine=0;
+            for (const auto &part:note.partials) {
+                if (part.harmonic*hz>=.46*rate) continue;
+                const auto band=std::min(part.band,voice.activeBands-1);
+                const auto &filter=voice.bank[band];
+                const float env=voice.bank[filter.lower].envelope
+                    +filter.fraction*(voice.bank[filter.upper].envelope-voice.bank[filter.lower].envelope);
+                if (part.harmonic!=lastHarmonic) {
+                    const double pos=phase.cycles*part.harmonic*tableSize;
+                    const unsigned index=unsigned(pos);
+                    const float fraction=float(pos-index);
+                    sine=tableAt(index,fraction);
+                    cosine=tableAt(index+tableSize/4,fraction);
+                    lastHarmonic=part.harmonic;
+                }
+                const float tone=note.level*(part.cosine*cosine+part.sine*sine);
+                sum+=env*tone;
+                if (monitor) { raw+=tone; norm+=note.level*(std::abs(part.cosine)+std::abs(part.sine)); }
+            }
+            phase.cycles+=hz/rate; phase.cycles-=std::floor(phase.cycles);
+        }
+        if (monitor) *monitor=.65f*raw/std::max(1.f,norm);
+        return sum;
+    }
+
     float bassGain=0, airGain=0, lowCoef=0, highCoef=0;
     void select(const BuilderFx *chunk) {
         fx=chunk; syllable.reset(); presence.reset(); horn={}; written=0; held=nullptr; soloPitch=-1;
@@ -161,6 +227,7 @@ public:
         return true;
     }
     void prepare(double hz) {
+        for (unsigned i=0;i<=tableSize;++i) sineTable[i]=std::sin(6.283185307179586*i/tableSize);
         lowCoef=1-std::exp(-6.2831853f*700/hz);
         highCoef=1-std::exp(-6.2831853f*2200/hz);
         // Broad driver resonance ahead of the mic output, shared by all mouth shapes.
@@ -192,8 +259,8 @@ public:
                                     [](double t,const auto &f){return t<f.at;});
         auto effect=std::upper_bound(score.effects.begin(),score.effects.end(),time,
                                      [](double t,const auto &f){return t<f.start;});
-        std::array<float,ScoredVst::blockSize> carrier{}, wet{};
-        std::array<bool,ScoredVst::blockSize> sounding{};
+        std::array<float,ScoredVst::blockSize> carrier{}, wet{}, harmonics{};
+        std::array<bool,ScoredVst::blockSize> sounding{}, shaped{};
         for (unsigned begin=0;begin<n;) {
             const double first=time+begin*step;
             while (effect!=score.effects.end() && effect->start<=first) ++effect;
@@ -203,7 +270,10 @@ public:
             unsigned end=begin+1;
             while (end<n && time+end*step<boundary) ++end;
             bool changed=chunk!=fx || discontinuity;
-            if (changed) select(chunk);
+            if (changed) {
+                select(chunk);
+                if (score.shapedCarrier) std::fill(score.phases[lane].begin(),score.phases[lane].end(),BuilderScore::Phase{});
+            }
             discontinuity=false;
             const BuilderSound sound=fx ? fx->sound : BuilderSound{};
             auto engine=sound.engine;
@@ -251,7 +321,11 @@ public:
                 }
                 carrier[i]=sum; sounding[i]=top>=0;
                 if (monitor) monitor[i]=sum;
-                if (monitorOnly) continue;
+                shaped[i]=engine==BuilderEngine::ArticulatedHold && f && f->shaped;
+                if (monitorOnly) {
+                    if (shaped[i] && monitor) partialReturn(score,*f,lane,at,speed,monitor+i);
+                    continue;
+                }
                 if (engine==BuilderEngine::SyllableLoop) {
                     wet[i]=syllable.process(signal[i],beatSeconds);
                     sounding[i]=true;
@@ -259,6 +333,8 @@ public:
                 else if (engine!=BuilderEngine::Tunelet && engine!=BuilderEngine::Chorale) {
                     const float detail=std::clamp(sound.consonants+(clarity-.5f),0.f,1.f);
                     wet[i]=voice.process(signal[i],sum,true,1.f,detail);
+                    if (shaped[i])
+                        harmonics[i]=partialReturn(score,*f,lane,at,speed,monitor ? monitor+i : nullptr);
                 }
             }
             if (!monitorOnly) {
@@ -273,7 +349,10 @@ public:
                         wet[i]=midTone.apply(wet[i],bassGain,airGain,lowCoef,highCoef);
                         side[i]=sideTone.apply(side[i],bassGain,airGain,lowCoef,highCoef);
                     }
-                    if (engine==BuilderEngine::ArticulatedHold) wet[i]=presence.process(wet[i],signal[i]);
+                    if (engine==BuilderEngine::ArticulatedHold) {
+                        wet[i]=presence.process(wet[i],signal[i]);
+                        if (shaped[i]) wet[i]=.20f*wet[i]+harmonics[i]+2.9f*presence.speechDetail(signal[i]);
+                    }
                     if (engine==BuilderEngine::TalkBox) wet[i]+=horn.run(wet[i],hornB,hornA1,hornA2);
                     if (!sounding[i]) { wet[i]=0; side[i]=0; }
                     if (fx && fx->beats>0 && fx->decay>0 && time+i*step<fx->reset) {

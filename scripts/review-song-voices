@@ -13,7 +13,11 @@ export KARAOKE_DESK_ENGINE PYTHONPATH="$PWD/tests:$PWD/linux-four:$KARAOKE_RUNTI
 manifest=${KARAOKE_VOICE_REFERENCES:-/mnt/storage/holmes-karaoke/private/voice-preset-references-v1/manifest.json}
 output=${1:-build/evidence/song-voices}
 /usr/bin/python3 tests/song_voice_review.py "$manifest" "$output"
-neural=${KARAOKE_NEURAL_SCORES:-/mnt/storage/holmes-karaoke/private/voice-regeneration-v1/manifest.json}
+fixtures=/mnt/storage/holmes-karaoke/private
+neural=${KARAOKE_NEURAL_SCORES:-$fixtures/voice-regeneration-v2/manifest.json}
+if [[ ! -f "$neural" && -z ${KARAOKE_NEURAL_SCORES:-} ]]; then
+    neural=$fixtures/voice-regeneration-v1/manifest.json
+fi
 if [[ -f "$neural" || -n ${KARAOKE_NEURAL_SCORES:-} ]]; then
     model=${KARAOKE_PIPER_MODEL:-$(dirname "$neural")/en_US-libritts_r-medium.onnx}
     /usr/bin/python3 tests/song_voice_regenerate.py "$neural" "$model" "$output/neural"

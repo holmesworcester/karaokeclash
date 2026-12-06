@@ -307,6 +307,67 @@ class SongSounds(unittest.TestCase):
         hz = freqs[band][np.argmax(power[band])]
         self.assertAlmostEqual(hz, 440*2**(.55/12), delta=1.5)
 
+    def test_time_map_moves_two_speech_attacks_without_moving_vowel_pitch(self):
+        from song_voice_alignment import align_speech, speech_eq
+        from scipy.signal import butter, sosfilt
+
+        t = np.arange(RATE)/RATE
+        bursts = .2*np.exp(-((t-.22)/.044)**2) + .17*np.exp(-((t-.66)/.05)**2)
+        dry = bursts*(np.sin(2*np.pi*180*t)+.45*np.sin(2*np.pi*1980*t))
+        aligned = align_speech(dry, RATE, [(0,0),(.22,.39),(.66,.88),(1,1.23)])
+        self.assertEqual(len(aligned), round(1.23*RATE))
+        for sec in [.39,.88]:
+            win = aligned[round((sec-.08)*RATE):round((sec+.08)*RATE)]
+            self.assertAlmostEqual(np.argmax(abs(win))/RATE, .08, delta=.026)
+            freq, energy = welch(win, RATE, nperseg=4096, nfft=32768)
+            self.assertAlmostEqual(freq[energy.argmax()], 180, delta=3)
+        np.testing.assert_allclose(aligned, speech_eq(aligned, RATE, [[0,0,0,0,0]]), atol=1e-6)
+        bright = speech_eq(aligned, RATE, [[0,-5,0,6,6]])
+        filt = butter(3, 1200, fs=RATE, output="sos", btype="highpass")
+        self.assertGreater(np.std(sosfilt(filt, bright)), 1.5*np.std(sosfilt(filt, aligned)))
+        with self.assertRaises(ValueError):
+            align_speech(dry, RATE, [(0,0),(.8,.6),(.7,1.)])
+
+    def test_scored_carrier_follows_live_speech_bands_and_mutes_on_silence(self):
+        t = np.arange(RATE)/RATE
+        notes = [[0, 1, 57]]
+        parts = [(0, 1, "doin-it-right")]
+        # Same oscillator at 660 Hz. Only the energy in the chosen mic band
+        # can excite it. Subtract the parallel speech path with a zero probe.
+        score = [[0, 3, 5, 3, 0]]
+        zero = [[0, 3, 5, 0, 0]]
+        def added(mic):
+            wet = render_voice(mic, notes, parts, carrier=score).mean(axis=1)
+            baseline = render_voice(mic, notes, parts, carrier=zero).mean(axis=1)
+            return wet-baseline
+        silent = added(np.zeros_like(t))
+        self.assertLess(np.max(abs(silent)), 1e-6)
+        voiced = added(.14*np.sin(2*np.pi*200*t)*(t<.55))
+        high = added(.14*np.sin(2*np.pi*2300*t)*(t<.55))
+        self.assertGreater(np.std(voiced[:RATE//2]), 5*np.std(high[:RATE//2]))
+        f,e = welch(voiced[:RATE//2], RATE, nperseg=8192, nfft=65536)
+        self.assertAlmostEqual(f[e.argmax()], 660, delta=2)
+        self.assertLess(np.max(abs(voiced[round(.85*RATE):])), 1e-4)
+        with self.assertRaises(ValueError):
+            render_voice(t, notes, parts, carrier=[[4, 1, 0, 1, 0]])
+
+    def test_changing_reserved_audio_cannot_train_the_validation_carrier(self):
+        from song_voice_fit_carrier import fit_carriers
+
+        t = np.arange(round(1.6*RATE))/RATE
+        mic = (.15*np.sin(2*np.pi*173*t)+.11*np.sin(2*np.pi*550*t))*(.7+.25*np.sin(2*np.pi*3*t))
+        notes = [[0, 1.6, 57]]
+        reference = .16*np.sin(2*np.pi*440*t)*(.7+.25*np.sin(2*np.pi*3*t))
+        changed = reference.copy()
+        word = (t>.68) & (t<1.06)
+        changed[word] = .25*np.cos(2*np.pi*660*t[word])
+        full, validation = fit_carriers(mic, reference, "doin-it-right", notes, 89, (.60, 1.15))
+        other, still_reserved = fit_carriers(mic, changed, "doin-it-right", notes, 89, (.60, 1.15))
+        np.testing.assert_allclose(validation, still_reserved, atol=1e-7)
+        def output(carrier):
+            return render_voice(mic, notes, [(0,1.6,"doin-it-right")], bpm=89, carrier=carrier)
+        self.assertGreater(np.std(output(full)-output(other)), .01)
+
     def test_waveform_score_freezes_latency_gain_and_polarity(self):
         from song_voice_regenerate import compare_waveforms
 

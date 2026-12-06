@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 from scipy import ndimage, signal
 from scipy.io import wavfile
-
+from song_voice_alignment import speech_stages
 from song_voice_render import RATE, render_voice
 from song_voice_review import decode, describe
 
@@ -58,6 +58,8 @@ class SpeechMic:
         return pcm[max(0, active[0] - pad) : active[-1] + pad + 1]
 
     def perform(self, score):
+        if "speechAlignment" in score:
+            return speech_stages(self, score, RATE)[-1]
         mic = np.zeros(round(score["seconds"] * RATE), "f4")
         for event in score["speech"]:
             raw = self.utterance(event, score["speaker"])
@@ -140,10 +142,10 @@ def compare_waveforms(reference, wet, fit_seconds, max_delay=0.15):
     stft_error = []
     for size in (384, 1536, 3072):
 
-        def magnitude(pcm):
+        def magnitude(pcm, size):
             return abs(signal.stft(pcm, RATE, nperseg=size, noverlap=3 * size // 4, boundary=None)[2])
 
-        rr, yy = magnitude(r), magnitude(y)
+        rr, yy = magnitude(r, size), magnitude(y, size)
         stft_error.append(norm(rr - yy) / norm(rr))
     metrics = {
         "delaySamples": lag,
@@ -182,6 +184,61 @@ def waveform_picture(path, ref, aligned, score_start):
     return start / RATE
 
 
+def chant_controls(dest, key, row, root, stages, reference):
+    dry, timed, equalized = stages
+    controls = {}
+
+    def player(suffix, label, pcm):
+        pcm16(dest / f"{key}-{suffix}.wav", pcm, 0.82 / max(np.max(abs(pcm)), 1e-8))
+        return f'<label>{escape(label)}<audio controls preload="none" src="{key}-{suffix}.wav"></audio></label>'
+
+    detail = player("unprocessed", "AI speaker at natural speed", dry)
+    detail += player("timed", "Same take after syllable timing", timed)
+
+    def run(mic, carrier=None):
+        return render_voice(
+            mic,
+            row["notes"],
+            [(0, row["seconds"], key)],
+            bpm=row["bpm"],
+            tempo_changes=row.get("tempoChanges", []),
+            carrier=carrier,
+        ).mean(axis=1)
+
+    renders = [
+        ("timingOnly", "Corrected timing and MIDI harmony", run(timed)),
+        ("eqOnly", "Same timing and harmony with vocal EQ", run(equalized)),
+    ]
+    if row.get("previousAttempt"):
+        renders.insert(
+            0, ("previousAttempt", "Previous phrase-timed attempt", decode(root / row["previousAttempt"]))
+        )
+    for name, label, wave in renders:
+        metrics, aligned = compare_waveforms(reference, wave, row["fitSeconds"])
+        controls[name] = metrics
+        detail += player(name, f"{label} · correlation {metrics['correlation']:.2f}", aligned)
+
+    detail = "<details><summary>Hear the timing, EQ and carrier separately</summary>" + detail + "</details>"
+    if "validationCarrier" not in row:
+        return controls, detail
+    info = row["validation"]
+    _, test = compare_waveforms(reference, run(equalized, row["validationCarrier"]), row["fitSeconds"])
+    a, b = [round(s * RATE) for s in info["word"]]
+    r, y = reference[a:b], test[a:b]
+    correlation = float(np.corrcoef(r, y)[0, 1])
+    controls["reservedWord"] = {"seconds": info["word"], "label": info["label"], "correlation": correlation}
+    validation = (
+        f"<p>The full reconstruction uses the whole excerpt to fit the carrier. A second fit "
+        f"withheld the {escape(info['label'])} from carrier calibration. Its timing was supplied "
+        f"and its EQ came from the first occurrence. Correlation on that word was "
+        f"<b>{correlation:.2f}</b>.</p>"
+    )
+    validation += player(
+        "reserved", "Reserved word · record, then desk", np.concatenate((r, np.zeros(RATE // 3), y))
+    )
+    return controls, validation + detail
+
+
 def review(manifest, model, dest):
     manifest, dest = Path(manifest), Path(dest)
     data = json.loads(manifest.read_text())
@@ -189,10 +246,16 @@ def review(manifest, model, dest):
     dest.mkdir(parents=True, exist_ok=True)
     results, sections = {}, []
     for key, row in data.items():
-        mic = speaker.perform(row)
+        stages = speech_stages(speaker, row, RATE) if "speechAlignment" in row else None
+        mic = stages[-1] if stages is not None else speaker.perform(row)
         seconds = row["seconds"]
         wet = render_voice(
-            mic, row["notes"], [(0, seconds, key)], bpm=row["bpm"], tempo_changes=row.get("tempoChanges", [])
+            mic,
+            row["notes"],
+            [(0, seconds, key)],
+            bpm=row["bpm"],
+            tempo_changes=row.get("tempoChanges", []),
+            carrier=row.get("carrier"),
         ).mean(axis=1)
         # The record is opened only after the independent performance has been rendered.
         reference = decode(manifest.parent / row["reference"])[: len(mic)]
@@ -209,6 +272,13 @@ def review(manifest, model, dest):
         if score["relativeStftError"] > row.get("maxStftError", np.inf):
             raise ValueError(f"{key}: spectrogram error rose to {score['relativeStftError']:.3f}")
         extra = ""
+        if stages is not None:
+            measurements["controls"], extra = chant_controls(dest, key, row, manifest.parent, stages, reference)
+            if (
+                "minReservedCorrelation" in row
+                and measurements["controls"]["reservedWord"]["correlation"] < row["minReservedCorrelation"]
+            ):
+                raise ValueError(f"{key}: reserved-word waveform regression")
         if "constantBpm" in row:
             fixed = render_voice(mic, row["notes"], [(0, seconds, key)], bpm=row["constantBpm"]).mean(axis=1)
             fixed_score, _ = compare_waveforms(reference, fixed, row["fitSeconds"])
@@ -234,7 +304,13 @@ def review(manifest, model, dest):
         pcm16(dest / f"{key}-reference.wav", reference, level)
         pcm16(dest / f"{key}-desk.wav", aligned, level)
         pcm16(dest / f"{key}-dry.wav", mic, 0.82 / max(np.max(abs(mic)), 1e-8))
-        pair = np.concatenate((reference, np.zeros(RATE // 3), aligned))
+        cutoff = min(len(reference), round(row.get("auditionEnd", seconds) * RATE))
+        slices = [wave[:cutoff].copy() for wave in (reference, aligned)]
+        if cutoff < len(reference):
+            ramp = min(RATE // 60, cutoff)
+            for clip in slices:
+                clip[-ramp:] *= np.linspace(1, 0, ramp)
+        pair = np.concatenate((slices[0], np.zeros(RATE // 3), slices[1]))
         pcm16(dest / f"{key}-pair.wav", pair, level)
         when = waveform_picture(dest / f"{key}-wave.png", reference, aligned, score["scoreStartSeconds"])
         extra += (
@@ -245,13 +321,13 @@ def review(manifest, model, dest):
             f'<label>{title}<audio controls preload="none" src="{key}-{suffix}.wav"></audio></label>'
             for suffix, title in [
                 ("pair", "Record, then desk"),
-                ("dry", "AI voice before the effect"),
+                ("dry", "Timed and EQ’d AI voice into the desk" if stages else "AI voice before the effect"),
                 ("reference", "Record alone"),
                 ("desk", "Desk alone"),
             ]
         )
         sections.append(
-            f'<section id="{key}"><h2>{escape(row["title"])}</h2><p>{escape(row["passage"])}</p>{players}'
+            f'<section id="{key}"><h2>{escape(row["title"])}</h2>{players}<p>{escape(row["passage"])}</p>'
             f"<p>Sample correlation <b>{score['correlation']:.2f}</b> · residual SNR "
             f"{score['residualSnrDb']:.1f} dB · relative STFT error {score['relativeStftError']:.2f}. "
             f"Scored {score['scoreStartSeconds']:.2f}–{score['scoreEndSeconds']:.2f} s.</p>{extra}</section>"
@@ -264,7 +340,7 @@ def review(manifest, model, dest):
 section{border-top:1px solid #999;padding:0 0 1rem}label{display:block;margin:.7rem 0}audio{display:block;width:100%}
 figure{margin:1em 0}img{width:100%;height:auto}figcaption{font-size:.9em}h2{margin-bottom:0}a{color:#00565c}</style><h1>Voice reconstruction</h1>
 <p>Each pair plays the record first, then the desk. One positive gain and one fixed delay are set on the
-opening and kept for the remaining samples. A correlation of 1 is a perfect waveform match.
+opening and kept for the remaining samples. A correlation of 1 means the waveform shapes line up perfectly.
 Higher residual SNR and lower spectrogram error are better. Audio is lossless mono.</p>"""
         + "".join(sections)
         + '<p>The dry voices use <a href="https://huggingface.co/rhasspy/piper-voices/blob/b9110752e0ab85cfcf6fc4606b9a08df4c5c1c25/en/en_US/libritts_r/medium/MODEL_CARD">Piper LibriTTS-R medium</a>. '

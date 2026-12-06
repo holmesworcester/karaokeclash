@@ -385,18 +385,26 @@ void desk_score(Engine *e, const char *id, double loop, const int16_t *pcm, int 
 int desk_builder_plugin(Engine *e, int lane, int chorale) {
     return e->mix.lane[lane].effect.prepareBuilderPlugin(chorale);
 }
-void desk_builder_score_voiced(Engine *e, const char *id, const double *notes, int n,
-                        const double *effects, int count, const double *patches, double bpm, const double *bars, int m) {
+void desk_builder_score_carrier(Engine *e, const char *id, const double *notes, int n,
+                        const double *effects, int count, const double *patches, double bpm, const double *bars, int m,
+                        const double *partials,int partialCount) {
     auto [entry, inserted]=e->mix.scores.try_emplace(id);
     if (!inserted) return;
     Score &s=entry->second;
     s.builder=std::make_unique<BuilderScore>();
+    int partial=0;
     for (int i=0;i<n;++i) {
         auto p=notes+6*i;
         const float key=std::clamp(float(p[2]),0.f,127.f), from=std::clamp(float(p[3]),0.f,127.f);
         if (!std::isfinite(key) || !std::isfinite(from)) continue;
         s.builder->notes.push_back({p[0],p[1],key,from,float(p[4]),float(p[5])});
         s.notes.push_back({p[0],p[1],int(std::lround(key))});
+        while (partial<partialCount && partials[5*partial]<=i) {
+            const double *h=partials+5*partial++;
+            if (h[0]==i && h[1]>=1 && h[1]<=64 && h[2]>=0 && h[2]<ClearVoice::bands &&
+                    std::isfinite(float(h[3])) && std::isfinite(float(h[4])))
+                s.builder->notes.back().partials.push_back({unsigned(h[1]),unsigned(h[2]),float(h[3]),float(h[4])});
+        }
     }
     for (int i=0;i<count;++i) {
         auto p=effects+6*i;
@@ -404,6 +412,10 @@ void desk_builder_score_voiced(Engine *e, const char *id, const double *notes, i
     }
     s.builder->compile(); s.compile(); s.recordingGrid.bpm=bpm;
     s.recordingGrid.bars.assign(bars,bars+m);
+}
+void desk_builder_score_voiced(Engine *e, const char *id, const double *notes, int n,
+                        const double *effects, int count, const double *patches, double bpm, const double *bars, int m) {
+    desk_builder_score_carrier(e,id,notes,n,effects,count,patches,bpm,bars,m,nullptr,0);
 }
 void desk_builder_score(Engine *e, const char *id, const double *notes, int n,
                         const double *effects, int count, double bpm, const double *bars, int m) {
