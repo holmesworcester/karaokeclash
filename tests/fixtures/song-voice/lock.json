@@ -1,0 +1,16 @@
+{
+  "listeningCue": "Follow the rise on “love” and the drop on “down”.",
+  "pitchChecks": [
+    {"label": "Keep · C♯4", "window": [0.52, 0.77], "midi": 61, "cents": 40, "floorDb": -30},
+    {"label": "Love · E4", "window": [1.1, 1.32], "midi": 64, "cents": 40, "floorDb": -30},
+    {"label": "Locked · E♭4", "window": [1.6, 1.81], "midi": 63, "cents": 40, "floorDb": -30},
+    {"label": "Down · A♭3", "window": [2.1, 2.36], "midi": 56, "cents": 40, "floorDb": -30}
+  ],
+  "attackChecks": [
+    {"label": "So", "window": [0, 0.29], "bandHz": 1100, "toleranceMs": 60},
+    {"label": "Keep", "window": [0.31, 0.59], "bandHz": 2100, "toleranceMs": 65},
+    {"label": "Love", "window": [0.78, 1.1], "bandHz": 330, "toleranceMs": 70},
+    {"label": "Down", "window": [1.8, 2.2], "bandHz": 415, "toleranceMs": 75}
+  ],
+  "minTimingCorrelation": 0.31
+}

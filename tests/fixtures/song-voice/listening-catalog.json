@@ -1,0 +1,172 @@
+{
+  "love-lockdown": {
+    "reference": "lock-ref.wav",
+    "matchedPhrase": "lock.json",
+    "performanceScore": {
+      "key": "lock",
+      "recipe": "album-phrases.json"
+    },
+    "speechModel": "en_US-libritts_r-medium.onnx",
+    "micSource": "The AI singer performs the first refrain with its rising notes and lower ending.",
+    "passage": "808s & Heartbreak, separated vocal from the album preview at 10.40–12.96 s.",
+    "alignSamples": 1296
+  },
+  "hide-and-seek": {
+    "reference": "hide-ref.wav",
+    "matchedPhrase": "hide.json",
+    "performanceScore": {
+      "key": "hide",
+      "recipe": "album-phrases.json"
+    },
+    "speechModel": "en_US-libritts_r-medium.onnx",
+    "micSource": "The AI singer holds the title phrase across the three chord changes.",
+    "passage": "Speak for Yourself album preview, 12.89–18.76 s. The exposed vocal stack is audible throughout.",
+    "alignSamples": -864
+  },
+  "doin-it-right": {
+    "matchedPhrase": "doin-it-right-korg.json",
+    "performanceScore": {
+      "manifest": "album-scores.json",
+      "key": "doin-it-right",
+      "fittedCarrier": true
+    },
+    "speechModel": "en_US-libritts_r-medium.onnx",
+    "reference": "chant-stem.flac",
+    "passage": "Doin’ It Right, opening chant from the drumless edition. A separated vocal estimate retains some bass synth.",
+    "micSource": "One aligned AI take performs the opening chant at the transcribed bass and chord changes.",
+    "micCredit": "Piper LibriTTS-R speaker 0 supplies the words. The bass and upper voices follow the opening arrangement at 89 BPM."
+  },
+  "fragments-of-time": {
+    "reference": "fragments-opening-focus.wav",
+    "matchedPhrase": "fragments.json",
+    "performanceScore": {
+      "manifest": "album-scores.json",
+      "key": "fragments-of-time"
+    },
+    "speechModel": "en_US-libritts_r-medium.onnx",
+    "micSource": "An AI voice shapes the three wordless solo notes.",
+    "passage": "Three vowels from the AI speaker are held and crossfaded. A pitch-wheel point every 20 ms follows the three-note talk-box line at 2:44.36. The reference isolates lead harmonics from the mix, with some backing still audible.",
+    "context": {
+      "audio": "fragments-context.wav",
+      "cueSeconds": 6.89,
+      "caption": "The album clip starts at 2:37.6, as Todd Edwards finishes the chorus. At about 0:07 in the player, listen for the wordless lead rising three notes and wavering on the last one.",
+      "sourceUrl": "https://www.youtube.com/watch?v=ykcefQSaWDg&t=158s"
+    },
+    "alignSamples": -131
+  },
+  "o-superman": {
+    "reference": "o-judge-complete.flac",
+    "matchedPhrase": "o-judge.json",
+    "passage": "Big Science, 14.70–19.35 seconds. The separated album vocal includes the low “O Judge” chord, the upper A♭ tail and the middle-C ha underneath.",
+    "micSource": "A generic Piper voice sings “O Judge” into TAL. The second mic supplies one independently synthesized “ha” to the desk loop.",
+    "micCredit": "LibriTTS-R medium, Piper speakers 11 (lead) and 0 (pulse). The score uses the sounding notes. TAL’s oscillator mix is keyed up one octave for this passage. The lead has a separate mix EQ.",
+    "speechModel": "en_US-libritts_r-medium.onnx",
+    "maxPresenceErrorDb": 2.5
+  },
+  "voice-of-energy": {
+    "reference": "energy-ref.wav",
+    "matchedPhrase": "energy.json",
+    "performanceScore": {
+      "key": "energy",
+      "recipe": "album-phrases.json"
+    },
+    "speechModel": "de_DE-thorsten-medium.onnx",
+    "micSource": "A German AI speaker performs the opening sentence at the recorded syllable times.",
+    "passage": "Radio-Activity, 2009 remaster, 10.15–14.45 s. The underlying drone remains audible in the reference.",
+    "alignSamples": -624
+  },
+  "vp330-strings": {
+    "reference": "o-judge-complete.flac",
+    "matchedPhrase": "o-judge.json",
+    "passage": "Big Science, 14.70–19.35 seconds. The separated album vocal includes the low “O Judge” chord, the upper A♭ tail and the middle-C ha underneath. This audition uses the desk’s classic string-ensemble patch.",
+    "micSource": "A generic Piper voice sings “O Judge” into TAL. The second mic supplies one independently synthesized “ha” to the desk loop.",
+    "micCredit": "LibriTTS-R medium, Piper speakers 11 (lead) and 0 (pulse). The score uses the sounding notes. TAL’s oscillator mix is keyed up one octave for this passage. The lead has a separate mix EQ.",
+    "speechModel": "en_US-libritts_r-medium.onnx"
+  },
+  "vc10": {
+    "matchedPhrase": "doin-it-right-korg.json",
+    "performanceScore": {
+      "manifest": "album-scores.json",
+      "key": "doin-it-right"
+    },
+    "speechModel": "en_US-libritts_r-medium.onnx",
+    "reference": "chant-stem.flac",
+    "passage": "Doin’ It Right, opening chant from the drumless edition. A separated vocal estimate retains some bass synth.",
+    "micSource": "The same aligned AI performance and 23 scored notes as the Daft Punk reconstruction, played through this Korg-style preset.",
+    "micCredit": "Piper LibriTTS-R speaker 0 supplies the words. The bass and upper voices follow the opening arrangement at 89 BPM."
+  },
+  "ems2000": {
+    "reference": "energy-ref.wav",
+    "matchedPhrase": "energy.json",
+    "performanceScore": {
+      "key": "energy",
+      "recipe": "album-phrases.json"
+    },
+    "speechModel": "de_DE-thorsten-medium.onnx",
+    "micSource": "A German AI speaker performs the opening sentence at the recorded syllable times.",
+    "passage": "Radio-Activity, 2009 remaster, 10.15–14.45 s. The underlying drone remains audible in the reference.",
+    "alignSamples": -624
+  },
+  "vsm201": {
+    "matchedPhrase": "doin-it-right-korg.json",
+    "performanceScore": {
+      "manifest": "album-scores.json",
+      "key": "doin-it-right"
+    },
+    "speechModel": "en_US-libritts_r-medium.onnx",
+    "reference": "chant-stem.flac",
+    "passage": "Doin’ It Right, opening chant from the drumless edition. A separated vocal estimate retains some bass synth.",
+    "micSource": "One aligned AI take performs the opening chant at the transcribed bass and chord changes.",
+    "micCredit": "Piper LibriTTS-R speaker 0 supplies the words. The bass and upper voices follow the opening arrangement at 89 BPM."
+  },
+  "juno-poly": {
+    "reference": "hide-ref.wav",
+    "matchedPhrase": "hide.json",
+    "performanceScore": {
+      "key": "hide",
+      "recipe": "album-phrases.json"
+    },
+    "speechModel": "en_US-libritts_r-medium.onnx",
+    "micSource": "The AI singer holds the title phrase across the three chord changes.",
+    "passage": "Speak for Yourself album preview, 12.89–18.76 s. The exposed vocal stack is audible throughout.",
+    "carrierTranspose": 12,
+    "alignSamples": -1632
+  },
+  "microkorg": {
+    "matchedPhrase": "doin-it-right-korg.json",
+    "performanceScore": {
+      "manifest": "album-scores.json",
+      "key": "doin-it-right"
+    },
+    "speechModel": "en_US-libritts_r-medium.onnx",
+    "reference": "chant-stem.flac",
+    "passage": "Doin’ It Right, opening chant from the drumless edition. A separated vocal estimate retains some bass synth.",
+    "micSource": "The same aligned AI performance and 23 scored notes as the Daft Punk reconstruction, played through this Korg-style preset.",
+    "micCredit": "Piper LibriTTS-R speaker 0 supplies the words. The bass and upper voices follow the opening arrangement at 89 BPM."
+  },
+  "o-superman-ha": {
+    "reference": "exposed-ha.flac",
+    "matchedPhrase": "ha.json",
+    "performanceScore": {
+      "manifest": "album-scores.json",
+      "key": "o-superman-ha"
+    },
+    "speechModel": "en_US-libritts_r-medium.onnx",
+    "micSource": "The desk loops one independently synthesized ha against the opening pulse.",
+    "passage": "One AI speaker says “ha” once. The desk captures the vowel and repeats it. The timing guide contains one beat time per pulse, transcribed from loudness alone across the full intro. Only the first two seconds set the comparison delay and gain.",
+    "context": {
+      "audio": "anderson-ha-context.wav",
+      "cueSeconds": 7.3,
+      "cueLabel": "Hear the lead join",
+      "focusLabel": "Exposed ha pulse · album intro",
+      "caption": "Listen to the soft ha at the start. It keeps repeating under the separate “O Superman” lead, which enters about eight seconds in."
+    },
+    "bpm": 148.518528,
+    "pulseTolerance": {
+      "periodMs": 4,
+      "widthMs": 15,
+      "pitchHz": 12
+    },
+    "alignSamples": 4938
+  }
+}

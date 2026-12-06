@@ -2,12 +2,14 @@
 
 import argparse
 import json
+import shutil
 import subprocess
 from html import escape
 from pathlib import Path
 
 import numpy as np
 from scipy import signal
+from scipy.io import wavfile
 from song_voice_presets import SOUNDS, SOURCES
 from song_voice_render import RATE, render_voice
 
@@ -139,6 +141,16 @@ def encode(path, pcm):
     return float(json.JSONDecoder().raw_decode(check[check.rfind("{") :])[0]["input_i"])
 
 
+def encode_pair(path, first, second):
+    # These takes are already level matched. Preserve their level and shared timing.
+    pair = np.concatenate((first, np.zeros(RATE // 3, dtype="f4"), second))
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "f32le", "-ar", str(RATE),
+         "-ac", "1", "-i", "pipe:", "-codec:a", "libmp3lame", "-b:a", "320k", str(path)],
+        input=pair.astype("<f4", copy=False).tobytes(), check=True,
+    )
+
+
 def player(file, label):
     return f'<label>{escape(label)}<audio id="{file.removesuffix(".mp3")}" controls preload="none" src="{file}"></audio></label>'
 
@@ -150,9 +162,16 @@ def finish_phrase(pcm, cutoff):
     return clip
 
 
-def review(manifest, out):
+def review(manifest, out, *, require_matched=False, assets=None):
+    assets = Path(assets) if assets is not None else manifest.parent
+    recipes = Path(__file__).parent / "fixtures/song-voice"
     data = json.loads(manifest.read_text())
+    if require_matched:
+        missing = [key for key in SOUNDS if key != "desk-clear" and not data.get(key, {}).get("matchedPhrase")]
+        if missing:
+            raise ValueError("Missing matched performances: " + ", ".join(missing))
     out.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__).with_name("song_voice_compare.js"), out / "compare.js")
     results = {}
     sections = []
     for key, sound in SOUNDS.items():
@@ -164,19 +183,35 @@ def review(manifest, out):
             from song_voice_phrase import measure_phrase, render_phrase
             from song_voice_regenerate import SpeechMic
 
-            phrase = json.loads((Path(__file__).parent / "fixtures/song-voice" / phrase).read_text())
-            voice = SpeechMic(manifest.parent / row["speechModel"])
+            phrase = json.loads((recipes / phrase).read_text())
+            if require_matched and not (phrase["pitchChecks"] and phrase["attackChecks"]):
+                raise ValueError(f"{key}: missing pitch or timing checks")
+            voice = SpeechMic(assets / row["speechModel"])
             stems = []
             audition_end = None
             if performance := row.get("performanceScore"):
-                scores = json.loads((manifest.parent / performance["manifest"]).read_text())
+                score_file = (recipes / performance["recipe"] if "recipe" in performance
+                              else assets / performance["manifest"])
+                scores = json.loads(score_file.read_text())
                 score = scores[performance["key"]]
                 notes = score["notes"]
                 dry = voice.perform(score)
                 seconds = score["seconds"]
                 audition_end = score.get("auditionEnd")
-                wet = render_voice(dry, notes, [(0, seconds, key)], bpm=score["bpm"],
-                                   tempo_changes=score.get("tempoChanges", []))
+                if "micLevel" in score:
+                    times, levels = np.asarray(score["micLevel"]).T
+                    dry = dry * np.interp(np.arange(len(dry)) / RATE, times, levels)
+                transpose = row.get("carrierTranspose", 0)
+                keys = [[a, b, n + transpose] for a, b, n in notes] if transpose else notes
+                delay = row.get("alignSamples", 0)
+                extra = max(0, delay)
+                # Drain delayed effects (including the loop) before trimming the playback file.
+                input_mic = np.pad(dry, (0, extra)) if extra else dry
+                wet = render_voice(input_mic, keys, [(0, seconds + extra / RATE, key)], bpm=score["bpm"],
+                                   tempo_changes=score.get("tempoChanges", []),
+                                   carrier=score["carrier"] if performance.get("fittedCarrier") else None)
+                if delay:
+                    wet = np.pad(wet[extra:], ((max(0, -delay), 0), (0, 0)))[:len(dry)]
             else:
                 notes = phrase["notes"]
                 seconds = phrase["seconds"]
@@ -184,8 +219,8 @@ def review(manifest, out):
                 stems = [("lead", "Vocoded lead alone", lead), ("pulse", "Middle-C ha loop alone", pulse)]
         else:
             notes = row["notes"]
-            dry = decode(manifest.parent / row["mic"])
-        ref = decode(manifest.parent / row["reference"])
+            dry = decode(assets / row["mic"])
+        ref = decode(assets / row["reference"])
         if phrase and not len(wet) == len(ref) == len(dry) == round(seconds * RATE):
             raise ValueError("Matched audio must cover the same excerpt")
         if phrase and audition_end is not None:
@@ -225,7 +260,7 @@ def review(manifest, out):
         context_html = ""
         focus_html = ""
         if context := row.get("context"):
-            clip = decode(manifest.parent / context["audio"], channels=2)
+            clip = decode(assets / context["audio"], channels=2)
             cue = float(context["cueSeconds"])
             if not 0 <= cue < len(clip) / RATE:
                 raise ValueError(f"{key}: solo cue outside the context recording")
@@ -241,7 +276,7 @@ def review(manifest, out):
                 context_html += f' <a href="{escape(context["sourceUrl"])}">Full song at this passage</a>'
         previous_html = ""
         if "previousRender" in row:
-            previous = decode(manifest.parent / row["previousRender"], channels=2)
+            previous = decode(assets / row["previousRender"], channels=2)
             if len(previous) != len(dry):
                 raise ValueError(f"{key}: previous render must cover the same phrase")
             levels["previous"] = encode(out / f"{key}-previous.mp3", previous)
@@ -264,9 +299,18 @@ def review(manifest, out):
                 raise ValueError("Listening files have different lengths")
             measured = measure_phrase(*clips, phrase)
             results[key]["matchedPhrase"] = measured
-            pair = np.concatenate((clips[0], np.zeros(RATE // 3), clips[1]))
-            encode(out / f"{key}-pair.mp3", pair)
-            matched_html = player(key + "-pair.mp3", "Original, then desk · same words and notes")
+            stereo = np.column_stack(clips)
+            if np.max(abs(stereo)) > 1:
+                raise ValueError("Comparison file would clip")
+            wavfile.write(out / f"{key}-switch.wav", RATE, np.rint(stereo * 32767).astype("<i2"))
+            encode_pair(out / f"{key}-pair.mp3", *clips)
+            matched_html = (
+                f'<div data-comparison="{key}-switch.wav" aria-label="Switch performance" hidden>'
+                f'<button id="{key}-switch-original" type="button" aria-pressed="false">Original</button> '
+                f'<button id="{key}-switch-desk" type="button" aria-pressed="false">Desk</button>'
+                '<audio controls hidden preload="none"></audio><span role="status"></span></div>'
+                + player(key + "-pair.mp3", "Original, then desk")
+            )
             matched_html += f"<p>{escape(phrase['listeningCue'])}</p>"
             summary = "Hear each desk part and check the pitches" if stems else "Measured pitches"
             matched_html += f"<details><summary>{summary}</summary>"
@@ -277,7 +321,11 @@ def review(manifest, out):
             for item in measured["pitches"]:
                 matched_html += (f"<tr><th>{escape(item['label'])}</th><td>{item['referenceHz']:.1f} Hz</td>"
                                  f"<td>{item['deskHz']:.1f} Hz</td></tr>")
-            matched_html += "</table></details>"
+            matched_html += "</table>"
+            if measured["attacks"]:
+                worst = max(abs(v["differenceMs"]) for v in measured["attacks"])
+                matched_html += f"<p>The checked entrances differ by up to {worst} ms.</p>"
+            matched_html += "</details>"
         if max(levels.values()) - min(levels.values()) > 1:
             raise ValueError(f"{key}: review levels differ by more than 1 LU ({levels})")
         table = ""
@@ -314,20 +362,22 @@ def review(manifest, out):
             + f"<table><tr><th></th><th>Reference</th><th>Desk</th></tr>{table}</table><p>Mean spectrum difference {error:.1f} dB.</p></details></section>"
         )
         (out / "measurements.json").write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
+    choices = "".join(f'<option value="{key}">{escape(SOUNDS[key].label)}</option>' for key in results)
     (out / "index.html").write_text(
         """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Song voice presets · listening room</title><style>body{max-width:44rem;margin:2rem auto;padding:0 1rem;background:#f6f2e9;color:#24251f;font:17px/1.5 system-ui}
-h1,h2{line-height:1.2}section{border-top:1px solid #918e84;padding:1rem 0}audio{display:block;width:100%;margin:.15rem 0 .6rem}
+h1,h2{line-height:1.2}section{border-top:1px solid #918e84;padding:1rem 0}audio[hidden]{display:none}button[aria-pressed="true"]{background:#185943;color:white}audio{display:block;width:100%;margin:.15rem 0 .6rem}
 button{font:inherit;padding:.3rem .6rem;cursor:pointer}summary{cursor:pointer}table{width:100%;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:.25rem}a{color:#005744}</style>
-<h1>Song voice presets</h1><p>Compare the dry mic, the same take through the desk and the artist recording. Clips are matched in loudness.</p>
+<h1>Song voice presets</h1><p>Choose Original or Desk to switch at the same instant in the phrase. The player underneath plays both versions in sequence.</p>
 <details><summary>How to read the measurements</summary><p>Speech-band balance compares energy from 800 Hz–3.2 kHz with 100–500 Hz on active frames. Sibilance is the upper tenth of active frames by 4–9 kHz energy share.
 Spectral peak width is the median half-prominence width of broad peaks on a sixth-octave grid. It measures audible spectral definition.
 The number of hardware filters cannot be recovered from a recording. Attack and release are median 20–80% syllable edges, in 5 ms frames.
 A dash means there was no measurable peak or edge. The spectrum difference averages peak-normalized band levels above a −45 dB floor.</p>
 <a href="measurements.json">Full measurements</a></details>"""
-        + "".join(sections)
+        + '<label>Choose an example <select id="voice-example"><option value="">Select…</option>'
+        + choices + '</select></label>' + "".join(sections)
         + """<script>document.addEventListener('play',e=>{if(e.target.tagName==='AUDIO')for(const a of document.querySelectorAll('audio'))if(a!==e.target)a.pause()},true)
-document.addEventListener('click',e=>{if(e.target.matches('button[data-cue]')){const a=document.getElementById(e.target.getAttribute('aria-controls'));a.currentTime=Number(e.target.dataset.cue);a.play().catch(()=>{})}})</script></html>"""
+document.addEventListener('click',e=>{if(e.target.matches('button[data-cue]')){const a=document.getElementById(e.target.getAttribute('aria-controls'));a.currentTime=Number(e.target.dataset.cue);a.play().catch(()=>{})}})</script><script src="compare.js"></script></html>"""
     )
     return results
 
@@ -336,5 +386,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("manifest", type=Path)
     p.add_argument("output", type=Path)
+    p.add_argument("--require-matched", action="store_true")
+    p.add_argument("--assets", type=Path)
     args = p.parse_args()
-    review(args.manifest, args.output)
+    review(args.manifest, args.output, require_matched=args.require_matched, assets=args.assets)

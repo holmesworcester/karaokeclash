@@ -91,4 +91,36 @@ def measure_phrase(reference, wet, recipe):
             raise ValueError(f"{check['label']} attack differs by {difference} ms")
         attacks.append(dict(label=check["label"], referenceSeconds=round(times[0], 3),
                             deskSeconds=round(times[1], 3), differenceMs=difference))
-    return dict(pitches=pitches, attacks=attacks)
+    for check in recipe.get("glideChecks", []):
+        start, end = check["window"]
+        times = []
+        for pcm in (reference, wet):
+            a, b = round(start * RATE), round(end * RATE)
+            freq, time, z = signal.stft(pcm[a:b], RATE, nperseg=2400, noverlap=2160,
+                                        nfft=16384, boundary=None, padded=False)
+            lo, hi = check["bandHz"]
+            band = (freq >= lo) & (freq <= hi)
+            track = freq[band][np.argmax(abs(z[band]), axis=0)]
+            reached = np.flatnonzero(track >= check["crossingHz"])
+            if not len(reached) or reached[0] == 0:
+                raise ValueError(f"{check['label']} has no rising pitch crossing")
+            times.append(start + time[reached[0]])
+        difference = round(1000 * (times[1] - times[0]))
+        if abs(difference) > check["toleranceMs"]:
+            raise ValueError(f"{check['label']} bend differs by {difference} ms")
+        attacks.append(dict(label=check["label"], referenceSeconds=round(times[0], 3),
+                            deskSeconds=round(times[1], 3), differenceMs=difference))
+    result = dict(pitches=pitches, attacks=attacks)
+    if "minTimingCorrelation" in recipe:
+        def envelopes(wave):
+            hz, _, frames = signal.stft(wave, RATE, nperseg=960, noverlap=720)
+            for lo, hi in [(100, 500), (500, 1600), (1600, 4000), (4000, 8500)]:
+                level = np.sqrt(np.sum(abs(frames[(hz >= lo) & (hz < hi)]) ** 2, axis=0))
+                yield np.log1p(9 * level / max(np.percentile(level, 90), 1e-8))
+
+        bands = [np.corrcoef(a, b)[0, 1] for a, b in zip(envelopes(reference), envelopes(wet))]
+        correlation = float(np.median(bands))
+        if not np.isfinite(correlation) or correlation < recipe["minTimingCorrelation"]:
+            raise ValueError(f"Phrase envelope timing differs on the shared clock ({correlation:.2f})")
+        result["timingCorrelation"] = round(correlation, 3)
+    return result

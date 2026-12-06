@@ -317,7 +317,8 @@ public:
                         sum=.65f*chord.soloSaw(solo,soloPitch+vibrato);
                     } else soloPitch=-1;
                 } else if (top>=0 && engine==BuilderEngine::Fixed) {
-                    sum=.65f*chord.builderTone(solo,49.32f,sound.brightness);
+                    // The German voice has harmonics spaced by 57.3 Hz.
+                    sum=.65f*chord.builderTone(solo,33.71f,sound.brightness);
                 }
                 carrier[i]=sum; sounding[i]=top>=0;
                 if (monitor) monitor[i]=sum;

@@ -17,5 +17,9 @@
     {"label": "4.72 s · C♯2 bass (second harmonic)", "window": [4.769, 5.045], "midi": 49, "cents": 30, "floorDb": -34},
     {"label": "4.72 s · F4", "window": [4.769, 5.045], "midi": 65, "cents": 30, "floorDb": -34}
   ],
-  "attackChecks": []
+  "attackChecks": [
+    {"label": "Opening words", "window": [0, 0.33], "bandHz": 4500, "toleranceMs": 65},
+    {"label": "Second everybody", "window": [3.62, 4.09], "bandHz": 800, "toleranceMs": 80}
+  ],
+  "minTimingCorrelation": 0.42
 }

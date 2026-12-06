@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import os
+import tempfile
 import shutil
 import subprocess
 import unicodedata
@@ -17,6 +19,29 @@ from song_voice_render import RATE, render_voice
 from song_voice_review import decode, describe
 
 
+def sing_pitch(mic, contour):
+    """Give the timed neural take its sung F0 using pitch-synchronous overlap-add."""
+    seconds = len(mic) / RATE
+    points = np.asarray(contour, dtype=float)
+    if (points.ndim != 2 or points.shape[1] != 2 or len(points) < 2
+            or not np.isfinite(points).all() or np.any(np.diff(points[:, 0]) <= 0)
+            or points[0, 0] < 0 or points[-1, 0] > seconds or np.any(points[:, 1] <= 0)):
+        raise ValueError("Invalid sung pitch contour")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        wavfile.write(root / "mic.wav", RATE, mic.astype("f4"))
+        tier = ['File type = "ooTextFile"', 'Object class = "PitchTier"', "", "0", str(seconds), str(len(points))]
+        tier.extend(f"{t} {hz}" for t, hz in points)
+        (root / "notes.PitchTier").write_text("\n".join(tier) + "\n")
+        subprocess.run([os.environ.get("KARAOKE_PRAAT", "praat"), "--run",
+                        str(Path(__file__).with_name("song_voice_sing.praat")), str(root / "mic.wav"),
+                        str(root / "notes.PitchTier"), str(root / "sung.wav")], check=True)
+        sung = decode(root / "sung.wav")
+    if len(sung) != len(mic):
+        raise ValueError("Singing changed the microphone clock")
+    return sung
+
+
 class SpeechMic:
     def __init__(self, model):
         import onnxruntime as ort
@@ -25,6 +50,7 @@ class SpeechMic:
         self.ids = config["phoneme_id_map"]
         self.rate = config["audio"]["sample_rate"]
         self.voice = config["espeak"]["voice"]
+        self.multispeaker = config["num_speakers"] > 1
         options = ort.SessionOptions()
         options.inter_op_num_threads = options.intra_op_num_threads = 1
         self.session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
@@ -47,8 +73,9 @@ class SpeechMic:
             "input_lengths": np.array([len(ids)], np.int64),
             # Zero stochastic duration and latent noise for reproducible performances.
             "scales": np.array([0, event.get("lengthScale", 1), 0], np.float32),
-            "sid": np.array([speaker], np.int64),
         }
+        if self.multispeaker:
+            inputs["sid"] = np.array([speaker], np.int64)
         pcm = self.session.run(None, inputs)[0].ravel()
         energy = ndimage.uniform_filter1d(pcm.astype(float) ** 2, self.rate // 100)
         active = np.flatnonzero(energy > max(energy.max() * 0.0006, 2e-8))
@@ -59,7 +86,10 @@ class SpeechMic:
 
     def perform(self, score):
         if "speechAlignment" in score:
-            return speech_stages(self, score, RATE)[-1]
+            mic = speech_stages(self, score, RATE)[-1]
+            if "sungPitchHz" in score:
+                mic = sing_pitch(mic, score["sungPitchHz"])
+            return mic
         mic = np.zeros(round(score["seconds"] * RATE), "f4")
         for event in score["speech"]:
             raw = self.utterance(event, score["speaker"])

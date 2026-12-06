@@ -158,6 +158,23 @@ class SongSounds(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 measure_phrase(reference, bad, checks)
 
+    def test_catalog_rejects_an_unrelated_guide_before_publishing(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from song_voice_review import review
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "catalog.json"
+            manifest.write_text(json.dumps({"hide-and-seek": {"mic": "unrelated-singer.wav"}}))
+            with patch("song_voice_review.SOUNDS", {"hide-and-seek": SOUNDS["hide-and-seek"]}):
+                with self.assertRaisesRegex(ValueError, "Missing matched performances: hide-and-seek"):
+                    review(manifest, root / "output", require_matched=True)
+            self.assertFalse((root / "output").exists())
+
     def test_korg_listening_pairs_follow_the_shared_chant_score(self):
         import json
         from pathlib import Path
@@ -192,7 +209,13 @@ class SongSounds(unittest.TestCase):
             shared = {"seconds": seconds, "bpm": 89, "notes": notes, "auditionEnd": 5.065}
             score = folder / "score.json"
             score.write_text(json.dumps({"chant": shared}))
-            row = {"reference": "reference.wav", "matchedPhrase": "doin-it-right-korg.json",
+            # The oscillator reference exercises harmony; it has no spoken consonants.
+            recipe = json.loads((Path(__file__).parent / "fixtures/song-voice/doin-it-right-korg.json").read_text())
+            recipe.pop("minTimingCorrelation")
+            recipe["attackChecks"] = []
+            recipe_path = folder / "tone-checks.json"
+            recipe_path.write_text(json.dumps(recipe))
+            row = {"reference": "reference.wav", "matchedPhrase": str(recipe_path),
                    "performanceScore": {"manifest": score.name, "key": "chant"}, "speechModel": "test",
                    "passage": "Opening chant"}
             manifest = folder / "manifest.json"
@@ -205,6 +228,10 @@ class SongSounds(unittest.TestCase):
                 first = decode(folder / f"{key}-reference.mp3")
                 desk[key] = decode(folder / f"{key}-desk.mp3")
                 pair = decode(folder / f"{key}-pair.mp3")
+                switch = decode(folder / f"{key}-switch.wav", channels=2)
+                self.assertEqual(switch.shape, (len(first), 2))
+                for side, expected in zip(switch.T, (first, desk[key])):
+                    np.testing.assert_allclose(side, expected, atol=5e-5)
                 self.assertEqual(len(first), round(5.065 * RATE))
                 self.assertEqual(len(pair), 2 * len(first) + RATE // 3)
                 self.assertGreater(np.corrcoef(pair[:len(first)], first)[0, 1], .99)
@@ -485,5 +512,6 @@ class SongSounds(unittest.TestCase):
             return abs(np.mean(x * np.exp(2j * np.pi * hz * np.arange(len(x)) / RATE)))
 
         for clip in (wet[RATE : RATE + RATE // 3], seek[6000:20000]):
-            self.assertGreater(partial(clip, 141.2) + partial(clip, 282.4), 5 * partial(clip, 330))
+            self.assertGreater(partial(clip, 171.8) + partial(clip, 229.1),
+                               5 * (partial(clip, 141.2) + partial(clip, 282.4)))
         self.assertGreater(partial(wet[8000:24000], 392), 5 * partial(wet[8000:24000], 98))
