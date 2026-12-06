@@ -33,6 +33,7 @@ from dial import Dial
 from tal_controls import TalControls, TITLES
 from vocoder_controls import VocoderControls, VOCODER_PARAMS, VOCODER_HINTS, VOCODER_PRESETS
 from midi_versions import VERSIONS
+from vocal_leads import colour
 from midi_catalog import current_song
 from pane_presets import PanePresets
 from library import lyric_position, position, resolve, scale_mask
@@ -106,6 +107,7 @@ def strip(lyrics):
         retune_ms=40,
         playback_mode="full",
         midi_version="all",
+        vocal_parts={},
         midi_hold=False,
         test_source="auto",
         muted=False,
@@ -178,6 +180,8 @@ def settings():
                 s.pop("test_source", None)
             if s.get("midi_version") not in VERSIONS:
                 s["midi_version"] = "all"
+            if not isinstance(s.get("vocal_parts"), dict):
+                s["vocal_parts"] = {}
             s["midi_hold"] = s.get("midi_hold") is True
             knobs = s.get("vocoder")
             defaults = [spec[-1] for spec in VOCODER_PARAMS]
@@ -208,6 +212,8 @@ def settings():
             raise ValueError()
         if not isinstance(saved.get("presets"), dict):
             saved["presets"] = {}
+        if not isinstance(saved.get("splitVocalViews"), dict):
+            saved["splitVocalViews"] = {}
         result.update(saved)
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -295,6 +301,7 @@ class Desk:
         self.source_buttons = {}
         self.mix_controls = {}
         self.midi_controls = []
+        self.vocal_controls = []
         self.preset_controls = []
         self.closed = False
         self.dirty = 0
@@ -932,6 +939,33 @@ class Desk:
         targets.add(self.loop_control(i + 1))
         targets.pack_end(self.source_button(i + 1), False, False, 0)
         box.pack_start(targets, False, False, 0)
+        vocal = Gtk.ComboBoxText()
+        vocal.set_name(f"mic.{i+1}.vocal_part")
+        vocal.get_accessible().set_name("Vocal part")
+        vocal.set_tooltip_text("Choose the sung MIDI for this microphone by lyric colour")
+        split = Gtk.ToggleButton(label="Split lyrics")
+        split.set_name(f"mic.{i+1}.split_vocals")
+        split.set_tooltip_text("Show each lyric colour in its own area for this song")
+        vocal.family = split.family = None
+        vocal.ids = ()
+        def choose_part(widget):
+            if widget.family and widget.get_active_id() is not None:
+                s["vocal_parts"][widget.family] = widget.get_active_id()
+                self.configure()
+                self.save()
+        def choose_layout(widget):
+            if widget.family:
+                self.session.setdefault("splitVocalViews", {})[widget.family] = widget.get_active()
+                self.configure()
+                self.save()
+        vocal.handler = vocal.connect("changed", choose_part)
+        split.handler = split.connect("toggled", choose_layout)
+        self.vocal_controls.append((vocal, split))
+        row = Gtk.Box(spacing=4)
+        for control in (vocal, split):
+            control.set_no_show_all(True)
+            row.pack_start(control, False, False, 0)
+        box.pack_start(row, False, False, 0)
         pairs = [(None, "Unbind panes")] + [
             (j, f"Alternate with {MIC_NAMES[j]}") for j in range(4) if j != i
         ]
@@ -1156,6 +1190,26 @@ class Desk:
                         (C.c_float * 14)(*strip["values"]))
         self.tuning[lane] = (carrier, key)
 
+    def vocal_choice(self, i, carrier_song, lyric_song):
+        vocal, split = self.vocal_controls[i]
+        ids = tuple(carrier_song.get("vocalLeads", {}))
+        vocal.family = family_key(carrier_song) if ids else None
+        preferred = self.strips[i].get("vocal_parts", {}).get(vocal.family)
+        with vocal.handler_block(vocal.handler):
+            if ids != vocal.ids:
+                vocal.remove_all()
+                vocal.append("", "Arrangement")
+                for n, ident in enumerate(ids):
+                    vocal.append(ident, colour(n)[0])
+                vocal.ids = ids
+            vocal.set_active_id(preferred if preferred in ids else "")
+        vocal.set_visible(bool(ids))
+        split.family = family_key(lyric_song) if lyric_song and lyric_song.get("vocalLeads") else None
+        with split.handler_block(split.handler):
+            split.set_active(bool(self.session.get("splitVocalViews", {}).get(split.family)))
+        split.set_visible(bool(split.family))
+        return self.audio.voice_slots.get(preferred) if preferred in ids else None
+
     def show_midi_choices(self, lane, carrier, leader):
         if self.ready and carrier in self.songs:
             clip, _, _ = self.pane_transport(leader)
@@ -1173,7 +1227,7 @@ class Desk:
                         midi.append(key, label)
                     midi.options = options
                 midi.set_active_id(selected)
-        midi.set_sensitive(len(options) > 1)
+        midi.set_sensitive(len(options) > 1 and not self.vocal_controls[lane][0].get_active_id())
 
     def show_vocoder_controls(self, lane):
         strip = self.strips[lane]
@@ -1194,7 +1248,10 @@ class Desk:
                 self.audio.default_model(self.songs[carrier])
             score_id = self.songs.get(carrier, {}).get("scoreId", carrier)
             loaded_id = self.audio.backing_ids.get(carrier, score_id)
-            self.audio.call("midi_version", i, list(VERSIONS).index(s["midi_version"]))
+            pair = self.bar_pairs.get(i)
+            lyrics_key = pair["lyrics"] if pair else s["lyrics"]
+            part_slot = self.vocal_choice(i, carrier_song, self.songs.get(lyrics_key))
+            self.audio.call("midi_version", i, part_slot or list(VERSIONS).index(s["midi_version"]))
             has_carrier = self.audio.call("has_carrier", loaded_id.encode())
             display_key = carrier if carrier in self.audio.backing_ids else score_id
             self.carrier_names.append(display_key if has_carrier else None)

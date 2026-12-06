@@ -11,7 +11,7 @@ import math
 import re
 from statistics import median
 
-from song_builder_audio import bar_phase, bar_time, compile_draft
+from song_builder_audio import bar_phase, bar_time, compile_draft, section_voice
 from song_builder_lyrics import LyricModel, annotate_sections, tokens
 
 GRID = 32
@@ -77,10 +77,13 @@ def _clips(song):
         if not sec["text"].strip() or sec["end"] <= sec["start"]:
             continue
         origin = sec["startBar"]
-        words = sorted(bar_phase(bars, w[1]) - origin for w in sec.get("words", [])
-                       if w[1] < sec["end"] and w[2] > sec["start"] and tokens(w[0]))
         end_phase = bar_phase(bars, sec["end"]) - origin
         for voice_id, rows, starts, max_len in voices:
+            sung = section_voice(sec, voice_id)
+            if voice_id in sec.get("wordsByVoice", {}) and not sung["words"]:
+                continue
+            words = sorted(bar_phase(bars, w[1]) - origin for w in sung.get("words", [])
+                           if w[1] < sec["end"] and w[2] > sec["start"] and tokens(w[0]))
             first = bisect_left(starts, sec["start"] - max_len)
             end = bisect_left(starts, sec["end"])
             phrase = [(bar_phase(bars, max(a, sec["start"])) - origin,
@@ -103,8 +106,8 @@ def _clips(song):
                     if direction < -1:
                         rhythm.down |= attack
                 if rhythm.sounding:
-                    clips.append(Clip(sec, voice_id, rate, max(1, math.ceil(end_phase / rate - 1e-8)),
-                                      rhythm, frozenset(tokens(sec["text"]))))
+                    clips.append(Clip(sung, voice_id, rate, max(1, math.ceil(end_phase / rate - 1e-8)),
+                                      rhythm, frozenset(tokens(sung["text"]))))
     return clips
 
 

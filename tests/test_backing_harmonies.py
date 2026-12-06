@@ -215,7 +215,9 @@ class LiveHarmonies(unittest.TestCase):
             with patch("transcript_audit.recognizer", return_value=(observation, None, None)):
                 vocal_scores(job, root / "song.wav", parts, 2.0, 120, "en", lambda _: None)
             self.assertEqual(parts["backing-vocals-double"]["phraseSpansMs"], [[140, 1000]])
-            self.assertEqual(parts["backing-vocals"]["role"], "mixed-vocals")
+            self.assertEqual(parts["backing-vocals"]["role"], "backing-vocal")
+            self.assertEqual(parts["backing-vocals"]["rows"], backing_rows[1:])
+            self.assertEqual(parts["lead"]["rows"], lead_rows)
 
     def test_phrase_ownership_polyphonic_notes_and_repeated_cut(self):
         from backing_harmonies import shared_words, split_notes, intervals, project_lines

@@ -935,7 +935,7 @@ async function playPhrase(guide = false) {
       blob: await res.blob(),
       start,
       lanes: grouped(
-        s.words.map(([text, start, end]) => ({ text, start, end, mic: 0 })),
+        (s.wordsByVoice?.[params.get('voice')] ?? s.words).map(([text, start, end]) => ({ text, start, end, mic: 0 })),
         null,
       ),
     };

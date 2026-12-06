@@ -10,14 +10,6 @@ void lead_tuner_reset(LeadTuner *);
 void lead_tuner_render(LeadTuner *, unsigned mask, float ms, float *input, size_t frames);
 }
 
-// The importer splits the backing on every lead/backing note edge. Each row
-// holds simultaneous signed semitones against the lead. 128 denotes a rest.
-struct BackingInterval {
-    double start, end;
-    std::array<int,4> intervals;
-};
-using BackingLine = std::vector<BackingInterval>;
-
 // Sections are ordered, non-overlapping intervals on this cut's source clock.
 struct TonalSection { double start, end; unsigned mask; };
 struct VocalKey {

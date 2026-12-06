@@ -105,6 +105,7 @@ struct Timeline {
 };
 struct Engine {
     FourMixer mix;
+    std::vector<std::unique_ptr<VocalPart>> voices;
     CharacterLane characters[4];
     jack_client_t *client = nullptr;
     jack_port_t *in[4]{}, *out[2]{};
@@ -148,7 +149,7 @@ struct Engine {
         if (!id || !*id) return nullptr;
         auto it = mix.scores.find(id);
         if (it == mix.scores.end()) return nullptr;
-        if (it->second.playable()) return &it->second;
+        if (it->second.playable() || it->second.voices.load()) return &it->second;
         for (const auto &variant : it->second.versions)
             if (variant.load()) return &it->second;
         return nullptr;
@@ -472,6 +473,23 @@ void desk_score_variant(Engine *e, const char *primary, int slot, const char *al
     auto it = e->mix.scores.find(primary);
     if (it != e->mix.scores.end() && slot > 0 && slot <= int(it->second.versions.size()))
         it->second.versions[slot-1] = e->carrier(alternate);
+}
+// Publish a fully built per-singer score on the control thread. Audio readers
+// can finish using an older chart while a corrected recording is published.
+void desk_score_voice(Engine *e, const char *parent, int slot, const char *score,
+                      const int *rows, int count) {
+    auto &base = e->mix.scores[parent];
+    auto voice = std::make_unique<VocalPart>();
+    voice->slot = slot;
+    voice->score = e->carrier(score);
+    voice->next = base.voices.load();
+    for (int i = 0; i < count; ++i, rows += 6) {
+        BackingInterval interval{rows[0]*.001, rows[1]*.001, {}};
+        std::copy_n(rows+2, 4, interval.intervals.begin());
+        voice->harmonies.push_back(interval);
+    }
+    e->voices.push_back(std::move(voice));
+    base.voices.store(e->voices.back().get());
 }
 void desk_midi_version(Engine *e, int lane, int slot) {
     e->mix.lane[lane].midiVersion = slot;

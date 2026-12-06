@@ -130,6 +130,31 @@ def _tracks(zone, version):
     return json.loads((zone / 'assets' / (version['asset'] + '.json')).read_text())['tracks']
 
 
+def section_voice(section, voice_id):
+    words = section.get("wordsByVoice", {}).get(voice_id)
+    if words is None:
+        return section
+    return dict(section, words=words, text=" ".join(w[0] for w in words))
+
+
+def resolved_voices(root, key, cut):
+    if "vocalLeads" in cut:
+        return cut["vocalLeads"]
+    if not re.fullmatch(r"[\w-]+/[\w-]+", key):
+        return []
+    from prepare_vocal_leads import cached_leads, cache_dir, source_files
+    from vocal_leads import cut_voices
+    songs = Path(os.environ.get("KARAOKE_IMPORTS", root/"private/linux-four/songs"))
+    leads = cached_leads(cache_dir(root), songs, key)
+    if not leads and (songs/key.split("/")[0]/"song.json").is_file():
+        try:
+            song, _ = source_files(songs,key)
+        except StopIteration:
+            return []
+        leads = song.get("vocalLeads", {})
+    return cut_voices(leads, cut.get("start",0), cut["seconds"])
+
+
 def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
     zone = Path(zone_path)
     data, cut = _edition(zone, song_id)
@@ -175,6 +200,16 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
             patterns.append(dict(length=p['length'], hits=p['hits'], instruments=ids))
     stems = {} if vocals_only else _find_stems(
         Path(os.environ.get('KARAOKE_DATA', zone.parent.parent)), data.get('key', song_id), cut)
+    sections = sections_from_cut(cut)
+    root = Path(os.environ.get("KARAOKE_DATA", zone.parent.parent))
+    resolved = resolved_voices(root, data.get("key", song_id), cut)
+    if resolved:
+        for section in sections:
+            a,b = section["start"],section["end"]
+            section["wordsByVoice"] = {
+                v["id"]: [[w,max(a,x),min(b,y)] for w,x,y in v["words"] if x < b and a < y]
+                for v in resolved}
+        voices = [{k:v[k] for k in ("id","label","notes")} for v in resolved] + voices
     if 'guide' in stems:
         for voice in voices:
             voice['sourceAudioLabel'] = 'Recorded vocal guide (may include other singers)'
@@ -182,7 +217,7 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
                 arrangements=[dict(id=v['id'], label=v['label']) for v in versions],
                 key=data.get('key', song_id), asset=version['asset'], bars=cut['bars'],
                 firstBar=cut.get('firstBar', 1), seconds=cut['seconds'], cutStart=cut.get('start', 0),
-                parts=parts, voices=voices, sections=sections_from_cut(cut), patterns=patterns,
+                parts=parts, voices=voices, sections=sections, patterns=patterns,
                 stemStatus={k: k in stems for k in ('guide', 'drums')}, _stems=stems,
                 _soundfont=str(zone / 'soundfont.sf2'))
 
@@ -330,7 +365,7 @@ def _arranged_parts(song, sources, draft, lo, hi, solo=None):
             raise ValueError('Source recording unavailable')
         section = _find(source['sections'], part['section'], 'lyric section')
         voice = _find(source['voices'], part['voice'], 'vocal line')
-        yield part, source, section, voice
+        yield part, source, section_voice(section, voice['id']), voice
 
 
 def _note_events(song, draft, arranged, lo, hi):

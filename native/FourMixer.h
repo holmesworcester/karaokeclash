@@ -132,7 +132,9 @@ struct FourMixer {
             const bool onClip = score && clip && !score->backingFamily.empty()
                 && score->backingFamily == clip->backingFamily;
             if (onClip) score = clip;
-            if (score) score = score->version(l.midiVersion.load());
+            const int version = l.midiVersion.load();
+            const VocalPart *vocal = score && version < 0 ? score->voice(version) : nullptr;
+            if (score) score = version < 0 ? (vocal ? vocal->score : nullptr) : score->version(version);
             const bool monitor = int(j) == carrierLane && score;
             if (!monitor && !live && id < 0 && !l.delayOn && !l.pulse && l.roomMix.load() == 0) {
                 l.room.process(nullptr, 0, 0);
@@ -170,7 +172,7 @@ struct FourMixer {
             }
             l.peak = std::max(peak, l.peak.load() * .95f);
             Block backingVoice{};
-            const auto *line=clipHarmony[source];
+            const auto *line = version < 0 ? (vocal ? &vocal->harmonies : nullptr) : clipHarmony[source];
             const bool harmonize=l.addHarmony && line && !line->empty() && (live || id==0);
             const bool tune=l.tuned && !tunesChord(voice) && l.tuner;
             if (!harmonize) l.backingHarmony.stop();

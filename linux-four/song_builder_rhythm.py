@@ -10,7 +10,7 @@ from functools import lru_cache
 import math
 from statistics import median
 
-from song_builder_audio import bar_phase
+from song_builder_audio import bar_phase, section_voice
 
 BEAT = 24
 BAR = BEAT * 4
@@ -114,7 +114,8 @@ def donor_profile(song):
         ordered = sorted(voice["notes"])
         starts = [n[0] for n in ordered]
         longest = max((n[1] - n[0] for n in ordered), default=0.)
-        for sec in song["sections"]:
+        for section in song["sections"]:
+            sec = section_voice(section, voice["id"])
             if not sec.get("text", "").strip() or sec["end"] <= sec["start"]:
                 continue
             origin = sec["startBar"]

@@ -15,6 +15,7 @@ from gi.repository import Gtk, Gdk, Pango, PangoCairo
 
 from backing_loops import family_key
 from library import lyric_position
+from vocal_leads import colour, lead_lanes
 
 
 # The same 7-point bands identify the microphones on the Mac control and audience windows.
@@ -166,7 +167,9 @@ class Pane(Gtk.DrawingArea):
         if key in self.sheets:
             return self.sheets[key][1]
         lanes = []
-        for kind, rows in song.get("rows", {}).items():
+        leads = song.get("vocalLeads", {})
+        sheet = lead_lanes(leads) if leads else song.get("rows", {})
+        for kind, rows in sheet.items():
             eligible = sorted((r for r in rows if r[0] and r[1] and (
                 not song.get("performance") and not song.get("cuts")
                 or song["start"] * 1000 <= r[1][0][0] < song["end"] * 1000
@@ -575,7 +578,20 @@ class Pane(Gtk.DrawingArea):
                 if self.entrance(incoming_song, target, pending.get("offset", 0), pair, pickup + warning):
                     # The queued entrance supersedes the partner's ordinary next-bar cue.
                     visible = []
-        rows = self.reading_window(song, backing, elapsed, pair, visible, pending)
+        roles = lead_lanes(song.get("vocalLeads", {}))
+        colours = {role: colour(i) for i, role in enumerate(roles)}
+        family = family_key(song) if roles else None
+        split = roles and getattr(desk, "session", {}).get("splitVocalViews", {}).get(family, False)
+        if split:
+            # Reserve the upper and lower half for the same singers through rests and seeks.
+            # For three or more parts, subdivide each half in source order.
+            count = (len(roles) + 1) // 2
+            capacity = 2 * count
+            now = {r[1]: r for r in visible}
+            rows = [(i // 2 + (i % 2) * count, now[role]) for i, role in enumerate(colours) if role in now]
+        else:
+            capacity = READING_LINES
+            rows = self.reading_window(song, backing, elapsed, pair, visible, pending)
         if pair:
             ctx.set_source_rgb(1, 1, 1)
             ctx.set_font_size(16)
@@ -595,6 +611,7 @@ class Pane(Gtk.DrawingArea):
             description.append(turn)
         for _, row in rows:
             _, role, words, _, _ = row
+            role = colours[role][0] if role in colours else role
             phrase = " ".join(words)
             description.append(f"{role} {phrase}".strip() if row in visible else f"Up next · {phrase}")
         accessible = self.get_accessible()
@@ -604,7 +621,6 @@ class Pane(Gtk.DrawingArea):
         header = max(1, min(40, height // 6))
         if section:
             draw_section(ctx, caption, width, header)
-        capacity = READING_LINES
         available = max(1, height - header - 8)
         # Reserve the same four baselines through the count-in and the song.
         line_height = max(1, available * 0.90 / capacity)
@@ -624,7 +640,8 @@ class Pane(Gtk.DrawingArea):
             self.type_scale = sheet, dimensions, shared_size
         shared_size = self.type_scale[2]
         for slot, row in rows:
-            _, _, words, spans, row_ms = row
+            _, role, words, spans, row_ms = row
+            _, ready, swept = colours.get(role, ("", LYRIC_READY, LYRIC_SWEPT))
             top = first_y + slot * line_height
             key = (tuple(words), width, line_height, shared_size)
             if key not in self.cache:
@@ -636,7 +653,7 @@ class Pane(Gtk.DrawingArea):
             _, h = layout.get_pixel_size()
             y = top + (line_height - h) / 2
             ctx.push_group()
-            ctx.set_source_rgb(*rgb(LYRIC_READY))
+            ctx.set_source_rgb(*rgb(ready))
             ctx.paint()
             for runs, (start, end) in zip(boxes, spans):
                 if row_ms < start:
@@ -647,7 +664,7 @@ class Pane(Gtk.DrawingArea):
                     filled = min(remaining, abs(w))
                     ctx.rectangle(14 + x, y + top, filled if w >= 0 else -filled, height)
                     remaining -= filled
-            ctx.set_source_rgb(*rgb(LYRIC_SWEPT))
+            ctx.set_source_rgb(*rgb(swept))
             ctx.fill()
             fill = ctx.pop_group()
             ctx.move_to(14, y)

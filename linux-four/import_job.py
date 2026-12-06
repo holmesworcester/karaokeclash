@@ -26,6 +26,7 @@ from recording import local_path, fetch
 from carrier import carrier
 from bar_agreement import matching_runs
 from downbeats import BeatTracker
+from vocal_leads import apply_leads, extraction_leads, project_leads
 from backing_harmonies import project_lines, recording_lines
 from extraction import check_rows, independent_lyrics, preserve_extraction
 from import_bass import recording_bass, cut_bass as project_notes
@@ -515,6 +516,7 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
                 full["backingHarmonyMs"] = harmony.get(ext.get("lyricPart"), [])
             lanes = independent_lyrics(ext)
             full["rows"].update(lanes)
+            apply_leads(full, extraction_leads(full["extraction"], out, meta["rows"]))
         bar_ms = 240000 / full["bpm"]
         full["lyricPatterns"] = lyric_patterns(full["rows"], bar_ms)
         regions = full.get("extraction", {}).get("regions")
@@ -596,6 +598,8 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             for lane, words in lanes.items():
                 if projected := warped_rows(words, grid, length, gate):
                     cut["rows"][lane] = projected
+            if full.get("vocalLeads"):
+                apply_leads(cut, project_leads(full["vocalLeads"], grid, length, gate))
             cut["score"]["bassNotesMs"] = project_notes(bass, grid, length, BAR)
             vocal_part = voices if not gate else [
                 [max(a, gate[0]), min(b, gate[1]), pitch]

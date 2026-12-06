@@ -115,3 +115,15 @@ run = "bash scripts/test-song-builder --library"
 [tasks.test-song-builder-desk]
 description = "Build the native mixer and perform a saved web arrangement in a private GTK desk with synthetic mic input"
 run = "bash scripts/test-song-builder-desk"
+
+[tasks.test-vocal-leads]
+description = "Build the native desk, switch singer parts and measure the four audience colours under Xvfb"
+run = "bash scripts/test-song-builder-desk --vocal-leads"
+
+[tasks.test-vocal-leads-library]
+description = "Prepare private charts and measure three installed recordings in the desk and builder"
+run = "bash scripts/test-song-builder-desk --installed-vocal-leads"
+
+[tasks.prepare-vocal-leads]
+description = "Prepare recording-matched lead charts for installed duets and call-and-response cuts"
+run = "/usr/bin/python3 linux-four/prepare_vocal_leads.py"

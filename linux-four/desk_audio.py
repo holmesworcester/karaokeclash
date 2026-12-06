@@ -55,6 +55,7 @@ class DeskAudio(Audio):
             "score": (None, (P, S, D, SP, I)),
             "backing_score_with_melody": (None, (P, S, S, S, C.POINTER(I), I, D, D, D, C.POINTER(D), I, D, I, I, FP, C.POINTER(I), I)),
             "builder_score": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, D, C.POINTER(D), I)),
+            "score_voice": (None, (P, S, I, S, C.POINTER(I), I)),
             "score_variant": (None, (P, S, I, S)),
             "midi_version": (None, (P, I, I)),
             "bass_note": (None, (P, S, D, D, I)),
@@ -130,6 +131,8 @@ class DeskAudio(Audio):
         self.imported = set()
         self.backing_ids = {}
         self.version_labels = {}
+        self.voice_slots = {}
+        self.voice_bindings = {}
         self.version_ids = {}
         self.catalog_loops = {}
         self.written = set()
@@ -300,12 +303,54 @@ class DeskAudio(Audio):
                 if duet.startswith(key + " / "):
                     self.load_arrangements(duet, song, duet, part, layers, True, "")
 
+        for key, song in songs.items():
+            if song.get("vocalLeads"):
+                base = self.bind_vocal_leads(song, self.backing_ids.get(key))
+                self.backing_ids[key] = song["backingScoreId"] = base
+
+    def bind_vocal_leads(self, song, base):
+        leads = song.get("vocalLeads")
+        if not leads:
+            return base
+        if not base:
+            empty = dict(notes=[], source="vocal parts", duration=song["end"])
+            base = self.load_backing_score(
+                song["id"] + " / vocal parts", song, "", empty, False, family_key(song), corrections=False
+            )
+        if self.voice_bindings.get(base) is leads:
+            return base
+        for ident, part in leads.items():
+            slot = self.voice_slots.setdefault(ident, -len(self.voice_slots) - 1)
+            notes = [note[:3] for note in part["notes"]]
+            source = dict(notes=notes, source=ident, duration=song["end"])
+            key = self.load_backing_score(
+                song["id"] + " / voice " + ident,
+                song,
+                "",
+                source,
+                False,
+                family_key(song),
+                corrections=False,
+            )
+            chart = song.get("backingHarmonyByLead", {}).get(ident, [])
+            if ident == next(iter(leads)) and not chart:
+                chart = song.get("backingHarmonyMs", [])
+            rows = [
+                n for a, b, chord in chart for n in [a, b, *chord[:4], *([128] * max(0, 4 - len(chord)))]
+            ]
+            self.call(
+                "score_voice", base.encode(), slot, key.encode(), (I * len(rows))(*rows), len(rows) // 6
+            )
+        self.voice_bindings[base] = leads
+        return base
+
     def model_score(self, song, reference):
         source, offset, duration, versions = reference
         assets = tuple((v["id"], v["asset"]) for v in versions)
         signature = (source, offset, assets, song["bpm"], song.get("beat_zero", 0), tuple(song.get("downbeats", ())))
         if signature in self.model_scores:
-            return self.model_scores[signature]
+            main, key = self.model_scores[signature]
+            return self.bind_vocal_leads(song, main), key
         set_id = hashlib.sha256(json.dumps(assets).encode()).hexdigest()[:24]
         key = f"{source} / {set_id} at {offset}"
         labels = {}
@@ -320,6 +365,7 @@ class DeskAudio(Audio):
             else:
                 main = ident
             labels[mode] = version["label"]
+        main = self.bind_vocal_leads(song, main)
         self.version_labels[key] = labels
         self.model_scores[signature] = (main, key)
         return main, key

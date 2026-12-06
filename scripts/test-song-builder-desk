@@ -16,8 +16,27 @@ fi
 export KARAOKE_RUNTIME
 engine=$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")
 export KARAOKE_DESK_ENGINE="$engine" PYTHONPATH="$PWD/linux-four:$PWD/tests:$KARAOKE_RUNTIME/linux-four"
-export KARAOKE_DATA="$work/library" KARAOKE_IMPORTS="$work/library/songs" KARAOKE_STATE="$work/session.json"
+if [[ ${1:-} == --installed-vocal-leads ]]; then
+    export KARAOKE_DATA="${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}"
+    export KARAOKE_IMPORTS="${KARAOKE_IMPORTS:-$KARAOKE_DATA/private/linux-four/songs}"
+else
+    export KARAOKE_DATA="$work/library" KARAOKE_IMPORTS="$work/library/songs"
+fi
+export KARAOKE_STATE="$work/session.json"
 export KARAOKE_SONG_BUILDER_DB="$work/versions.sqlite3" KARAOKE_MIDI_ZONE="$work/zone"
 export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
-mkdir -p build/evidence/song-builder
-xvfb-run -a /usr/bin/python3 -Wignore::DeprecationWarning -m unittest -v song_builder_desk_native_test test_audio_routing 2>&1 | tee build/evidence/song-builder/desk-test.log
+case ${1:-} in
+    --vocal-leads)
+        scripts/install-pitch-model
+        suite=(test_distinct_vocal_leads test_backing_harmonies.LiveHarmonies.test_import_splits_the_actual_backing_stem_at_the_change_of_lyrics)
+        evidence=build/evidence/vocal-leads ;;
+    --installed-vocal-leads)
+        suite=(check_installed_vocal_leads)
+        evidence=build/evidence/vocal-leads
+        export KARAOKE_VOCAL_LEADS="$work/lead-charts" ;;
+    *)
+        suite=(song_builder_desk_native_test test_audio_routing)
+        evidence=build/evidence/song-builder ;;
+esac
+mkdir -p "$evidence"
+xvfb-run -a /usr/bin/python3 -Wignore::DeprecationWarning -m unittest -v "${suite[@]}" 2>&1 | tee "$evidence/desk-test.log"

@@ -13,7 +13,29 @@
 struct Note { double start, end; int pitch; };
 using Pitches = std::bitset<128>;
 
+// The importer splits the backing on every lead/backing note edge. Each row
+// holds simultaneous signed semitones against the lead. 128 denotes a rest.
+struct BackingInterval {
+    double start, end;
+    std::array<int,4> intervals;
+};
+using BackingLine = std::vector<BackingInterval>;
+
+struct Score;
+struct VocalPart {
+    int slot;
+    const Score *score;
+    const VocalPart *next;
+    BackingLine harmonies;
+};
+
 struct Score {
+    std::atomic<const VocalPart *> voices{nullptr};
+    const VocalPart *voice(int slot) const {
+        for (auto p = voices.load(); p; p = p->next)
+            if (p->slot == slot) return p;
+        return nullptr;
+    }
     static constexpr double phraseGap=.16;  // maximum scored rest to connect, in seconds
     struct Frame {
         double start;
@@ -22,6 +44,10 @@ struct Score {
     // The device thread can select an edition while the library publishes another cut.
     std::array<std::atomic<const Score *>, 9> versions{};
     const Score *version(int slot) const {
+        if (slot < 0) {
+            auto p = voice(slot);
+            return p ? p->score : nullptr;
+        }
         if (slot > 0 && slot <= int(versions.size()))
             if (auto alternative = versions[slot-1].load()) return alternative;
         return playable() ? this : nullptr;
