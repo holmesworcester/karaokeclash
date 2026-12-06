@@ -25,6 +25,7 @@ if [[ ${1:-} == --library ]]; then
     export KARAOKE_STATE="$work/state.json" KARAOKE_SONG_BUILDER_DB="$work/rehearsal.sqlite3"
     xvfb-run -a /usr/bin/python3 tests/song_builder_real_performance.py
     mise run test-song-builder-playback
+    mise run test-song-page-mockups
     exit
 fi
 work=$(mktemp -d)

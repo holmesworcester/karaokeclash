@@ -94,3 +94,7 @@ run = "bash scripts/test-song-builder-playback"
 [tasks.test-song-builder-desk]
 description = "Build the native mixer and perform a saved web arrangement in a private GTK desk with synthetic mic input"
 run = "bash scripts/test-song-builder-desk"
+
+[tasks.test-song-page-mockups]
+description = "Build the two Blue picker mockups and exercise their real recording and mic options in Chromium"
+run = "bash scripts/test-song-page-mockups"

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#11231c" />
+    <link rel="icon" href="data:," />
+    <title>Blue (Da Ba Dee) · MIDI Zone</title>
+    <link rel="stylesheet" href="mockup.css" />
+    <link rel="stylesheet" href="review.css" />
+  </head>
+  <body>
+    <header class="mast">
+      <strong>MIDI Zone</strong>
+      <nav aria-label="Compare vocal picker layouts">
+        <span>Vocal picker</span><a id="layout-pane" href="?layout=pane">In pane</a
+        ><a id="layout-timeline" href="?layout=timeline">In timeline</a>
+      </nav>
+    </header>
+    <main>
+      <header class="song-head">
+        <div>
+          <p id="artist">Eiffel 65</p>
+          <h1 id="title">Blue (Da Ba Dee)</h1>
+        </div>
+        <span id="passage"></span>
+      </header>
+      <p id="status" role="status">Loading song passage…</p>
+      <div id="workspace" hidden>
+        <div id="transport" data-playing="false" data-time="0">
+          <button type="button" id="play" class="primary">▶ Play</button>
+          <output id="clock" for="seek">0:00</output>
+          <input
+            id="seek"
+            type="range"
+            min="0"
+            max="1"
+            step=".001"
+            value="0"
+            aria-label="Position in the passage"
+          />
+          <label class="loop"><input type="checkbox" id="loop" checked /> Loop</label>
+        </div>
+        <div class="desks">
+          <section id="stage" class="desk" aria-labelledby="stage-heading">
+            <header class="desk-head">
+              <h2 id="stage-heading">Karaoke</h2>
+              <span id="singer-count">Lead + 3 mics</span>
+            </header>
+            <div id="mic-panes"></div>
+          </section>
+          <section id="arrangement" class="desk" aria-labelledby="arrangement-heading">
+            <header class="desk-head">
+              <h2 id="arrangement-heading">Arrangement</h2>
+              <label class="bar-label"
+                >Edit bar
+                <select id="bar"></select
+              ></label>
+            </header>
+            <div class="roll-heading">
+              <strong>Piano roll</strong
+              ><span
+                ><i class="swatch original"></i>Original MIDI <i id="vox-swatch" class="swatch"></i
+                ><span id="vox-label">Mic 1 vox</span></span
+              >
+            </div>
+            <canvas
+              id="roll"
+              height="150"
+              aria-label="Original MIDI piano roll with bar numbers, pitches, and the selected mic’s retuned vocal notes"
+            ></canvas>
+            <div id="original-grid" aria-label="Original song sections and note patterns"></div>
+            <div id="lanes" aria-label="Vocal placements on original song bars"></div>
+          </section>
+        </div>
+        <div id="recording-review"></div>
+      </div>
+    </main>
+    <div id="picker" hidden>
+      <button type="button" id="open-picker" aria-expanded="false" aria-controls="pick-menu">
+        Change vocal <span aria-hidden="true">▾</span>
+      </button>
+      <div id="pick-menu" hidden>
+        <div class="picker-title">
+          <strong id="picker-title"></strong
+          ><button type="button" id="close-picker" aria-label="Close vocal picker">×</button>
+        </div>
+        <input
+          type="search"
+          id="source-query"
+          placeholder="Search song, artist or lyrics"
+          aria-label="Search vocal options"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="choices"
+          autocomplete="off"
+        />
+        <div id="choices" role="listbox" aria-label="Vocal options"></div>
+        <p id="option-detail"></p>
+        <div class="picker-actions">
+          <button type="button" id="keep" class="primary">Keep choice</button
+          ><button type="button" id="revert">Revert</button><span id="try-state" role="status"></span>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="mockup.js"></script>
+  </body>
+</html>
