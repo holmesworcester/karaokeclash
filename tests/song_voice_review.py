@@ -149,6 +149,7 @@ def review(manifest, out):
             "referencePassage": row["passage"],
             "mic": row["mic"],
             "notes": row["notes"],
+            **{k: row[k] for k in ("micSource", "micCredit", "micSourceUrl") if k in row},
         }
         if max(levels.values()) - min(levels.values()) > 1:
             raise ValueError(f"{key}: review levels differ by more than 1 LU ({levels})")
@@ -166,13 +167,18 @@ def review(manifest, out):
 
             table += f"<tr><th>{title}</th><td>{fmt(a[name])}</td><td>{fmt(b[name])}</td></tr>"
         credit = f' <a href="{SOURCES[key]}">Recording notes</a>' if key in SOURCES else ""
+        mic_source = f"<p>{escape(row['micSource'])}</p>" if row.get("micSource") else ""
+        mic_credit = escape(row.get("micCredit", ""))
+        if row.get("micSourceUrl"):
+            mic_credit += f' <a href="{escape(row["micSourceUrl"])}">Source recording</a>'
         sections.append(
             f'<section id="{key}"><h2>{escape(sound.label)}</h2><p>{escape(sound.source)} · {escape(sound.engine)}.{credit}</p>'
-            f"<p>{escape(row['passage'])}</p>"
-            + player(key + "-reference.mp3", "A · Reference")
-            + player(key + "-desk.mp3", "B · Desk")
-            + "<details><summary>Dry mic and measurements</summary>"
-            + player(key + "-mic.mp3", "Dry mic")
+            + mic_source
+            + player(key + "-mic.mp3", "Dry singer")
+            + player(key + "-desk.mp3", "Same take through the preset")
+            + player(key + "-reference.mp3", "Artist reference")
+            + f"<details><summary>Sources and measurements</summary><p>{escape(row['passage'])}</p>"
+            + (f"<p>{mic_credit}</p>" if mic_credit else "")
             + f"<table><tr><th></th><th>Reference</th><th>Desk</th></tr>{table}</table><p>Mean spectrum difference {error:.1f} dB.</p></details></section>"
         )
         (out / "measurements.json").write_text(json.dumps(results, indent=2, allow_nan=False) + "\n")
@@ -181,8 +187,7 @@ def review(manifest, out):
 <title>Song voice presets · listening room</title><style>body{max-width:44rem;margin:2rem auto;padding:0 1rem;background:#f6f2e9;color:#24251f;font:17px/1.5 system-ui}
 h1,h2{line-height:1.2}section{border-top:1px solid #918e84;padding:1rem 0}audio{display:block;width:100%;margin:.15rem 0 .6rem}
 summary{cursor:pointer}table{width:100%;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:.25rem}a{color:#005744}</style>
-<h1>Song voice presets</h1><p>A plays the reference passage. B plays a separate recorded mic through the desk, matched to the same listening level.
-The dry mic is available under each pair. The dry chant is the recorded karaoke take. The sung mic uses a separated “Closing Time” phrase. Different performances have different syllable timing.</p>
+<h1>Song voice presets</h1><p>Play the dry singer, then the same take through the desk. The third clip is the artist recording. All three are matched in loudness.</p>
 <details><summary>How to read the measurements</summary><p>Sibilance is the upper tenth of active frames by 4–9 kHz energy share.
 Spectral peak width is the median half-prominence width of broad peaks on a sixth-octave grid. It measures audible spectral definition.
 The number of hardware filters cannot be recovered from a recording. Attack and release are median 20–80% syllable edges, in 5 ms frames.

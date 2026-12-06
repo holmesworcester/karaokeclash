@@ -58,6 +58,47 @@ class SongSounds(unittest.TestCase):
                     self.assertGreater(np.std(pcm), 5)
                 self.assertGreater(np.std(samples[0] - samples[1]), 5)
 
+    def test_review_plays_dry_take_and_render_together_with_recording_credit(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from scipy.io.wavfile import write
+        from song_voice_review import review
+
+        t = np.arange(int(2.5 * RATE)) / RATE
+        voice = np.sin(2 * np.pi * 200 * t + 2 * np.sin(2 * np.pi * 4 * t))
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "take.wav", RATE, (voice * 5000).astype(np.int16))
+            key = "hide-and-seek"
+            row = {
+                "mic": "take.wav",
+                "reference": "take.wav",
+                "micSource": "Singer <one>",
+                "micCredit": "Recorded by A & B",
+                "micSourceUrl": "https://example.org/recording",
+                "passage": "Opening phrase",
+                "notes": [[0, 2.5, 57], [0, 2.5, 64]],
+            }
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({key: row}))
+            with patch("song_voice_review.SOUNDS", {key: SOUNDS[key]}):
+                review(manifest, root)
+            page = (root / "index.html").read_text()
+            section = page.split(f'<section id="{key}">')[1]
+            clips = [f"{key}-{label}.mp3" for label in ("mic", "desk", "reference")]
+            positions = [section.index(f'src="{name}"') for name in clips]
+            self.assertEqual(positions, sorted(positions))
+            self.assertLess(positions[-1], section.index("<details>"))
+            self.assertIn("Singer &lt;one&gt;", section)
+            self.assertIn("Recorded by A &amp; B", section)
+            self.assertIn(row["micSourceUrl"], section)
+            measurements = json.loads((root / "measurements.json").read_text())[key]
+            self.assertEqual(measurements["micSource"], row["micSource"])
+            self.assertNotEqual((root / clips[0]).read_bytes(), (root / clips[1]).read_bytes())
+
     def test_every_patch_renders_and_changes_the_mic(self):
         t = np.arange(RATE) / RATE
         dry = 0.15 * np.sin(2 * np.pi * 197 * t) + 0.06 * np.sin(2 * np.pi * 591 * t)
