@@ -107,7 +107,7 @@ SOUNDS = {
     ),
     "o-superman-ha": Sound(
         "Laurie Anderson · O Superman (ha pulse)",
-        "Eventide-style syllable loop. Say ha once on a separate mic.",
+        "Eventide-style loop of one breathy ha. Voice it once on a separate mic.",
         "Syllable loop",
     ),
     "voice-of-energy": Sound(

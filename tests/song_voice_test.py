@@ -226,6 +226,33 @@ class SongSounds(unittest.TestCase):
                 np.max(abs(wet[round((beat + 0.23) * RATE) : round((beat + 0.35) * RATE)])), 0.001
             )
 
+    def test_ha_captures_the_voiced_vowel_after_a_click_and_keeps_its_timbre(self):
+        from song_voice_review import describe_pulse
+
+        t = np.arange(3 * RATE) / RATE
+        outputs = []
+        for hz, partial, bpm in [(145, 2, 128), (310, 3, 150)]:
+            # A sharp handling noise, then one quiet h and a louder voiced vowel.
+            mic = np.zeros_like(t)
+            mic[100:105] = .35
+            h = (t > .33) & (t < .37)
+            mic[h] = .008 * np.random.default_rng(19).standard_normal(h.sum())
+            voiced = (t >= .37) & (t <= .52)
+            phase = 2 * np.pi * hz * t[voiced]
+            mic[voiced] = .09 * np.sin(phase) + .08 * np.sin(partial * phase)
+            wet = render_voice(mic, [], [(0, 3, "o-superman-ha")], bpm=bpm).mean(axis=1)
+            self.assertLess(np.max(abs(wet[t < .3])), .0001)
+            self.assertGreater(np.std(wet[t > 1]), .015)
+            pulse = describe_pulse(wet, bpm)
+            self.assertAlmostEqual(pulse["periodMs"], 60000 / bpm, delta=2)
+            self.assertTrue(105 < pulse["widthMs"] < 134, pulse)
+            self.assertAlmostEqual(pulse["pitchHz"], 260, delta=6)
+            freq, energy = welch(wet[t > 1], RATE, nperseg=4096)
+            outputs.append([energy[(abs(freq - h * 260) < 35)].sum() for h in [2, 3]])
+        # Each capture still carries its own vowel harmonics.
+        self.assertGreater(outputs[0][0], 2 * outputs[0][1])
+        self.assertGreater(outputs[1][1], 2 * outputs[1][0])
+
     def test_bar_boundary_and_seek_select_fixed_pitch(self):
         t = np.arange(2 * RATE) / RATE
         dry = 0.14 * np.sin(2 * np.pi * 193 * t) + 0.045 * np.sin(2 * np.pi * 579 * t)

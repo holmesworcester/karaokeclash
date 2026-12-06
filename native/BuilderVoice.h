@@ -1,5 +1,6 @@
 #pragma once
 #include "ClearVoice.h"
+#include "SyllableLoop.h"
 #include "ScoredVst.h"
 #include <algorithm>
 #include <array>
@@ -69,36 +70,6 @@ struct BuilderScore {
         }
         for (auto &mic:oscillators) mic.resize(slots);
         std::sort(effects.begin(),effects.end(),[](auto a,auto b) { return a.start<b.start; });
-    }
-};
-
-// The Eventide part on O Superman repeats one captured syllable underneath the
-// separately vocoded lead. Capture once per part and retrigger on the song clock.
-class SyllableLoop {
-    std::vector<float> sample;
-    size_t written=0;
-    size_t read=0;
-    double phase=0;
-    bool recording=false;
-public:
-    void prepare(double rate) { sample.resize(size_t(.22*rate)); reset(); }
-    void reset() { written=read=0; phase=0; recording=false; }
-    float process(float mic,double rate,double beatSeconds) {
-        if (!written && !recording) {
-            if (std::abs(mic)<.012f) return 0;
-            recording=true;
-        }
-        if (recording) {
-            sample[written++]=mic;
-            if (written==sample.size()) recording=false;
-        }
-        // Advance one sample at its recorded rate, even when transport tempo changes.
-        const size_t pos=read++;
-        phase+=1/(beatSeconds*rate);
-        if (phase>=1) { phase-=1; read=0; }
-        if (pos>=written) return 0;
-        const float edge=std::min(1.,std::min(double(pos),double(sample.size()-pos))/(.005*rate));
-        return sample[pos]*edge;
     }
 };
 
@@ -282,7 +253,7 @@ public:
                 if (monitor) monitor[i]=sum;
                 if (monitorOnly) continue;
                 if (engine==BuilderEngine::SyllableLoop) {
-                    wet[i]=syllable.process(signal[i],rate,beatSeconds);
+                    wet[i]=syllable.process(signal[i],beatSeconds);
                     sounding[i]=true;
                 } else if (engine==BuilderEngine::Tal) tal.notes(keys,i-begin);
                 else if (engine!=BuilderEngine::Tunelet && engine!=BuilderEngine::Chorale) {

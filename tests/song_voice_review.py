@@ -66,6 +66,28 @@ def describe(pcm):
     }
 
 
+
+def describe_pulse(pcm, bpm):
+    # Locate peaks in the actual return. The tempo only sets a minimum spacing
+    # so that ripples on the body of one vowel cannot count as two beats.
+    hop = RATE // 1000
+    frames = pcm[:len(pcm) // hop * hop].reshape(-1, hop)
+    env = np.sqrt(np.convolve(np.mean(frames ** 2, axis=1), np.ones(9) / 9, mode="same"))
+    peaks, _ = signal.find_peaks(env, height=.2 * env.max(), prominence=.15 * env.max(),
+                                 distance=max(1, round(.65 * 60000 / bpm)))
+    peaks = peaks[(peaks > 100) & (peaks < len(env) - 100)]
+    if len(peaks) < 3:
+        raise ValueError("Too few distinct ha pulses to measure")
+    widths = signal.peak_widths(env, peaks, rel_height=.5)[0]
+    core = np.stack([pcm[(k-30)*hop:(k+30)*hop] for k in peaks])
+    hz, energy = signal.periodogram(core, RATE, window="hann", nfft=16384)
+    voiced = (hz >= 110) & (hz <= 400)
+    return {
+        "periodMs": round(float(np.polyfit(np.arange(len(peaks)), peaks, 1)[0]), 1),
+        "widthMs": round(float(np.median(widths)), 1),
+        "pitchHz": round(float(hz[voiced][np.argmax(energy[:, voiced].mean(axis=0))]), 1),
+    }
+
 def encode(path, pcm):
     if pcm.ndim == 1:
         pcm = pcm[:, None]
@@ -141,6 +163,15 @@ def review(manifest, out):
         if not np.isfinite(wet).all() or np.std(mid) < 0.001:
             raise ValueError(f"{key}: the mic return is missing")
         a, b = describe(ref), describe(mid)
+        pulse_rows = []
+        if "pulseTolerance" in row:
+            for values, pcm in [(a, ref), (b, mid)]:
+                values.update(describe_pulse(pcm, row["bpm"]))
+            pulse_rows = [("periodMs", "ms", "Pulse spacing"), ("widthMs", "ms", "Pulse width at half level"),
+                          ("pitchHz", "Hz", "Pulse pitch")]
+            for field, allowed in row["pulseTolerance"].items():
+                if abs(a[field] - b[field]) > allowed:
+                    raise ValueError(f"{key}: {field} differs from the opening pulse by more than {allowed}")
         if "maxPresenceErrorDb" in row:
             presence_error = abs(a["speechPresenceDb"] - b["speechPresenceDb"])
             if presence_error > row["maxPresenceErrorDb"]:
@@ -151,16 +182,19 @@ def review(manifest, out):
             for label, clip in [("reference", ref), ("desk", wet), ("mic", dry)]
         }
         context_html = ""
+        focus_html = ""
         if context := row.get("context"):
             clip = decode(manifest.parent / context["audio"], channels=2)
             cue = float(context["cueSeconds"])
             if not 0 <= cue < len(clip) / RATE:
                 raise ValueError(f"{key}: solo cue outside the context recording")
+            cue_label = escape(context.get("cueLabel", "Play from the solo"))
+            focus_html = player(key + "-reference.mp3", context.get("focusLabel", "Solo focus · estimated from the mix"))
             levels["context"] = encode(out / f"{key}-context.mp3", clip)
             context_html = (
                 f"<p>{escape(context['caption'])}</p>"
                 + player(key + "-context.mp3", "Original in the song · stereo")
-                + f'<button type="button" aria-controls="{key}-context" data-cue="{cue}">Play from the solo</button>'
+                + f'<button type="button" aria-controls="{key}-context" data-cue="{cue}">{cue_label}</button>'
             )
             if context.get("sourceUrl"):
                 context_html += f' <a href="{escape(context["sourceUrl"])}">Full song at this passage</a>'
@@ -184,7 +218,7 @@ def review(manifest, out):
         if max(levels.values()) - min(levels.values()) > 1:
             raise ValueError(f"{key}: review levels differ by more than 1 LU ({levels})")
         table = ""
-        for name, unit, title in [
+        for name, unit, title in pulse_rows + [
             ("speechPresenceDb", "dB", "Speech-band balance"),
             ("centroidHz", "Hz", "Spectral centroid"),
             ("envelopeWidthOctaves", "oct", "Spectral peak width"),
@@ -205,7 +239,7 @@ def review(manifest, out):
         sections.append(
             f'<section id="{key}"><h2>{escape(sound.label)}</h2><p>{escape(sound.source)} · {escape(sound.engine)}.{credit}</p>'
             + context_html
-            + (player(key + "-reference.mp3", "Solo focus · estimated from the mix") if context_html else "")
+            + focus_html
             + mic_source
             + player(key + "-mic.mp3", "Dry singer")
             + player(key + "-desk.mp3", "Same take through the preset")
