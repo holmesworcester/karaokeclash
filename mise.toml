@@ -3,7 +3,7 @@ description = "Build the Linux desk and test the controls and native transport w
 run = "bash scripts/test-desk.sh --source"
 
 [tasks.test-recorded-harmonies]
-description = "Build the desk and compare its live return to two recorded choir singers"
+description = "Build the desk and compare its live harmony return to recorded choir and pop parts"
 run = "bash scripts/test-desk.sh --recorded-harmonies"
 
 [tasks.test-desk]

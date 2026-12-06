@@ -73,6 +73,7 @@ export PYTHONDONTWRITEBYTECODE=1
 export OPENBLAS_NUM_THREADS=1
 if [[ ${1:-} == --recorded-harmonies ]]; then
     /usr/bin/python3 tests/check_recorded_harmonies.py
+    /usr/bin/python3 tests/check_pop_harmonies.py
 else
     xvfb-run -a /usr/bin/python3 -m unittest "${cases[@]}"
 fi

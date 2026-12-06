@@ -35,16 +35,16 @@ FILES = {
 }
 
 
-def provision(root):
+def provision(root, archive, files, prefix=""):
     root.mkdir(parents=True, exist_ok=True)
-    for suffix, (offset, length, sha) in FILES.items():
-        name = "CSD_LI_" + suffix
+    for suffix, (offset, length, sha) in files.items():
+        name = prefix + suffix
         path = root / name
         if path.is_file():
             with path.open("rb") as f:
                 if hashlib.file_digest(f, "sha256").hexdigest() == sha:
                     continue
-        url = "https://zenodo.org/records/2649950/files/ChoralSingingDataset.zip?part=" + name
+        url = f"{archive}?part={name}"
         raw = subprocess.check_output(
             [
                 "curl",
@@ -76,7 +76,7 @@ def main():
     root = Path("build/choir-reference")
     out = Path("build/evidence/live-harmonies")
     out.mkdir(parents=True, exist_ok=True)
-    provision(root)
+    provision(root, "https://zenodo.org/records/2649950/files/ChoralSingingDataset.zip", FILES, "CSD_LI_")
     # Locus iste, opening homophonic phrase. Both artists sing the same text.
     # The source F0 tracks never enter the importer or the audio engine.
     start, duration = 5.0, 9.0
