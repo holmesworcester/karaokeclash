@@ -2,6 +2,10 @@
 description = "Build the Linux desk and test the controls and native transport with synthetic songs"
 run = "bash scripts/test-desk.sh --source"
 
+[tasks.test-performance-mix]
+description = "Build the desk and measure the DJ effects, mic faders and linked dynamics offline"
+run = "bash scripts/test-desk.sh --performance-mix"
+
 [tasks.test-desk]
 description = "Prepare the Linux runtime and test the GTK desk and native playback"
 run = "bash scripts/test-desk.sh"

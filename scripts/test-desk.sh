@@ -16,6 +16,9 @@ if [[ ${1:-} == --source ]]; then
            test_tempo.RoomTempo.test_legacy_prepared_main_discards_partial_bars_at_both_ends
            test_recording_parts.RecordingParts.test_sliding_effect_drum_hits_and_guitar_partials_are_not_separate_keys
            test_recording_parts.RecordingParts.test_source_pan_reaches_the_monitor_clear_hold_and_tal_sidechain)
+elif [[ ${1:-} == --performance-mix ]]; then
+    cases=(-v test_dj_effects test_audio_routing.AudioRouting.test_dj_eq_kills_drums_and_midi_monitor_together
+           test_mic_effects.MicEffects.test_four_faders_and_shared_compression_in_the_rendered_mix)
 elif [[ ${1:-} == --routing ]]; then
     cases=(-v test_audio_routing test_dj_effects test_tempo test_held_effects test_atc_carrier test_vocoder_bass test_voice_state)
 elif [[ ${1:-} == --import-scope ]]; then
@@ -41,12 +44,14 @@ if [[ $# == 0 ]]; then
     export KARAOKE_TTS_MODEL_DIR="${KARAOKE_TTS_MODEL_DIR:-$work/kokoro-v1}"
     scripts/install-speech-model "$KARAOKE_TTS_MODEL_DIR"
 fi
-if [[ ${1:-} != --source ]]; then scripts/desk-data link; fi
-scripts/install-downbeat-model
-scripts/install-transcript-model
-scripts/install-pitch-model
-scripts/install-tal-vst3
-scripts/install-chorale-vst3
+if [[ ${1:-} != --performance-mix ]]; then
+    if [[ ${1:-} != --source ]]; then scripts/desk-data link; fi
+    scripts/install-downbeat-model
+    scripts/install-transcript-model
+    scripts/install-pitch-model
+    scripts/install-tal-vst3
+    scripts/install-chorale-vst3
+fi
 KARAOKE_DESK_ENGINE=$(scripts/build-engine.sh "${KARAOKE_LINUX_BUILD:-$KARAOKE_RUNTIME/build/linux-four}")
 export KARAOKE_STATE="$work/session.json"
 export KARAOKE_MIDI_ZONE="$work/midi-zone"

@@ -140,6 +140,8 @@ The recording and its source-clock lyrics stay on the same timeline across secti
 
 ## Verify the desk
 
+Run `mise run test-performance-mix` for the DJ and mic controls. It builds the native engine and measures the GTK desk’s offline stereo render under Xvfb. Use the Linux build dependencies above plus Mise, Xvfb and xauth. Set `KARAOKE_DJ_TEST_RECORDING` to a full-band backing with music at 30–34 seconds to measure its bass and treble attenuation. The scheduled and manual Framework run uses the installed runtime and song library. Failure artifacts contain the test log and measurements.
+
 For routing, tempo and voice changes, run `mise run test-routing`. It uses the installed runtime when available, builds the native engine if needed, and checks the rendered stereo output, catalog loop grids and per-mic controls with short fixtures. The Linux desk pre-commit hook runs this focused suite. To enable it in a fresh checkout with no existing pre-commit hook, run `ln -sr .githooks/pre-commit "$(git rev-parse --git-path hooks/pre-commit)"`. The full desk suite includes these checks on every push and pull request.
 
 On Linux with the app and neural voice dependencies above, python3-scipy, python3-mido, Mise, curl, Xvfb and xauth, run `mise run test-desk`. It fetches the pinned runtime and speech model and exercises the GTK operator desk, singer display and native playback. Set `KARAOKE_RUNTIME` to test against an installed runtime. Set `KARAOKE_DRUM_MODEL` to the local HT-Demucs FT drums ONNX model when importing new songs.

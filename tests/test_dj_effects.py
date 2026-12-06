@@ -103,7 +103,7 @@ class DeskDJ(unittest.TestCase):
     def test_recorded_backing_sweep(self):
         # Point at a provisioned full-band backing. Private audio stays on disk.
         path = os.environ.get("KARAOKE_DJ_TEST_RECORDING")
-        if not path and os.environ.get("KARAOKE_TEST_LIVE_DEADLINES") == "1":
+        if not path and (os.environ.get("KARAOKE_DJ_INSTALLED") or os.environ.get("KARAOKE_TEST_LIVE_DEADLINES")):
             from library import IMPORTS
             path = next(iter(sorted(IMPORTS.glob("*/backing.wav"))), None)
             self.assertIsNotNone(path, "The installed library needs a stereo backing")
