@@ -152,13 +152,27 @@ def review(manifest, out):
         if key == "desk-clear":
             continue
         row = data[key]
-        dry = decode(manifest.parent / row["mic"])
+        phrase = row.get("matchedPhrase")
+        if phrase:
+            from song_voice_phrase import measure_phrase, render_phrase
+            from song_voice_regenerate import SpeechMic
+
+            phrase = json.loads((Path(__file__).parent / "fixtures/song-voice" / phrase).read_text())
+            notes = phrase["notes"]
+            voice = SpeechMic(manifest.parent / row["speechModel"])
+            dry, wet, lead, pulse = render_phrase(voice, phrase, key)
+        else:
+            notes = row["notes"]
+            dry = decode(manifest.parent / row["mic"])
         ref = decode(manifest.parent / row["reference"])
+        if phrase and not len(wet) == len(ref) == len(dry) == round(phrase["seconds"] * RATE):
+            raise ValueError("Matched audio must cover the same excerpt")
         duration = min(len(dry), len(ref)) / RATE
         dry, ref = dry[: round(duration * RATE)], ref[: round(duration * RATE)]
         if duration < 2:
             raise ValueError(f"{key}: too little reference audio")
-        wet = render_voice(dry, row["notes"], [(0, duration, key)], bpm=row.get("bpm", 120))
+        if not phrase:
+            wet = render_voice(dry, notes, [(0, duration, key)], bpm=row.get("bpm", 120))
         mid = wet.mean(axis=1)
         if not np.isfinite(wet).all() or np.std(mid) < 0.001:
             raise ValueError(f"{key}: the mic return is missing")
@@ -211,10 +225,32 @@ def review(manifest, out):
             "spectrumErrorDb": round(float(error), 2),
             "outputLUFS": levels,
             "referencePassage": row["passage"],
-            "mic": row["mic"],
-            "notes": row["notes"],
+            "mic": row.get("mic", "Independent synthesized performance"),
+            "notes": notes,
             **{k: row[k] for k in ("micSource", "micCredit", "micSourceUrl", "context", "previousRender") if k in row},
         }
+        matched_html = ""
+        if phrase:
+            # Measure decoded listening files on their shared sample clock.
+            clips = [decode(out / f"{key}-{label}.mp3") for label in ("reference", "desk")]
+            if len(clips[0]) != len(clips[1]):
+                raise ValueError("Listening files have different lengths")
+            measured = measure_phrase(*clips, phrase)
+            results[key]["matchedPhrase"] = measured
+            pair = np.concatenate((clips[0], np.zeros(RATE // 3), clips[1]))
+            encode(out / f"{key}-pair.mp3", pair)
+            for label, stem in [("lead", lead), ("pulse", pulse)]:
+                encode(out / f"{key}-{label}.mp3", stem)
+            matched_html = player(key + "-pair.mp3", "Original, then desk · same words and notes")
+            matched_html += f"<p>{escape(phrase['listeningCue'])}</p>"
+            matched_html += "<details><summary>Hear each desk part and check the pitches</summary>"
+            matched_html += player(key + "-lead.mp3", "Vocoded lead alone")
+            matched_html += player(key + "-pulse.mp3", "Middle-C ha loop alone")
+            matched_html += "<table><tr><th>Sounding note</th><th>Original</th><th>Desk</th></tr>"
+            for item in measured["pitches"]:
+                matched_html += (f"<tr><th>{escape(item['label'])}</th><td>{item['referenceHz']:.1f} Hz</td>"
+                                 f"<td>{item['deskHz']:.1f} Hz</td></tr>")
+            matched_html += "</table></details>"
         if max(levels.values()) - min(levels.values()) > 1:
             raise ValueError(f"{key}: review levels differ by more than 1 LU ({levels})")
         table = ""
@@ -238,6 +274,7 @@ def review(manifest, out):
             mic_credit += f' <a href="{escape(row["micSourceUrl"])}">Source recording</a>'
         sections.append(
             f'<section id="{key}"><h2>{escape(sound.label)}</h2><p>{escape(sound.source)} · {escape(sound.engine)}.{credit}</p>'
+            + matched_html
             + context_html
             + focus_html
             + mic_source

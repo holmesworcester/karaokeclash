@@ -1,0 +1,160 @@
+{
+  "seconds": 4.65,
+  "listeningCue": "Listen for the low A♭ in the words and the sustained A♭ one octave above. The separate ha stays on middle C underneath.",
+  "words": {
+    "seconds": 0.81,
+    "speaker": 11,
+    "speechAlignment": {
+      "utterance": {
+        "text": "Oh judge."
+      },
+      "timeMap": [
+        [0, 0],
+        [0.06, 0.026],
+        [0.082, 0.065],
+        [0.148, 0.31],
+        [0.172, 0.35],
+        [0.205, 0.405],
+        [0.245, 0.47],
+        [0.28, 0.52],
+        [0.36, 0.59],
+        [0.445, 0.625],
+        [0.48, 0.65],
+        [0.54, 0.73],
+        [0.6254166666666666, 0.81]
+      ],
+      "eq": [
+        [0, 1, 1, 0, -4],
+        [0.3, 1, 1, 0, -3],
+        [0.4, 0, 0, 0, 0],
+        [0.76, 0, 0, 0, -2]
+      ]
+    }
+  },
+  "wordStart": 0.586,
+  "tail": {
+    "seconds": 4.65,
+    "speaker": 11,
+    "speech": [
+      {
+        "text": "Ah.",
+        "ipa": "ɑː",
+        "start": 1.34,
+        "duration": 2.65,
+        "heldMidi": 68,
+        "level": [
+          [0, 0],
+          [0.1, 0.22],
+          [0.25, 0.19],
+          [0.65, 0.12],
+          [1, 0.12],
+          [1.7, 0.09],
+          [2.1, 0.043],
+          [2.65, 0]
+        ]
+      }
+    ]
+  },
+  "carrierTranspose": 12,
+  "micEq": [
+    [0, -18, 6, 6, -1],
+    [1.3, -18, 6, 6, -1],
+    [1.4, 0, 6, 2, -4]
+  ],
+  "leadLevel": [
+    [0, 2.755],
+    [1.31, 2.755],
+    [1.48, 0.43],
+    [4.65, 0.43]
+  ],
+  "pulse": {
+    "seconds": 4.65,
+    "speaker": 0,
+    "speech": [
+      {
+        "text": "Ha.",
+        "start": 0,
+        "lengthScale": 0.87
+      }
+    ],
+    "preset": "o-superman-ha",
+    "bpm": 148.65,
+    "offset": 0.14747916666666666,
+    "gain": 0.65
+  },
+  "pitchChecks": [
+    {
+      "label": "O · E♭3",
+      "window": [0.63, 0.95],
+      "midi": 51,
+      "floorDb": -28,
+      "cents": 37
+    },
+    {
+      "label": "O · A♭3",
+      "window": [0.63, 0.95],
+      "midi": 56,
+      "floorDb": -16,
+      "cents": 35,
+      "maxLowerOctaveDb": -12
+    },
+    {
+      "label": "O · C4",
+      "window": [0.67, 0.95],
+      "midi": 60,
+      "floorDb": -23,
+      "cents": 38
+    },
+    {
+      "label": "Judge · A♭3",
+      "window": [1.13, 1.33],
+      "midi": 56,
+      "floorDb": -22,
+      "cents": 40
+    },
+    {
+      "label": "Sustained A♭4",
+      "window": [1.7, 3.4],
+      "midi": 68,
+      "floorDb": -24,
+      "cents": 27,
+      "maxLowerOctaveDb": -13
+    },
+    {
+      "label": "Ha pulse · C4",
+      "window": [3.45, 4.4],
+      "midi": 60,
+      "floorDb": -8,
+      "cents": 30
+    }
+  ],
+  "attackChecks": [
+    {
+      "label": "O",
+      "window": [0.48, 0.85],
+      "toleranceMs": 40,
+      "bandHz": 155.56
+    },
+    {
+      "label": "Judge consonant",
+      "window": [0.918, 1.14],
+      "toleranceMs": 45,
+      "bandHz": 3322.44
+    },
+    {
+      "label": "Ha after the words",
+      "window": [2.12, 2.43],
+      "toleranceMs": 45,
+      "bandHz": 261.63
+    }
+  ],
+  "notes": [
+    [0.555, 1.345, 51],
+    [0.555, 1.345, 56],
+    [0.555, 1.345, 60],
+    [1.345, 4.09, 68]
+  ],
+  "leadEq": [
+    [0, 0, 0, 10, 10]
+  ]
+}

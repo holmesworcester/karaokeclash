@@ -127,6 +127,37 @@ class SongSounds(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "speech-band balance"):
                     review(manifest, root)
 
+    def test_matched_phrase_rejects_wrong_register_neighbor_and_late_entrance(self):
+        from song_voice_phrase import measure_phrase
+
+        t = np.arange(RATE) / RATE
+        hz = 440 * 2 ** ((68 - 69) / 12)
+        envelope = np.clip((t - 0.27) / 0.05, 0, 1)
+        # Mix in a middle-C ha on both sides. Matching the pulse alone cannot pass.
+        ha = 0.2 * np.sin(2 * np.pi * 261.6 * t) * (np.maximum(0, np.cos(2 * np.pi * 2.5 * t)) ** 4)
+
+        def sung(note_hz):
+            return (np.sin(2 * np.pi * note_hz * t) + 0.65 * np.sin(4 * np.pi * note_hz * t)) * envelope
+
+        reference = sung(hz) + ha
+        checks = {
+            "pitchChecks": [dict(label="Upper A♭", window=[0.46, 0.86], midi=68, floorDb=-24,
+                                 cents=30, maxLowerOctaveDb=-12)],
+            "attackChecks": [dict(label="Entrance", window=[0.1, 0.45], bandHz=hz, toleranceMs=25)],
+        }
+        wet = 0.8 * sung(hz * 1.003) + ha
+        result = measure_phrase(reference, wet, checks)
+        self.assertAlmostEqual(result["pitches"][0]["deskHz"], hz * 1.003, delta=1)
+        self.assertLess(abs(result["attacks"][0]["differenceMs"]), 4)
+        for label, bad in [
+            ("lower octave with an in-tune second harmonic", sung(hz / 2) + ha),
+            ("adjacent key", sung(hz * 2 ** (1 / 12)) + ha),
+            ("late lead over correct pulse", np.roll(wet - ha, RATE // 12) + ha),
+            ("pulse only", ha),
+        ]:
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                measure_phrase(reference, bad, checks)
+
     def test_every_patch_renders_and_changes_the_mic(self):
         t = np.arange(RATE) / RATE
         dry = 0.15 * np.sin(2 * np.pi * 197 * t) + 0.06 * np.sin(2 * np.pi * 591 * t)
