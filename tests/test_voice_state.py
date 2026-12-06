@@ -55,14 +55,18 @@ class VoiceState(unittest.TestCase):
         self.assertEqual([strip["voice"] for strip in desk.strips], voices)
         self.assertEqual([cell[2].get_label() for cell in desk.cells], [VOICES[v] for v in voices])
 
-    def test_live_vocal_defaults_and_per_mic_choices_survive_relaunch(self):
+    def vocal_widgets(self):
         def controls(root):
             yield root
             if isinstance(root, Gtk.Container):
                 for child in root.get_children():
                     yield from controls(child)
-        widgets = {w.get_name():w for w in controls(self.desk.window)}
-        for i in range(1,5):
+
+        return {w.get_name(): w for w in controls(self.desk.window)}
+
+    def test_live_vocal_defaults_and_per_mic_choices_survive_relaunch(self):
+        widgets = self.vocal_widgets()
+        for i in range(1, 5):
             self.assertTrue(widgets[f"mic.{i}.autotune"].get_active())
             self.assertTrue(widgets[f"mic.{i}.harmonize"].get_active())
             self.assertEqual(widgets[f"mic.{i}.retune_ms"].get_value(), 40)
@@ -71,10 +75,48 @@ class VoiceState(unittest.TestCase):
         widgets["mic.4.autotune"].set_active(False)
         self.desk.flush()
         restored = self.open_desk()
-        self.assertEqual([s["harmonize"] for s in restored.strips], [True,False,True,True])
-        self.assertEqual([s["retune_ms"] for s in restored.strips], [40,40,0,40])
-        self.assertEqual([s["autotune"] for s in restored.strips], [True,True,True,False])
+        self.assertEqual([s["harmonize"] for s in restored.strips], [True, False, True, True])
+        self.assertEqual([s["retune_ms"] for s in restored.strips], [40, 40, 0, 40])
+        self.assertEqual([s["autotune"] for s in restored.strips], [True, True, True, False])
         self.assertEqual(restored.pitch_mask(3), 0)
+
+    def test_default_and_switched_mic_controls_change_the_rendered_sound(self):
+        import numpy as np
+        from audio import FP
+        from clip_clock import ClipClock
+        from test_backing_harmonies import RATE, hz, pitch, vowel
+
+        audio = self.desk.audio
+        clip = dict(
+            start=0.0, end=4.0, track="notes", bpm=120, key="C major", backingHarmonyMs=[[0, 4000, [4]]]
+        )
+        audio.prepare_track(np.zeros(8 * RATE, "i2"), None, clip)
+        audio.call("stage_clock", *audio.clock_args(ClipClock(clip)))
+        audio.call("launch_at", -1, 0)
+        audio.call("transport", 0, 1)
+        audio.call("live", 0, 1)
+        mic = vowel(np.full(RATE, 60.29))
+        inputs = (FP * 4)(mic.ctypes.data_as(FP))
+        widgets = self.vocal_widgets()
+
+        def render():
+            stereo = np.zeros((2, RATE), "f4")
+            audio.call("render", inputs, *(x.ctypes.data_as(FP) for x in stereo), RATE)
+            return stereo.mean(axis=0)[RATE // 2 :]
+
+        defaults = render()
+        widgets["mic.1.harmonize"].set_active(False)
+        tuned = render()
+        widgets["mic.1.autotune"].set_active(False)
+        dry = render()
+        band = np.abs(np.fft.rfftfreq(len(tuned), 1 / RATE) - hz(64)) < 4
+
+        def harmony_energy(pcm):
+            return np.max(np.abs(np.fft.rfft(pcm * np.hanning(len(pcm))))[band])
+
+        self.assertGreater(harmony_energy(defaults), 20 * harmony_energy(tuned))
+        self.assertAlmostEqual(pitch(tuned), 60.0, delta=0.06)
+        self.assertAlmostEqual(pitch(dry), 60.29, delta=0.06)
 
     def test_hear_button_shows_follow_target_and_resolved_song(self):
         d = self.desk
