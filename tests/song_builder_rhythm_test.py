@@ -99,6 +99,27 @@ class DonorRhythm(unittest.TestCase):
         self.assertGreater(a["wordCoverage"], b["wordCoverage"]+.7)
         self.assertGreater(a["score"], b["score"]+.12)
 
+    def test_source_word_evidence_survives_speed_changes_and_real_rests(self):
+        source = make_song("chant", [0], bars=2, real_grid=[0, 2, 4])
+        source["voices"][0]["notes"] = [[.245, .44, 60, 100], [2.05, 2.19, 62, 90], [3.08, 3.28, 64, 95]]
+        source["sections"][0]["words"] = [
+            ["strike", .20, .43], ["echo", .235, .35], ["again", .255, .42], ["back", 2.05, 2.19],
+            ["silent", 1.0, 1.2], ["before", 2.95, 3.18], ["ended", 3.04, 3.06],
+        ]
+        variants = {v["rate"]: v for v in donor_profile(source)["phrases"][0]["variants"]}
+        for rate, variant in variants.items():
+            self.assertEqual((variant["observedWordHits"], variant["distinctWords"], variant["activeSourceBars"]), (4,4,2))
+            expected = {round(s * 48 / rate) for s in (.20, .235, .255, 2.05)}
+            self.assertEqual(int(variant["masks"][1], 16), sum(1 << tick for tick in expected))
+        # "echo" and "again" share a destination grid point only at double
+        # speed. The model still knows both were observed in the source.
+        self.assertEqual(int(variants[2]["masks"][1], 16).bit_count(), 3)
+        target = make_song("held", [0], 4, bars=2, target=True, real_grid=[0, 2, 4])
+        part = dict(mic=1, startBar=0, endBar=2, sourceSong=source["id"], section="phrase",
+                    voice="singer", instruments=["keys"], rate=1, mode="gated")
+        events = compile_draft(target, {source["id"]: source}, {"parts": [part]})["events"]
+        self.assertAlmostEqual(events[0]["start"], .245)  # Actual audio still waits for the scored vowel.
+
     def test_profiles_are_portable_and_scored_per_selected_source_line(self):
         target = make_song("lead", [i/2 for i in range(8)], .25, bars=4, target=True)
         song = make_song("other song", [0], 1.5, bars=2)

@@ -4,7 +4,7 @@ Measure in beats on each edition's own bar map. The scoring grid has 24 ticks
 per beat; it represents straight sixteenths and triplets. Repeats are phased
 from the target chunk's start exactly as in song_builder_audio._project.
 """
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from functools import lru_cache
 import math
@@ -15,6 +15,7 @@ from song_builder_audio import bar_phase
 BEAT = 24
 BAR = BEAT * 4
 RATES = (1, 0.5, 2)
+WORD_ONSET_GRACE_SECONDS = .080
 OFFSETS = (0, 0.25, -0.25, 0.5, -0.5)
 
 
@@ -33,7 +34,33 @@ def _near(bits, ticks=2):
     return mask
 
 
+def _eligible_words(notes, section):
+    # Notes and lyric alignments are both in original recording seconds. An
+    # unvoiced initial consonant can precede the first pitched vowel. Allow
+    # up to 80 ms, and require actual overlap within the word on this voice.
+    windows = []
+    for a, b in notes:
+        if windows and a <= windows[-1][1]:
+            windows[-1][1] = max(windows[-1][1], b)
+        else:
+            windows.append([a, b])
+    ends = [b for _, b in windows]
+    for text, start, stop in section.get("words", []):
+        a, b = max(start, section["start"]), min(stop, section["end"])
+        if b <= a:
+            continue
+        i = bisect_right(ends, a)
+        if i < len(windows) and windows[i][0] < b and windows[i][0] <= a + WORD_ONSET_GRACE_SECONDS:
+            yield a, b, text
+
+
 def _variants(notes, words, bars):
+    # Count physical source entrances once at native resolution. Double time
+    # can combine separate entrances on the destination grid; it cannot change
+    # the number of observations supporting a source phrase.
+    observed = len({round(a * BAR) for a, _, _ in words})
+    vocabulary = len({text.casefold().strip(".,!?— ") for _, _, text in words})
+    active_bars = len({math.floor(a) for a, _, _ in words})
     variants = []
     for rate in RATES:
         # Intervals can include a pickup before the source bar boundary.
@@ -41,8 +68,8 @@ def _variants(notes, words, bars):
         intervals = [(round(a * BAR / rate), max(round(a * BAR / rate) + 1, round(b * BAR / rate)))
                      for a, b in notes]
         starts = [a for a, _ in intervals]
-        word_times = [(round(a * BAR / rate), round(b * BAR / rate), text) for a, b, text in words]
-        origin = min(0, min(starts), min((a for a, _, _ in word_times), default=0))
+        word_times = [(round(a * BAR / rate), round(b * BAR / rate)) for a, b, _ in words]
+        origin = min(0, min(starts), min((a for a, _ in word_times), default=0))
         hits = gates = short16 = short8 = phrasing = 0
         for a, b in intervals:
             tick = 1 << (a - origin)
@@ -52,20 +79,13 @@ def _variants(notes, words, bars):
                 short16 |= tick
             if b - a <= BEAT * .68:
                 short8 |= tick
-        # Words supply articulation inside a held or melismatic vocal line.
-        # A word gets no credit during a rest on the chosen vocal MIDI track.
-        nearby = _near(gates, 1)
-        vocabulary, active_bars = set(), set()
-        for a, b, text in word_times:
+        for a, b in word_times:
             tick = 1 << (a - origin)
-            if tick & nearby:
-                phrasing |= tick
-                vocabulary.add(text.casefold().strip(".,!?— "))
-                active_bars.add(math.floor(a * rate / BAR))
-                if b - a <= BEAT * .37:
-                    short16 |= tick
-                if b - a <= BEAT * .68:
-                    short8 |= tick
+            phrasing |= tick
+            if b - a <= BEAT * .37:
+                short16 |= tick
+            if b - a <= BEAT * .68:
+                short8 |= tick
         # Keep word and note attacks within the tolerance from being counted
         # twice when the lyric alignment leads the MIDI by a few milliseconds.
         hits |= phrasing & ~_near(hits, 2)
@@ -78,8 +98,8 @@ def _variants(notes, words, bars):
         # Hex encodes long sections without JSON's decimal integer limits.
         masks = [format(value, "x") for value in (hits, phrasing, short16, short8, gates)]
         variants.append(dict(rate=rate, period=round(bars * BAR / rate), origin=origin, masks=masks,
-                             observedWordHits=phrasing.bit_count(), distinctWords=len(vocabulary),
-                             activeSourceBars=len(active_bars)))
+                             observedWordHits=observed, distinctWords=vocabulary,
+                             activeSourceBars=active_bars))
     return variants
 
 
@@ -100,14 +120,13 @@ def donor_profile(song):
             origin = sec["startBar"]
             lo = bisect_left(starts, sec["start"] - longest)
             hi = bisect_left(starts, sec["end"])
-            notes = [(bar_phase(grid, max(a, sec["start"])) - origin,
-                      bar_phase(grid, min(b, sec["end"])) - origin)
-                     for a, b, _, vel in ordered[lo:hi] if vel > 0 and b > max(a, sec["start"])]
-            if not notes:
+            source_notes = [(max(a, sec["start"]), min(b, sec["end"]))
+                            for a, b, _, vel in ordered[lo:hi] if vel > 0 and b > max(a, sec["start"])]
+            if not source_notes:
                 continue
-            words = [(bar_phase(grid, max(a, sec["start"])) - origin,
-                      bar_phase(grid, min(b, sec["end"])) - origin, text)
-                     for text, a, b in sec.get("words", []) if a < sec["end"] and b > max(a, sec["start"])]
+            notes = [(bar_phase(grid, a) - origin, bar_phase(grid, b) - origin) for a, b in source_notes]
+            words = [(bar_phase(grid, a) - origin, bar_phase(grid, b) - origin, text)
+                     for a, b, text in _eligible_words(source_notes, sec)]
             stride = max(1, sec["endBar"] - sec["startBar"])
             result["phrases"].append(dict(section=sec["id"], voice=voice["id"], sectionLabel=sec["label"],
                                           voiceLabel=voice["label"], sourceBars=stride,

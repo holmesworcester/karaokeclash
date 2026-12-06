@@ -44,6 +44,7 @@ CASES = [
 SIXTEENTH_CASES = {"i-feel-love", "hang-with-me", "2fly"}
 NAMED = {
     "Technologic": "technologic-cd4715",
+    "Get Low": "get-low-970afa",
     "Stronger · Daft Punk edition": "studio-stronger-daft-punk-full-40a567",
     "Stronger · Kanye edition": "studio-stronger-full-dc457d",
     "Stronger · separate playlist extraction": "playlist-kanye-west-stronger--b95371cb8cd812",
@@ -404,7 +405,7 @@ def focused_results(app, target, profiles, case, out, tmp, make_audio):
             draft = prepared_window(target, donor, track, first, end, row)
             evidence["named"][name]["attackAudit"] = timing_evidence(target, donor, track, first, end, draft)
     # Include a named donor even if it ranked poorly. The top candidate is always present.
-    for key in (NAMED["Technologic"], NAMED["Stronger · Daft Punk edition"], NAMED["Gucci Gucci"]):
+    for key in (NAMED["Technologic"], NAMED["Get Low"], NAMED["Stronger · Daft Punk edition"], NAMED["Gucci Gucci"]):
         if key in focused and key not in wanted:
             wanted.append(key)
     ref = dict(id="measured-window", start=a, end=b)
@@ -545,6 +546,21 @@ def sixteenth_regression(cases):
     )
 
 
+def chant_regression(cases):
+    """Check the unweighted donor rank on the existing fixed backing recordings."""
+    ranks = []
+    for case in cases:
+        result = case["named"]["Get Low"]
+        if not result["whole"]:
+            raise AssertionError(f"Get Low unavailable against {case['label']}")
+        ranks.append(dict(target=case["label"], rank=result["whole"]["rank"], pool=case["wholePool"],
+                          section=result["whole"]["sectionLabel"]))
+    # Allow the pool to grow. A broadly usable chant should remain a candidate
+    # across several different arrangements without needing to win any of them.
+    upper_quarter = sum(row["rank"] * 4 <= row["pool"] for row in ranks)
+    return dict(recordings=ranks, upperQuarter=upper_quarter, passes=upper_quarter >= 4)
+
+
 def audio_tag(audio):
     if not audio:
         return ""
@@ -678,10 +694,13 @@ def main():
                 sequence_comparison(app, target, donor, args.output_dir, tmp, args.audio)
             )
         report["sixteenthAcceptance"] = sixteenth_regression(report["cases"])
+        report["chantAcceptance"] = chant_regression(report["cases"])
         save(args.output_dir / "report.json", report)
         if args.audio:
             review_page(args.output_dir, report)
         print("Sixteenth cohort:", json.dumps(report["sixteenthAcceptance"]), flush=True)
+        print("Get Low across backing recordings:", json.dumps(report["chantAcceptance"]), flush=True)
+        assert report["chantAcceptance"]["passes"], report["chantAcceptance"]
         assert report["sixteenthAcceptance"]["passesRegressionFloor"], report["sixteenthAcceptance"]
 
 
