@@ -54,6 +54,7 @@ class SongLibrary(Playlist):
                 prompt = Gtk.Expander()
                 preview = Gtk.Label(label=notes, xalign=0, ellipsize=Pango.EllipsizeMode.END,
                                     width_chars=1, max_width_chars=18)
+                prompt.set_name("library.request." + job.name.replace("-", "_") + ".notes")
                 prompt.set_label_widget(preview)
                 prompt.set_label_fill(True)
                 full = Gtk.Label(label=notes, xalign=0, wrap=True, selectable=True, max_width_chars=23)
@@ -67,6 +68,7 @@ class SongLibrary(Playlist):
                 caption = "Retry" if again else "Cancel"
                 control = Gtk.Button.new_from_icon_name("view-refresh-symbolic" if again else "window-close-symbolic",
                                                         Gtk.IconSize.MENU)
+                control.set_name("library.request." + job.name.replace("-", "_") + "." + caption.lower())
                 control.set_relief(Gtk.ReliefStyle.NONE)
                 control.set_valign(Gtk.Align.START)
                 control.get_accessible().set_name(caption)

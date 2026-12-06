@@ -19,6 +19,7 @@ class Dial(Gtk.Scale):
         self.set_can_focus(True)
         self.default, self.unit, self.origin = default, unit, None
         self.formatter = formatter
+        self.midi_discrete = unit == "beat"
         self.set_digits(max(0, math.ceil(-math.log10(step))))
         self.get_accessible().set_name(name)
         self.get_accessible().set_role(Atk.Role.SLIDER)
@@ -102,4 +103,5 @@ class Dial(Gtk.Scale):
                 w - 2,
                 self.get_allocated_height() - 1,
             )
-        return True
+        # Let overlays paint after the rotary face.
+        return False

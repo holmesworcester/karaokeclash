@@ -342,10 +342,21 @@ int desk_route(Engine *e, int capture, int i, const char *name) {
     auto self = jack_port_name(port);
     if (*name && jack_port_connected_to(port, name))
         return 0;
-    jack_port_disconnect(e->client, port);
     if (!*name)
-        return 0;
-    return capture ? jack_connect(e->client, name, self) : jack_connect(e->client, self, name);
+        return jack_port_connected(port) ? jack_port_disconnect(e->client, port) : 0;
+    // Keep the working route if a controller selects a port that just disappeared.
+    auto previous = jack_port_get_all_connections(e->client, port);
+    int result = capture ? jack_connect(e->client, name, self) : jack_connect(e->client, self, name);
+    if (previous) {
+        for (unsigned j = 0; !result && previous[j]; ++j) {
+            if (capture)
+                jack_disconnect(e->client, previous[j], self);
+            else
+                jack_disconnect(e->client, self, previous[j]);
+        }
+        jack_free(previous);
+    }
+    return result;
 }
 int desk_status(Engine *e, int which) {
     return which == 0 ? e->period.load() : which == 1 ? e->xruns.load() : e->offline.load();

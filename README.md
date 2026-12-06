@@ -110,6 +110,18 @@ scripts/install-speech-model "${KARAOKE_DATA:-${XDG_DATA_HOME:-$HOME/.local/shar
 
 Reopen the desk, choose **Computer** on a song with timed lyrics, and enable **Test vocal**. Playback works offline. For a custom model location, pass that directory to the installer and set `KARAOKE_TTS_MODEL_DIR` to the same directory when launching. Installations without the neural voice use the built-in Flite fallback.
 
+### Map a hardware MIDI controller
+
+Click **MIDI Map** or press **Ctrl+M**. Click a highlighted dial, fader, button or selector, then move the hardware control. The desk shows its device, channel and message on hover and in the mapping bar. The selector in the bar also reaches hidden or disabled controls. Leave Map Mode to play. Mappings are saved in the desk session and reconnect by JACK source port name.
+
+Knobs, faders and the mod wheel default to absolute CC. For an endless encoder choose its relative format (two’s complement, binary offset or sign/magnitude). Pitch bend uses the full 14-bit range. **Min %** and **Max %** set the endpoints within the desk control’s range. Swap them to reverse direction. Notes default to **Toggle**. Choose **Momentary** for a control that should return on key release. Action buttons such as “next bar” fire once per press. To replace a binding, select the control and move the new source. **Clear** removes just the selected binding.
+
+MIDI uses the same JACK library as the audio engine, including ALSA controllers exposed by PipeWire’s MIDI bridge. The status shows the connected input count and the most recent time from the JACK MIDI callback to desk dispatch. Continuous controls ramp over 24 ms. The audio graph adds its own buffering.
+
+New GTK ranges, buttons and selectors join the mapper through their stable dotted widget name, for example `fader.set_name("mic.1.volume")`. The mapper discovers named controls at startup and when panels appear. Hardware, mouse and presets all use the same widget setters.
+
+Run `mise run test-desk-midi` with the Linux desk build prerequisites, PipeWire, Xvfb, xauth and xdotool. The task builds the transport, starts a private 48 kHz graph, sends notes, CCs and pitch bend from virtual controllers, and captures a tone sweep and a recorded vocal at two MIDI levels from the desk return. Measurements, WAVs and the PipeWire log go in `build/evidence/midi-*`.
+
 ## Song requests
 
 **Add song** runs the **Karaoke Playground 4 scripted Add Song pass** by default. The same command is `karaoke-playground-4 --add-song "/path/to/Artist - Title.flac"`. Each new request uses the single current recipe, `dettato-stem-vocals-v1`. It measures Beat This on the full recording, uses available edition-matched stems or separates six HT-Demucs parts, aligns the edition's words and measures releases, runs Dettato once on the whole mix, and supplements the voices with Basic Pitch on vocal stems. The desk plays identified song sections on that recording. Full song occupies one selection in the same menu. The scripted pass uses local inference and automated checks throughout. To request targeted LLM attention, enable **Custom preparation with Codex** in Import options or pass `--mode custom --notes "…"`.

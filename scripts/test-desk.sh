@@ -37,6 +37,30 @@ if [[ -z ${KARAOKE_RUNTIME:-} ]]; then
     tar -xzf "$work/$archive" -C "$work"
     KARAOKE_RUNTIME="$work/KaraokePlayground-4-linux-x86_64"
 fi
+if [[ ${1:-} == --midi-map ]]; then
+    export KARAOKE_RUNTIME KARAOKE_TEST_MIDI=1
+    export KARAOKE_STATE="$work/session.json" KARAOKE_IMPORTS="$work/songs" KARAOKE_DATA="$work/data"
+    export KARAOKE_DESK_ASSETS="$work/assets" KARAOKE_MIDI_ZONE="$work/midi-zone"
+    export PIPEWIRE_RUNTIME_DIR="$work/pw" PIPEWIRE_REMOTE=pipewire-0 PIPEWIRE_RATE=1/48000 PIPEWIRE_LATENCY=256/48000
+    export KARAOKE_DESK_ENGINE
+    KARAOKE_DESK_ENGINE=$(scripts/build-engine.sh "${KARAOKE_LINUX_BUILD:-$KARAOKE_RUNTIME/build/linux-four}")
+    export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1
+    export PYTHONPATH="$PWD/tests:$PWD/linux-four:$KARAOKE_RUNTIME/linux-four"
+    mkdir -m 700 "$PIPEWIRE_RUNTIME_DIR" "$KARAOKE_IMPORTS"
+    mkdir -p build/evidence
+    pipewire >build/evidence/midi-pipewire.log 2>&1 &
+    server=$!
+    trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
+    for attempt in {1..100}; do
+        [[ -S "$PIPEWIRE_RUNTIME_DIR/$PIPEWIRE_REMOTE" ]] && break
+        sleep .05
+    done
+    [[ -S "$PIPEWIRE_RUNTIME_DIR/$PIPEWIRE_REMOTE" ]]
+    jack=()
+    if command -v pw-jack >/dev/null; then jack=(pw-jack); fi
+    xvfb-run -a -s "-screen 0 1920x1440x24" "${jack[@]}" /usr/bin/python3 -m unittest -v test_desk_midi
+    exit
+fi
 if [[ $# == 0 ]]; then
     export KARAOKE_TTS_MODEL_DIR="${KARAOKE_TTS_MODEL_DIR:-$work/kokoro-v1}"
     scripts/install-speech-model "$KARAOKE_TTS_MODEL_DIR"

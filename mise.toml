@@ -78,3 +78,7 @@ scripts/install-downbeat-model
 scripts/install-pitch-model
 /usr/bin/python3 tests/scripted_import_smoke.py
 """
+
+[tasks.test-desk-midi]
+description = "Build the desk and exercise hardware mapping with virtual controllers and a private JACK audio return"
+run = "bash scripts/test-desk.sh --midi-map"

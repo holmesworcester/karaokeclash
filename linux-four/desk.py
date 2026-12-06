@@ -31,6 +31,7 @@ from test_mode import TestMode, VOCAL_SOURCES
 from dial import Dial
 from tal_controls import TalControls, TITLES
 from vocoder_controls import VocoderControls, VOCODER_PARAMS, VOCODER_HINTS, VOCODER_PRESETS
+from midi_map_ui import MidiMap
 from midi_versions import VERSIONS
 from midi_catalog import current_song
 from pane_presets import PanePresets
@@ -48,14 +49,17 @@ STATE = Path(
 )
 
 
-def button(text, action):
+def button(text, action, ident=None):
     b = Gtk.Button(label=text)
+    if ident:
+        b.set_name(ident)
     b.connect("clicked", lambda _: action())
     return b
 
 
-def picker(label, items, select, disabled=lambda _: False):
+def picker(label, items, select, current, disabled=lambda _: False):
     b = Gtk.MenuButton(label=label)
+    b.midi_choices = lambda: ([k for k, _ in items() if not disabled(k)], current(), select)
     pop = Gtk.Popover.new(b)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=7)
     search = Gtk.SearchEntry(placeholder_text="Filter choices")
@@ -298,16 +302,21 @@ class Desk:
         self.window.add(scroll)
         self.stage = Audience(self)
         header = Gtk.Box(spacing=6)
-        self.play = button("Play", self.play_pause)
+        self.midi_map = MidiMap(self.window, self.session, self.save, self.audio.lib)
+        self.play = button("Play", self.play_pause, "transport.play")
+        self.play.midi_state = lambda: self.resume_playing if self.loading and not self.ready else self.audio.call("playing")
         self.play.set_tooltip_text("Play or pause (Space)")
         self.library = SongLibrary()
+        self.library.rows.set_name("library.song")
         self.test = TestMode(self)
         self.window.connect("key-press-event", self.transport_key)
         self.stage.connect("key-press-event", self.transport_key)
         self.mute = Gtk.ToggleButton(label="Mute all")
+        self.mute.set_name("master.mute")
         self.mute.set_active(self.session.get("muted", False))
         self.mute.connect("toggled", self.master)
         self.ceiling = Gtk.SpinButton.new_with_range(-24, -1, 1)
+        self.ceiling.set_name("master.ceiling")
         self.ceiling.set_value(self.session["ceiling"])
         self.ceiling.connect("value-changed", self.master)
         self.loop_style = Gtk.CssProvider()
@@ -323,18 +332,23 @@ class Desk:
             self.mute,
             Gtk.Label(label="Ceiling dBFS"),
             self.ceiling,
-            button("Audio I/O", self.devices),
-            button("Audience ↗", self.show_stage),
+            button("Audio I/O", self.devices, "desk.audio_io"),
+            button("Audience ↗", self.show_stage, "desk.audience"),
+            self.midi_map.toggle, self.midi_map.status,
         ]:
             header.pack_start(w, False, False, 0)
         outer.pack_start(header, False, False, 0)
+        outer.pack_start(self.midi_map.bar, False, False, 0)
         bar = Gtk.Box(spacing=8)
         self.time = Gtk.Label(label="0:00")
         self.seek = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.01)
+        self.seek.set_name("transport.seek")
+        self.seek.midi_discrete = True
         self.seek.set_draw_value(False)
         self.seek.set_hexpand(True)
         self.seek.connect("value-changed", self.seek_change)
         self.tempo = Gtk.SpinButton.new_with_range(20, 999, .1)
+        self.tempo.set_name("transport.bpm")
         self.tempo.set_digits(1)
         self.tempo.get_accessible().set_name("Global BPM")
         self.tempo.set_tooltip_text("Tempo for all songs and panes")
@@ -343,6 +357,7 @@ class Desk:
         self.audio.call("tempo", self.tempo.get_value())
         self.tempo.connect("value-changed", self.tempo_changed)
         self.quant = Gtk.ComboBoxText()
+        self.quant.set_name("transport.quantization")
         self.quant.get_accessible().set_name("Launch quantization")
         for ident, title in [("cycle", "Next loop"), ("8", "8 bars"), ("4", "4 bars"), ("2", "2 bars"),
                              ("1", "1 bar"), (".5", "½ bar"), (".25", "¼ bar"),
@@ -385,6 +400,9 @@ class Desk:
         self.info = ""
         self.refresh_lists()
         self.refresh_loop_controls()
+        self.device_dialog = self.build_devices()
+        self.midi_map.discover(self.device_dialog)
+        self.midi_map.discover(outer)
         self.window.show_all()
         self.configure()
         self.master()
@@ -418,6 +436,7 @@ class Desk:
     def source_button(self, slot):
         first = next(iter(self.source_buttons.values()), None)
         control = Gtk.RadioButton.new_with_label_from_widget(first, "♫")
+        control.set_name(f"mic.{slot}.backing_source")
         control.set_mode(False)
         control.set_valign(Gtk.Align.START)
         control.set_tooltip_text("Use this slot for the backing track")
@@ -490,15 +509,16 @@ class Desk:
         box = Gtk.Box(spacing=0)
         box.get_style_context().add_class("linked")
         name = MIC_NAMES[slot - 1]
-        back = button("◀", lambda: self.skip_bar(slot, -1))
+        back = button("◀", lambda: self.skip_bar(slot, -1), f"mic.{slot}.previous_bar")
         select = Gtk.ComboBoxText()
+        select.set_name(f"mic.{slot}.section")
         select.set_id_column(1)
         select.get_cells()[0].set_property("width-chars", 10)
         select.get_cells()[0].set_property("ellipsize", 3)
         select.family = None
         select.handler = select.connect("changed", lambda w: self.choose_loop(slot, w.get_active_id())
                                         if w.get_active_id() else None)
-        forward = button("▶", lambda: self.skip_bar(slot, 1))
+        forward = button("▶", lambda: self.skip_bar(slot, 1), f"mic.{slot}.next_bar")
         for widget, hint in ((back, "Move this pane back one bar on the launch grid"),
                              (select, "Loop section"), (forward, "Move this pane forward one bar on the launch grid")):
             widget.get_accessible().set_name(f"{name} · {hint}")
@@ -810,10 +830,11 @@ class Desk:
             change(field, key)
             return True
 
-        presets = PanePresets(self.session["presets"], self.save, MIC_NAMES[i])
+        presets = PanePresets(self.session["presets"], self.save, MIC_NAMES[i], f"mic.{i+1}")
         self.preset_controls.append(presets)
         presets.bind("voice", "Voice", None, lambda: s["voice"], lambda v: self.voice(i, v) if v != s["voice"] else None)
         midi = Gtk.ComboBoxText()
+        midi.set_name(f"mic.{i+1}.midi_version")
         midi.get_accessible().set_name(MIC_NAMES[i] + " MIDI arrangement")
         midi.set_tooltip_text("Choose the arrangement for the MIDI monitor and scored voices on this pane")
         midi.append("all", VERSIONS["all"])
@@ -831,6 +852,8 @@ class Desk:
         targets = Gtk.Box(spacing=4)
         anchor = SongTarget("Hear", self.library, lambda key: assign("anchor", key))
         lyrics = SongTarget("See", self.library, lambda key: assign("lyrics", key))
+        anchor.set_name(f"mic.{i+1}.anchor_song")
+        lyrics.set_name(f"mic.{i+1}.lyric_song")
         targets.pack_start(anchor, True, True, 0)
         targets.pack_start(lyrics, True, True, 0)
         targets.add(self.loop_control(i + 1))
@@ -839,21 +862,28 @@ class Desk:
         pairs = [(None, "Unbind panes")] + [
             (j, f"Alternate with {MIC_NAMES[j]}") for j in range(4) if j != i
         ]
-        pairing = picker("Alternate bars", lambda: pairs, lambda j: self.pair_panes(i, j))
+        pairing = picker("Alternate bars", lambda: pairs, lambda j: self.pair_panes(i, j),
+                         lambda: next((j for j in range(4) if j != i and i in self.bar_pairs
+                                       and self.bar_pairs[i] is self.bar_pairs.get(j)), None))
         self.pair_controls.append(pairing)
         modes = [("natural", "Natural voice"), ("autotune", "Autotune")]
         modes.extend((f"mic:{j}", f"Follow {MIC_NAMES[j]}") for j in range(4) if j != i)
         mode = picker("Hear mode", lambda: modes, lambda v: change("anchor", v),
-                      lambda v: v.startswith("mic:") and resolve(self.strips, int(v[4:]), i) is None)
+                      lambda: s["anchor"], lambda v: v.startswith("mic:") and resolve(self.strips, int(v[4:]), i) is None)
 
         self.hear_modes.append(mode)
 
         controls = Gtk.Box(spacing=5)
         effects = picker(
-            "", lambda: [(v, VOICE_OPTIONS[v]) for v in (0, *SCORE_VOICES, *range(2, len(VOICES)))], lambda v: self.voice(i, v)
-        )
-        live = button("Live", lambda: self.monitor(i))
-        hear = button("Hear", lambda: self.audition(i))
+            "", lambda: [(v, VOICE_OPTIONS[v]) for v in (0, *SCORE_VOICES, *range(2, len(VOICES)))], lambda v: self.voice(i, v),
+            lambda: s["voice"])
+        mode.set_name(f"mic.{i+1}.hear_mode")
+        pairing.set_name(f"mic.{i+1}.alternate_bars")
+        effects.set_name(f"mic.{i+1}.voice")
+        live = button("Live", lambda: self.monitor(i), f"mic.{i+1}.live")
+        live.midi_state = lambda: self.live[i]
+        hear = button("Hear", lambda: self.audition(i), f"mic.{i+1}.hear")
+        hear.midi_state = lambda: self.audio.call("hearing", i)
         meter = Gtk.LevelBar(min_value=0, max_value=1)
         meter.set_mode(Gtk.LevelBarMode.DISCRETE)
         meter.set_max_value(10)
@@ -964,7 +994,8 @@ class Desk:
         playback.add(self.test.buttons[i])
         playback.add(self.test.sources[i])
         playback.add(mix)
-        tal = TalControls(self.audio, i, self.strips[i]["tal_params"], self.save)
+        mappings = self.session.get("midi_mappings", {})
+        tal = TalControls(self.audio, i, self.strips[i]["tal_params"], self.save, mappings)
         def tal_binding(index, widget=None):
             param = tal.params[index]
             title = param.name.decode()
@@ -993,6 +1024,9 @@ class Desk:
             if name.startswith("MIDI CC "):
                 continue
             tal_binding(index)
+        if any(k.startswith(f"mic.{i+1}.tal.") for k in mappings):
+            tal.build()
+        presets.open()
         self.cells.append((lyrics, anchor, effects, live, hear, meter, status))
         return box
 
@@ -1223,6 +1257,7 @@ class Desk:
             self.audio.open()
             if not self.ports_known:
                 self.autoroute()
+                self.refresh_devices()
             return True
         except RuntimeError as error:
             self.info = str(error)
@@ -1273,8 +1308,52 @@ class Desk:
     def devices(self):
         if not self.open_audio():
             return
-        d = Gtk.Dialog(title="Audio I/O · 48 kHz", transient_for=self.window)
-        d.add_button("Close", Gtk.ResponseType.CLOSE)
+        self.refresh_devices()
+        self.device_dialog.show_all()
+        self.device_dialog.present()
+
+    def refresh_devices(self):
+        for i in range(len(self.device_choices)):
+            self.refresh_route(i)
+
+    def refresh_route(self, i):
+        if not self.ports_known:
+            return self.open_audio()
+        choices = self.device_choices[i]
+        ports = self.audio.ports(i < 4)
+        preferred = self.session["routes"][i]
+        missing = preferred if preferred and preferred not in ports else None
+        signature = (ports, missing)
+        with choices.handler_block(choices.route_handler):
+            if choices.route_signature != signature:
+                choices.remove_all()
+                choices.append("auto", "Automatic")
+                choices.append("", "Disconnected")
+                for name in ports:
+                    choices.append(name, name)
+                if missing:
+                    choices.append("missing", f"{missing} (unavailable)")
+                choices.route_signature = signature
+            # Auto is a policy. A manual route displays the actual connected port,
+            # including a fallback when a saved interface briefly disappears.
+            active = self.routes[i]
+            selected = "auto" if preferred == "" else active if active in ports else "missing" if missing else ""
+            if choices.get_active_id() != selected:
+                choices.set_active_id(selected)
+        return True
+
+    def route_changed(self, choices, i):
+        self.choose_route(i, choices.get_active_id())
+        self.refresh_route(i)
+
+    def build_devices(self):
+        d = Gtk.Dialog(title="Audio I/O · 48 kHz", transient_for=self.window, destroy_with_parent=True)
+        close = d.add_button("Close", Gtk.ResponseType.CLOSE)
+        close.set_name("audio.close")
+        d.connect("response", lambda w, *_: w.hide())
+        d.connect("delete-event", lambda w, *_: w.hide() or True)
+        d.connect("key-press-event", self.transport_key)
+        self.device_choices = []
         area = d.get_content_area()
         area.set_border_width(10)
         for i in range(6):
@@ -1285,21 +1364,17 @@ class Desk:
                 )
             )
             choices = Gtk.ComboBoxText()
-            choices.append("auto", "Automatic")
-            choices.append("", "Disconnected")
-            for p in self.audio.ports(i < 4):
-                choices.append(p, p)
-            preferred = self.session["routes"][i]
-            choices.set_active_id("auto" if preferred == "" else preferred or "")
-            if preferred and preferred != self.routes[i]:
-                choices.append("missing", f"{preferred} (unavailable)")
-                choices.set_active_id("missing")
-            choices.connect(
-                "changed", lambda w, j=i: self.choose_route(j, w.get_active_id())
-            )
+            choices.set_name(f"audio.route.{i+1}")
+            choices.route_signature = None
+            choices.midi_prepare = lambda j=i: self.refresh_route(j)
+            choices.midi_choices = lambda w=choices: ([row[1] for row in w.get_model() if row[1] != "missing"],
+                                                       w.get_active_id(), w.set_active_id)
+            choices.route_handler = choices.connect("changed", self.route_changed, i)
+            self.device_choices.append(choices)
             row.add(choices)
             area.add(row)
         buffer = Gtk.ComboBoxText()
+        buffer.set_name("audio.character_buffer")
         buffer.append("2", "40 ms · fast")
         buffer.append("4", "80 ms · stable")
         buffer.set_active_id(str(self.session.get("gpu_hops", 4)))
@@ -1314,11 +1389,14 @@ class Desk:
         buffer.connect("changed", latency)
         area.add(Gtk.Label(label="Character monitor buffer · Homer totals 45 ms fast / 90 ms stable", xalign=0))
         area.add(buffer)
-        d.show_all()
-        d.run()
-        d.destroy()
+        return d
 
     def transport_key(self, window, event):
+        if (event.keyval in (Gdk.KEY_m, Gdk.KEY_M) and
+                event.state & Gtk.accelerator_get_default_mod_mask() == Gdk.ModifierType.CONTROL_MASK):
+            toggle = self.midi_map.toggle
+            toggle.set_active(not toggle.get_active())
+            return True
         if (event.keyval != Gdk.KEY_space or isinstance(window.get_focus(), Gtk.Editable)
                 or event.state & Gtk.accelerator_get_default_mod_mask()):
             return False
@@ -1529,6 +1607,7 @@ class Desk:
         if self.closed:
             return
         self.closed = True
+        self.midi_map.close()
         self.test.close()
         self.jobs.close()
         for i in range(4):
