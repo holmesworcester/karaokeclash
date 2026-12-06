@@ -37,6 +37,9 @@ class VersionStore:
                     id INTEGER PRIMARY KEY, digest TEXT NOT NULL UNIQUE, contents BLOB NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS favorites (song TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS fun_ratings (
+                    song TEXT PRIMARY KEY, rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5)
+                );
                 CREATE TABLE IF NOT EXISTS lyric_reviews (
                     song TEXT, section TEXT, lyric TEXT NOT NULL, review TEXT NOT NULL, PRIMARY KEY(song,section)
                 );
@@ -162,3 +165,14 @@ class VersionStore:
     def favorites(self):
         with closing(self.connect()) as db:
             return {row[0] for row in db.execute("SELECT song FROM favorites")}
+
+    def set_fun_rating(self, song, rating):
+        with closing(self.connect()) as db, db:
+            if rating is None:
+                db.execute("DELETE FROM fun_ratings WHERE song=?", (song,))
+            else:
+                db.execute("INSERT OR REPLACE INTO fun_ratings VALUES (?, ?)", (song, rating))
+
+    def fun_ratings(self):
+        with closing(self.connect()) as db:
+            return dict(db.execute("SELECT song,rating FROM fun_ratings"))

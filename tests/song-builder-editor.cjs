@@ -309,6 +309,30 @@ async function run() {
     await input('#jump', 4);
     assert.equal(await value('#start'), '4');
     assert.equal(await value('#end'), '5');
+    const funPage = await browser.newPage();
+    funPage.on('pageerror', e => errors.push(e.message));
+    await funPage.setViewport({ width: 390, height: 844, isMobile: true });
+    const funLink = await page.$eval('a.fun-view', a => a.href);
+    await funPage.goto(funLink);
+    const other = '#ranked tr[data-song="other"] select';
+    await funPage.waitForSelector(other);
+    await funPage.select(other, '5');
+    await funPage.waitForFunction(() => document.querySelector('#ranked tr').dataset.song === 'other'
+      && document.querySelector('#feedback').textContent.startsWith('Saved 5'));
+    await funPage.reload();
+    await funPage.waitForSelector(other);
+    assert.equal(await funPage.$eval(other, e => e.value), '5');
+    await funPage.select('#sort', 'title');
+    assert.equal(await funPage.$eval('#ranked tr', e => e.dataset.song), song);
+    await funPage.type('#find', 'another artist');
+    assert.equal(await funPage.$$eval('#ranked tr', es => es.length), 1);
+    assert.equal(await funPage.$eval('#ranked a', e => new URL(e.href).searchParams.get('song')), 'other');
+    assert.ok(await funPage.evaluate(() => document.documentElement.scrollWidth <= 390));
+    await funPage.select(other, '');
+    await funPage.waitForFunction(() => document.querySelector('#feedback').textContent.includes('automatic score'));
+    await funPage.click('#ranked a');
+    await funPage.waitForFunction(() => document.querySelector('#title')?.textContent === 'Second song');
+    await funPage.close();
     assert.deepEqual(errors, []);
     console.log('Song builder browser tests passed.');
   } catch (err) {

@@ -128,6 +128,41 @@ class ServiceTest(unittest.TestCase):
         finally:
             shutil.rmtree(folder)
 
+    def test_most_fun_stars_overrides_and_clear(self):
+        route = "api/songs?sort=fun"
+        def pick(song):
+            return next(s for s in self.req(route)[1] if s["id"] == song)
+        self.req("api/favorites", {"song": self.song, "favorite": True})
+        try:
+            self.assertEqual(pick(self.song)["score"], 5)
+            self.assertIsNone(pick(self.song)["rating"])
+            self.assertEqual(self.req("api/fun-rating", {"song": self.song, "rating": 2})[0], 200)
+            self.assertEqual(pick(self.song)["score"], 2)
+            self.assertTrue(pick(self.song)["favorite"])
+            self.req("api/fun-rating", {"song": "other", "rating": 5})
+            self.assertEqual(self.req(route)[1][0]["id"], "other")
+            self.assertEqual(VersionStore(os.environ["KARAOKE_SONG_BUILDER_DB"]).fun_ratings()["other"], 5)
+            for invalid in (True, 0, 6, 2.5):
+                self.assertEqual(self.req("api/fun-rating", {"song": "other", "rating": invalid})[0], 400)
+            self.assertEqual(pick("other")["rating"], 5)
+            self.req("api/fun-rating", {"song": self.song, "rating": None})
+            self.assertEqual(pick(self.song)["score"], 5)
+        finally:
+            self.req("api/fun-rating", {"song": "other", "rating": None})
+            self.req("api/fun-rating", {"song": self.song, "rating": None})
+            self.req("api/favorites", {"song": self.song, "favorite": False})
+
+    def test_singalong_estimate_uses_returning_phrases(self):
+        from song_builder import singalong_estimate
+        chorus = ["Sing again!", "Turn around", "SING AGAIN", "Turn around."] * 2
+        unique = ["First line", "Second line", "Third line", "Last line"]
+        self.assertEqual(singalong_estimate(chorus)["estimate"], 4)
+        self.assertEqual(singalong_estimate(unique)["estimate"], 1)
+        timed_words = ["bring", "it", "back", "again"] * 4
+        self.assertEqual(singalong_estimate(timed_words)["estimate"], 4)
+        self.assertIsNone(singalong_estimate(["the", "a", "the", "the"] * 30)["estimate"])
+        self.assertIsNone(singalong_estimate(["[Instrumental]"] * 8)["estimate"])
+
     def test_blank_favorites_search_and_validation(self):
         draft = {"song": self.song, "arrangement": "2", "parts": [], "name": "Start empty"}
         code, version = self.req("api/versions", draft)

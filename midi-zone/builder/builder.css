@@ -538,3 +538,5 @@ label > input {
 .check > input {
   width: 16px;
 }
+
+.mast .fun-view { margin-left: auto; color: var(--mint); text-underline-offset: .17em; }

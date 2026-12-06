@@ -1,10 +1,12 @@
 """Private MIDI Zone song builder. Serve this loopback listener behind the same-origin web proxy."""
 import argparse
+from collections import Counter
 from contextlib import contextmanager
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
+import re
 from pathlib import Path
 import shutil
 import tempfile
@@ -31,6 +33,39 @@ def number(value, low, high, name, *, integer=False):
     if type(value) not in types or not math.isfinite(value) or not low <= value <= high:
         raise ValueError(f"{name} must be between {low} and {high}")
     return value
+
+
+def singalong_estimate(lines):
+    """Returning lyric lines provide a starting order before a listener rates a recording."""
+    phrases = []
+    for line in lines:
+        words = tuple(re.findall(r"[^\W_]+", normalized(line)))
+        if words and not line.strip().startswith("["):
+            phrases.append(words)
+    counts = Counter(phrases)
+    total = len(phrases)
+    repeats = sum(n for n in counts.values() if n >= 2)
+    phrase_lines = sum(n for line, n in counts.items() if len(line) > 1)
+    if phrase_lines >= 2 and phrase_lines * 2 >= total:
+        # A short excerpt provides less evidence than a full lyric sheet.
+        score = round(1 + 3 * repeats / max(total, 8), 1)
+        return dict(estimate=score, evidence=f"{repeats} of {total} lyric lines return")
+    # Word-timed transcripts often put one word on every row. Look for a whole
+    # phrase returning at least four words later so a repeated article cannot score.
+    words = [w for phrase in phrases for w in phrase]
+    if len(words) < 12 or len(set(words)) < 4:
+        return dict(estimate=None, evidence="Insufficient lyric timing")
+    windows = [tuple(words[i:i+4]) for i in range(len(words)-3)]
+    first, returns = {}, set()
+    for i, window in enumerate(windows):
+        if len(set(window)) >= 3 and i - first.setdefault(window, i) >= 4:
+            returns.add(window)
+    covered = set()
+    for i, window in enumerate(windows):
+        if window in returns:
+            covered.update(range(i, i+4))
+    return dict(estimate=round(1 + 3 * len(covered) / len(words), 1),
+                evidence=f"{len(covered)} of {len(words)} words occur in returning phrases")
 
 
 class StaleSource(ValueError):
@@ -93,6 +128,7 @@ class Builder:
         self.finished = FinishedRecordings(recordings or self.zone.parent.parent / "private/playlist-extraction/recordings", self.zone)
         self.workers = threading.BoundedSemaphore(2)
         self.song_cached = lru_cache(maxsize=16)(self._read_song)
+        self.fun_cached = lru_cache(maxsize=2048)(self._fun_evidence)
         self.section_cache = {}
         self.index_lock = threading.Lock()
 
@@ -114,6 +150,28 @@ class Builder:
                 rows.append({**row, "favorite": row["id"] in favorites, "revision": str(manifest.stat().st_mtime_ns)})
         rows.extend({**entry, "favorite": entry["id"] in favorites} for entry in self.finished.catalog())
         return sorted(rows, key=lambda s: (not s["favorite"], normalized(s["title"]), s["id"]))
+
+    def _fun_evidence(self, song, revision):
+        lines = (self.finished.lyric_lines(song) if song.startswith(PREFIX)
+                 else audio.lyric_lines(self.zone, song))
+        return singalong_estimate(lines)
+
+    def fun_catalog(self):
+        ratings = self.store.fun_ratings()
+        rows = []
+        for entry in self.catalog():
+            song = entry["id"]
+            try:
+                evidence = self.fun_cached(song, entry["revision"])
+            except (FileNotFoundError, ValueError):
+                evidence = singalong_estimate([])
+            rating = ratings.get(song)
+            score = rating if rating is not None else (5 if entry["favorite"] else evidence["estimate"])
+            rows.append(dict(id=song, title=entry["title"], artist=entry.get("artist", ""),
+                             playlist=entry.get("playlist", False), favorite=entry["favorite"],
+                             rating=rating, score=score, **evidence))
+        return sorted(rows, key=lambda r: (-(r["score"] or 0), r["rating"] is None, not r["favorite"],
+                                           normalized(r["title"]), normalized(r["artist"]), r["id"]))
 
     def check_song(self, song):
         if not isinstance(song, str) or not song or Path(song).name != song:
@@ -224,7 +282,7 @@ class Handler(BaseHTTPRequestHandler):
     def get(self, route, args):
         app = self.server.app
         if route == "api/songs":
-            return self.json(app.catalog())
+            return self.json(app.fun_catalog() if args.get("sort") == "fun" else app.catalog())
         if route.startswith("api/songs/"):
             version = args.get("version")
             song = app.source(route.removeprefix("api/songs/"), args.get("arrangement"),
@@ -282,6 +340,13 @@ class Handler(BaseHTTPRequestHandler):
             app.store.review(song["id"], section, tags)
             reviewed = app.source(song["id"], song["arrangement"])
             return self.json({**(tags or {}), "lyricAnalysis": annotate_sections(reviewed)[section["id"]]})
+        if route == "api/fun-rating":
+            app.check_song(data["song"])
+            rating = data["rating"]
+            if rating is not None:
+                number(rating, 1, 5, "Fun rating", integer=True)
+            app.store.set_fun_rating(data["song"], rating)
+            return self.json({"song": data["song"], "rating": rating})
         if route == "api/favorites":
             app.check_song(data["song"])
             if type(data["favorite"]) is not bool:

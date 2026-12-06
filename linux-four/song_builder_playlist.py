@@ -77,6 +77,12 @@ class FinishedRecordings:
         return dict(bars=grid, firstBar=1-leading, seconds=seconds, sections=sections_from_cut(cut),
                     observedBeatsByBar=observed)
 
+    def lyric_lines(self, song):
+        rows = read(self.folder(song) / "analysis.json").get("rows", [])
+        if isinstance(rows, dict):
+            rows = rows.get("lead", next(iter(rows.values()), []))
+        return [" ".join(words) for words, _ in rows]
+
     def load(self, song, arrangement):
         if arrangement and arrangement != "playlist-vocals":
             raise ValueError("Unknown playlist arrangement")

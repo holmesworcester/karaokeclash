@@ -59,6 +59,11 @@ def sections_from_cut(cut):
     return items
 
 
+def lyric_lines(zone_path, song_id):
+    _, cut = _edition(zone_path, song_id)
+    return [" ".join(word[0] for word in line) for line in cut.get("lyricLines", [])]
+
+
 def section_index(zone_path, song_id):
     return sections_from_cut(_edition(zone_path, song_id)[1])
 
