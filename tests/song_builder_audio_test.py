@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 import sys
 import tempfile
 import unittest
@@ -126,6 +127,17 @@ class Audio(unittest.TestCase):
         self.assertEqual(len(phrase),round((3.-.4)*SAMPLE_RATE))
         self.assertGreater(np.max(abs(phrase)),.01)
         self.assertEqual(np.max(abs(self.segment(phrase,.7,.94))),0)
+
+    def test_late_bar_preview_retains_echo_from_previous_bar(self):
+        self.part.update(startBar=0, endBar=3, delay={'beats':.5, 'decay':.98})
+        self.song['parts'][0]['notes']=[[.10,.18,64,100]]
+        whole = self.render([self.part],first=0,end=3)
+        tail = self.render([self.part],first=2,end=3)
+        self.assertGreater(np.max(abs(tail)),.01)
+        np.testing.assert_array_equal(tail,whole[3*SAMPLE_RATE:])
+        with patch('song_builder_audio._note_events', side_effect=AssertionError('Rendered audio for lyric lookup')):
+            timed = compile_draft(self.song, {'source':self.source}, {'parts':[self.part]}, words_only=True)
+        self.assertTrue(timed['words'])
 
     def test_saved_arrangement_and_joined_preview_have_identical_pcm(self):
         self.part.update(mode='hold', startBar=0,endBar=3)

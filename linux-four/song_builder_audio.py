@@ -265,7 +265,7 @@ def _events(song, part, track, windows, changes):
     return events
 
 
-def _echoes(events, delay, bars, edge):
+def _echoes(events, delay, bars, edge, lo, hi):
     if not delay:
         return
     step, decay = delay.get('beats', 0)/4, delay.get('decay', 0)
@@ -275,47 +275,65 @@ def _echoes(events, delay, bars, edge):
         raise ValueError('Delay requires a positive beat interval and a decay fraction between zero and one')
     reset = delay.get('resetBar')
     cutoff = min(edge, bars[reset]) if reset is not None else edge
+    last_onset = min(cutoff, hi)
     for event in events:
         a, b, gain = bar_phase(bars, event['start']), bar_phase(bars, event['end']), decay
         # Recompute from the recording grid for each tap so echoes follow tempo changes.
-        index = 1
+        index = max(1, math.floor((bar_phase(bars, lo)-b)/step) + 1)
+        gain = decay ** index
         while gain >= .02:
             start = bar_time(bars, a + index*step)
-            if start >= cutoff:
+            if start >= last_onset:
                 break
             yield dict(event, start=start, end=min(cutoff, bar_time(bars, b + index*step)), gain=gain, echo=True)
             gain *= decay
             index += 1
 
 
-def compile_draft(song, sources, draft):
-    result = dict(events=[], words=[])
-    bar_count = len(song['bars']) - 1
-    changes = {str(mic): sorted((int(b), float(ms)) for b, ms in edits.items())
-               for mic, edits in draft.get('glideByBar', {}).items()}
+def _arranged_parts(song, sources, draft, lo, hi, solo=None):
+    bars = song['bars']
     for part in draft['parts']:
-        if not 0 <= part['startBar'] < part['endBar'] <= bar_count:
+        if not 0 <= part['startBar'] < part['endBar'] < len(bars):
             raise ValueError('Part lies outside this recording')
+        if solo is not None and solo != part['mic']:
+            continue
+        if bars[part['endBar']] <= lo or bars[part['startBar']] >= hi:
+            continue
         source = sources.get(part['sourceSong'])
         if source is None:
             raise ValueError('Source recording unavailable')
         section = _find(source['sections'], part['section'], 'lyric section')
         voice = _find(source['voices'], part['voice'], 'vocal line')
-        word_spans = [(a, b, w) for w, a, b in section['words']]
-        for a, b, w in _project(source, song, part, section, word_spans):
-            result['words'].append(dict(mic=part['mic'], start=a, end=b, text=w))
+        yield part, source, section, voice
+
+
+def _note_events(song, draft, arranged, lo, hi):
+    changes = {str(mic): sorted((int(b), float(ms)) for b, ms in edits.items())
+               for mic, edits in draft.get('glideByBar', {}).items()}
+    for part, source, section, voice in arranged:
         gates = _project(source, song, part, section, ((a,b,k) for a,b,k,_ in voice['notes']))
-        hi = min(song['seconds'], song['bars'][part['endBar']])
-        windows = _gates(gates, part.get('sustainMs', 0)/1000, part.get('mode') == 'hold', hi)
+        edge = min(song['seconds'], song['bars'][part['endBar']])
+        windows = _gates(gates, part.get('sustainMs', 0)/1000, part.get('mode') == 'hold', edge)
         if not windows:
             continue
         for identifier in dict.fromkeys(part['instruments']):
             track = _find(song['parts'], identifier, 'instrument')
-            events = _events(song, part, track, windows, changes.get(str(part['mic']), []))
-            result['events'].extend(events)
-            result['events'].extend(_echoes(events, part.get('delay'), song['bars'], hi))
-    for entries in result.values():
-        entries.sort(key=lambda e: (e['start'], e['mic']))
+            direct = _events(song, part, track, windows, changes.get(str(part['mic']), []))
+            yield from (e for e in direct if e['end'] > lo and e['start'] < hi)
+            yield from _echoes(direct, part.get('delay'), song['bars'], edge, lo, hi)
+
+
+def compile_draft(song, sources, draft, *, words_only=False):
+    result = dict(events=[], words=[])
+    arranged = list(_arranged_parts(song, sources, draft, 0, song['seconds']))
+    for part, source, section, _ in arranged:
+        word_spans = [(a, b, w) for w, a, b in section['words']]
+        for a, b, w in _project(source, song, part, section, word_spans):
+            result['words'].append(dict(mic=part['mic'], start=a, end=b, text=w))
+    result['words'].sort(key=lambda e: (e['start'], e['mic']))
+    if not words_only:
+        result['events'] = sorted(_note_events(song, draft, arranged, 0, song['seconds']),
+                                  key=lambda e: (e['start'], e['mic']))
     return result
 
 
@@ -465,8 +483,8 @@ def render_preview(song, sources, draft, first, end, solo, output_path):
             if path:
                 samples = _stem(path, start+song.get('cutStart', 0), stop-start, frames)
                 mix[:len(samples)] += samples * level
-    heard = compile_draft(song, sources, draft)['events']
-    _synth_events(song, (e for e in heard if solo is None or e['mic'] == solo), start, stop, mix)
+    arranged = _arranged_parts(song, sources, draft, start, stop, solo)
+    _synth_events(song, _note_events(song, draft, arranged, start, stop), start, stop, mix)
     _write(output_path, mix)
 
 
