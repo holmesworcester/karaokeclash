@@ -96,5 +96,5 @@ description = "Build the native mixer and perform a saved web arrangement in a p
 run = "bash scripts/test-song-builder-desk"
 
 [tasks.test-song-page-mockups]
-description = "Build the two Blue picker mockups and exercise their real recording and mic options in Chromium"
+description = "Build the Blue picker mockups and exercise their real recording and mic options in Chromium"
 run = "bash scripts/test-song-page-mockups"
