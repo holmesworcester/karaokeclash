@@ -9,6 +9,9 @@ import wave
 import math
 import mido
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
+from lyric_sections import karaoke_data
+
 dest = Path(sys.argv[1])
 assets = dest / "assets"
 assets.mkdir()
@@ -32,6 +35,13 @@ for i, label in enumerate(("All parts", "Raw extraction", "Dettato · with vocal
         tracks.append(dict(name="Bass", channel=1, program=33,
                            notes=[[j*250, (j+1)*250, 36, 90] for j in range(32)]))
     if i == 2:
+        lead = midi.add_track("Lead vocal melody")
+        for pulse in range(32):
+            pitch = 65 + pulse // 4 % 2
+            lead.append(mido.Message("note_on", channel=2, note=pitch, velocity=90))
+            lead.append(mido.Message("note_off", channel=2, note=pitch, time=240))
+        tracks.append(dict(name=lead.name, channel=2, notes=[
+            [j*250, (j+1)*250, 65 + j // 4 % 2, 90] for j in range(32)]))
         choir = midi.add_track("Backing vocals")
         choir.append(mido.Message("program_change", channel=1, program=52))
         choir.append(mido.Message("note_on", channel=1, note=48, velocity=96))
@@ -79,6 +89,27 @@ for song in songs:
         chorus=2,
         musicStart=1.5 if song["id"]=="other" else 0,
     )
+    if song.get("compared"):
+        source = dict(rows={"lead": [
+            [["First", "line"], [[1300, 1580], [1600, 1990]]],
+            [["Come", "back"], [[2320, 2750], [2760, 3360]]],
+            [["Hold"], [[3520, 3800]]],
+            [["This"], [[4200, 4520]]],
+            [["Note"], [[4900, 5580]]],
+        ]}, extraction={"regions": [
+            dict(kind="chorus", startMs=0, endMs=800),
+            dict(kind="verse", startMs=1300, endMs=2010),
+            dict(kind="chorus", startMs=2320, endMs=5580),
+        ]})
+        cut.update(karaoke_data(source, dict(cut, start=1)))
+        assert [(s["label"], s["first"], s["end"]) for s in cut["lyricSections"]] == [
+            ("Verse 1", 1, 2), ("Chorus 2", 2, 6)]
+        assert cut["lyricLines"][1][0] == ["Come", 1320, 1750]
+        inferred = karaoke_data(dict(rows={"lead": [
+            [[word], [[i*900, i*900+800]]] for i, word in enumerate(
+                ("Opening", "Sing", "Along", "Middle", "Sing", "Along"))]}), dict(cut, start=0))
+        assert [s["label"] for s in inferred["lyricSections"]] == ["Verse 1", "Chorus 1", "Verse 2", "Chorus 2"]
+        assert all(s["estimated"] for s in inferred["lyricSections"])
     (dest / "songs" / (song["id"] + ".json")).write_text(
         json.dumps(dict(song, cuts=[cut, dict(cut, id="main", label="Main", musicStart=0)]))
     )

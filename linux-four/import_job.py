@@ -20,6 +20,7 @@ import wave
 import numpy as np
 
 from library import IMPORTS
+from lyric_sections import inferred_regions, labeled_regions, lyric_patterns
 from audio import DATA
 from recording import local_path, fetch
 from carrier import carrier
@@ -140,6 +141,7 @@ and this job's request.json and detected-bars.json. Get seconds from import_job.
 Inspect or correct only the passages and stem roles that need custom attention. Keep the audio on the same
 recording clock, preserve the raw extraction and accepted downbeats, and describe any corrections in review.
 For a documented change in the grid, save the complete corrected array in analysis.downbeats with gridReview.
+Review verse, pre-chorus, chorus, bridge, intro and outro boundaries where present. Preserve the section loop scheme.
 The publisher performs the independent transcript audit and MIDI pattern analysis.
 Historical catalog plans and model-comparison trials are outside this recipe."""
     if (job / "error.json").is_file():
@@ -196,7 +198,7 @@ def phrase_grid(downbeats, phrase):
     return [bar + offset for bar in bars]
 
 
-def validate(meta, seconds):
+def validate(meta, seconds, section_loops=False):
     if not all(
         isinstance(meta.get(k), str) and meta[k].strip()
         for k in ("title", "artist", "key", "review")
@@ -224,6 +226,8 @@ def validate(meta, seconds):
     if not rows:
         raise ValueError("No timed lyrics")
     check_rows(rows, seconds)
+    if section_loops:
+        return
     if not meta["hooks"]:
         raise ValueError("No singable hook")
     if not meta.get("teaser"):
@@ -382,9 +386,8 @@ def warped_stem(source, dest, grid, bars, voice_ms=None):
             prev = clip[-overlap:]
 
 
-def warped_rows(rows, grid, bars, voice_ms=None):
+def projection_cycles(grid, bars, voice_ms=None):
     n = len(grid) - 1
-    out = []
     for cycle in range(0, bars, n):
         count = min(n, bars - cycle)
 
@@ -398,6 +401,13 @@ def warped_rows(rows, grid, bars, voice_ms=None):
         lo, hi = grid[0] * 1000, grid[count] * 1000
         if voice_ms:
             lo, hi = max(lo, voice_ms[0]), min(hi, voice_ms[1])
+        if hi > lo:
+            yield lo, hi, project
+
+
+def warped_rows(rows, grid, bars, voice_ms=None):
+    out = []
+    for lo, hi, project in projection_cycles(grid, bars, voice_ms):
         for words, spans in rows:
             inside = [
                 (w, [project(max(lo, a)), project(min(hi, b))])
@@ -408,6 +418,22 @@ def warped_rows(rows, grid, bars, voice_ms=None):
             if inside:
                 out.append([[w for w, t in inside], [t for w, t in inside]])
     return sorted(out, key=lambda row: row[1][0][0])
+
+
+def cut_lyric_form(full, grid, bars, gate):
+    regions = []
+    patterns = [dict(p, occurrences=[]) for p in full["lyricPatterns"]]
+    for lo, hi, project in projection_cycles(grid, bars, gate):
+        for r in full["lyricRegions"]:
+            a, b = project(max(lo, r["startMs"])), project(min(hi, r["endMs"]))
+            if a < b:
+                regions.append(dict(r, startMs=a, endMs=b))
+        for source, pattern in zip(full["lyricPatterns"], patterns):
+            for hit in source["occurrences"]:
+                a, b = hit["startMs"], hit["endMs"]
+                if lo <= a < b <= hi and project(a) < project(b):
+                    pattern["occurrences"].append(dict(sourceStartMs=a, startMs=project(a), endMs=project(b)))
+    return dict(lyricRegions=regions, lyricPatterns=[p for p in patterns if p["occurrences"]])
 
 
 @contextmanager
@@ -448,7 +474,8 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
         if review:
             extraction["gridReview"] = review
     seconds = duration(recording)
-    validate(meta, seconds)
+    section_loops = meta.get("loopScheme") == "song-sections-v1" or bool(request and request.get("mode") in ("scripted", "custom"))
+    validate(meta, seconds, section_loops)
     imports.mkdir(parents=True, exist_ok=True)
     # The scanner reads only */song.json. Stage one level deeper on the target filesystem.
     with publication_folder(imports, job if request else None) as staging:
@@ -477,6 +504,12 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             full["extraction"] = preserve_extraction(meta["extraction"], job, out, seconds, duration)
             lanes = independent_lyrics(full["extraction"])
             full["rows"].update(lanes)
+        bar_ms = 240000 / full["bpm"]
+        full["lyricPatterns"] = lyric_patterns(full["rows"], bar_ms)
+        regions = full.get("extraction", {}).get("regions")
+        if regions is None:
+            regions = [dict(r, estimated=True) for r in inferred_regions(meta["rows"], bar_ms, "")]
+        full["lyricRegions"] = list(labeled_regions(regions))
         stage("Comparing sung words with independent local speech recognition")
         audit = audit_transcript(full, job, job / "transcript-observations", original_sources=True)
         save(out / "transcript-audit.json", audit)
@@ -511,16 +544,18 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
         cuts = [full]
         # A chorus with a pickup can occupy e.g. 17 bars. Repeat only whole
         # passages. An arbitrary split or a partial last repeat severs the line.
-        phrases = [(f"hook-{i}", h, max(1, round(bars / h["bars"])) * h["bars"])
-                   for i, h in enumerate(meta["hooks"], 1)]
-        teaser = meta["teaser"]
-        phrases.append(("teaser", teaser, teaser["bars"]))
-        if sections:
-            total = len(meta["downbeats"]) - 1
-            for start in range(0, total, bars):
-                n = min(bars, total - start)
-                h = dict(label=f"Song bars {start + 1}–{start + n}", start_bar=start, bars=n)
-                phrases.append((f"section-{start // bars + 1}", h, bars))
+        phrases = []
+        if not section_loops:
+            phrases = [(f"hook-{i}", h, max(1, round(bars / h["bars"])) * h["bars"])
+                       for i, h in enumerate(meta["hooks"], 1)]
+            teaser = meta["teaser"]
+            phrases.append(("teaser", teaser, teaser["bars"]))
+            if sections:
+                total = len(meta["downbeats"]) - 1
+                for start in range(0, total, bars):
+                    n = min(bars, total - start)
+                    h = dict(label=f"Song bars {start + 1}–{start + n}", start_bar=start, bars=n)
+                    phrases.append((f"section-{start // bars + 1}", h, bars))
         for ident, phrase, length in phrases:
             label = phrase["label"]
             grid = phrase_grid(meta["downbeats"], phrase)
@@ -541,6 +576,7 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
                 "rows": {"lead": warped_rows(rows, grid, length)},
                 "score": carrier(part / "backing.wav", np.arange(length + 1) * BAR),
             }
+            cut.update(cut_lyric_form(full, grid, length, gate))
             for lane, words in lanes.items():
                 if projected := warped_rows(words, grid, length, gate):
                     cut["rows"][lane] = projected
@@ -557,6 +593,8 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
                                               * BAR * 1000) for ms in gate]
             cuts.append(cut)
         record = {k: meta[k] for k in ("title", "artist", "key", "review")}
+        if section_loops:
+            record["loopScheme"] = "song-sections-v1"
         if request:
             record["importRequest"] = dict(source=request["source"], notes=request["notes"], mode=request.get("mode", "custom"))
             if "plan" in request:

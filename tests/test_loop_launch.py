@@ -55,14 +55,12 @@ class LoopLaunch(unittest.TestCase):
                         target.clicked()
                         desk.source_buttons[slot].set_active(True)
                         desk.install()
-                        modes = desk.loop_controls[slot][0]
                         for mode, source in (("teaser", chorus), ("main", chorus), ("full", title)):
                             with self.subTest(slot=slot, mode=mode):
-                                modes[mode].clicked()
+                                desk.choose_loop(slot, mode)
                                 desk.install()
                                 desk.refresh_loop_controls()
                                 self.assertEqual(desk.selected_mix[:2], (title, mode))
-                                self.assertTrue(modes[mode].get_style_context().has_class("playing"))
                                 self.assertEqual(desk.source_key(slot), title)
                                 self.assertEqual(desk.test.song_key(slot - 1), source)
                                 self.assertAlmostEqual(desk.duration, full_duration if mode == "full" else duration, places=4)
@@ -138,7 +136,7 @@ class LoopLaunch(unittest.TestCase):
                 self.assertIsInstance(desk.library, SongLibrary)
                 self.assertEqual(len(desk.source_buttons), 4)
                 self.assertEqual(len(desk.loop_controls), 4)
-                self.assertTrue(all(not w.get_sensitive() for c in desk.loop_controls.values() for w in c[0].values()))
+                self.assertTrue(all(not c[0].get_sensitive() for c in desk.loop_controls.values()))
                 desk.play.clicked()
                 self.assertTrue(desk.audio.call("playing"))
                 desk.play.clicked()
@@ -147,8 +145,8 @@ class LoopLaunch(unittest.TestCase):
                 desk.cells[2][0].clicked()
                 desk.install()
                 self.assertEqual(desk.shown_source, (3, "A"))
-                self.assertEqual(desk.extra_loops(3), [("bridge", "Bridge")])
-                modes, back, forward, extra = desk.loop_controls[3]
+                self.assertEqual(desk.section_menu("A"), [("full", "Full song")])
+                modes, back, forward = desk.loop_controls[3]
 
                 def render(n):
                     left, right = np.zeros((2, n), dtype="f4")
@@ -158,7 +156,7 @@ class LoopLaunch(unittest.TestCase):
                     return np.round(left * 32768).astype(int)
 
                 # Enter the sparse teaser, then replace a queued Main with Bridge.
-                modes["teaser"].clicked()
+                desk.choose_loop(3, "teaser")
                 self.assertAlmostEqual(desk.duration, 4*bar)
                 lo, hi = desk.backing["vocal_window"]
                 self.assertLess(lo, 2.850)
@@ -166,12 +164,10 @@ class LoopLaunch(unittest.TestCase):
                 self.assertGreater(desk.backing["end"] - hi, bar)
                 desk.play.clicked()
                 render(3*frames + 400)
-                modes["main"].clicked()
+                desk.choose_loop(3, "main")
                 self.assertEqual(desk.selected_mix[1], "teaser")
                 self.assertAlmostEqual(desk.pending["boundary"], 4*bar)
-                extra.get_popover().popup()
-                rows = extra.get_popover().get_child().get_children()[1].get_child().get_child()
-                rows.emit("row-activated", rows.get_row_at_index(0))
+                desk.choose_loop(3, "bridge")
                 desk.tick()
                 self.assertEqual(desk.pending["target"][1], "bridge")
                 remaining = frames - 400

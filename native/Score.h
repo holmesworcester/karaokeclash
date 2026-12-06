@@ -19,7 +19,7 @@ struct Score {
         Pitches held, attacks, legato;
     };
     // The device thread can select an edition while the library publishes another cut.
-    std::array<std::atomic<const Score *>, 7> versions{};
+    std::array<std::atomic<const Score *>, 9> versions{};
     const Score *version(int slot) const {
         if (slot > 0 && slot <= int(versions.size()))
             if (auto alternative = versions[slot-1].load()) return alternative;

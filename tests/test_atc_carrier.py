@@ -70,7 +70,7 @@ class ATCCarrier(unittest.TestCase):
     def chorus(self, mode, bpm, bar=12, singer=None):
         d = self.desk
         d.tempo.set_value(bpm)
-        d.loop_controls[1][0][mode].clicked()
+        d.choose_loop(1, mode)
         d.install()
         # The sung entrance is album bar 12. Teaser and Main start on bar 11.
         entrance = DOWNBEAT + bar * 240/126 - d.backing["start"]

@@ -81,7 +81,7 @@ class CowgirlLoops(unittest.TestCase):
                                                     ("main", 4, ["I'm", "invisible"]),
                                                     ("full", 32, ["I", "scream"])):
                         with self.subTest(mode=mode):
-                            desk.loop_controls[1][0][mode].clicked()
+                            desk.choose_loop(1, mode)
                             desk.install()
                             song = songs[desk.test.song_key(0)]
                             self.assertEqual(song["id"], "studio-cowgirl/" + mode)

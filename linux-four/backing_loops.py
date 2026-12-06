@@ -12,6 +12,27 @@ PRESET_FILE = Path(__file__).with_name("loop-presets.json")
 PRESETS = json.loads(PRESET_FILE.read_text()) if PRESET_FILE.is_file() else {}
 
 
+def reviewed_clock(song_id, backing):
+    """Read a private review only for the edition and backing it measured."""
+    if not backing:
+        return None
+    backing = Path(backing)
+    sidecar = backing.with_suffix(".reviewed-bars.json")
+    if not sidecar.is_file() or not backing.is_file():
+        return None
+    review = json.loads(sidecar.read_text()).get(song_id)
+    st = backing.stat()
+    if not review or review["audio"] != [st.st_size, st.st_mtime_ns]:
+        return None
+    grids = [window["downbeats"] for window in review.get("windows", [])]
+    if "downbeats" in review:
+        grids.append(review["downbeats"])
+    for bars in grids:
+        if len(bars) < 2 or not all(math.isfinite(t) for t in bars) or any(b <= a for a, b in zip(bars, bars[1:])):
+            raise ValueError(f"Invalid reviewed downbeats for {song_id}")
+    return review
+
+
 def calibrated_catalog(songs):
     """Apply the desk's authored presets and measured album clocks to runtime editions."""
     result = {}
@@ -43,6 +64,12 @@ def calibrated_catalog(songs):
                     if part:
                         rows[role].append(tuple(zip(*part)))
             song["rows"] = rows
+        clock = reviewed_clock(key, song.get("carrierBacking"))
+        if clock:
+            if "downbeats" in clock:
+                song["downbeats"] = clock["downbeats"]
+            if clock.get("windows"):
+                song["reviewedWindows"] = clock["windows"]
         result[key] = song
     return result
 
@@ -145,6 +172,10 @@ class Loop:
                     region["vocal_window"] = vocal_window(groups, first, last, start, end)
             else:
                 region["vocal_window"] = (start, start)
+        for window in song.get("reviewedWindows", []):
+            if window["window"] == [round(start, 3), round(end-start, 3)]:
+                region["downbeats"] = window["downbeats"]
+                break
         return dict(region, start=start, end=end, loop=True)
 
 
@@ -168,6 +199,9 @@ def backing_loops(songs):
         full = songs.get(key, entries[0])
         key = full["id"]
         cuts = [s for s in entries if s["id"] != key]
+        if full.get("loopScheme") == "song-sections-v1":
+            result[key] = {"full": Loop("Full", key, start_ms=full.get("fullStartMs"))}
+            continue
         first = full.get("loopBar", 0)
         choices = {
             "teaser": Loop("Teaser", key, full.get("teaserBars", 4),

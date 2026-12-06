@@ -10,6 +10,8 @@ import weakref
 import numpy as np
 
 from backing_loops import PRESETS, family_key
+from desk_catalog import DeskCatalog, model_part
+from midi_catalog import current_song, exempt
 from carrier import prepare_score
 from midi_versions import VERSIONS, arrangements
 from vocoder_bass import PARTS
@@ -25,7 +27,10 @@ class DeskAudio(Audio):
         count = self.call("tal_count", lane)
         return [self.call("tal_info", lane, i).contents for i in range(count)]
 
-    def __init__(self):
+    def __init__(self, *, archive_export=False):
+        self.archive_export = archive_export
+        self.zone = DeskCatalog(os.environ.get("KARAOKE_MIDI_ZONE", DATA / "tracks/midi-zone"))
+        self.model_scores = {}
         engine = os.environ.get("KARAOKE_DESK_ENGINE")
         if not engine:
             build = Path(__file__).resolve().parents[1] / "scripts/build-engine.sh"
@@ -269,6 +274,11 @@ class DeskAudio(Audio):
             backing = song.get("carrierBacking")
             if not backing or not backing.is_file():
                 continue
+            if not self.archive_export and self.zone.entries and not current_song(song) and not exempt(song):
+                # Until a matching model is bound, this source has no pitched carrier.
+                self.backing_ids[key] = song["backingScoreId"] = ""
+                self.version_labels[key] = {"all": "No matching MIDI"}
+                continue
             part = prepare_score(backing)
             original = song.get("scoreId", key)
             local = song.get("score", {})
@@ -281,6 +291,37 @@ class DeskAudio(Audio):
             for duet in self.duets:
                 if duet.startswith(key + " / "):
                     self.load_arrangements(duet, song, duet, part, layers, True, "")
+
+    def model_score(self, song, reference):
+        source, offset, duration, versions = reference
+        assets = tuple((v["id"], v["asset"]) for v in versions)
+        signature = (source, offset, assets, song["bpm"], song.get("beat_zero", 0), tuple(song.get("downbeats", ())))
+        if signature in self.model_scores:
+            return self.model_scores[signature]
+        set_id = hashlib.sha256(json.dumps(assets).encode()).hexdigest()[:24]
+        key = f"{source} / {set_id} at {offset}"
+        labels = {}
+        for i, version in enumerate(versions):
+            asset = version["asset"]
+            part = model_part(self.zone.site / "assets" / (asset + ".mid"), asset, offset, duration)
+            mode = version["id"] if i else "all"
+            ident = self.load_backing_score(key, song, "", part, False, family_key(song),
+                                            version=mode, corrections=False)
+            if i:
+                self.call("score_variant", main.encode(), list(VERSIONS).index(mode), ident.encode())
+            else:
+                main = ident
+            labels[mode] = version["label"]
+        self.version_labels[key] = labels
+        self.model_scores[signature] = (main, key)
+        return main, key
+
+    def default_model(self, song):
+        key = song["id"]
+        if key in self.zone.defaults and not current_song(song):
+            main, label_key = self.model_score(song, self.zone.defaults[key][1])
+            self.backing_ids[key] = song["backingScoreId"] = main
+            self.version_labels[key] = self.version_labels[label_key]
 
     def load_arrangements(self, key, song, original, part, layers, authored, family):
         keep = authored and not part.get("rendered")
@@ -327,11 +368,12 @@ class DeskAudio(Audio):
         if solo:
             add("melody", dict(part, notes=solo, pan=part.get("leadPan", {})), "", False, VERSIONS["melody"])
             add("backing", full, original, keep, VERSIONS["backing"], corrections=True)
-        if part.get("previousAllParts"):
+        archive = self.archive_export or exempt(song) or not current_song(song)
+        if archive and part.get("previousAllParts"):
             add("previous", dict(part, **part["previousAllParts"]), original, keep, VERSIONS["previous"])
-        if written and (loop != original or full["notes"] or song.get("carrierNotesMs")):
+        if archive and written and (loop != original or full["notes"] or song.get("carrierNotesMs")):
             add("original", dict(part, notes=[]), loop, True, VERSIONS["original"])
-        if "earlier" in layers and (layers["earlier"] != full["notes"] or authored != keep):
+        if archive and "earlier" in layers and (layers["earlier"] != full["notes"] or authored != keep):
             add("earlier", dict(part, notes=layers["earlier"], pan={}), original,
                 authored and not part.get("rendered"), VERSIONS["earlier"], not label)
         for slot, mode in enumerate(VERSIONS):

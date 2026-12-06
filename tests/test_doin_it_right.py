@@ -97,12 +97,12 @@ class DoinItRight(unittest.TestCase):
         d = self.desk
         self.assign(0, LEAD)
         d.install()
-        d.loop_controls[1][0]["full"].clicked()
+        d.choose_loop(1, "full")
         d.tempo.set_value(126)
         d.play.clicked()
         self.seek_recording(67.5)
         self.assign(1, ROBOT)
-        d.loop_controls[2][0]["full"].clicked()
+        d.choose_loop(2, "full")
         self.assert_parts(67.5, ("If you do it right", "Doing it right"))
         self.assertNotIn(2, d.actions)
         for at, words in [(FULL_START, (None, "Doing it right")),
@@ -134,12 +134,12 @@ class DoinItRight(unittest.TestCase):
         self.assign(0, LEAD)
         d.install()
         self.assign(1, ROBOT)
-        d.loop_controls[2][0]["teaser"].clicked()
+        d.choose_loop(2, "teaser")
         d.tempo.set_value(89)
         d.quant.set_active_id(".25")
         d.play.clicked()
         self.seek_recording(175.18)
-        d.loop_controls[2][0]["full"].clicked()
+        d.choose_loop(2, "full")
         boundary = d.master_clock.seconds(d.actions[2][3])
         self.assertEqual(d.slot_clocks[2][1], "teaser")
         self.render(round((boundary - d.elapsed() + .04) * RATE))
@@ -152,7 +152,7 @@ class DoinItRight(unittest.TestCase):
         self.assign(1, ROBOT)
         self.assign(0, LEAD)
         for slot in (1, 2):
-            d.loop_controls[slot][0]["full"].clicked()
+            d.choose_loop(slot, "full")
         d.install()
         self.assertEqual(d.playing_slot, 2)
         first_lead = mac_parts()[LEAD]["rows"]["lead"][0][1][0][0] / 1000

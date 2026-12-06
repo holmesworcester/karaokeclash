@@ -142,7 +142,6 @@ class SongRequests(unittest.TestCase):
         desk.jobs.source.set_text("miss new booty")
         desk.jobs.notes.set_text("Teaser with a break. Full without intro.")
         desk.jobs.model.set_text("chosen-model")
-        desk.jobs.bars.set_active_id("4")
         desk.jobs.action.clicked()
         job, = desk.library.request_rows
         row = desk.library.request_rows[job]
@@ -166,7 +165,6 @@ class SongRequests(unittest.TestCase):
         desk = self.open()
         desk.jobs.source.set_text(str(self.root / "backing.wav"))
         desk.jobs.model.set_text("stale custom setting")
-        desk.jobs.bars.set_active_id("4")
         with patch.object(desk.jobs, "poll"):
             desk.jobs.action.clicked()
         job, = import_queue.requests(self.imports)
@@ -212,14 +210,14 @@ class SongRequests(unittest.TestCase):
         self.assertEqual(request["plan"], PLAN)
         self.assertEqual(calls, ["demucs","ctc","dettato"])
         vocals.assert_called_once()
-        full, main, teaser = import_queue.read(target/"song.json")["cuts"]
+        full, = import_queue.read(target/"song.json")["cuts"]
+        self.assertTrue(full["lyricRegions"])
         self.assertEqual(full["extraction"]["plan"], PLAN)
         self.assertEqual((target/"all-parts.mid").read_bytes(), (target/full["extraction"]["arrangementMidi"]).read_bytes())
-        self.assertEqual([p["channel"] for p in read_parts(target/main["audio"]/"all-parts.mid") if p["channel"] == 9], [9])
-        for cut in (full, main, teaser):
-            score = read_score(target/cut["audio"]/"backing.wav")
-            self.assertTrue(score["completeReview"])
-            self.assertIn(62, [k for a,b,k in score["leadMelody"]])
+        self.assertEqual([p["channel"] for p in read_parts(target/full["audio"]/"all-parts.mid") if p["channel"] == 9], [9])
+        score = read_score(target/full["audio"]/"backing.wav")
+        self.assertTrue(score["completeReview"])
+        self.assertIn(62, [k for a,b,k in score["leadMelody"]])
 
     def test_reopen_and_worker_crash_resume_and_publish_one_assignable_song(self):
         desk = self.open()
@@ -303,6 +301,7 @@ class SongRequests(unittest.TestCase):
 
         self.meta.update(bpm=150, downbeats=[1.6 * i for i in range(6)])
         self.meta["hooks"][0]["bars"] = 5
+        self.meta.update(fullStartMs=0, extraction={"regions":[dict(kind="chorus", startMs=0, endMs=8000)]})
         for slug, artist in ((job.name, "Singer"), ("studio-cover", "Cover artist")):
             self.meta["artist"] = artist
             import_queue.save(self.root / "analysis.json", self.meta)
@@ -317,10 +316,10 @@ class SongRequests(unittest.TestCase):
             self.assertTrue(row.get_selectable() and row.get_child_visible())
             desk.library.rows.select_row(row)
             desk.cells[0][0].clicked()
-            desk.loop_controls[1][0]["main"].clicked()
+            self.assertTrue(desk.loop_controls[1][0].set_active_id("section/0-8000"))
             desk.install()
-            self.assertEqual(desk.selected_mix[:2], (key, "main"))
-            self.assertAlmostEqual(desk.duration, 5 * BAR, places=4)
+            self.assertEqual(desk.selected_mix[:2], (key, "section/0-8000"))
+            self.assertAlmostEqual(desk.backing["end"] - desk.backing["start"], 8, places=4)
             desk.play.clicked()
             left, right = np.zeros((2, 48000), dtype=np.float32)
             desk.audio.call("render", None, left.ctypes.data_as(FP), right.ctypes.data_as(FP), len(left))
@@ -534,7 +533,6 @@ desk = TestDesk()
 desk.jobs.custom.set_active(True)
 desk.jobs.source.set_text("miss new booty")
 desk.jobs.notes.set_text("Survive service stop")
-desk.jobs.bars.set_active_id("4")
 desk.jobs.action.clicked()
 from pathlib import Path
 import os
@@ -580,7 +578,6 @@ Gtk.main()
         self.until(desk, lambda: (first / "entered").exists())
         desk.jobs.source.set_text("Another recording")
         desk.jobs.notes.set_text("Second request")
-        desk.jobs.bars.set_active_id("4")
         desk.jobs.action.clicked()
         second, = set(desk.library.request_rows) - {first}
         self.assertEqual(desk.library.request_rows[second].record["state"], "queued")

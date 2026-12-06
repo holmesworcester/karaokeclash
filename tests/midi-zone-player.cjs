@@ -6,7 +6,14 @@ const puppeteer=require('puppeteer-core');
 
 async function run() {
   const root=process.argv[2];
+  let approvalPort;
   const server=http.createServer((req,res)=>{
+    if(req.url==='/beat-approvals/'){
+      const forward=http.request({host:'127.0.0.1',port:approvalPort,path:'/',method:req.method,headers:req.headers},up=>{
+        res.writeHead(up.statusCode,up.headers);up.pipe(res);
+      });
+      req.pipe(forward);return;
+    }
     const file=path.join(root,new URL(req.url,'http://localhost').pathname);
     const mime={'.js':'text/javascript','.json':'application/json','.html':'text/html','.css':'text/css','.wav':'audio/wav'};
     const target=file===root || file===root+'/'?path.join(root,'index.html'):file;
@@ -16,11 +23,63 @@ async function run() {
     fs.createReadStream(target).pipe(res);
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const base='http://127.0.0.1:'+server.address().port;
+  const service=require('node:child_process').spawn('/usr/bin/python3',[
+    process.env.BEAT_APPROVAL_SERVER,root,path.join(__dirname,'approvals.sqlite3'),'--port','0','--origin',base]);
   let browser;
   try {
+    approvalPort=await new Promise((resolve,reject)=>{
+      service.stdout.once('data',data=>resolve(Number(data.toString().trim())));
+      service.once('exit',code=>reject(Error('Approval service exited: '+code)));
+    });
     browser=await puppeteer.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome',headless:true,
       args:['--no-sandbox','--disable-dev-shm-usage','--password-store=basic','--autoplay-policy=no-user-gesture-required']});
-    const base='http://127.0.0.1:'+server.address().port;
+    const beats=await browser.newPage();
+    await beats.goto(base+'/?beat=ambiguous');
+    await beats.waitForSelector('#play:enabled');
+    assert.equal(await beats.$('#cut'),null);
+    assert.deepEqual(await beats.$$eval('#lyric-sections button',bs=>bs.map(b=>b.dataset.cutId||b.dataset.sectionIndex)),['full','main','0','1']);
+    assert.equal(await beats.$$eval('#library .entry',rows=>rows.length),1);
+    assert.match(await beats.$eval('#library .entry',e=>e.textContent),/Beat ambiguous/);
+    assert.equal(await beats.$eval('#lyric-sections [aria-current=true]',e=>e.dataset.cutId),'main');
+    assert.match(await beats.$eval('#lyric-sections [aria-current=true]',e=>e.textContent),/Beat ambiguous/);
+    assert.equal(await beats.$eval('#beat-note',e=>e.hidden),false);
+    await beats.click('#approve-beat');
+    await beats.waitForFunction(()=>document.querySelector('#approval-state').textContent==='Beat approved');
+    assert.equal(await beats.$eval('#beat-note',e=>e.hidden),true);
+    const independent=await browser.createBrowserContext();
+    const second=await independent.newPage();
+    await second.goto(base+'/?cut=main#firework-test');
+    await second.waitForSelector('#approve-beat:enabled');
+    assert.equal(await second.$eval('#approve-beat',e=>e.textContent),'Undo beat approval');
+    await second.click('#lyric-sections [data-cut-id="full"]');
+    assert.equal(await second.$eval('#approve-beat',e=>e.textContent),'Approve beat');
+    // A newly published grid must not inherit a decision made about earlier bar boundaries.
+    const bookFile=path.join(root,'songs/firework-test.json');
+    const original=fs.readFileSync(bookFile,'utf8');
+    const updated=JSON.parse(original);
+    updated.cuts.find(c=>c.id==='main').bars[2]+=.05;
+    fs.writeFileSync(bookFile,JSON.stringify(updated));
+    try{
+      await second.reload();
+      await second.waitForSelector('#approve-beat:enabled');
+      assert.equal(await second.$eval('#approve-beat',e=>e.textContent),'Approve beat');
+      await beats.click('#approve-beat');
+      await beats.waitForFunction(()=>document.querySelector('#approval-state').textContent.includes('409'));
+    }finally{fs.writeFileSync(bookFile,original);}
+    await independent.close();
+    await beats.click('#approve-beat');
+    await beats.waitForFunction(()=>!document.querySelector('#beat-note').hidden);
+    await beats.click('#lyric-sections [data-cut-id="full"]');
+    assert.equal(await beats.$eval('#beat-note',e=>e.hidden),true);
+    assert.doesNotMatch(await beats.$eval('#lyric-sections [aria-current=true]',e=>e.textContent),/Beat ambiguous/);
+    await beats.click('#beat-ambiguous');
+    assert.equal(await beats.$$eval('#library .entry',rows=>rows.length),2);
+    await beats.click('#beat-ambiguous');
+    await beats.waitForFunction(()=>document.querySelector('#lyric-sections [aria-current=true]')?.dataset.cutId==='main');
+    await beats.type('#search','Second');
+    assert.equal(await beats.$eval('#library',e=>e.textContent),'No matching songs.');
+    await beats.close();
     const saved=await browser.newPage();
     await saved.setJavaScriptEnabled(false);
     await saved.goto(base+'/patterns/firework-test.html#main-2');
@@ -46,9 +105,18 @@ async function run() {
     });
     await preview.goto(deepLink,{waitUntil:'domcontentloaded'});
     await preview.waitForSelector('.pattern-row');
-    assert.equal(await preview.$eval('#cut',e=>e.value),'main');
+    assert.equal(await preview.$eval('#lyric-sections [aria-current=true]',e=>e.dataset.cutId),'main');
     assert.equal(await preview.$eval('#variant-title',e=>e.textContent),'Dettato · with vocals');
     assert.equal(await preview.$eval('.pattern-row button',e=>e.disabled),true);
+    assert.equal(await preview.$eval('#pattern-part',e=>e.value),'lead');
+    const lengths=await preview.$$eval('.pattern-row',rows=>rows.map(row=>{
+      if(!row.querySelector('strong').textContent.includes('Lead vocal melody'))throw Error('Missing lead part');
+      return parseInt(row.querySelector('small').textContent);
+    }));
+    assert.ok(new Set(lengths).size>1);
+    assert.deepEqual(lengths,[...lengths].sort((a,b)=>b-a));
+    await preview.select('#pattern-part','accompaniment');
+    assert.deepEqual(await preview.$$eval('.pattern-row strong',rows=>[...new Set(rows.map(e=>e.textContent.split(' · ')[0]))]),['Keys']);
     await notes.continue();
     await preview.waitForSelector('.pattern-row button:enabled');
     await saved.close();await preview.close();
@@ -58,6 +126,7 @@ async function run() {
       const playMedia=HTMLMediaElement.prototype.play;
       HTMLMediaElement.prototype.play=function(...args){
         window.lastPlayedReference=this.src;
+        window.referencePlayer=this;
         return playMedia.apply(this,args);
       };
       const connect=AudioNode.prototype.connect;
@@ -158,8 +227,10 @@ async function run() {
     assert.ok(at>=1.95&&at<5,'recording shares the MIDI playhead');
     await page.click('#recording');
     await page.waitForFunction(()=>document.querySelector('#play').textContent.includes('Pause')&&window.level?.()>.001);
-    await page.select('#cut','main');
-    await page.waitForFunction(()=>document.querySelector('#play').textContent.includes('Play')&&+document.querySelector('#seek').value<.1);
+    await page.click('#lyric-sections [data-cut-id="main"]');
+    await page.waitForSelector('#lyric-sections [data-cut-id="main"][aria-pressed=true]');
+    assert.equal(await page.$eval('#variant-title',e=>e.textContent),'Raw extraction');
+    await page.click('#lyric-sections [data-cut-id="main"]');
     await page.click('#versions button:nth-child(3)');
     await page.waitForSelector('button[aria-label="Solo Backing vocals"]');
     assert.equal(await page.$eval('#recording',e=>e.textContent),'Hear backing and vocals');
@@ -177,9 +248,21 @@ async function run() {
     await page.click('.entry');
     await page.waitForFunction(()=>document.querySelector('#title').textContent==='Second song');
     await page.waitForFunction(()=>+document.querySelector('#seek').value===1.5);
-    await page.select('#cut','main');
-    await page.waitForFunction(()=>+document.querySelector('#seek').value===0);
+    const full='#pattern-section-buttons [data-cut-id="full"]';
+    await page.waitForSelector(full+':enabled');
+    assert.match(await page.$eval(full,b=>b.textContent),/Loop Full song/);
+    await page.click(full);
+    // The reviewed entrance is at 1.5 s, between downbeats. The first playable one is 2.5 s.
+    await page.waitForFunction(()=>+document.querySelector('#seek').value>=2.5 &&
+      +document.querySelector('#seek').value<2.8 && window.level?.()>.001);
+    await page.$eval('#seek',e=>{e.value=7.7;e.dispatchEvent(new Event('input'));});
+    await page.waitForFunction(()=>+document.querySelector('#seek').value>=2.5 &&
+      +document.querySelector('#seek').value<2.8);
+    await page.click(full);
+    await page.click('#lyric-sections [data-cut-id="main"]');
+    await page.waitForSelector('#lyric-sections [data-cut-id="main"][aria-pressed=true]');
     await page.waitForSelector('.pattern-row');
+    assert.equal(await page.$eval('#pattern-part',e=>e.value),'accompaniment');
     const row='.pattern-row:first-child';
     await page.select('#pattern-part','groups');
     assert.match(await page.$eval(row+' strong',e=>e.textContent),/Keys \+ Bass/);
@@ -199,9 +282,77 @@ async function run() {
     },{timeout:5000,polling:20},start);
     await page.click(row+' button');
     assert.equal(await page.$eval('#loop',e=>e.textContent),'Loop 4 bars');
+    assert.deepEqual(await page.$$eval('#lyric-sections button',bs=>bs.map(b=>b.dataset.cutId)),['full','main']);
+    await page.click('#search',{clickCount:3});await page.keyboard.press('Backspace');
+    await page.click('.entry[data-id="firework-test"]');
+    await page.waitForSelector('#lyric-sections [data-section-index="1"]:enabled');
+    await page.click('#lyric-sections [data-cut-id="full"]');
+    await page.waitForFunction(()=>+document.querySelector('#seek').value>=.25 &&
+      +document.querySelector('#seek').value<.55 && window.level?.()>.001);
+    await page.click('#lyric-sections [data-cut-id="full"]');
+    await page.click('#parts button');
+    await page.click('#pattern-section-buttons [data-section-index="1"]');
+    assert.equal(await page.$$eval('#parts button[aria-pressed=true]',buttons=>buttons.length),0);
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='Note');
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='Come');
+    await page.click('#lyric-sheet h3:last-of-type button');
+    assert.equal(await page.$eval('#pattern-section-buttons [data-section-index="1"]',b=>b.getAttribute('aria-pressed')),'false');
+    await page.click('#lyric-sheet h3:last-of-type button');
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='back');
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='Come');
+    assert.equal(await page.$eval('#loop',e=>e.textContent),'Loop section');
+    assert.equal(await page.$eval('#lyric-sections [data-section-index="1"]',e=>e.getAttribute('aria-pressed')),'true');
+    // A lyric inside the chorus cues its own timestamp, then wraps to the chorus entrance.
+    await page.click('#lyric-sheet > button:last-child');
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='Note' &&
+      +document.querySelector('#seek').value>=3.9);
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='Come');
+    await page.click('#lyric-sections [data-section-index="1"]');
+    // Keep the same chorus on the recording and while scrubbing near its final downbeat.
+    await page.click('#recording');
+    await page.waitForFunction(()=>document.querySelector('#recording').textContent==='Return to MIDI');
+    await page.$eval('#seek',e=>{e.value=5.33;e.dispatchEvent(new Event('input'));});
+    await page.waitForFunction(()=>+document.querySelector('#seek').value>=1.25 &&
+      +document.querySelector('#seek').value<1.7 && document.querySelector('#karaoke .current-word')?.textContent==='Come');
+    assert.equal(await page.$eval('#lyric-sections [data-section-index="1"]',e=>e.getAttribute('aria-pressed')),'true');
+    // A background tab can keep playing audio while its animation frames are suspended.
+    await page.evaluate(()=>{
+      window.resumeFrames=window.requestAnimationFrame;
+      window.requestAnimationFrame=callback=>{window.pendingFrame=callback;return 0;};
+    });
+    await new Promise(resolve=>setTimeout(resolve,100));
+    await page.$eval('#seek',e=>{e.value=5.33;e.dispatchEvent(new Event('input'));});
+    await page.waitForFunction(()=>window.referencePlayer.currentTime>=1.25 &&
+      window.referencePlayer.currentTime<1.7,{polling:20,timeout:2500});
+    await page.evaluate(()=>{
+      window.requestAnimationFrame=window.resumeFrames;
+      if(window.pendingFrame)requestAnimationFrame(window.pendingFrame);
+    });
+    await page.click('#recording');
+    await page.click('#versions button:nth-child(2)');
+    await page.waitForSelector('#play:enabled');
+    assert.equal(await page.$eval('#loop',e=>e.textContent),'Loop section');
+    await page.$eval('#seek',e=>{e.value=5.33;e.dispatchEvent(new Event('input'));});
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='Come');
+    await page.select('#practice-size','line');
+    await page.click('#snap-lines');
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='back');
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='Come');
+    await page.select('#practice-size','four');
+    assert.equal(await page.$eval('#loop',e=>e.textContent),'Loop 4 lines');
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='Note');
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='Come');
+    await page.click('#lyric-sheet > button:nth-last-child(2)');
+    assert.equal(await page.$eval('#loop',e=>e.textContent),'Loop 2 lines');
+    await page.waitForFunction(()=>document.querySelector('#karaoke .current-word')?.textContent==='This');
+    await page.select('#practice-bar','5');
+    assert.equal(await page.$eval('#loop',e=>e.textContent),'Loop bar');
+    await page.waitForFunction(()=>document.querySelector('#bar').textContent==='Bar 5 · Beat 2');
+    await page.waitForFunction(()=>document.querySelector('#bar').textContent==='Bar 5 · Beat 1');
     assert.deepEqual(errors,[]);
     console.log('Passed browser playback, audible MIDI, same-position comparisons, solo, loop, recording and library navigation.');
   } finally {
+    service.kill();
     if(browser)await browser.close();
     await new Promise(resolve=>server.close(resolve));
   }

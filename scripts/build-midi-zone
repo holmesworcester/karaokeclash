@@ -7,6 +7,13 @@ mkdir -p "$dest"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp "$repo"/midi-zone/{package.json,package-lock.json,zone.js} "$work/"
+if [[ ${1:-} == --test-player ]]; then
+    echo '{"studio-firework/full":{"main":"Fixture downbeat needs review"}}' > "$work/beat-ambiguous.json"
+elif [[ -f "$repo/midi-zone/beat-ambiguous.json" ]]; then
+    cp "$repo/midi-zone/beat-ambiguous.json" "$work/"
+else
+    echo '{}' > "$work/beat-ambiguous.json"
+fi
 npm ci --prefix "$work" --no-audit --no-fund
 "$work/node_modules/.bin/esbuild" "$work/zone.js" --bundle --splitting --format=esm --target=es2022 --entry-names=zone-[hash] --outdir="$work/bundle"
 cp "$work/bundle/"*.js "$dest/"
@@ -37,5 +44,5 @@ sed "s|src=\"./zone.js\"|src=\"./$entry\"|" "$repo/midi-zone/index.html" > "$wor
 cp "$work/index.html" "$dest/index.html"
 if [[ ${1:-} == --test-player ]]; then
     cp "$repo/tests/midi-zone-player.cjs" "$work/"
-    node "$work/midi-zone-player.cjs" "$dest"
+    BEAT_APPROVAL_SERVER="$repo/linux-four/beat_approvals.py" node "$work/midi-zone-player.cjs" "$dest"
 fi

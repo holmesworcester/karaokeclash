@@ -8,7 +8,8 @@ from recording_parts import part_path
 # Native slots and saved IDs stay stable when a recording has fewer arrangements.
 VERSIONS = {"all": "All parts", "focus": "Focused part", "extra": "Additional instruments",
             "original": "Original score", "earlier": "Earlier extraction",
-            "melody": "Lead melody", "previous": "Previous all parts", "backing": "Accompaniment"}
+            "melody": "Lead melody", "previous": "Previous all parts", "backing": "Accompaniment",
+            "dettato-raw": "Dettato · model alone", "dettato-pilot": "Dettato · backing only"}
 
 
 @lru_cache(maxsize=32)

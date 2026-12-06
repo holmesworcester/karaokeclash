@@ -1,5 +1,4 @@
 """The current, single-recipe Add Song pass for one exact recording."""
-from bisect import bisect_left, bisect_right
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ import numpy as np
 from audio import DATA
 from dettato_voices import hear_voices, voice_edition
 from import_queue import CURRENT_PLAN as PLAN, read, save
+from lyric_sections import recording_regions, section_sheet
 from performance_midi import write_parts
 from recording import local_path
 from split_dettato import split_dettato
@@ -81,42 +81,6 @@ def lyrics(job, recording, source, seconds):
     chosen = matches[0]
     lrc.write_text(chosen["syncedLyrics"])
     return chosen["trackName"], chosen["artistName"], "", f"LRCLIB {chosen['id']}"
-
-
-def phrases(rows, measured, requested):
-    grid = measured["downbeats"]
-    counts = measured["beatsPerBar"]
-    keys = [key(" ".join(words)) for words, _ in rows]
-    # Search repeated consecutive lyric lines with enough space for both occurrences.
-    def window(i, j, teaser=False):
-        start, end = rows[i][1][0][0], rows[j][1][-1][1]
-        left = bisect_right(grid, start / 1000) - 1
-        right = bisect_left(grid, end / 1000, lo=max(0, left+1))
-        if teaser:
-            while right < len(grid) and grid[right]-end/1000 < (grid[right]-grid[right-1])/4:
-                right += 1
-        if left < 0 or right >= len(grid) or any(n != 4 for n in counts[left:right]):
-            return None
-        return dict(start_bar=left, bars=right-left, voice_ms=[start, end])
-    teaser = None
-    best = None
-    rank = None
-    for i in range(len(rows)):
-        if teaser is None:
-            teaser = window(i, i, True)
-        for j in range(i, min(len(rows), i + requested + 1)):
-            candidate = window(i, j)
-            if candidate is None or candidate["bars"] > requested:
-                break
-            length = j-i+1
-            repeated = any(keys[k:k+length] == keys[i:j+1] for k in range(len(keys)-length+1)
-                           if abs(k-i) >= length)
-            score = (repeated, length, -i)
-            if rank is None or score > rank:
-                best, rank = candidate, score
-    if not teaser or not best:
-        raise ValueError("No complete sung phrase fits a measured four-beat run on this edition")
-    return dict(teaser, label="Opening phrase"), dict(best, label="Repeated refrain" if rank[0] else "Sung passage")
 
 
 def model_command(args):
@@ -219,6 +183,8 @@ def analyze_song(job, recording, request, seconds, stage):
     lead_stem = original.with_name(original.stem+".lead.wav") if original else None
     timing_vocal = lead_stem if lead_stem and lead_stem.is_file() else job / "guide.wav"
     from transcript_audit import recognizer
+    clean_sheet, labels = section_sheet((job/"reference.lrc").read_text(encoding="utf-8-sig"))
+    (job/"sung-words.lrc").write_text(clean_sheet)
     stage("Recognizing the vocal guide independently of the lyrics")
     observe, _, _ = recognizer(job / "transcript-observations")
     language = language or observe(job / "guide.wav")["language"]
@@ -227,12 +193,12 @@ def analyze_song(job, recording, request, seconds, stage):
         with tempfile.TemporaryDirectory(dir=job) as tmp:
             dest = Path(tmp)
             model_command([HERE/"song_models.py", "align", timing_vocal, dest, "--kit", KIT,
-                           "--lrc", job/"reference.lrc", "--language", language])
+                           "--lrc", job/"sung-words.lrc", "--language", language])
             for name in ("ctc.json", "releases.json", "rows.json"):
                 (dest/name).replace(job/name)
     rows = read(job/"rows.json")
-    teaser, hook = phrases(rows, grid, request["bars"])
     bpm = float(240 / np.median(np.diff(grid["downbeats"])))
+
     native = job/"dettato-raw.mid"
     if not native.is_file():
         stage("Extracting Dettato MIDI from the complete recording")
@@ -254,23 +220,14 @@ def analyze_song(job, recording, request, seconds, stage):
     voice_edition(native, job/"all-parts.mid", 0, seconds, voices, whole=True)
     ext["plan"] = PLAN
     ext["arrangementMidi"] = "all-parts.mid"
-    # These labels are estimates from repeated text, including their recording-clock positions.
-    from lyric_sections import inferred_regions
-    regions = inferred_regions(rows, 240000 / bpm, "")
-    for region in regions:
-        region["source"] = "repeated lyric lines"
-    if regions and rows[0][1][0][0] >= 240000 / bpm:
-        regions.insert(0, dict(kind="intro", startMs=0, endMs=rows[0][1][0][0], source="first sung line"))
-    end_ms = rows[-1][1][-1][1]
-    if seconds * 1000 - end_ms >= 240000 / bpm:
-        regions.append(dict(kind="outro", startMs=end_ms, endMs=round(seconds*1000), source="last sung line"))
-    ext["regions"] = regions
-    review = f"{PLAN}. {lyric_source}; {language} forced alignment. Phrase selection: {hook['label']}."
+    stage("Identifying verse, chorus and bridge sections on the recording clock")
+    ext["regions"] = recording_regions(rows, seconds, bpm, labels, native)
+    review = f"{PLAN}. {lyric_source}; {language} forced alignment. Section loops follow the accepted bar grid."
     key_name = estimated_key(native)
     if key_name != "Unknown":
         review += " Key estimated from the duration-weighted MIDI pitch classes."
     meta = dict(title=title, artist=artist, key=key_name, bpm=bpm, meter=4, rows=rows,
-                teaser=teaser, hooks=[hook], extraction=ext, review=review)
+                loopScheme="song-sections-v1", extraction=ext, review=review)
     if any(n != 4 for n in grid["beatsPerBar"]):
         meta["gridReview"] = "Scripted selection uses only complete runs with four measured beats per bar; other intervals are retained as uncertain."
     save(job/"analysis.json", meta)

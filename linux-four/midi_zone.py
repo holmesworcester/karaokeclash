@@ -20,8 +20,10 @@ from carrier import read_score
 from desk_audio import DeskAudio
 from import_patterns import midi_tracks
 from midi_reference import read_parts
+from midi_catalog import CURRENT_PLAN, PIPELINE_PARTS, archive_catalog, current_song
 from midi_versions import VERSIONS
 from performance_midi import write_parts
+from lyric_sections import fill_section_form, karaoke_data
 from playback import catalog
 
 
@@ -257,16 +259,20 @@ def add_standalone_charts(destination, experiments, listing):
         listing.append(entry)
 
 
-def publish(destination, experiments=None):
-    from audio import BUILD, MEDIA
+def export_catalog(destination, experiments, archive):
+    from audio import BUILD, DATA, MEDIA
 
     assets = destination / "assets"
     assets.mkdir(parents=True, exist_ok=True)
     records = destination / "songs"
     records.mkdir(exist_ok=True)
+    if experiments is None and (DATA / "private/midi-zone/experiments").is_dir():
+        experiments = DATA / "private/midi-zone/experiments"
     songs = calibrated_catalog(catalog())
+    review_file = Path(__file__).resolve().parents[1] / "midi-zone/section-reviews.json"
+    reviews = json.loads(review_file.read_text()) if review_file.is_file() else {}
     families = backing_loops(songs)
-    desk = DeskAudio()
+    desk = DeskAudio(archive_export=True)
     listing = []
     try:
         desk.load_catalog_scores(BUILD / "sounds", MEDIA / "sounds")
@@ -304,7 +310,13 @@ def publish(destination, experiments=None):
                     )
                     if mode == "full" and song.get("loopRole") == "main":
                         cut["label"] = "Full practice passage"
+                    st = path.stat()
+                    cut["backingStamp"] = [st.st_size, st.st_mtime_ns]
                     apply_recording_grid(cut, path, measured_clocks)
+                    lyric_source = song
+                    if sid in reviews and path == songs[choices["full"].source]["carrierBacking"]:
+                        lyric_source = dict(song, extraction={**(song.get("extraction") or {}), "regions": reviews[sid]})
+                    cut.update(karaoke_data(lyric_source, cut))
                     key = song["id"]
                     anchor = song["backingScoreId"]
                     complete = abs(a) < 0.002 and abs(b - back["duration"]) < 0.004
@@ -344,7 +356,8 @@ def publish(destination, experiments=None):
                             )
                             source = mid
                         cut["versions"].append(
-                            dict(id=version, label=label, asset=asset(source, assets))
+                            dict(id=version, label=label, asset=asset(source, assets),
+                                 **({"sourcePlan": CURRENT_PLAN} if current_song(song) and version in PIPELINE_PARTS else {}))
                         )
                     if complete:
                         for archived in sorted(
@@ -400,14 +413,23 @@ def publish(destination, experiments=None):
                         add_model_trials(experiments / "by-edition" / sid, entry, cut, assets)
                     if experiments:
                         add_cut_history(experiments / "by-edition" / sid, cut, assets)
+                    if complete and current_song(song) and not any(v["id"]=="dettato-raw" for v in cut["versions"]):
+                        raw = (song.get("extraction") or {}).get("rawMidi")
+                        if raw and (path.parent / raw).is_file():
+                            cut["versions"].append(dict(id="dettato-raw",label="Dettato · model alone",
+                                                        asset=asset(path.parent/raw, assets)))
+                    if mode == "full":
+                        model = next((v for v in cut["versions"] if v["id"] == "dettato"), None)
+                        cut.update(fill_section_form(lyric_source, cut, assets / (model["asset"]+".mid") if model else None))
                     cuts.append(cut)
                 by_mode = {c["id"]: c for c in cuts}
-                full, main = by_mode["full"], by_mode["main"]
-                same_backing = (songs[choices["full"].source]["carrierBacking"]
-                                == songs[choices["main"].source]["carrierBacking"])
-                if (same_backing and full["seconds"] < 60 and full["start"] == main["start"]
-                        and full["seconds"] == main["seconds"]):
-                    full["label"] = "Full practice passage"
+                if "main" in by_mode:
+                    full, main = by_mode["full"], by_mode["main"]
+                    same_backing = (songs[choices["full"].source]["carrierBacking"]
+                                    == songs[choices["main"].source]["carrierBacking"])
+                    if (same_backing and full["seconds"] < 60 and full["start"] == main["start"]
+                            and full["seconds"] == main["seconds"]):
+                        full["label"] = "Full practice passage"
                 write_json(records / (sid + ".json"), dict(entry, cuts=cuts))
                 listing.append(entry)
     finally:
@@ -418,12 +440,43 @@ def publish(destination, experiments=None):
         destination / "library.json",
         sorted(listing, key=lambda row: (row["title"].casefold(), row["artist"].casefold())),
     )
-    return listing
+    return archive_catalog(destination, archive or DATA / "private/midi-zone/arrangement-archive")
+
+
+def publish(destination, experiments=None, archive=None):
+    """Build outside the served tree so readers only discover eligible arrangements."""
+    destination.mkdir(parents=True, exist_ok=True)
+    previous = destination / "library.json"
+    old = json.loads(previous.read_bytes()) if previous.is_file() else []
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".midi-export-") as tmp:
+        staging = Path(tmp)
+        listing = export_catalog(staging, experiments, archive)
+        active_assets = set()
+        for entry in listing:
+            song = json.loads((staging / "songs" / (entry["id"] + ".json")).read_bytes())
+            for cut in song["cuts"]:
+                for version in cut["versions"]:
+                    active_assets.add(version["asset"])
+        for folder in ("assets","songs"):
+            target = destination / folder
+            target.mkdir(exist_ok=True)
+            for source in (staging / folder).iterdir():
+                if folder == "assets" and source.suffix in (".mid",".json") and source.stem not in active_assets:
+                    continue
+                source.replace(target / source.name)
+        (staging / "desk-library.json").replace(destination / "desk-library.json")
+        (staging / "library.json").replace(previous)
+        retired = {s["id"] for s in old} - {s["id"] for s in listing}
+        for ident in retired:
+            (destination / "songs" / (ident + ".json")).unlink(missing_ok=True)
+            (destination / "patterns" / (ident + ".html")).unlink(missing_ok=True)
+        return listing
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--experiments", type=Path)
+    parser.add_argument("--archive", type=Path)
     args = parser.parse_args()
-    print("Songs:", len(publish(args.destination, args.experiments)))
+    print("Songs:", len(publish(args.destination, args.experiments, args.archive)))

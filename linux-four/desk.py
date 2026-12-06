@@ -20,6 +20,7 @@ import numpy as np
 from clip_clock import ClipClock, launch_origin
 from desk_audio import DeskAudio as Audio
 from backing_loops import backing_loops, calibrated_catalog, family_key
+from desk_catalog import SectionLoop
 from character_monitor import character_worker
 from audio import IDS, PARAMS, VOICES, decode
 from audience import Audience, MIC_NAMES, grid_position, mic_panel, transport_bar
@@ -31,6 +32,7 @@ from dial import Dial
 from tal_controls import TalControls, TITLES
 from vocoder_controls import VocoderControls, VOCODER_PARAMS, VOCODER_HINTS, VOCODER_PRESETS
 from midi_versions import VERSIONS
+from midi_catalog import current_song
 from pane_presets import PanePresets
 from library import lyric_position, resolve, scale_mask
 
@@ -129,7 +131,7 @@ def carrier_id(source, audio):
     anchor = source["anchor"]
     if anchor in ("natural", "autotune"):
         return source["lyrics"] or ""
-    if anchor in ("Lights Burn Dimmer", "My Heart Will Go On") and source["lyrics"]:
+    if anchor in ("Lights Burn Dimmer", "My Heart Will Go On") and source["lyrics"] and not audio.zone.entries:
         duet = anchor + " / " + source["lyrics"]
         if audio.call("has_carrier", duet.encode()):
             return duet
@@ -405,6 +407,8 @@ class Desk:
 
     def refresh_lists(self):
         self.loops = backing_loops(self.songs)
+        self.audio.zone.bind(self.songs, self.loops)
+        self.section_menus = {}
         self.library.show_catalog(self.songs, self.loops)
         groups = {family_key(self.songs[group]): group for group in self.loops}
         self.song_families = {
@@ -437,6 +441,7 @@ class Desk:
         if not self.source_key(active) and self.source_key(slot):
             self.source_buttons[slot].set_active(True)
         self.select_source()
+        self.refresh_loop_controls()
 
     def change_mix(self, widget, slot):
         mode = widget.get_active_id()
@@ -486,36 +491,40 @@ class Desk:
         box.get_style_context().add_class("linked")
         name = MIC_NAMES[slot - 1]
         back = button("◀", lambda: self.skip_bar(slot, -1))
-        modes = {choice: button(initial, lambda c=choice: self.choose_loop(slot, c))
-                 for choice, initial in (("teaser", "T"), ("main", "M"), ("full", "F"))}
+        select = Gtk.ComboBoxText()
+        select.set_id_column(1)
+        select.get_cells()[0].set_property("width-chars", 10)
+        select.get_cells()[0].set_property("ellipsize", 3)
+        select.family = None
+        select.handler = select.connect("changed", lambda w: self.choose_loop(slot, w.get_active_id())
+                                        if w.get_active_id() else None)
         forward = button("▶", lambda: self.skip_bar(slot, 1))
-        extra = picker("▾", lambda: self.extra_loops(slot),
-                       lambda choice: self.choose_loop(slot, choice))
-        controls = [(back, "Back one bar on the launch grid"),
-                    *((w, c.title() + " loop") for c, w in modes.items()),
-                    (forward, "Forward one bar on the launch grid"), (extra, "Other loops")]
-        for widget, hint in controls:
+        for widget, hint in ((back, "Move this pane back one bar on the launch grid"),
+                             (select, "Loop section"), (forward, "Move this pane forward one bar on the launch grid")):
             widget.get_accessible().set_name(f"{name} · {hint}")
             widget.set_tooltip_text(hint)
-            style = widget.get_style_context()
-            style.add_provider(self.loop_style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-            style.add_class("clip-control")
+            widget.get_style_context().add_provider(self.loop_style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
             box.add(widget)
-        extra.set_no_show_all(True)
-        self.loop_controls[slot] = (modes, back, forward, extra)
+        self.loop_controls[slot] = (select, back, forward)
         return box
 
-    def extra_loops(self, slot):
-        family = self.song_families.get(self.source_key(slot))
-        return [(k, item.label) for k, item in self.loops.get(family, {}).items()
-                if k not in ("teaser", "main", "full")]
+    def section_menu(self, family):
+        if family not in self.section_menus:
+            loops = self.loops[family]
+            sections = [(round((loop.finish-loop.begin)*1000), loop.begin, key, loop.label)
+                        for key, loop in loops.items() if isinstance(loop, SectionLoop)]
+            if not isinstance(loops["full"], SectionLoop):
+                sections.append((float("inf"), 0, "full", "Full song"))
+            self.section_menus[family] = [(key,label) for _,_,key,label in sorted(
+                sections, key=lambda r: (-r[0], r[2] != "full", r[1], r[3]))]
+        return self.section_menus[family]
 
     def loop_choice(self, slot, key):
         saved_key, choice = self.loop_choices.get(slot, (None, None))
         family = self.song_families[key]
         if saved_key == key and choice in self.loops[family]:
             return choice
-        return key if key != family else "full"
+        return key if key != family and any(k == key for k, _ in self.section_menu(family)) else "full"
 
     @staticmethod
     @lru_cache(maxsize=100)
@@ -530,7 +539,18 @@ class Desk:
         files = playback_files(song)
         path = files[self.strips[slot - 1]["playback_mode"] in DRUM_MIXES]
         seconds = self.source_seconds if self.ready and path == self.active_path else self.wave_duration(path)
-        return loop.region(song, seconds)
+        return self.scored_region(self.song_families[key], choice, song, seconds)
+
+    def scored_region(self, family, choice, song, seconds):
+        region = self.loops[family][choice].region(song, seconds)
+        reference = self.audio.zone.reference(family, choice)
+        if not reference and song["id"] in self.audio.zone.defaults:
+            span, default = self.audio.zone.defaults[song["id"]]
+            if default[1] <= region["start"] + .002 and region["end"] <= default[1] + span + .004:
+                reference = default
+        if reference and not current_song(song):
+            region["backingScoreId"], region["midiOptions"] = self.audio.model_score(song, reference)
+        return region
 
     def conductor_bar(self):
         return self.master_clock.bar(self.elapsed()) if self.ready else 0.0
@@ -659,7 +679,7 @@ class Desk:
     def refresh_loop_controls(self):
         self.update_pane_audio()
         queued = self.pending["target"] if self.pending else self.request
-        for slot, (modes, back, forward, extra) in self.loop_controls.items():
+        for slot, (select, back, forward) in self.loop_controls.items():
             key = self.source_key(slot)
             family = self.song_families.get(key)
             choice = self.loop_choice(slot, key) if family else None
@@ -668,15 +688,19 @@ class Desk:
             audible = self.selected_mix[1] if active and self.selected_mix else None
             current_choice = audible if active else current[1] if current and current[0] == key else choice
             waiting = slot in self.actions or (slot == self.shown_source[0] and queued)
-            for mode, widget in modes.items():
-                style = widget.get_style_context()
-                for cls, enabled in (("playing", mode == current_choice),
-                                     ("queued", waiting and mode == choice)):
-                    if enabled:
-                        style.add_class(cls)
-                    else:
-                        style.remove_class(cls)
-                widget.set_sensitive(bool(family))
+            options = self.section_menu(family) if family else ()
+            with select.handler_block(select.handler):
+                if select.family is not options:
+                    select.remove_all()
+                    for ident, label in options:
+                        select.append(ident, label)
+                    select.family = options
+                selected = choice if waiting else current_choice
+                if selected and select.get_active_id() != selected:
+                    select.set_active_id(selected)
+            select.set_sensitive(bool(family))
+            style = select.get_style_context()
+            (style.add_class if waiting else style.remove_class)("queued")
             for arrow, direction in ((back, -1), (forward, 1)):
                 queued_arrow = slot in self.actions and self.nudges.get(slot, 0) * direction > 0
                 ctx = arrow.get_style_context()
@@ -686,7 +710,6 @@ class Desk:
                     ctx.remove_class("queued")
             back.set_sensitive(bool(key and self.ready))
             forward.set_sensitive(bool(key and self.ready))
-            extra.set_visible(bool(family and len(self.loops[family]) > 3))
 
     def cancel_launch(self):
         if self.loading:
@@ -985,7 +1008,7 @@ class Desk:
         if self.ready and carrier in self.songs:
             clip, _, _ = self.pane_transport(leader)
             if clip and clip.get("id") in self.songs and family_key(clip) == family_key(self.songs[carrier]):
-                carrier = clip["id"]
+                carrier = clip.get("midiOptions", clip["id"])
         options = self.audio.version_labels.get(carrier) or {"all": VERSIONS["all"]}
         midi = self.midi_controls[lane]
         preferred = self.strips[lane]["midi_version"]
@@ -1015,6 +1038,8 @@ class Desk:
             source = resolve(self.strips, i)
             carrier = carrier_id(source, self.audio)
             carrier_song = self.songs.get(carrier) or self.songs.get(source["anchor"]) or self.songs.get(source["lyrics"], {})
+            if carrier in self.songs:
+                self.audio.default_model(self.songs[carrier])
             score_id = self.songs.get(carrier, {}).get("scoreId", carrier)
             loaded_id = self.audio.backing_ids.get(carrier, score_id)
             self.audio.call("midi_version", i, list(VERSIONS).index(s["midi_version"]))
@@ -1110,7 +1135,7 @@ class Desk:
         try:
             bed = task.result() if task else None
             seconds = len(bed) / 96000 if task else self.source_seconds
-            region = item.region(song, seconds)
+            region = self.scored_region(family, choice, song, seconds)
             if not self.audio.prepare_track(bed, None, region):
                 raise ValueError("Backing contains no audio in this cut")
             playing = bool(self.audio.call("playing")) if self.ready else self.resume_playing

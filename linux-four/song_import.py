@@ -20,14 +20,8 @@ class SongImport(Gtk.Box):
         self.custom.connect("toggled", self.custom_toggled)
         for field in (self.notes, self.model):
             field.set_no_show_all(True)
-        self.bars = Gtk.ComboBoxText()
-        for n in (4, 8, 16, 32):
-            self.bars.append(str(n), f"{n} bars")
-        self.bars.set_active_id("32")
-        self.bars.get_accessible().set_name("Loop length at 126 BPM")
-        self.sections = Gtk.CheckButton(label="Split whole song")
         options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        for w in (self.custom, self.notes, self.model, self.bars, self.sections):
+        for w in (self.custom, self.notes, self.model):
             options.add(w)
         self.options = Gtk.Expander(label="Import options")
         self.options.add(options)
@@ -57,8 +51,8 @@ class SongImport(Gtk.Box):
         try:
             custom = self.custom.get_active()
             import_queue.enqueue(IMPORTS, source, self.notes.get_text() if custom else "",
-                                 self.model.get_text() if custom else "", int(self.bars.get_active_id()),
-                                 self.sections.get_active(), "custom" if custom else "scripted")
+                                 self.model.get_text() if custom else "", 32,
+                                 False, "custom" if custom else "scripted")
         except OSError as exc:
             self.progress.set_text(f"Could not save request: {exc}")
             return

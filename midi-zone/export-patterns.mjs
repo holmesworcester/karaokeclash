@@ -34,7 +34,7 @@ for (const {id} of library) {
   const file = 'songs/'+id+'.json';
   const song = read(file);
   const sections = [];
-  for (const cut of song.cuts) {
+  for (const cut of song.cuts.filter(c=>!c.retiredPractice)) {
     for (const version of cut.versions) {
       const {tracks} = read('assets/'+version.asset+'.json');
       Object.assign(version, patternSummary(tracks, cut, version.range));

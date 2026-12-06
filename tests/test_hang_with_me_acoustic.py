@@ -93,7 +93,7 @@ class HangWithMeAcoustic(unittest.TestCase):
                     self.assertEqual(list(desk.library.items), [full])
                     desk.cells[0][0].assign(full)
                     for role in ("teaser", "main", "full"):
-                        desk.loop_controls[1][0][role].clicked()
+                        desk.choose_loop(1, role)
                         desk.install()
                         song = songs[desk.test.song_key(0)]
                         self.assertEqual(song["id"], EDITION+"/"+role)

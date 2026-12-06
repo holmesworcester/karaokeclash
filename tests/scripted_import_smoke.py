@@ -32,7 +32,8 @@ def main():
                            env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
         manifest, = imports.glob("*/song.json")
         data = json.loads(manifest.read_text())
-        full, main_cut, teaser = data["cuts"]
+        full, = data["cuts"]
+        assert data["loopScheme"] == "song-sections-v1"
         assert data["importRequest"]["mode"] == "scripted"
         extraction = full["extraction"]
         assert extraction["plan"] == data["importRequest"]["plan"] == "dettato-stem-vocals-v1"
@@ -42,7 +43,7 @@ def main():
         assert {a["id"] for a in patterns["arrangements"]} == {"rawMidi", "arrangementMidi", "parts"}
         audit = json.loads((manifest.parent / full["transcriptAudit"]).read_text())
         assert any(r["matched"] > 10 for r in audit["sources"])
-        assert all(c["rows"]["lead"] for c in (main_cut, teaser))
+        assert full["rows"]["lead"] and full["lyricRegions"] and "lyricPatterns" in full
         output = dict(plan=extraction["plan"], bars=len(full["downbeats"])-1,
                       partCount=len(extraction["parts"]), matchedWords=audit["sources"][0]["matched"])
         (evidence/"summary.json").write_text(json.dumps(output, indent=2))
