@@ -30,6 +30,7 @@ from song_import import SongImport
 from test_mode import TestMode, VOCAL_SOURCES
 from dial import Dial
 from dj_controls import DjControls
+from mic_mix import COMPRESSOR_FIELDS, MicMix
 from tal_controls import TalControls, TITLES
 from vocoder_controls import VocoderControls, VOCODER_PARAMS, VOCODER_HINTS, VOCODER_PRESETS
 from midi_versions import VERSIONS
@@ -108,6 +109,7 @@ def strip(lyrics):
         pulse=False,
         delay=False,
         compressor=True,
+        volume=100,
         reverb=0,
         lead=70,
         stereo_width=100,
@@ -181,6 +183,8 @@ def settings():
             params = s.get("tal_params")
             s["tal_params"] = {k: v for k, v in params.items() if isinstance(v, (int, float))
                                and 0 <= v <= 1} if isinstance(params, dict) else {}
+            volume = s.get("volume", 100)
+            s["volume"] = max(0, min(200, volume)) if isinstance(volume, (int, float)) and np.isfinite(volume) else 100
             width = s.get("stereo_width", 100)
             s["stereo_width"] = max(0, min(100, width)) if isinstance(width, (int, float)) else 100
             dry = s.get("tal_source_level", 0)
@@ -278,6 +282,7 @@ class Desk:
         self.mix_controls = {}
         self.midi_controls = []
         self.preset_controls = []
+        self.compressor_controls = []
         self.closed = False
         self.dirty = 0
         self.muted = False
@@ -382,6 +387,9 @@ class Desk:
             frame = Gtk.Frame()
             grid.attach(frame, i % 2, i // 2, 1, 1)
             frame.add(mic_panel(i, self.cell(i)))
+        self.mic_mix = MicMix(self)
+        outer.pack_start(self.mic_mix, False, False, 0)
+        outer.reorder_child(self.mic_mix, 2)
         self.status = Gtk.Label(xalign=0)
         self.status.set_ellipsize(3)
         outer.pack_start(self.status, False, False, 0)
@@ -917,8 +925,13 @@ class Desk:
             " dB",
             " dB",
         )
+        compression = {}
+        self.compressor_controls.append(compression)
         for group, (effect, tab, parameters) in enumerate(names):
             toggle = Gtk.CheckButton(label=tab)
+            if effect == "compressor":
+                compression["enabled"] = toggle
+                toggle.set_name(f"mic.{i + 1}.compressor.enabled")
             toggle.set_active(s[effect])
             toggle.connect("toggled", lambda b, k=effect: change(k, b.get_active()))
             presets.bind(effect + ".enabled", "Enabled", effect, toggle.get_active, toggle.set_active,
@@ -929,6 +942,11 @@ class Desk:
                 value = Dial(
                     f"{MIC_NAMES[i]} {name}", lo, hi, s["values"][j], default, units[j]
                 )
+
+                if effect == "compressor":
+                    key = COMPRESSOR_FIELDS[j - 8][0]
+                    compression[key] = value
+                    value.set_name(f"mic.{i + 1}.compressor.{key}")
 
                 def adjusted(w, n=j):
                     s["values"][n] = w.get_value()

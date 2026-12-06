@@ -38,6 +38,8 @@ struct Lane {
     RoomReverb room, sideRoom;
     std::atomic<float> roomMix{0};
     std::atomic<float> talSourceLevel{0};
+    std::atomic<float> volume{1};
+    float outputGain = -1; // Adopt the saved fader on the first callback.
     float sourceGain = 0;
     float filtered = 0, sideFiltered = 0;
     void prepare(double rate) {
@@ -131,6 +133,7 @@ struct FourMixer {
                 l.effect.deselect();
                 l.peak = 0;
                 l.sourceGain = 0;
+                l.outputGain = l.volume.load();
                 continue;
             }
             for (unsigned i = 0; i < n; i++) {
@@ -246,9 +249,13 @@ struct FourMixer {
                             beat * division[std::clamp(int(l.knobs[4]), 0, 5)], l.knobs[5] * .01f);
             l.room.process(l.signal.data(), n, l.roomMix.load());
             l.sideRoom.process(side.data(), n, l.roomMix.load());
+            const float target = l.volume.load();
+            if (l.outputGain < 0) l.outputGain = target;
+            const float gainStep = 1.f / (.015 * rate);
             for (unsigned i = 0; i < n; i++) {
-                left[i] += l.signal[i] - side[i];
-                right[i] += l.signal[i] + side[i];
+                l.outputGain += std::clamp(target - l.outputGain, -gainStep, gainStep);
+                left[i] += l.outputGain * (l.signal[i] - side[i]);
+                right[i] += l.outputGain * (l.signal[i] + side[i]);
             }
         }
         time += n / rate;

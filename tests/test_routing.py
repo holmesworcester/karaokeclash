@@ -168,6 +168,7 @@ class MicControls(unittest.TestCase):
         desk.session = {"presets": {}}
         desk.midi_controls = []
         desk.preset_controls = []
+        desk.compressor_controls = []
         from test_mode import TestMode
         desk.test = TestMode(desk)
         desk.audio = Mock()

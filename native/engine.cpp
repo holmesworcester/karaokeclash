@@ -486,6 +486,10 @@ int desk_export_notes(Engine *e, const char *anchor, int version, int *out, int 
     return count;
 }
 int desk_has_carrier(Engine *e, const char *anchor) { return e->carrier(anchor) != nullptr; }
+void desk_mic_volume(Engine *e, int lane, float gain) {
+    if (lane >= 0 && lane < int(lanes) && std::isfinite(gain))
+        e->mix.lane[lane].volume = std::clamp(gain, 0.f, 2.f);
+}
 void desk_dj(Engine *e, int control, float value) { e->dj.set(control, value); }
 void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int flags, const float *v) {
     auto &l = e->mix.lane[i];

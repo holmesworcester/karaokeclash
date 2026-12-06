@@ -31,6 +31,8 @@ or onto the video icon to set its audience lyrics.
 You can also select a song and click its destination. Each mic exposes all
 dials for pulse, delay, compression, reverb and the level of a scored vocal lead.
 
+**Mic volumes** sets each singer’s level after their effects. At 100% a mic is at unity; at 0% its return and effect tails are silent. **All mic compression…** changes the same parameter on all four independent compressors. A dial reads **Mixed** when existing settings differ. The stereo output limiter still uses **Ceiling dBFS**. Fader IDs are `mic.1.volume` through `mic.4.volume` (0…200). Linked compressor IDs use `mic.all.compressor.` followed by `enabled`, `threshold`, `ratio`, `attack`, `release`, `max_lift` or `room_floor`.
+
 **Backing DJ** shapes the recorded backing, drums and MIDI accompaniment during playback. Turn **Filter** left for low-pass, right for high-pass, or double-click to return to open. **Low**, **Mid** and **High** each range from Kill through 0 dB to +6 dB. Each dial ramps over 25 ms. Live singers, vocal effects and the rehearsal guide have their own signal path. For hardware mapping, the GTK control IDs are `dj.filter` (−100…100) and `dj.eq.low`, `dj.eq.mid`, `dj.eq.high` (0…200, unity at 100).
 
 Each mic has one voice selection. **Vocoder Clear** plays the assigned notes and rests on the desk’s own synthesizer.

@@ -18,6 +18,61 @@ from desk_audio import DeskAudio
 
 
 class MicEffects(unittest.TestCase):
+    def test_four_faders_and_shared_compression_in_the_rendered_mix(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("desk.STATE", Path(tmp) / "session"), \
+                patch("desk.catalog", return_value={}), patch.object(DeskAudio, "resources"):
+            desk = Desk()
+            try:
+                mix = desk.mic_mix
+                self.assertEqual([w.get_name() for w in mix.volumes],
+                                 [f"mic.{n}.volume" for n in range(1, 5)])
+                mix.compression["enabled"].set_active(False)
+                for lane in range(4):
+                    desk.audio.call("live", lane, 1)
+                frames = 48000
+                t = np.arange(frames) / frames
+                pitches = [134, 326, 562, 874]
+                signals = np.array([.05*np.sin(2*np.pi*hz*t) for hz in pitches], "f4")
+                inputs = (FP * 4)(*(lane.ctypes.data_as(FP) for lane in signals))
+
+                def render():
+                    left, right = np.zeros((2, frames), "f4")
+                    desk.audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), frames)
+                    np.testing.assert_array_equal(left, right)
+                    return left
+
+                gains = [0, .25, 1, 1.5]
+                for widget, gain in zip(mix.volumes, gains):
+                    widget.set_value(gain * 100)
+                expected = np.array(gains) @ signals
+                np.testing.assert_allclose(render(), expected, atol=1.e-7)
+                # A live fader jump ramps from the previous gain.
+                mix.volumes[1].set_value(0)
+                fading = render()
+                self.assertGreater(abs(fading[30] - (expected - .25*signals[1])[30]), .003)
+                np.testing.assert_allclose(fading[1000:], (expected - .25*signals[1])[1000:], atol=1.e-7)
+                mix.volumes[1].set_value(25)
+                desk.compressor_controls[2]["threshold"].set_value(-32)
+                self.assertEqual(mix.compression["threshold"].formatter(0), "Mixed")
+                mix.compression["enabled"].set_active(True)
+                mix.compression["threshold"].set_value(-36)
+                self.assertTrue(all(s["compressor"] and s["values"][8] == -36 for s in desk.strips))
+                self.assertTrue(all(s["volume"] == g*100 for s, g in zip(desk.strips, gains)))
+                # All four compressors use the same curve; the post-effect
+                # faders retain their ratios when the louder phrases are reduced.
+                wet = np.abs(np.fft.rfft(render()[frames//2:]))[np.array(pitches)//2]
+                dry = np.abs(np.fft.rfft(expected[frames//2:]))[np.array(pitches)//2]
+                self.assertLess(wet[0], .1)
+                ratio = wet[1:] / dry[1:]
+                self.assertTrue(np.all((.4 < ratio) & (ratio < .7)), ratio)
+                desk.ceiling.set_value(-24)
+                self.assertLessEqual(np.abs(render()).max(), 10**(-24/20) + 1.e-6)
+                desk.flush()
+                from desk import settings
+                self.assertEqual([s["volume"] for s in settings()["strips"]], [0, 25, 100, 150])
+            finally:
+                desk.window.destroy()
+
     def test_carrier_assignment_and_character_rehearsal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
