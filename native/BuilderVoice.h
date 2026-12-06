@@ -15,7 +15,7 @@ struct BuilderNote {
     float glide, level;
     unsigned slot=0;
 };
-enum class BuilderEngine { Clear, Hold, TalkBox, Fixed, Tal, Tunelet, Chorale, SyllableLoop };
+enum class BuilderEngine { Clear, Hold, TalkBox, Fixed, Tal, Tunelet, Chorale, SyllableLoop, ArticulatedHold };
 struct BuilderSound {
     BuilderEngine engine=BuilderEngine::Clear;
     unsigned bands=24;
@@ -102,8 +102,40 @@ public:
     }
 };
 
+// Parallel speech band for the Daft Punk chant. Keep the pitched chord in the
+// low register and recover the singer's vowel changes and consonant attacks.
+class ChantPresence {
+    struct Biquad {
+        float b0=0, b1=0, a1=0, a2=0, z1=0, z2=0;
+        void prepare(double rate,double hz,bool highpass) {
+            const double k=std::tan(3.141592653589793*hz/rate);
+            const double norm=1/(1+std::sqrt(2.)*k+k*k);
+            b0=(highpass?1:k*k)*norm;
+            b1=(highpass?-2:2)*b0;
+            a1=2*(k*k-1)*norm;
+            a2=(1-std::sqrt(2.)*k+k*k)*norm;
+        }
+        float process(float x) {
+            const float y=b0*x+z1;
+            z1=b1*x-a1*y+z2;
+            z2=b0*x-a2*y;
+            return y;
+        }
+    } highpass, lowpass;
+public:
+    void prepare(double rate) {
+        highpass.prepare(rate,800,true);
+        lowpass.prepare(rate,2900,false);
+    }
+    void reset() { highpass.z1=highpass.z2=lowpass.z1=lowpass.z2=0; }
+    float process(float vocoded,float mic) {
+        return vocoded+lowpass.process(highpass.process(1.7f*vocoded+1.1f*mic));
+    }
+};
+
 class BuilderVoice {
     ClearVoice voice;
+    ChantPresence presence;
     ClearChord chord;
     SyllableLoop syllable;
     std::unique_ptr<float[]> delay;
@@ -126,7 +158,7 @@ class BuilderVoice {
     } midTone, sideTone;
     float bassGain=0, airGain=0, lowCoef=0, highCoef=0;
     void select(const BuilderFx *chunk) {
-        fx=chunk; syllable.reset(); written=0; held=nullptr; soloPitch=-1;
+        fx=chunk; syllable.reset(); presence.reset(); written=0; held=nullptr; soloPitch=-1;
         if (!fx) return;
         const auto &sound=fx->sound;
         bassGain=std::pow(10.f,sound.bassDb/20)-1;
@@ -161,7 +193,7 @@ public:
         rate=hz; slide=1-std::exp(-1/(.034*hz));
         capacity=size_t(48*hz)+2;
         delay.reset(new float[capacity]);
-        voice.prepare(hz); chord.prepare(hz); syllable.prepare(hz); source=nullptr;
+        voice.prepare(hz); chord.prepare(hz); syllable.prepare(hz); presence.prepare(hz); source=nullptr;
     }
     void reset() { source=nullptr; }
     template<class Harmony>
@@ -204,7 +236,7 @@ public:
                 while (frame!=score.frames.end() && frame->at<=at) ++frame;
                 auto f=frame==score.frames.begin()?nullptr:&*std::prev(frame);
                 if (f && !f->notes.empty()) held=f;
-                if (engine==BuilderEngine::Hold && (!f || f->notes.empty())) {
+                if ((engine==BuilderEngine::Hold || engine==BuilderEngine::ArticulatedHold) && (!f || f->notes.empty())) {
                     if (!held && f) {
                         auto prior=frame;
                         while (prior!=score.frames.begin() && std::prev(prior)->at>=fx->start) {
@@ -254,6 +286,7 @@ public:
                         wet[i]=midTone.apply(wet[i],bassGain,airGain,lowCoef,highCoef);
                         side[i]=sideTone.apply(side[i],bassGain,airGain,lowCoef,highCoef);
                     }
+                    if (engine==BuilderEngine::ArticulatedHold) wet[i]=presence.process(wet[i],signal[i]);
                     if (!sounding[i]) { wet[i]=0; side[i]=0; }
                     if (fx && fx->beats>0 && fx->decay>0 && time+i*step<fx->reset) {
                         auto back=size_t(std::clamp(std::round(fx->beats*beatSeconds*rate),1.,double(capacity-1)));

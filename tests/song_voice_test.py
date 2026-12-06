@@ -1,7 +1,7 @@
 import unittest
 
 import numpy as np
-from scipy.signal import welch
+from scipy.signal import butter, coherence, sosfilt, welch
 from song_voice_presets import SOUNDS, effective_sound, validate_sounds
 from song_voice_render import RATE, render_voice
 
@@ -99,6 +99,14 @@ class SongSounds(unittest.TestCase):
             self.assertEqual(measurements["micSource"], row["micSource"])
             self.assertNotEqual((root / clips[0]).read_bytes(), (root / clips[1]).read_bytes())
 
+            # A pitch-shifted synthetic reference has a different register from
+            # its input. An opt-in match tolerance should reject that mismatch.
+            row["maxPresenceErrorDb"] = 0.5
+            manifest.write_text(json.dumps({key: row}))
+            with patch("song_voice_review.SOUNDS", {key: SOUNDS[key]}):
+                with self.assertRaisesRegex(ValueError, "speech-band balance"):
+                    review(manifest, root)
+
     def test_every_patch_renders_and_changes_the_mic(self):
         t = np.arange(RATE) / RATE
         dry = 0.15 * np.sin(2 * np.pi * 197 * t) + 0.06 * np.sin(2 * np.pi * 591 * t)
@@ -121,6 +129,31 @@ class SongSounds(unittest.TestCase):
             ("love-lockdown", "hide-and-seek"),
         ]:
             self.assertGreater(np.linalg.norm(spectra[a] - spectra[b]), 0.04, (a, b))
+
+    def test_chant_preserves_articulation_over_the_held_chord(self):
+        t = np.arange(3 * RATE) / RATE
+        phase = 2 * np.pi * 151 * t
+        voiced = 0.10 * np.sin(phase) + 0.075 * np.sin(2 * phase) + 0.045 * np.sin(3 * phase)
+        # Repeat a narrow burst of frication over a voiced vowel. Coherence
+        # detects the singer's consonants even when synthesized hiss is equally loud.
+        noise = np.random.default_rng(317).standard_normal(len(t))
+        consonants = sosfilt(butter(3, [950, 2800], btype="bandpass", fs=RATE, output="sos"), noise)
+        consonants *= 0.22 * np.maximum(0, np.sin(2 * np.pi * 3 * t)) ** 2
+        notes = [(0.25, 1.4, key) for key in (55, 62)]
+        wet = render_voice(voiced + consonants, notes, [(0, 3, "doin-it-right")]).mean(axis=1)
+        self.assertLess(np.max(abs(wet[t < 0.24])), 1e-5)
+        held = (t > 1.5) & (t < 2.95)
+        hz, c = coherence(consonants[held], wet[held], RATE, nperseg=512)
+        self.assertGreater(c[(hz > 1100) & (hz < 2600)].mean(), 0.25)
+
+        # Both scored fundamentals remain stronger than the singer's own pitch.
+        windowed = wet[held] * np.hanning(held.sum())
+
+        def partial(hz):
+            return abs(np.mean(windowed * np.exp(2j * np.pi * hz * t[held])))
+
+        for key in (55, 62):
+            self.assertGreater(partial(440 * 2 ** ((key - 69) / 12)), 2 * partial(151))
 
     def test_pitch_correction_and_four_note_harmony_on_the_same_sung_pitch(self):
         t = np.arange(2 * RATE) / RATE

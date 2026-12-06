@@ -26,10 +26,11 @@ class Sound:
     chorus: float = 0
 
     def parameters(self):
+        # The native BuilderEngine enum uses this order.
+        engines = ("Clear", "Hold", "Talk box", "Fixed", "TAL", "Tunelet", "Chorale",
+                   "Syllable loop", "Articulated Hold")
         return [
-            ("Clear", "Hold", "Talk box", "Fixed", "TAL", "Tunelet", "Chorale", "Syllable loop").index(
-                self.engine
-            ),
+            engines.index(self.engine),
             self.bands,
             self.low,
             self.high,
@@ -63,19 +64,19 @@ SOUNDS = {
     "doin-it-right": Sound(
         "Daft Punk · Doin’ It Right",
         "Vocoder chant, attributed to the Sennheiser VSM 201",
-        "Hold",
-        20,
-        100,
-        8000,
-        0.6,
-        2,
-        31,
-        0.42,
-        0.94,
-        0.12,
-        0.1,
-        bass_db=-2,
-        air_db=-4,
+        "Articulated Hold",
+        bands=20,
+        low=145,
+        high=6400,
+        formant=0.7,
+        attack=1.2,
+        release=9,
+        consonants=0.42,
+        brightness=0.94,
+        unison=0.5,
+        through=0.25,
+        bass_db=-6,
+        air_db=-5,
     ),
     "fragments-of-time": Sound(
         "Daft Punk · Fragments of Time",

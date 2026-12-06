@@ -29,6 +29,9 @@ def describe(pcm):
         raise ValueError("Reference or microphone return is too quiet to measure")
     power = power[:, active]
     centroid = (hz[:, None] * power).sum(axis=0) / (power.sum(axis=0) + 1e-14)
+    speech_power = power[(hz >= 800) & (hz < 3200)].sum()
+    low_power = power[(hz >= 100) & (hz < 500)].sum()
+    presence_db = 10 * np.log10((speech_power + 1e-14) / (low_power + 1e-14))
     ess = power[(hz >= 4000) & (hz < 9000)].sum(axis=0) / (power.sum(axis=0) + 1e-14)
     edges = 150 * 2 ** (np.arange(32) / 6)
     # Sum, rather than average, the energy in each sixth-octave band.
@@ -51,6 +54,7 @@ def describe(pcm):
                 # Use the last crossing before the local peak for a nonmonotonic edge.
                 times.append(5 * (np.where(segment < high)[0][-1] - np.where(segment < low)[0][-1]))
     return {
+        "speechPresenceDb": round(float(presence_db), 1),
         "centroidHz": round(float(np.median(centroid))),
         "sibilanceDb": round(float(10 * np.log10(np.percentile(ess, 90) + 1e-12)), 1),
         "envelopeWidthOctaves": round(float(np.median(widths)), 2) if len(widths) else None,
@@ -136,6 +140,10 @@ def review(manifest, out):
         if not np.isfinite(wet).all() or np.std(mid) < 0.001:
             raise ValueError(f"{key}: the mic return is missing")
         a, b = describe(ref), describe(mid)
+        if "maxPresenceErrorDb" in row:
+            presence_error = abs(a["speechPresenceDb"] - b["speechPresenceDb"])
+            if presence_error > row["maxPresenceErrorDb"]:
+                raise ValueError(f"{key}: speech-band balance differs from the reference by {presence_error:.1f} dB")
         error = np.mean(abs(np.maximum(a["spectrumDb"], -45) - np.maximum(b["spectrumDb"], -45)))
         levels = {
             label: encode(out / f"{key}-{label}.mp3", clip)
@@ -155,6 +163,7 @@ def review(manifest, out):
             raise ValueError(f"{key}: review levels differ by more than 1 LU ({levels})")
         table = ""
         for name, unit, title in [
+            ("speechPresenceDb", "dB", "Speech-band balance"),
             ("centroidHz", "Hz", "Spectral centroid"),
             ("envelopeWidthOctaves", "oct", "Spectral peak width"),
             ("sibilanceDb", "dB", "Sibilant energy"),
@@ -188,7 +197,7 @@ def review(manifest, out):
 h1,h2{line-height:1.2}section{border-top:1px solid #918e84;padding:1rem 0}audio{display:block;width:100%;margin:.15rem 0 .6rem}
 summary{cursor:pointer}table{width:100%;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:.25rem}a{color:#005744}</style>
 <h1>Song voice presets</h1><p>Play the dry singer, then the same take through the desk. The third clip is the artist recording. All three are matched in loudness.</p>
-<details><summary>How to read the measurements</summary><p>Sibilance is the upper tenth of active frames by 4–9 kHz energy share.
+<details><summary>How to read the measurements</summary><p>Speech-band balance compares energy from 800 Hz–3.2 kHz with 100–500 Hz on active frames. Sibilance is the upper tenth of active frames by 4–9 kHz energy share.
 Spectral peak width is the median half-prominence width of broad peaks on a sixth-octave grid. It measures audible spectral definition.
 The number of hardware filters cannot be recovered from a recording. Attack and release are median 20–80% syllable edges, in 5 ms frames.
 A dash means there was no measurable peak or edge. The spectrum difference averages peak-normalized band levels above a −45 dB floor.</p>
