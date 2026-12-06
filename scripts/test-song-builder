@@ -53,3 +53,4 @@ cp midi-zone/{package.json,package-lock.json} "$work/"
 npm ci --prefix "$work" --no-audit --no-fund
 export NODE_PATH="$work/node_modules"
 node tests/song-builder-editor.cjs "$BUILDER_TEST_URL" firework-test
+node tests/song-builder-pane-mock.cjs
