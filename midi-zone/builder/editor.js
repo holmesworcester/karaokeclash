@@ -12,6 +12,8 @@ const message = (text) => {
   $('status').textContent = text;
 };
 const enc = encodeURIComponent;
+const editionLabels = new Map(),
+  leadSheets = new WeakMap();
 let catalog = [],
   song,
   draft,
@@ -114,12 +116,50 @@ function stopAudio() {
   $('karaoke').hidden = true;
   document.querySelectorAll('.play-marker').forEach((n) => n.remove());
 }
+function indexCatalog(rows) {
+  catalog = rows;
+  editionLabels.clear();
+  const names = new Map();
+  for (const row of rows) {
+    const key = searchKey(row.artist) + '/' + searchKey(row.title);
+    if (!names.has(key)) names.set(key, []);
+    names.get(key).push(row);
+  }
+  for (const group of names.values()) {
+    if (group.length < 2) continue;
+    for (const row of group) {
+      const siblings = group
+        .filter((other) => !!other.playlist === !!row.playlist)
+        .sort((a, b) => a.id.localeCompare(b.id));
+      const kind = row.playlist ? 'Playlist recording' : 'Published recording';
+      editionLabels.set(row.id, kind + (siblings.length > 1 ? ' ' + (siblings.indexOf(row) + 1) : ''));
+    }
+  }
+}
+function recordingLabel(id, title, artist) {
+  return [title, artist, editionLabels.get(id)].filter(Boolean).join(' · ');
+}
+function leadWords(song) {
+  if (!leadSheets.has(song)) {
+    const words = new Map();
+    for (const section of song.sections)
+      for (const [text, start, end] of section.words) {
+        const key = JSON.stringify([text, start, end]);
+        words.set(key, { mic: 0, text, start, end });
+      }
+    leadSheets.set(
+      song,
+      [...words.values()].sort((a, b) => a.start - b.start),
+    );
+  }
+  return leadSheets.get(song);
+}
 function drawSongList() {
   const query = searchKey($('song-search').value);
   const list = catalog.filter((s) => matchesText(query, s.title + ' ' + s.artist));
   items(
     'song',
-    list.map((s) => opt((s.favorite ? '★ ' : '') + s.title + ' · ' + s.artist, s.id)),
+    list.map((s) => opt((s.favorite ? '★ ' : '') + recordingLabel(s.id, s.title, s.artist), s.id)),
   );
   if (song && list.some((s) => s.id === song.id)) $('song').value = song.id;
   $('song').disabled = !list.length;
@@ -252,7 +292,7 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
   if (existing) {
     ({ song, drafts, versionId, sources, bar, mic, page } = existing);
   }
-  $('artist').textContent = song.artist;
+  $('artist').textContent = [song.artist, editionLabels.get(song.id)].filter(Boolean).join(' · ');
   $('title').textContent = song.title;
   document.title = song.title + ' · Song builder';
   drawSongList();
@@ -405,6 +445,70 @@ function inheritedGlide() {
   entries.sort((a, b) => Number(b[0]) - Number(a[0]));
   return entries[0]?.[1] ?? active()?.glideMs ?? 0;
 }
+function showReview(section) {
+  const review = section?.review || {},
+    analysis = section?.lyricAnalysis || {};
+  $('lyric-review').hidden = !section;
+  if (!section) return;
+  $('moods').value = (review.mood || analysis.mood || []).join(', ');
+  $('themes').value = (review.themes || analysis.themes || []).join(', ');
+  const reviewed = Object.keys(review).length > 0 || analysis.confidence === 'reviewed';
+  $('tag-evidence').textContent =
+    (reviewed
+      ? 'Reviewed tags'
+      : analysis.confidence === 'inferred'
+        ? 'Suggested tags'
+        : 'No confident automatic tags') +
+    (analysis.evidence?.length ? ' · ' + analysis.evidence.join(', ') : '');
+  $('reset-tags').disabled = !reviewed;
+  $('tag-status').textContent = '';
+}
+async function saveReview(reset = false) {
+  const section = selectedSection(),
+    source = picked?.source;
+  if (!section || !source) return;
+  const tags = (id) => [
+    ...new Set(
+      $(id)
+        .value.split(',')
+        .map((t) => t.trim().toLocaleLowerCase())
+        .filter(Boolean),
+    ),
+  ];
+  const data = reset ? { reset: true } : { mood: tags('moods'), themes: tags('themes') };
+  $('save-tags').disabled = true;
+  $('reset-tags').disabled = true;
+  try {
+    const result = await request('section-reviews', { song: source.id, section: section.id, ...data });
+    if (reset) delete section.review;
+    else section.review = { mood: data.mood, themes: data.themes };
+    if (result.lyricAnalysis) section.lyricAnalysis = result.lyricAnalysis;
+    else {
+      // Read the current review independently of the editor's saved musical snapshot.
+      const fresh = await request('songs/' + enc(source.id) + '?arrangement=' + enc(source.arrangement));
+      section.lyricAnalysis = fresh.sections.find((s) => s.id === section.id)?.lyricAnalysis;
+    }
+    if (selectedSection() === section) {
+      showReview(section);
+      $('tag-status').textContent = reset ? 'Using automatic tags.' : 'Tags saved for this lyric section.';
+    }
+    if (source.id === song.id) await matchSong(false);
+  } finally {
+    $('save-tags').disabled = false;
+    const current = selectedSection();
+    $('reset-tags').disabled = !current?.review && current?.lyricAnalysis?.confidence !== 'reviewed';
+  }
+}
+function showSheetNote() {
+  const source = picked?.source,
+    line = source?.voices.find((v) => v.id === $('voice').value);
+  const alternate = line && (line.id !== source.voices[0]?.id || /backing|harmony|choir/i.test(line.label));
+  $('sheet-note').hidden = !alternate;
+  $('sheet-note').textContent = alternate
+    ? 'Words follow the recording’s shared lyric sheet. MIDI follows ' + line.label + '.'
+    : '';
+  $('hear-guide').title = line?.sourceAudioLabel || 'The recorded guide may include several singers.';
+}
 function drawInspector() {
   const part = active(),
     section = selectedSection(),
@@ -414,6 +518,9 @@ function drawInspector() {
   $('placed').textContent = part
     ? labelOf(part) + ' · bars ' + labelRange(part) + (part.reason ? ' · ' + part.reason : '')
     : 'Empty bar';
+  const words = leadWords(song).filter((w) => w.start < song.bars[bar + 1] && w.end > song.bars[bar]);
+  $('lead-words').textContent = words.length ? 'Lead lyric · ' + words.map((w) => w.text).join(' ') : '';
+  $('lead-words').hidden = !words.length;
   $('source-name').textContent = section
     ? section.label + ' · ' + source.title + ' — ' + section.text
     : 'Choose a vocal section.';
@@ -425,6 +532,8 @@ function drawInspector() {
   $('voice').disabled = !voices.length;
   $('audition').disabled = !section || !voices.length;
   $('hear-guide').hidden = !section || !source?.stemStatus?.guide;
+  showSheetNote();
+  showReview(section);
   $('add').disabled = !section || !voices.length || !song.parts.length;
   $('add').textContent = 'Place at bar ' + number(bar);
   const selected = new Set(part?.instruments || (song.parts.length ? [song.parts[0].id] : []));
@@ -557,16 +666,18 @@ function refreshSections() {
   clearTimeout(searchTimer);
   const token = ++searchGeneration;
   const query = searchKey($('lyrics-search').value).trim(),
-    all = $('source-filter').value === 'all';
-  if (!all) {
+    filter = $('source-filter').value;
+  if (filter === 'current') {
     const hits = song.sections.filter((s) =>
       matchesText(query, s.label + ' ' + s.text + ' ' + song.title + ' ' + song.artist),
     );
-    showResults(hits.map((s) => ({ ...s, song: song.id, title: song.title })));
+    showResults(hits.map((s) => ({ ...s, song: song.id, title: song.title, artist: song.artist })));
   } else {
     searchTimer = setTimeout(
       action(async () => {
-        const hits = await request('sections?q=' + enc(query));
+        const hits = await request(
+          'sections?q=' + enc(query) + (filter === 'favorites' ? '&favorites=1' : ''),
+        );
         if (token === searchGeneration) showResults(hits);
       }),
       query ? 100 : 0,
@@ -577,13 +688,26 @@ function showResults(rows) {
   const box = $('sections');
   box.replaceChildren();
   $('section-count').textContent = rows.length + ' found';
-  if (!rows.length) box.append(node('p', 'No matching vocal sections.', 'muted'));
+  if (!rows.length) {
+    const favorites = $('source-filter').value === 'favorites';
+    const hint =
+      favorites && !catalog.some((s) => s.favorite)
+        ? 'Star a lead recording with ☆ Top song to browse its vocal sections here.'
+        : favorites
+          ? 'No vocal sections in your top songs match this search.'
+          : 'No matching vocal sections.';
+    box.append(node('p', hint, 'muted'));
+  }
   for (const row of rows) {
     const btn = node('button', '', 'result');
     btn.dataset.song = row.song;
     btn.dataset.section = row.id;
     btn.classList.toggle('selected', row.song === picked?.source.id && row.id === picked.sectionId);
-    btn.append(node('small', row.title), node('strong', row.label), node('span', row.text));
+    btn.append(
+      node('small', recordingLabel(row.song, row.title, row.artist)),
+      node('strong', row.label),
+      node('span', row.text),
+    );
     btn.onclick = action(async () => {
       const generation = ++pickGeneration;
       let source = sources.get(row.song);
@@ -754,7 +878,7 @@ async function playMix(replace = false) {
       return {
         blob: await res.blob(),
         start: Math.max(0, song.bars[first]),
-        lanes: grouped(text.words, solo),
+        lanes: grouped(solo ? text.words : [...leadWords(song), ...text.words], solo),
         first,
         end,
       };
@@ -794,6 +918,7 @@ $('favorite').onclick = action(async () => {
     current.favorite = !current.favorite;
     catalog.sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || a.title.localeCompare(b.title));
     drawSongList();
+    if ($('source-filter').value === 'favorites') refreshSections();
   } finally {
     favorites();
   }
@@ -836,6 +961,8 @@ $('stop').onclick = () => {
 };
 $('audition').onclick = action(() => playPhrase());
 $('hear-guide').onclick = action(() => playPhrase(true));
+$('save-tags').onclick = action(() => saveReview(false));
+$('reset-tags').onclick = action(() => saveReview(true));
 $('loop').onchange = () => {
   if (audioState?.kind === 'mix') audio.loop = $('loop').checked;
 };
@@ -855,6 +982,7 @@ $('add').onclick = action(() => {
   message('Placed ' + labelOf(part) + ' on mic ' + mic + ' at bar ' + number(bar) + '.');
 });
 $('voice').onchange = action(async () => {
+  showSheetNote();
   applySettings();
   await playPhrase();
 });
@@ -947,7 +1075,7 @@ addEventListener(
       const was = song.id,
         old = catalog.find((s) => s.id === was)?.revision;
       const latest = await request('songs');
-      catalog = latest;
+      indexCatalog(latest);
       drawSongList();
       favorites();
       const fresh = latest.find((s) => s.id === was)?.revision;
@@ -968,7 +1096,7 @@ addEventListener(
   }),
 );
 await action(async () => {
-  catalog = await request('songs');
+  indexCatalog(await request('songs'));
   drawSongList();
   const initial = catalog.find((s) => s.id === params.get('song')) || catalog[0];
   if (!initial) {

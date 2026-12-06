@@ -71,6 +71,42 @@ async function run() {
       await readyAudio();
     }
     await page.click('#stop');
+    const voices = await page.$$eval('#voice option', (opts) => opts.map((o) => o.value));
+    await page.select('#voice', voices[1]);
+    await readyAudio();
+    assert.match(await text('#sheet-note'), /shared lyric sheet.*Backing vocals/);
+    await page.click('#stop');
+    await page.select('#voice', voices[0]);
+    await readyAudio();
+    await page.click('#stop');
+    await page.click('#lyric-review summary');
+    await input('#moods', 'hopeful, playful');
+    await input('#themes', 'home, leaving');
+    const section = await page.$eval('.result.selected', (e) => e.dataset.section);
+    await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('api/matches') && r.ok()),
+      page.click('#save-tags'),
+    ]);
+    const annotated = await (await fetch(base + 'api/songs/' + song + '?arrangement=2')).json();
+    assert.deepEqual(annotated.sections.find((s) => s.id === section).review, {
+      mood: ['hopeful', 'playful'],
+      themes: ['home', 'leaving'],
+    });
+    assert.equal(
+      (await page.$$('.block')).length,
+      0,
+      'tag review refreshes suggestions but preserves the blank draft',
+    );
+    await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('api/matches') && r.ok()),
+      page.click('#reset-tags'),
+    ]);
+    assert.equal(
+      (await (await fetch(base + 'api/songs/' + song + '?arrangement=2')).json()).sections.find(
+        (s) => s.id === section,
+      ).review,
+      undefined,
+    );
     await page.select('#mode', 'hold');
     await page.select('#rate', '2');
     await page.click('#add');
@@ -93,7 +129,7 @@ async function run() {
     await page.mouse.up();
     assert.equal(await value('#start'), '5', 'dragged a shared boundary one original recording bar');
     await input('#glide', 145);
-    await page.click('#inspector details:first-of-type > summary');
+    await page.click('#timing > summary');
     await page.select('#delay', '.5');
     await input('#decay', 37);
     await input('#reset', 7);
@@ -146,13 +182,38 @@ async function run() {
         document.querySelectorAll('.result').length === 1 &&
         document.querySelector('.result').textContent.includes('Come'),
     );
-    const before = await page.$eval('#favorite', (el) => el.getAttribute('aria-pressed'));
-    await page.click('#favorite');
-    await page.waitForFunction(
-      (v) => document.querySelector('#favorite').getAttribute('aria-pressed') !== v,
-      {},
-      before,
+    async function setStar(value) {
+      const pressed = await page.$eval('#favorite', (el) => el.getAttribute('aria-pressed'));
+      if (pressed !== String(value)) await page.click('#favorite');
+      await page.waitForFunction(
+        (v) => document.querySelector('#favorite').getAttribute('aria-pressed') === String(v),
+        {},
+        value,
+      );
+    }
+    await setStar(false);
+    await page.select('#source-filter', 'favorites');
+    await input('#lyrics-search', '', 'input');
+    await page.waitForFunction(() =>
+      document.querySelector('#sections').textContent.includes('Star a lead recording'),
     );
+    await setStar(true);
+    await page.waitForFunction(
+      (id) =>
+        document.querySelectorAll('.result').length === 2 &&
+        [...document.querySelectorAll('.result')].every((el) => el.dataset.song === id),
+      {},
+      song,
+    );
+    await input('#lyrics-search', 'come', 'input');
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll('.result').length === 1 &&
+        document.querySelector('.result').textContent.includes('Come'),
+    );
+    await setStar(false);
+    await page.waitForFunction(() => !document.querySelector('.result'));
+
     await page.setViewport({ width: 390, height: 844, isMobile: true, deviceScaleFactor: 1 });
     await page.waitForFunction(() => document.querySelector('#match')?.options.length >= 4);
     assert.ok(
@@ -206,6 +267,23 @@ async function run() {
     await page.waitForFunction(
       () => document.querySelector('#audio').hidden && document.querySelector('#stop').disabled,
     );
+    await page.click('#blank');
+    await input('#jump', 4);
+    await page.select('#mic', '3');
+    await pick('Come');
+    await page.click('#add');
+    await page.click('#returns > summary');
+    const target = '#return-list input[value="6"]';
+    assert.ok(await page.$(target), 'second bar of the repeated Keys pattern corresponds to bar 6');
+    await page.click(target);
+    await page.click('#apply-returns');
+    await page.waitForFunction(() => document.querySelectorAll('.rail.m3 .block').length === 2);
+    await input('#jump', 6);
+    assert.equal(await value('#start'), '6');
+    assert.equal(await value('#end'), '8');
+    await input('#jump', 4);
+    assert.equal(await value('#start'), '4');
+    assert.equal(await value('#end'), '5');
     assert.deepEqual(errors, []);
     console.log('Song builder browser tests passed.');
   } catch (err) {

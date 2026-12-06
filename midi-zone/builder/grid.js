@@ -12,7 +12,10 @@ export function place(parts, part, barCount) {
     parts.splice(parts.indexOf(old), 1);
   } else {
     const previous = atBar(sameLane, part.mic, start);
-    if (previous) previous.endBar = start;
+    if (previous) {
+      previous.endBar = start;
+      delete previous.reason;
+    }
     part.endBar = Math.min(barCount, ...sameLane.filter((p) => p.startBar > start).map((p) => p.startBar));
   }
   parts.push(part);
@@ -27,7 +30,13 @@ export function resize(parts, part, side, requested, barCount) {
   if (side === 'startBar') {
     const shared = left && left.endBar === part.startBar;
     const value = clamp(requested, shared ? left.startBar + 1 : (left?.endBar ?? 0), part.endBar - 1);
-    if (shared) left.endBar = value;
+    if (value !== part.startBar) {
+      delete part.reason;
+      if (shared) {
+        left.endBar = value;
+        delete left.reason;
+      }
+    }
     part.startBar = value;
   } else {
     const shared = right && right.startBar === part.endBar;
@@ -36,7 +45,13 @@ export function resize(parts, part, side, requested, barCount) {
       part.startBar + 1,
       shared ? right.endBar - 1 : (right?.startBar ?? barCount),
     );
-    if (shared) right.startBar = value;
+    if (value !== part.endBar) {
+      delete part.reason;
+      if (shared) {
+        right.startBar = value;
+        delete right.reason;
+      }
+    }
     part.endBar = value;
   }
 }

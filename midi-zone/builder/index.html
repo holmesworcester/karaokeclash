@@ -114,6 +114,7 @@
               >From<select id="source-filter">
                 <option value="current">This recording</option>
                 <option value="all">Song library</option>
+                <option value="favorites">Top songs</option>
               </select></label
             >
             <div id="sections"></div>
@@ -130,8 +131,32 @@
               >
             </div>
             <div id="placed"></div>
+            <p id="lead-words" class="muted" hidden></p>
             <p id="source-name" class="quote">Choose a vocal section.</p>
             <label>Vocal line<select id="voice"></select></label>
+            <p id="sheet-note" class="muted" hidden></p>
+            <details id="lyric-review" hidden>
+              <summary>Lyric mood and themes</summary>
+              <p id="tag-evidence" class="muted"></p>
+              <div class="fields">
+                <label
+                  >Moods (comma-separated)<input
+                    id="moods"
+                    placeholder="e.g. joyful, hopeful"
+                    maxlength="390"
+                /></label>
+                <label
+                  >Themes (comma-separated)<input
+                    id="themes"
+                    placeholder="e.g. home, leaving"
+                    maxlength="390"
+                /></label>
+              </div>
+              <div class="toolbar">
+                <button id="save-tags">Save tags</button><button id="reset-tags">Use automatic tags</button>
+              </div>
+              <p id="tag-status" class="muted" role="status"></p>
+            </details>
             <div class="toolbar">
               <button id="audition">▶ Preview vocal MIDI</button
               ><button id="hear-guide" hidden>Hear recorded words</button
@@ -157,7 +182,7 @@
                 >Glide at this bar (ms)<input id="glide" type="number" min="0" max="2000" step="1" value="0"
               /></label>
             </div>
-            <details>
+            <details id="timing">
               <summary>Timing and effects</summary>
               <div class="fields">
                 <label

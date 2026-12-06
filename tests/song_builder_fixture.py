@@ -30,5 +30,8 @@ for manifest in (zone / "songs").glob("*.json"):
     book = json.loads(manifest.read_text())
     for cut in book["cuts"]:
         voice = next(v for v in cut["versions"] if v["id"] == "2")
+        # From 2.5 to 6.5 seconds, Keys repeats the same quarter-second pulses
+        # through two consecutive two-bar passages on the recording grid.
+        voice["patterns"] = [{"track": 0, "length": 2, "hits": [3, 5]}]
         cut["versions"].append(dict(voice, id="dettato"))
     manifest.write_text(json.dumps(book))
