@@ -28,6 +28,14 @@ async function open() {
   const kept = new Map(data.mics.map((m) => [m.mic, m.defaultId])),
     chosen = new Map(kept);
   const choice = (mic) => singers.get(mic).options.find((o) => o.id === chosen.get(mic));
+  // Keep the original lead at bottom right. Use the neighbouring panes first;
+  // the first accompaniment mic stays available in every layout.
+  const leadPanes = { shared: [0], duet: [0, 3], trio: [0, 3, 2] };
+  const preferenceKey = 'song-page/lead-layout/' + data.versionId;
+  let leadLayout = data.leadLayout || 'shared';
+  try { leadLayout = localStorage.getItem(preferenceKey) || leadLayout; } catch {}
+  if (!Object.hasOwn(leadPanes, leadLayout)) leadLayout = 'shared';
+  const isLead = lane => leadPanes[leadLayout].includes(lane);
   let mic = 1,
     bar = bars[0],
     layout,
@@ -77,6 +85,7 @@ async function open() {
       const slot = make('div', 'pane-pick');
       slots.set(lane, slot);
       pane.append(slot);
+      label.append(make('span', 'reserved-lead', 'Lead'));
     } else {
       const leadLabel = make('label', 'lead-label');
       const mode = make('select');
@@ -93,8 +102,15 @@ async function open() {
     }
   }
   function setWords(lane) {
-    const option = lane ? choice(lane) : null,
-      words = option?.words || data.leadWords;
+    const panel = panels.get(lane);
+    panel.dataset.role = isLead(lane) ? 'lead' : 'accompaniment';
+    panel.setAttribute('aria-label', isLead(lane) ? 'Lead lyrics' : 'Mic ' + lane + ' lyrics');
+    const leadLabel = panel.querySelector('.reserved-lead');
+    if (leadLabel) leadLabel.hidden = !isLead(lane);
+    const option = isLead(lane) ? null : choice(lane);
+    const part = leadPanes[leadLayout].indexOf(lane);
+    const words = option ? option.words : leadLayout === 'shared' ? data.leadWords
+      : data.leadParts?.[part]?.words || (part === 0 ? data.leadWords : []);
     const rests = [];
     if (option) {
       for (const b of bars) {
@@ -108,8 +124,8 @@ async function open() {
     audience.setLane(
       lane,
       words,
-      [{ title: option?.title || song.title, end: length }],
-      'No sung words',
+      words.length ? [{ title: option?.title || song.title, end: length }] : [],
+      isLead(lane) ? 'No lead line in these bars' : 'No sung words',
       rests,
       [...bars.map((b) => b.start), length],
     );
@@ -143,7 +159,7 @@ async function open() {
     if (key === 'drums') return data.audio.drums;
     if (key === 'lead')
       return { real: data.audio.lead, midi: data.audio.leadMidi, none: null }[$('lead-mode').value];
-    return choice(key).audio;
+    return isLead(key) ? null : choice(key).audio;
   }
   const trackKeys = ['drums', 'lead', 1, 2, 3];
   function time(at = ctx?.currentTime || 0) {
@@ -331,6 +347,7 @@ async function open() {
     $('lanes').replaceChildren();
     laneSlots.clear();
     for (const m of data.mics) {
+      if (isLead(m.mic)) continue;
       const o = choice(m.mic),
         row = make('div', 'lane-row'),
         rail = make('div', 'grid-content');
@@ -391,6 +408,7 @@ async function open() {
     $('open-picker').focus({ preventScroll: true });
   };
   function selectMic(number) {
+    if (isLead(number)) return;
     if (number !== mic) {
       if (layout !== 'list' && chosen.get(mic) !== kept.get(mic)) {
         chosen.set(mic, kept.get(mic));
@@ -413,6 +431,19 @@ async function open() {
     drawChoices();
     paint();
   }
+  $('lead-layout').onchange = event => {
+    const next = event.target.value;
+    if (!Object.hasOwn(leadPanes, next)) return;
+    const previous = leadPanes[leadLayout];
+    leadLayout = next;
+    try { localStorage.setItem(preferenceKey, next); } catch {}
+    for (const lane of panels.keys()) {
+      setWords(lane);
+      if (lane && previous.includes(lane) !== isLead(lane)) replaceAudio(lane).catch(showError);
+    }
+    if (isLead(mic)) openPicker = false;
+    selectMic(isLead(mic) ? 1 : mic);
+  };
   function rangeFor(o) {
     const fit = o.barFit.find((b) => b.index === bar.index);
     if (!fit?.matched) return { count: 0, range: '' };
@@ -759,7 +790,8 @@ async function open() {
   $('status').textContent = '';
   position = firstBar.start + (initiallyOpen ? 0.3 : 0);
   setBar(firstBar, false);
-  selectMic(singers.has(firstMic) ? firstMic : 1);
+  $('lead-layout').querySelector('input[value="' + leadLayout + '"]').checked = true;
+  selectMic(singers.has(firstMic) && !isLead(firstMic) ? firstMic : 1);
   setLayout(layout);
   if (initiallyOpen) togglePicker(true);
   renderReview(data);

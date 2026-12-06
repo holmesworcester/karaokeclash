@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#11231c" />
     <link rel="icon" href="data:," />
     <title>Blue (Da Ba Dee) · MIDI Zone</title>
-    <link rel="stylesheet" href="mockup.css" />
+    <link rel="stylesheet" href="mockup.css?lead-layout=1" />
     <link rel="stylesheet" href="review.css" />
   </head>
   <body>
@@ -46,7 +46,14 @@
           <section id="stage" class="desk" aria-labelledby="stage-heading">
             <header class="desk-head">
               <h2 id="stage-heading">Karaoke</h2>
-              <span id="singer-count">Lead + 3 mics</span>
+              <div class="lead-setting">
+                <span id="lead-layout-label">Lead</span>
+                <div id="lead-layout" role="radiogroup" aria-labelledby="lead-layout-label">
+                  <label><input type="radio" name="lead-layout" value="shared" checked /><span>Shared</span></label>
+                  <label><input type="radio" name="lead-layout" value="duet" /><span>Duet</span></label>
+                  <label><input type="radio" name="lead-layout" value="trio" /><span>Trio</span></label>
+                </div>
+              </div>
             </header>
             <div id="mic-panes"></div>
           </section>
@@ -114,6 +121,6 @@
         </div>
       </div>
     </div>
-    <script type="module" src="mockup.js"></script>
+    <script type="module" src="mockup.js?lead-layout=1"></script>
   </body>
 </html>
