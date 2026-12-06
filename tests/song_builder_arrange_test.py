@@ -145,6 +145,16 @@ class MatchedArrangement(unittest.TestCase):
         folder = Path(self.temp.name)
         db = seed.VersionStore(folder / "destination.sqlite")
         member = db.save(dict(song=lead["id"], name="My earlier arrangement", parts=[], final=True), {})
+        archived = db.save(
+            dict(
+                song=lead["id"],
+                name="Original take",
+                parts=[],
+                final=False,
+                example={"collection": seed.PREVIOUS_COLLECTION, "style": "matched", "name": "Original take"},
+            ),
+            {},
+        )
         report = folder / "published.json"
         cli = [
             str(script),
@@ -166,11 +176,19 @@ class MatchedArrangement(unittest.TestCase):
                 seed.main()
         self.assertEqual(before, json.loads(report.read_text()))
         self.assertEqual(member, db.read(member["id"]))
-        self.assertEqual(len(db.list_versions()), 3)
+        self.assertEqual(archived, db.read(archived["id"]))
+        self.assertEqual(len(db.list_versions()), 4)
         versions = before["songs"][0]["versions"]
         self.assertEqual([v["style"] for v in versions], ["matched", "ordered"])
         for version in versions:
             self.assertFalse(version["final"])
+            self.assertEqual(version["speedViolations"], 0)
+            self.assertTrue(
+                all(
+                    row["wordMinimumMs"] >= 125 and row["vocalMinimumMs"] >= 125
+                    for row in version["measuredPace"]
+                )
+            )
             self.assertTrue(all(v["rms"] > 0.0001 for v in version["micChecks"]))
             self.assertEqual(
                 db.sources(version["id"], audio=False)[lead["id"]]["leadWords"], lead["leadWords"]

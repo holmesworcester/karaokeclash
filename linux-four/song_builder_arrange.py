@@ -3,7 +3,7 @@
 from collections import Counter
 
 from song_builder_match import _groups, coverage
-from song_builder_rhythm import rank_donors, rank_phrases
+from song_builder_rhythm import rank_donors, rank_phrases, speed_window
 
 
 def carrier_groups(target):
@@ -39,7 +39,7 @@ def choose_for_lanes(target, groups, profiles, fixed_ids=None):
             selected.append((profile, row))
             break
         else:
-            raise ValueError(f"No playable vocal donor for {target['title']} on {ids}")
+            raise ValueError(f"No vocal donor stays within eight sung attacks per second on {ids} for {target['title']}.")
     return selected
 
 
@@ -77,6 +77,8 @@ def matched_lane(target, donor, profile, default, mic, tracks, focus=None):
     count = Counter()
     remembered = {}
     previous = None
+    last_attacks = None
+    attacks = {(p["section"], p["voice"]): p["attacks"] for p in profile["phrases"]}
     parts = []
     total = len(target["bars"]) - 1
     windows = list(regions(target, ids))
@@ -90,6 +92,12 @@ def matched_lane(target, donor, profile, default, mic, tracks, focus=None):
             ordered = sorted(edges)
             windows = list(zip(ordered, ordered[1:]))
             forced = (lo, hi)
+    def timing(row, first, end, previous):
+        pattern = attacks.get((row["section"], row["voice"]))
+        if pattern is None:
+            return None
+        return speed_window(target, pattern, first, end, row["rate"], row["phaseBeats"], True, previous)
+
     for first, end in windows:
         target_section = max(
             target["sections"],
@@ -120,13 +128,32 @@ def matched_lane(target, donor, profile, default, mic, tracks, focus=None):
                 score -= 0.085
             return score - 0.016 * count[key] - 0.055 * abs(source_position - first / total)
 
-        if (first, end) == forced:
-            best = focus["match"]
-        else:
-            options = rank_phrases(
-                target, profile, limit=None, instrument_ids=scored_ids, first_bar=first, end_bar=end
-            )
+        best = focus["match"] if (first, end) == forced else None
+        if best is None or timing(best, first, end, last_attacks) is None:
+            options = rank_phrases(target, profile, limit=None, instrument_ids=scored_ids,
+                                   first_bar=first, end_bar=end, previous=last_attacks)
             best = max(options, key=merit, default=default)
+        checked = timing(best, first, end, last_attacks)
+        if checked is None:
+            # A carrier may be silent here, or the previous syllable may reach
+            # the boundary. Keep the preceding arrangement and choose a playable
+            # new section, allowing a short rest before its first word.
+            choices = [dict(section=p["section"], voice=p["voice"], score=0.) for p in profile["phrases"]]
+            for choice in sorted(choices, key=merit, reverse=True):
+                for rate in dict.fromkeys([default["rate"], .5, 1, 2]):
+                    for offset in (default["phaseBeats"], 0., .25, .5, 1., 2., 4.):
+                        candidate = dict(choice, rate=rate, phaseBeats=offset)
+                        check = timing(candidate, first, end, last_attacks)
+                        if check is not None and check[0][1] is not None:
+                            best, checked = candidate, check
+                            break
+                    if checked is not None:
+                        break
+                if checked is not None:
+                    break
+        if checked is None:
+            raise ValueError("No playable arrangement stays within eight sung attacks per second.")
+        last_attacks = checked[1]
         key = best["section"]
         previous = key
         if family is not None:

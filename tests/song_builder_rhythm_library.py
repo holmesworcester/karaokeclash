@@ -28,7 +28,7 @@ from scipy.signal import find_peaks
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from song_builder import Builder
 from song_builder_audio import bar_phase, compile_draft, render_phrase, render_preview
-from song_builder_rhythm import rank_donors
+from song_builder_rhythm import MIN_ATTACK_SECONDS, OFFSETS, RATES, _project_attacks, draft_speed_violations, rank_donors
 
 # The numbered bar uses the internal measured grid index. The operator-facing bar
 # number is emitted separately because published grids may have early pickup bars.
@@ -138,7 +138,7 @@ def compare_attacks(anchors, sung, bars):
         sungAttacks=len(sung),
         aligned=len(matched),
         recall=round(len(matched) / len(anchors), 4) if anchors else 0,
-        precision=round(len(matched) / len(sung), 4) if sung else 0,
+        precision=round(len(matched) / len(sung), 4) if len(sung) else 0,
         medianErrorMs=round(statistics.median(matched) * 1000, 1) if matched else None,
     )
 
@@ -349,6 +349,60 @@ def original_phrase(song, section, output):
     return dict(file=output.name, seconds=round(duration, 3))
 
 
+def bounded_articulation(target, profiles, anchors, rows, first, end):
+    """Measure source syllables on the real lead clock, independent of the ranker's tick-grid score."""
+    phrases = {p["id"]: {(s["section"], s["voice"]): s["attacks"] for s in p["phrases"]} for p in profiles}
+    verified = []
+    fastest_alternatives = {}
+    dense = len(anchors) > 2 * (end-first)
+    for rank, row in enumerate(rows, 1):
+        pattern = phrases[row["id"]][row["section"], row["voice"]]
+
+        def measure(rate, offset):
+            words, gates, joined = _project_attacks(target, pattern, first, end, rate, offset, True)
+            separation = min((float(min(np.diff(stream))) for stream in (words, gates, joined) if len(stream) > 1),
+                             default=float("inf"))
+            return dict(rate=rate, phaseBeats=offset,
+                        playable=bool(len(gates) and separation >= MIN_ATTACK_SECONDS - 1e-8),
+                        minimumMs=round(separation*1000, 3) if np.isfinite(separation) else None,
+                        wordHits=compare_attacks(anchors, words, target["bars"])["aligned"],
+                        singerAttacks=compare_attacks(anchors, joined, target["bars"])["aligned"])
+
+        placement = measure(row["rate"], row["phaseBeats"])
+        assert placement["playable"], (target["id"], row["id"], placement)
+        verified.append(dict(placement, rank=rank, id=row["id"], title=row["title"]))
+        # Enumerate the exact 15 placements of these vocals so a poor lyric
+        # rank cannot be excused merely by calling its normal tempo too fast.
+        if row["id"] in NAMED.values() or rank == 1:
+            alternatives = [measure(rate, offset) for rate in RATES for offset in OFFSETS]
+            playable = [p for p in alternatives if p["playable"]]
+            fastest = max(p["rate"] for p in playable)
+            fastest_alternatives[row["id"]] = dict(selected=placement, fastestPlayableRate=fastest,
+                fastestPlayableBest=max((p for p in playable if p["rate"] == fastest), key=lambda p:p["wordHits"]),
+                bestPlayableLyrics=max(playable, key=lambda p:p["wordHits"]),
+                bestLyricsIgnoringPace=max(alternatives, key=lambda p:p["wordHits"]),
+                legalPlacements=len(playable), considered=len(alternatives))
+    by_word = lambda r: (r["wordHits"], r["singerAttacks"], -r["rank"])
+    by_attack = lambda r: (r["singerAttacks"], r["wordHits"], -r["rank"])
+    top, all_words = max(verified[:10], key=by_word), max(verified, key=by_word)
+    top_attacks, all_attacks = max(verified[:10], key=by_attack), max(verified, key=by_attack)
+    # With no alignment tolerance, this is the maximum number of original
+    # carrier attacks a single singer could hit precisely at their onsets.
+    exact_grid_max = len(pulses(anchors, MIN_ATTACK_SECONDS - 1e-8))
+    # Compare the ten suggestions a member can scan with the best actual
+    # playable placement returned for any donor. A dense figure must also
+    # offer words on at least half its distinct backing attacks.
+    return dict(verifiedPool=len(verified), minimumPermittedMs=MIN_ATTACK_SECONDS*1000,
+                maximumExactCarrierOnsetsAtThisPace=exact_grid_max,
+                alignmentTolerance="within 3% of the local bar, capped at 75 ms, one-to-one",
+                topTenWords=top, bestReturnedWords=all_words,
+                topTenArticulation=top_attacks, bestReturnedArticulation=all_attacks,
+                sameSectionAlternatives=fastest_alternatives, dense=dense,
+                passes=(not dense or (top["wordHits"] >= .5*len(anchors)
+                        and top["wordHits"] >= .75*all_words["wordHits"]
+                        and top_attacks["singerAttacks"] >= .75*all_attacks["singerAttacks"])))
+
+
 def focused_results(app, target, profiles, case, out, tmp, make_audio):
     label, _, instrument, first, count = case
     end = first + count
@@ -385,6 +439,7 @@ def focused_results(app, target, profiles, case, out, tmp, make_audio):
         named={},
         examples=[],
     )
+    evidence["paceAudit"] = bounded_articulation(target, pool, attacks, rows, first, end)
     evidence["gridAudit"] = measured_sixteenths(track, target["bars"], first, end)
     if label in SIXTEENTH_CASES:
         assert all(r["cells"] >= 12 and r["pitches"] >= 3 for r in evidence["gridAudit"]), evidence[
@@ -403,6 +458,19 @@ def focused_results(app, target, profiles, case, out, tmp, make_audio):
             donor = app.source(key)
             draft = prepared_window(target, donor, track, first, end, row)
             evidence["named"][name]["attackAudit"] = timing_evidence(target, donor, track, first, end, draft)
+            assert not draft_speed_violations(target, {key: donor}, draft["parts"])
+            alt = evidence["paceAudit"]["sameSectionAlternatives"][key]["selected"]
+            fitted = evidence["named"][name]["attackAudit"]["fitted"]
+            assert alt["wordHits"] == fitted["aligned"], (name, label, alt, fitted)
+            if name in ("Technologic", "Get Low"):
+                assert fitted["dryVoicedSeconds"] > 0, (name, label, fitted)
+                wav = tmp / "named-audition.wav"
+                render_preview(target, {key: donor}, draft, first, end, 1, wav)
+                with wave.open(str(wav)) as stream:
+                    pcm = np.frombuffer(stream.readframes(stream.getnframes()), "<i2").astype(float) / 32768
+                rms = float(np.sqrt(np.mean(pcm ** 2)))
+                assert rms > .0001, (name, label, rms)
+                evidence["named"][name]["soloRms"] = round(rms, 6)
     # Include a named donor even if it ranked poorly. The top candidate is always present.
     for key in (NAMED["Technologic"], NAMED["Get Low"], NAMED["Stronger · Daft Punk edition"], NAMED["Gucci Gucci"]):
         if key in focused and key not in wanted:
@@ -450,6 +518,7 @@ def sequence_comparison(app, target, donor, out, tmp, make_audio):
         sections = Counter(p["section"] for p in parts)
         mics = sorted({p["mic"] for p in parts})
         assert parts and all(p["sourceSong"] == donor["id"] for p in parts)
+        assert not draft_speed_violations(target, {donor["id"]:donor}, parts)
         assert sections.keys() <= {s["id"] for s in donor["sections"]}
         assert len(sections) == 1 if mode == "loop" else len(sections) > 1
         assert mics == [1, 2, 3]
@@ -616,13 +685,27 @@ def main():
             report["sequences"].extend(
                 sequence_comparison(app, target, donor, args.output_dir, tmp, args.audio)
             )
-        report["sixteenthAcceptance"] = sixteenth_regression(report["cases"])
-        report["chantAcceptance"] = chant_regression(report["cases"])
+        report["sixteenthAcceptance"] = dict(sixteenth_regression(report["cases"]), historicalGoal=True)
+        report["chantAcceptance"] = dict(chant_regression(report["cases"]), historicalGoal=True)
+        active = []
+        for case in report["cases"]:
+            audit = case["paceAudit"]
+            active.append(dict(target=case["label"], pool=audit["verifiedPool"], attacks=case["targetAttacks"],
+                               highestWordHitsInTopTen=audit["topTenWords"]["wordHits"],
+                               highestWordHitsInPool=audit["bestReturnedWords"]["wordHits"], passes=audit["passes"]))
+        report["paceLimitedAcceptance"] = dict(minimumMs=MIN_ATTACK_SECONDS*1000,
+                                               cases=active, passes=all(row["passes"] for row in active))
         save(args.output_dir / "report.json", report)
+        print("Pace-limited articulation:", json.dumps(report["paceLimitedAcceptance"]), flush=True)
         print("Sixteenth cohort:", json.dumps(report["sixteenthAcceptance"]), flush=True)
         print("Get Low across backing recordings:", json.dumps(report["chantAcceptance"]), flush=True)
-        assert report["chantAcceptance"]["passes"], report["chantAcceptance"]
-        assert report["sixteenthAcceptance"]["passesRegressionFloor"], report["sixteenthAcceptance"]
+        # The historical rank goals stay in the report. They predate the
+        # maximum singer pace and do not authorize faster suggestions.
+        for case in report["cases"]:
+            audit = case["paceAudit"]
+            assert audit["verifiedPool"] == case["focusedPool"] and audit["passes"], (case["anchor"], audit)
+            for name in ("Technologic", "Get Low"):
+                assert case["named"][name]["whole"] and case["named"][name]["focused"], (case["anchor"], name)
 
 
 if __name__ == "__main__":

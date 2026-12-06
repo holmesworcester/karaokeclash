@@ -39,18 +39,49 @@ export function createAudience(container) {
     container.append(panel);
     lanes[mic] = { source, body, panel, rows: [], assignments: [], nodes: [] };
   }
-  function setLane(mic, words, assignments, emptyLabel) {
+  function setLane(mic, words, assignments, emptyLabel, rests = [], bars = []) {
     const lane = lanes[mic];
     lane.rows = phrases(words);
     lane.assignments = assignments;
     lane.emptyLabel = emptyLabel;
     lane.rowIndex = -1;
+    lane.rests = rests;
+    lane.bars = bars;
+    lane.countdown = null;
   }
   function update(t) {
     for (const lane of lanes) {
-      // Keep the upcoming source visible through rests and changes between source songs.
-      const source = (lane.assignments.find((a) => a.end > t) || lane.assignments.at(-1))?.title || '';
+      const rest =
+        lane.assignments.length && lane.rests?.find((r) => r.start <= t && (t < r.end || !r.returns));
+      const source = rest
+        ? ''
+        : (lane.assignments.find((a) => a.end > t) || lane.assignments.at(-1))?.title || '';
       if (source !== lane.source.textContent) lane.source.textContent = source;
+      if (rest) {
+        let text = rest.start === 0 ? 'No sung part' : 'Finished';
+        if (rest.returns) {
+          const phase = (at) => {
+            const i = Math.max(
+              0,
+              Math.min(
+                lane.bars.length - 2,
+                lane.bars.findLastIndex((b) => b <= at),
+              ),
+            );
+            return i + (at - lane.bars[i]) / (lane.bars[i + 1] - lane.bars[i]);
+          };
+          const left = Math.max(1, Math.ceil(phase(rest.end) - phase(t) - 1e-8));
+          text = 'Back in ' + left + (left === 1 ? ' bar' : ' bars');
+        }
+        if (lane.countdown !== text) {
+          lane.body.replaceChildren(make('p', 'audience-rest mic-countdown', text));
+          lane.countdown = text;
+          lane.nodes = [];
+          lane.rowIndex = -1;
+        }
+        continue;
+      }
+      lane.countdown = null;
       let lo = 0,
         hi = lane.rows.length;
       while (lo < hi) {
@@ -76,9 +107,16 @@ export function createAudience(container) {
         if (!lane.nodes.length)
           fragment.append(make('p', 'audience-rest', lane.rows.length ? 'Finished' : lane.emptyLabel));
         lane.body.replaceChildren(fragment);
+        lane.body.scrollTop = 0;
       }
       for (const { span, word } of lane.nodes) {
         const on = t >= word.start && t < word.end;
+        if (on && !span.classList.contains('current') && lane.body.scrollHeight > lane.body.clientHeight) {
+          const wordBox = span.getBoundingClientRect(),
+            viewport = lane.body.getBoundingClientRect();
+          if (wordBox.bottom > viewport.bottom) lane.body.scrollTop += wordBox.bottom - viewport.bottom;
+          else if (wordBox.top < viewport.top) lane.body.scrollTop -= viewport.top - wordBox.top;
+        }
         span.classList.toggle('current', on);
         span.classList.toggle('swept', t >= word.end);
         if (on) span.style.setProperty('--sweep', ((t - word.start) * 100) / (word.end - word.start) + '%');

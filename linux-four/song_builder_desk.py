@@ -10,7 +10,7 @@ import tempfile
 
 import numpy as np
 
-from song_builder_audio import compile_draft, render_preview
+from song_builder_audio import compile_draft, render_preview, singer_cues
 from song_builder_store import VersionStore, database_path
 
 
@@ -68,6 +68,7 @@ def prepare_version(path, version):
     # The native delay repeats the rendered live singer. Only the direct score goes to its carrier.
     dry = dict(draft, parts=[dict(p, delay=None) for p in draft['parts']])
     score = compile_draft(lead, sources, dry)
+    cues = singer_cues(lead, score)
     bars = lead['bars']
     bpm = 240 / median(b-a for a,b in zip(bars,bars[1:]))
     bed = _bed(path, lead)
@@ -90,7 +91,7 @@ def prepare_version(path, version):
                           track=f'built-{version}', loopFamily=key, loopScheme='song-sections-v1',
                           # On a built version "Full" is its lead + drums and "Stripped" its drums.
                           cuts=True, bed=bed, guide=None, start=0.,end=lead['seconds'],loop=False,
-                          bpm=bpm, beat_zero=bars[0],downbeats=bars,rows={'lead':_rows(score['words'],mic)},
+                          bpm=bpm, beat_zero=bars[0],downbeats=bars,rows={'lead':_rows(cues['words'],mic)},
                           cue=[],key='',scoreId=key,backingScoreId=key, builderVersion=version,
                           builderNotes=notes, builderEffects=effects, builderMic=mic)
     return songs

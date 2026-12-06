@@ -15,10 +15,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from song_builder import Builder, validate
-from song_builder_audio import compile_draft, render_preview
+from song_builder_audio import _project, compile_draft, render_preview
 from song_builder_arrange import carrier_groups, choose_for_lanes, matched_arrangement
 from song_builder_match import coverage, donor_draft
-from song_builder_rhythm import donor_profile
+from song_builder_rhythm import MIN_ATTACK_SECONDS, donor_profile, draft_speed_violations
 from song_builder_store import VersionStore
 
 TECH = "technologic-cd4715"
@@ -36,6 +36,8 @@ SONGS = {
     "cloudbusting": ("playlist-kate-bush-cloudbusting--1edc9ad6cb176e", LOW),
 }
 STYLES = {"matched": "Matched phrases", "ordered": "In source order"}
+COLLECTION = "Three-mic arrangements 2"
+PREVIOUS_COLLECTION = "Three-mic arrangements 1"
 
 
 @contextmanager
@@ -46,12 +48,12 @@ def seed_lock(path):
         yield
 
 
-def saved_examples(store, song_id):
+def saved_examples(store, song_id, collection=COLLECTION):
     found = {}
     for row in reversed(store.list_versions(song_id)):
         draft = store.read(row["id"])
         tag = draft.get("example", {})
-        if tag.get("collection") == "Three-mic arrangements 1" and draft["name"] == tag.get("name"):
+        if tag.get("collection") == collection and draft["name"] == tag.get("name"):
             found.setdefault(tag["style"], draft)
     return found
 
@@ -119,11 +121,63 @@ def arrange(app, lead, donor_id, styles, sibling=None):
                 summary=coverage(lead, parts, sources),
                 sequence="ordered",
             )
+        draft["name"] += " · Singer pace"
         draft.update(
-            final=False, example=dict(collection="Three-mic arrangements 1", style=style, name=draft["name"])
+            final=False,
+            example=dict(
+                collection=COLLECTION,
+                style=style,
+                name=draft["name"],
+                minimumAttackSeconds=MIN_ATTACK_SECONDS,
+            ),
         )
         validate(draft, lead, sources)
         yield draft, sources
+
+
+def measured_pace(lead, sources, parts, words):
+    """Check the compiled lyric clock and each chosen sung MIDI line independently."""
+    violations = draft_speed_violations(lead, sources, parts)
+    if violations:
+        first = min(violations, key=lambda e: e["gap"])
+        raise ValueError(
+            f"{len(violations)} pacing violations; mic {first['mic']} has "
+            f"{first['kind']} entrances {1000 * first['gap']:.1f} ms apart"
+        )
+    rows = []
+    for mic in (1, 2, 3):
+        starts = [w["start"] for w in words if w["mic"] == mic and w["text"].strip()]
+        gates = []
+        for part in (p for p in parts if p["mic"] == mic):
+            donor = sources[part["sourceSong"]]
+            section = next(s for s in donor["sections"] if s["id"] == part["section"])
+            voice = next(v for v in donor["voices"] if v["id"] == part["voice"])
+            spans = sorted(
+                (max(a, section["start"]), min(b, section["end"]))
+                for a, b, _, vel in voice["notes"]
+                if b > a and vel > 0 and a < section["end"] and b > section["start"]
+            )
+            attacks = []
+            for a, b in spans:
+                if attacks and (a == attacks[-1][0] or a < attacks[-1][1] - 1e-7):
+                    attacks[-1][1] = max(attacks[-1][1], b)
+                else:
+                    attacks.append([a, b])
+            gates.extend(
+                a for a, _, _ in _project(donor, lead, part, section, ((a, b, None) for a, b in attacks))
+            )
+        row = {"mic": mic}
+        for name, stream in (("word", starts), ("vocal", gates)):
+            times = sorted(set(round(t, 8) for t in stream))
+            gaps = [b - a for a, b in zip(times, times[1:])]
+            if gaps and min(gaps) < MIN_ATTACK_SECONDS - 1e-7:
+                raise ValueError(
+                    f"Mic {mic}: a compiled {name} entrance is only {1000 * min(gaps):.2f} ms apart"
+                )
+            row[name + "Entrances"] = len(times)
+            row[name + "MinimumMs"] = round(1000 * min(gaps), 3) if gaps else None
+        rows.append(row)
+    return rows
 
 
 def evidence(saved, sources, scratch):
@@ -133,6 +187,7 @@ def evidence(saved, sources, scratch):
     assert bars[0] <= 0.01 and bars[-1] >= seconds - 0.01, "Lead clock must contain the full recording"
     validate(saved, lead, sources)
     score = compile_draft(lead, sources, saved)
+    pace = measured_pace(lead, sources, saved["parts"], score["words"])
     donors, word_counts, note_counts, activity, checks = [], [], [], [], []
     for mic in (1, 2, 3):
         parts = sorted((p for p in saved["parts"] if p["mic"] == mic), key=lambda p: p["startBar"])
@@ -184,6 +239,9 @@ def evidence(saved, sources, scratch):
         activeBars=activity,
         micChecks=checks,
         final=saved["final"],
+        minimumAttackSeconds=MIN_ATTACK_SECONDS,
+        speedViolations=0,
+        measuredPace=pace,
     )
 
 
@@ -196,15 +254,23 @@ def main():
     parser.add_argument(
         "--from-db", type=Path, help="Copy already-verified examples through the version store"
     )
+    parser.add_argument(
+        "--basis-db",
+        type=Path,
+        help="Use the previous collection's frozen lead and three original donor recordings",
+    )
     args = parser.parse_args()
+    if args.basis_db and (not args.basis_db.is_file() or args.from_db):
+        parser.error("--basis-db requires an existing database and cannot be combined with --from-db")
     if args.from_db and (not args.from_db.is_file() or args.from_db.resolve() == args.db.resolve()):
         parser.error("--from-db requires a different existing staging database")
-    if args.manifest.resolve() in {path.resolve() for path in (args.db, args.from_db) if path}:
+    if args.manifest.resolve() in {path.resolve() for path in (args.db, args.from_db, args.basis_db) if path}:
         parser.error("The manifest and version databases must have different filenames")
     selection = SONGS if not args.song or "all" in args.song else dict.fromkeys(args.song)
     args.manifest.parent.mkdir(parents=True, exist_ok=True)
     app = Builder(args.zone, args.db)
     origin = VersionStore(args.from_db) if args.from_db else None
+    basis = VersionStore(args.basis_db) if args.basis_db else app.store
     report = {"songs": []}
     with seed_lock(args.db), tempfile.TemporaryDirectory(dir=args.manifest.parent) as temp:
         scratch = Path(temp)
@@ -219,9 +285,10 @@ def main():
                 new = ((staged[style], origin.sources(staged[style]["id"])) for style in needed)
             elif needed:
                 sibling = None
-                if existing:
-                    saved = next(iter(existing.values()))
-                    snapshots = app.store.sources(saved["id"])
+                previous = existing or saved_examples(basis, song_id, PREVIOUS_COLLECTION)
+                if previous:
+                    saved = next(iter(previous.values()))
+                    snapshots = (app.store if existing else basis).sources(saved["id"])
                     lead = snapshots[song_id]
                     sibling = (saved, snapshots)
                 else:

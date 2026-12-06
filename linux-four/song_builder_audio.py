@@ -168,21 +168,24 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
         if arrangement or not versions:
             raise ValueError('Arrangement unavailable for this recording')
         version = versions[0]
-    parts, voices = [], []
+    parts, voices, percussion = [], [], []
     by_track = {}
     def read_version(item, vocal_only=False):
         for i, track in enumerate(_tracks(zone, item)):
-            if track['channel'] == 9 or not track['notes']:
+            if not track['notes']:
                 continue
+            drum = track['channel'] == 9
             label = track['name']
             is_voice = item['id'] == 'melody' or bool(re.search(
                 r'\b(voices?|vocals?|singers?|choir|oohs?|aahs?)\b', label, re.I))
-            if vocal_only and not is_voice:
+            if vocal_only and (drum or not is_voice):
                 continue
             lane = dict(id=f"{item['asset']}:{i}", label=label, notes=[
                 [x/1000, y/1000, k, v] for x, y, k, v in track['notes'] if y > x])
-            (voices if is_voice else parts).append(lane)
-            if not vocal_only:
+            lane.update(channel=track['channel'], program=track.get('program', 0),
+                        bank=track.get('bank', 128 if drum else 0))
+            (percussion if drum else voices if is_voice else parts).append(lane)
+            if not vocal_only and not drum:
                 by_track[i] = lane['id']
 
     read_version(version, vocal_only=vocals_only)
@@ -211,7 +214,7 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
                 arrangements=[dict(id=v['id'], label=v['label']) for v in versions],
                 key=data.get('key', song_id), asset=version['asset'], bars=cut['bars'],
                 firstBar=cut.get('firstBar', 1), seconds=cut['seconds'], cutStart=cut.get('start', 0),
-                parts=parts, voices=voices, sections=sections_from_cut(cut), patterns=patterns,
+                parts=parts, voices=voices, percussion=percussion, sections=sections_from_cut(cut), patterns=patterns,
                 leadWords=lead_words(cut.get("lyricLines", []), cut["seconds"]),
                 stemStatus={k: k in stems for k in ('guide', 'drums')}, _stems=stems,
                 _soundfont=str(zone / 'soundfont.sf2'))
@@ -393,6 +396,41 @@ def compile_draft(song, sources, draft, *, words_only=False):
     return result
 
 
+def singer_cues(song, score):
+    """Suppress words during a mic's full-bar rests on the lead recording's clock."""
+    bars, duration = song['bars'], song['seconds']
+    rests, rest_ends = {}, {}
+    for mic in (1, 2, 3):
+        gaps = []
+        last_end = 0.
+        for event in score['events']:
+            if event['mic'] != mic or event['echo'] or event['velocity'] <= 0:
+                continue
+            start = event['start']
+            if start > last_end and bar_phase(bars, start) - bar_phase(bars, last_end) >= 1 - 1e-8:
+                gaps.append(dict(start=last_end, end=start, returns=True))
+            last_end = max(last_end, event['end'])
+        if last_end < duration:
+            gaps.append(dict(start=last_end, end=duration, returns=False))
+        rests[mic] = gaps
+        rest_ends[mic] = [r['end'] for r in gaps]
+
+    cues = []
+    for word in score['words']:
+        mic, start, end = word['mic'], word['start'], word['end']
+        gaps = rests[mic]
+        i = bisect_right(rest_ends[mic], start)
+        while i < len(gaps) and gaps[i]['start'] < end:
+            gap = gaps[i]
+            if start < gap['start']:
+                cues.append(dict(word, start=start, end=gap['start']))
+            start = max(start, gap['end'])
+            i += 1
+        if start < end:
+            cues.append(dict(word, start=start, end=end))
+    return dict(words=sorted(cues, key=lambda w: (w['start'], w['mic'])), rests=rests)
+
+
 class _Vox:
     """Capture individual GM Synth Voice notes. Gate and glide each voice independently."""
     def __init__(self, soundfont):
@@ -409,6 +447,7 @@ class _Vox:
             ('fluid_synth_sfload', integer, [ptr, char, integer]),
             ('fluid_synth_program_select', integer, [ptr, integer, integer, integer, integer]),
             ('fluid_synth_noteon', integer, [ptr, integer, integer, integer]),
+            ('fluid_synth_noteoff', integer, [ptr, integer, integer]),
             ('fluid_synth_write_float', integer, [ptr, integer, ptr, integer, integer, ptr, integer, integer]),
         ]:
             fn = getattr(lib, name)
@@ -588,6 +627,114 @@ def render_phrase(song, section_id, voice_id, output_path):
         raise ValueError('This vocal line has no notes in the selected section')
     mix = np.zeros((round((end-start)*SAMPLE_RATE), 2), np.float32)
     _synth_events(song, notes, start, end, mix)
+    _write(output_path, mix)
+
+
+def enrich_original_parts(frozen, current):
+    """Recover written presets from an identical edition without replacing archived notes."""
+    enriched = {}
+    for group in ('parts', 'voices', 'percussion'):
+        if group not in frozen:
+            if group == 'percussion':
+                enriched[group] = current.get(group, [])
+            continue
+        by_id = {lane['id']: lane for lane in current.get(group, [])}
+        lanes = []
+        for old in frozen[group]:
+            lane = by_id.get(old['id'], {})
+            if 'program' in old or 'presets' in old:
+                lanes.append(old)
+            elif 'program' in lane:
+                lanes.append(dict(old, **{key: lane[key] for key in ('channel', 'bank', 'program') if key in lane}))
+            elif 'presets' in lane and lane['notes'] == old['notes']:
+                lanes.append(dict(old, presets=lane['presets']))
+            else:
+                lanes.append(old)
+        enriched[group] = lanes
+    return dict(frozen, **enriched)
+
+
+def _written_notes(track):
+    if 'program' in track:
+        yield track.get('bank', 128 if track.get('channel') == 9 else 0), track['program'], track['notes']
+    elif 'presets' in track:
+        for preset in track['presets']:
+            yield preset['bank'], preset['program'], (track['notes'][i] for i in preset['indices'])
+    else:
+        raise ValueError('The written MIDI sound is unavailable for this saved part')
+
+
+def _render_written(song, track, start, end, mix):
+    """Render real MIDI velocities, note-offs and drum tails with the recording's soundfont."""
+    # Use a separate synth. Original-instrument solos must never change the
+    # cached reference waveforms or SF2 program heard on the three singer mics.
+    engine = _Vox(_font(song))
+    lib = engine.lib
+    scratch = np.empty((4096, 2), dtype=np.float32)
+    first = round(start*SAMPLE_RATE)
+    last = first + len(mix)
+    for bank, program, notes in _written_notes(track):
+        events = []
+        for a, b, key, velocity in notes:
+            if a < end and b > start and b > a and velocity > 0:
+                onset = round(a * SAMPLE_RATE)
+                release = max(onset + 1, round(b * SAMPLE_RATE))
+                events.extend(((onset, velocity, key), (release, 0, key)))
+        if not events:
+            continue
+        synth = lib.new_fluid_synth(engine.settings)
+        if not synth:
+            raise RuntimeError('FluidSynth initialization failed')
+        try:
+            font = lib.fluid_synth_sfload(synth, engine.soundfont, 0)
+            channel = 9 if bank == 128 else 0
+            if font < 0 or lib.fluid_synth_program_select(synth, channel, font, bank, program) != 0:
+                raise ValueError(f'Written MIDI sound unavailable in this soundfont (bank {bank}, program {program})')
+            # Render any held pickup before the excerpt so it does not reattack
+            # at the selected bar. Bound temporary PCM to a fixed block size.
+            position = min(first, min(t for t, _, _ in events))
+            events.append((last, 0, 0))
+            for time, velocity, key in sorted(events):
+                until = min(time, last)
+                while position < until:
+                    n = min(len(scratch), until - position)
+                    if lib.fluid_synth_write_float(synth, n, scratch.ctypes.data, 0, 2, scratch.ctypes.data, 1, 2):
+                        raise RuntimeError('Written MIDI render failed')
+                    skip = max(0, first - position)
+                    if skip < n:
+                        mix[position+skip-first:position+n-first] += scratch[skip:n]
+                    position += n
+                if time >= last:
+                    break
+                if velocity:
+                    lib.fluid_synth_noteon(synth, channel, key, velocity)
+                else:
+                    lib.fluid_synth_noteoff(synth, channel, key)
+        finally:
+            lib.delete_fluid_synth(synth)
+
+
+def render_original_part(song, kind, identifier, first, output_path):
+    """Audition four original bars of a single score part or recorded stem."""
+    bars = song['bars']
+    start = max(0., bars[first])
+    end = min(song['seconds'], bars[min(first + 4, len(bars) - 1)])
+    frames = round((end - start) * SAMPLE_RATE)
+    if frames <= 0:
+        raise ValueError('This part falls outside the recording')
+    mix = np.zeros((frames, 2), np.float32)
+    if kind == 'stem':
+        if identifier not in ('guide', 'drums') or identifier not in song.get('_stems', {}):
+            raise ValueError('This recorded stem is unavailable')
+        samples = _stem(song['_stems'][identifier], start + song.get('cutStart', 0),
+                        end - start, frames, allow_short=True)
+        mix[:len(samples)] = samples
+    else:
+        groups = {'voice':'voices', 'instrument':'parts', 'percussion':'percussion'}
+        if kind not in groups:
+            raise ValueError('Unknown original part')
+        track = _find(song.get(groups[kind], []), identifier, 'original MIDI part')
+        _render_written(song, track, start, end, mix)
     _write(output_path, mix)
 
 

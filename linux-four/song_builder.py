@@ -1,6 +1,6 @@
 """Private MIDI Zone song builder. Serve this loopback listener behind the same-origin web proxy."""
 import argparse
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -135,7 +135,8 @@ class Builder:
         self.song_cached = lru_cache(maxsize=16)(self._read_song)
         self.fun_cached = lru_cache(maxsize=2048)(self._fun_evidence)
         self.profile_cached = lru_cache(maxsize=1024)(self._rhythm_profile)
-        self.ranked_cached = lru_cache(maxsize=8)(self._rank_library)
+        self.rank_cache = OrderedDict()
+        self.rank_cache_lock = threading.Lock()
         self.rhythm_lock = threading.Lock()
         self.saved_sources = lru_cache(maxsize=24)(self.store.sources)
         self.saved_lyrics = lru_cache(maxsize=24)(self._saved_lyrics)
@@ -207,14 +208,31 @@ class Builder:
         return [dict(r, song=r["id"], sourceRevision=revisions[r["id"]], leadRevision=revision)
                 for r in rows]
 
+    def cached_rank(self, key):
+        with self.rank_cache_lock:
+            rows = self.rank_cache.get(key)
+            if rows is not None:
+                self.rank_cache.move_to_end(key)
+            return rows
+
     def rhythm_candidates(self, target, limit=None, instrument=None, first=0, end=None):
         # The cache key changes when a recording finishes or its timing changes.
         entries = tuple(sorted((s["id"], s["revision"]) for s in self.catalog() if s["id"] != target["id"]))
         if not entries:
             return []
-        with self.rhythm_lock:
-            rows = self.ranked_cached(target["id"], target["arrangement"], target["revision"],
-                                      entries, instrument, first, end)
+        key = (target["id"], target["arrangement"], target["revision"], entries, instrument, first, end)
+        rows = self.cached_rank(key)
+        if rows is None:
+            with self.rhythm_lock:
+                # Requests for the same cold recording share a computation;
+                # cached recordings need not wait behind the library scan.
+                rows = self.cached_rank(key)
+                if rows is None:
+                    rows = self._rank_library(*key)
+                    with self.rank_cache_lock:
+                        self.rank_cache[key] = rows
+                        if len(self.rank_cache) > 32:
+                            self.rank_cache.popitem(last=False)
         return rows[:limit]
 
     def rhythm_draft(self, target, donor, sequence="loop", instrument=None, first=0, end=None):
@@ -224,7 +242,7 @@ class Builder:
         matches = rank_donors(target, [profile], limit=1, instrument_ids=[instrument] if instrument else None,
                               first_bar=first, end_bar=end)
         if not matches:
-            raise ValueError("No playable vocal rhythm found for this recording")
+            raise ValueError("No playable vocal rhythm stays within eight sung attacks per second for this recording.")
         if sequence == "matched":
             from song_builder_arrange import matched_draft
             return matched_draft(target, donor, profile, matches[0], instrument, first, end)
@@ -244,21 +262,31 @@ class Builder:
             return self.finished.load(song, arrangement)
         return dict(audio.load_song(self.zone, song, arrangement), revision=str(stamp))
 
-    def source(self, song, arrangement=None, snapshots=None):
+    def source(self, song, arrangement=None, snapshots=None, *, original_parts=False):
         frozen = (snapshots or {}).get(song)
         if frozen is not None and (not arrangement or frozen["arrangement"] == arrangement):
-            if "leadWords" in frozen:
+            needs_presets = original_parts and ("percussion" not in frozen or any(
+                "program" not in lane and "presets" not in lane
+                for group in ("voices", "parts", "percussion") for lane in frozen.get(group, ())))
+            if "leadWords" in frozen and not needs_presets:
                 return frozen
-            # A previous database schema saved only the lyric chunks. Use the
-            # entire published sheet only when its revision is the frozen one.
+            # Enrich an old immutable snapshot only from the original edition
+            # and recording clock. Its saved notes remain the performance score.
             if frozen.get("revision"):
                 try:
                     current = self.source(song, frozen["arrangement"])
                 except (KeyError, ValueError, OSError):
                     current = {}
-                if current.get("revision") == frozen["revision"]:
-                    return dict(frozen, leadWords=current["leadWords"])
-            return dict(frozen, leadWords=audio.saved_lead_words(frozen), leadWordsSource="saved sections")
+                if (current.get("revision") == frozen["revision"] and current["bars"] == frozen["bars"]
+                        and current["seconds"] == frozen["seconds"] and
+                        current.get("cutStart", 0) == frozen.get("cutStart", 0)):
+                    if needs_presets:
+                        frozen = audio.enrich_original_parts(frozen, current)
+                    if "leadWords" not in frozen:
+                        frozen = dict(frozen, leadWords=current["leadWords"])
+            if "leadWords" not in frozen:
+                return dict(frozen, leadWords=audio.saved_lead_words(frozen), leadWordsSource="saved sections")
+            return frozen
         self.check_song(song)
         stamp = (self.finished.stamp(song) if song.startswith(PREFIX) else
                  (self.zone / "songs" / (song + ".json")).stat().st_mtime_ns)
@@ -288,8 +316,9 @@ class Builder:
 
     def chart_lyrics(self, draft):
         song, sources = self.resolve(draft, media=False)
-        words = audio.compile_draft(song, sources, draft, words_only=True)["words"]
-        return dict(words=words, leadWords=audio.saved_lead_words(song), bars=song["bars"],
+        dry = dict(draft, parts=[dict(p, delay=None) for p in draft["parts"]])
+        cues = audio.singer_cues(song, audio.compile_draft(song, sources, dry))
+        return dict(**cues, leadWords=audio.saved_lead_words(song), bars=song["bars"],
                     start=max(0., song["bars"][0]), seconds=song["seconds"])
 
     def _saved_lyrics(self, version):
@@ -451,7 +480,7 @@ class Handler(BaseHTTPRequestHandler):
         if route.startswith("api/songs/"):
             version = args.get("version")
             song = app.source(route.removeprefix("api/songs/"), args.get("arrangement"),
-                              app.saved_sources(version, audio=False) if version else None)
+                              app.saved_sources(version, audio=False) if version else None, original_parts=True)
             public = {k: v for k, v in song.items() if not k.startswith("_")}
             analysis = annotate_sections(song)
             public["sections"] = [dict(s, lyricAnalysis=analysis[s["id"]]) for s in song["sections"]]
@@ -470,6 +499,12 @@ class Handler(BaseHTTPRequestHandler):
             if view:
                 raise KeyError("Unknown version view")
             return self.json(app.store.read(version))
+        if route == "api/original-part":
+            version = args.get("version")
+            song = app.source(args["song"], args.get("arrangement"), app.saved_sources(version) if version else None,
+                              original_parts=True)
+            first = number(int(args["first"]), 0, len(song["bars"]) - 2, "First bar", integer=True)
+            return self.wav(audio.render_original_part, song, args["kind"], args["part"], first)
         if route == "api/phrase":
             snapshots = app.saved_sources(args["version"], audio=True) if args.get("version") else {}
             song = app.source(args["song"], args.get("arrangement"), snapshots)
@@ -530,15 +565,15 @@ class Handler(BaseHTTPRequestHandler):
             target = app.source(data["song"], data.get("arrangement"))
             if data.get("leadRevision") is not None and data["leadRevision"] != target["revision"]:
                 raise StaleSource("The lead recording was updated. Reopen it to find rhythm matches.")
+            instrument = data.get("instrument") or None
+            if instrument is not None and instrument not in [p["id"] for p in target["parts"]]:
+                raise ValueError("Choose a pitched instrument from this arrangement")
+            bars = len(target["bars"]) - 1
+            first = number(data.get("firstBar", 0), 0, bars - 1, "First bar", integer=True)
+            end = number(data.get("endBar", bars), first + 1, bars, "End bar", integer=True)
+            if route == "api/rhythm-candidates":
+                return self.json(app.rhythm_candidates(target, instrument=instrument, first=first, end=end))
             with app.work():
-                instrument = data.get("instrument") or None
-                if instrument is not None and instrument not in [p["id"] for p in target["parts"]]:
-                    raise ValueError("Choose a pitched instrument from this arrangement")
-                bars = len(target["bars"]) - 1
-                first = number(data.get("firstBar", 0), 0, bars - 1, "First bar", integer=True)
-                end = number(data.get("endBar", bars), first + 1, bars, "End bar", integer=True)
-                if route == "api/rhythm-candidates":
-                    return self.json(app.rhythm_candidates(target, instrument=instrument, first=first, end=end))
                 donor = app.source(data["donor"])
                 if data.get("donorRevision") is not None and data["donorRevision"] != donor["revision"]:
                     raise StaleSource("The source recording was updated. Find rhythm matches again.")

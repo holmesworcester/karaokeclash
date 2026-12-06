@@ -12,7 +12,7 @@ from scipy import ndimage
 STEP = 0.05
 
 
-def read_parts(path):
+def read_parts(path, *, with_banks=False):
     """Split format 0 by channel and program. Respect tempo changes, velocities and pan."""
     midi = mido.MidiFile(path, clip=True)
     tempos = {0: 500000}
@@ -34,6 +34,7 @@ def read_parts(path):
     result = []
     for track in midi.tracks:
         held, programs, pans, lanes = {}, defaultdict(int), defaultdict(lambda: 64), {}
+        bank_msb, bank_lsb, selected_banks = defaultdict(int), defaultdict(int), {}
         tick = 0
         for msg in track:
             tick += msg.time
@@ -42,20 +43,26 @@ def read_parts(path):
             ch = msg.channel if hasattr(msg, "channel") else 0
             if msg.type == "program_change":
                 programs[ch] = msg.program
+                if with_banks:
+                    selected_banks[ch] = 128 if ch == 9 else (bank_msb[ch] << 7) | bank_lsb[ch]
+            elif with_banks and msg.type == "control_change" and msg.control in (0, 32):
+                (bank_msb if msg.control == 0 else bank_lsb)[ch] = msg.value
             elif msg.type == "control_change" and msg.control == 10:
                 pans[ch] = msg.value
             if msg.type not in ("note_on", "note_off"):
                 continue
             key = ch, msg.note
             if key in held:
-                start, pg, vel = held.pop(key)
+                start, pg, vel, bank = held.pop(key)
                 if tick > start:
                     lane = lanes.setdefault(
-                        (ch, pg), dict(name=track.name, channel=ch, program=pg, pan=pans[ch], notes=[])
+                        (ch, pg, bank), dict(name=track.name, channel=ch, program=pg, pan=pans[ch], notes=[])
                     )
+                    if with_banks:
+                        lane["bank"] = bank
                     lane["notes"].append([at(start), at(tick), msg.note, vel])
             if msg.type == "note_on" and msg.velocity:
-                held[key] = tick, programs[ch], msg.velocity
+                held[key] = tick, programs[ch], msg.velocity, selected_banks.get(ch, 128 if ch == 9 else 0)
         result.extend(lanes.values())
     return result
 

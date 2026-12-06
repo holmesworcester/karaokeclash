@@ -1,6 +1,7 @@
 """Exercise the HTTP-to-SQLite contract and compare reopened versions after a library update."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from http.server import ThreadingHTTPServer
 from http.client import HTTPConnection
 import io
 import json
@@ -10,6 +11,7 @@ import sqlite3
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from urllib.parse import urlsplit
 import wave
@@ -20,8 +22,8 @@ from song_builder_store import VersionStore
 class ServiceTest(unittest.TestCase):
     song = "firework-test"
 
-    def req(self, path, data=None, **headers):
-        host = urlsplit(os.environ["BUILDER_TEST_URL"])
+    def req(self, path, data=None, *, base=None, **headers):
+        host = urlsplit(base or os.environ["BUILDER_TEST_URL"])
         with closing(HTTPConnection(host.hostname, host.port, timeout=60)) as conn:
             if data is None:
                 conn.request("GET", "/" + path)
@@ -31,6 +33,69 @@ class ServiceTest(unittest.TestCase):
             res = conn.getresponse()
             body = res.read()
             return res.status, json.loads(body) if res.getheader("Content-Type").startswith("application/json") else body
+
+    def test_cold_navigation_can_never_reserve_the_audio_workers(self):
+        from song_builder import Builder, Handler
+        class QuietHandler(Handler):
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler) as http:
+            app = Builder(os.environ["BUILDER_TEST_ZONE"], Path(tmp) / "versions.db")
+            http.app, http.origins = app, set()
+            serving = threading.Thread(target=http.serve_forever, daemon=True)
+            serving.start()
+            base = f"http://127.0.0.1:{http.server_port}/"
+            params = {"song": self.song}
+            def fetch(path, body=None):
+                return self.req(path, body, base=base)
+
+            entered, both, release = threading.Event(), threading.Barrier(2), threading.Event()
+            computations = []
+            try:
+                lead = app.source(self.song)
+                warm = dict(params, instrument=lead["parts"][0]["id"], firstBar=2, endBar=6)
+                warm_rows = fetch("api/rhythm-candidates", warm)[1]
+                self.assertTrue(warm_rows)
+                code, saved = fetch("api/versions", dict(params, parts=[], name="Concurrency rehearsal"))
+                self.assertEqual(code, 201)
+                real_rank, candidates = app._rank_library, app.rhythm_candidates
+
+                def blocked_rank(*args):
+                    computations.append(args[0])
+                    entered.set()
+                    if not release.wait(timeout=12):
+                        raise AssertionError("Ranking did not release")
+                    return real_rank(*args)
+
+                def track(target, **kwargs):
+                    if not kwargs.get("instrument"):
+                        both.wait(timeout=6)
+                    return candidates(target, **kwargs)
+
+                app._rank_library, app.rhythm_candidates = blocked_rank, track
+                with ThreadPoolExecutor(max_workers=5) as pool:
+                    slow = [pool.submit(fetch, "api/rhythm-candidates", params) for _ in range(2)]
+                    try:
+                        self.assertTrue(entered.wait(timeout=6))
+                        hit = pool.submit(fetch, "api/rhythm-candidates", warm)
+                        audition = pool.submit(fetch, "api/rhythm-draft", dict(params, donor="rhythm-donor", sequence="matched"))
+                        mix = pool.submit(fetch, "api/versions/" + saved["id"] + "/mix.mp3")
+                        self.assertEqual(hit.result(timeout=6), (200, warm_rows))
+                        status, draft = audition.result(timeout=6)
+                        self.assertEqual(status, 200, draft)
+                        self.assertTrue(draft["parts"])
+                        status, body = mix.result(timeout=6)
+                        self.assertEqual(status, 200)
+                        self.assertGreater(len(body), 1000)
+                    finally:
+                        release.set()
+                    self.assertEqual(slow[0].result(), slow[1].result())
+                self.assertEqual(computations, [self.song], "concurrent navigation must share one ranking")
+            finally:
+                release.set()
+                http.shutdown()
+                serving.join()
 
     def test_saved_mix_is_seekable_and_lead_sheet_survives_unmarked_bars(self):
         manifest = Path(os.environ["BUILDER_TEST_ZONE"]) / "songs/firework-test.json"
@@ -167,9 +232,16 @@ class ServiceTest(unittest.TestCase):
         focused = self.req("api/rhythm-candidates", window)[1][0]
         self.assertEqual(focused["targetInstruments"], [window["instrument"]])
         self.assertGreaterEqual(focused["strongestStartBar"], 2)
-        focused_draft = self.req("api/rhythm-draft", dict(window, donor=best["id"]))[1]
+        status, focused_draft = self.req("api/rhythm-draft", dict(window, donor=best["id"]))
+        self.assertEqual(status, 200, focused_draft)
         self.assertEqual(focused_draft["rhythmMatch"]["score"], focused["score"])
         self.assertEqual({p["startBar"] for p in focused_draft["parts"]}, {0, 2})
+        at_reference = [p for p in focused_draft["parts"] if p["startBar"] == 2]
+        self.assertTrue(all((p["rate"], p["offsetBeats"]) == (focused["rate"], focused["phaseBeats"])
+                            for p in at_reference))
+        from song_builder_rhythm import draft_speed_violations
+        donor_score = self.req("api/songs/rhythm-donor")[1]
+        self.assertEqual(draft_speed_violations(target, {"rhythm-donor": donor_score}, focused_draft["parts"]), [])
         self.assertEqual(self.req("api/rhythm-candidates", dict(window, firstBar=7))[0], 400)
         self.assertEqual(self.req("api/rhythm-candidates", dict(window, instrument="missing"))[0], 400)
         code, ordered = self.req("api/rhythm-draft", dict(params, sequence="ordered"))
@@ -215,9 +287,18 @@ class ServiceTest(unittest.TestCase):
         try:
             source_id = "playlist-demo--123abc"
             zone = Path(os.environ["BUILDER_TEST_ZONE"])
-            assets = list((zone / "assets").glob("*.mid"))
-            shutil.copyfile(assets[0], folder / "keys.mid")
-            shutil.copyfile(assets[1], folder / "singer.mid")
+            import mido
+            # An actual one-line singer, aligned to the test's word rows.
+            # Published MIDI assets can contain dense polyphonic backing notes.
+            score = mido.MidiFile(ticks_per_beat=500)
+            singer = score.add_track("Sung words")
+            previous = 0
+            for start, stop in ((200, 500), (800, 1100), (7600, 7800)):
+                singer.append(mido.Message("note_on", note=60, velocity=95, time=start-previous))
+                singer.append(mido.Message("note_off", note=60, time=stop-start))
+                previous = stop
+            score.save(folder / "singer.mid")
+            shutil.copyfile(sorted((zone / "assets").glob("*.mid"))[0], folder / "keys.mid")
             data = dict(title="The new demo", artist="Test", downbeats=[.1, 2.1, 4.0, 6, 7.9], bpm=120,
                         rows={"voice": [[["new"], [[200,750]]], [["verse"], [[800,1500]]], [["outro"], [[7600,7800]]]],
                               "response": [[["echo"], [[2200,2600]]]]},
