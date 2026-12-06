@@ -1,0 +1,53 @@
+// All placement and boundary edits use the lead recording's zero-based bar indices.
+export function atBar(parts, mic, bar) {
+  return parts.find((p) => p.mic === mic && p.startBar <= bar && bar < p.endBar);
+}
+
+export function place(parts, part, barCount) {
+  const start = part.startBar;
+  const sameLane = parts.filter((p) => p.mic === part.mic);
+  const old = sameLane.find((p) => p.startBar === start);
+  if (old) {
+    part.endBar = old.endBar;
+    parts.splice(parts.indexOf(old), 1);
+  } else {
+    const previous = atBar(sameLane, part.mic, start);
+    if (previous) previous.endBar = start;
+    part.endBar = Math.min(barCount, ...sameLane.filter((p) => p.startBar > start).map((p) => p.startBar));
+  }
+  parts.push(part);
+  return part;
+}
+
+export function resize(parts, part, side, requested, barCount) {
+  const lane = parts.filter((p) => p.mic === part.mic && p !== part);
+  const left = lane.filter((p) => p.endBar <= part.startBar).sort((a, b) => b.endBar - a.endBar)[0];
+  const right = lane.filter((p) => p.startBar >= part.endBar).sort((a, b) => a.startBar - b.startBar)[0];
+  const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
+  if (side === 'startBar') {
+    const shared = left && left.endBar === part.startBar;
+    const value = clamp(requested, shared ? left.startBar + 1 : (left?.endBar ?? 0), part.endBar - 1);
+    if (shared) left.endBar = value;
+    part.startBar = value;
+  } else {
+    const shared = right && right.startBar === part.endBar;
+    const value = clamp(
+      requested,
+      part.startBar + 1,
+      shared ? right.endBar - 1 : (right?.startBar ?? barCount),
+    );
+    if (shared) right.startBar = value;
+    part.endBar = value;
+  }
+}
+
+export function correspondingBars(patterns, bar, instruments) {
+  const result = new Set();
+  for (const pattern of patterns || []) {
+    if (pattern.instruments?.length && !pattern.instruments.some((id) => instruments.includes(id))) continue;
+    const hit = pattern.hits.find((start) => start <= bar && bar < start + pattern.length);
+    if (hit === undefined) continue;
+    for (const start of pattern.hits) if (start !== hit) result.add(start + bar - hit);
+  }
+  return [...result].sort((a, b) => a - b);
+}

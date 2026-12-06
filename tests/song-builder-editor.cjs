@@ -1,0 +1,227 @@
+const { strict: assert } = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const puppeteer = require('puppeteer-core');
+
+async function run() {
+  const base = process.argv[2],
+    song = process.argv[3] || 'firework-test';
+  const browser = await puppeteer.launch({
+    executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
+    headless: true,
+    args: [
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      '--password-store=basic',
+      '--autoplay-policy=no-user-gesture-required',
+    ],
+  });
+  const page = await browser.newPage(),
+    errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const text = (selector) => page.$eval(selector, (el) => el.textContent);
+  const value = (selector) => page.$eval(selector, (el) => el.value);
+  const input = (id, val, type = 'change') =>
+    page.$eval(
+      id,
+      (el, [val, type]) => {
+        el.value = val;
+        el.dispatchEvent(new Event(type, { bubbles: true }));
+      },
+      [String(val), type],
+    );
+  async function readyAudio() {
+    await page.waitForFunction(() => {
+      const a = document.querySelector('#audio');
+      return !a.hidden && a.readyState >= 2 && a.currentTime > 0;
+    });
+  }
+  async function pick(term) {
+    await input('#lyrics-search', term, 'input');
+    await page.waitForSelector('.result');
+    await page.click('.result');
+    await readyAudio();
+  }
+  try {
+    await page.goto(base + '?song=' + encodeURIComponent(song) + '&arrangement=2&bar=2');
+    await page.waitForFunction(() => document.querySelector('#match')?.options.length >= 4);
+    assert.equal(await value('#jump'), '2', 'retains pickup bar numbering from MIDI Zone');
+    assert.ok(await page.$('.block'), 'first attempt arranges the full song');
+    await page.select('#match', '1');
+    assert.equal(await value('#name'), 'Same song 2');
+    await page.click('#preferences > summary');
+    await page.select('#relationship', 'opposite');
+    await page.select('#variety', 'varied');
+    await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('api/matches') && r.ok()),
+      page.click('#rematch'),
+    ]);
+    await page.click('#blank');
+    assert.equal((await page.$$('.block')).length, 0);
+    await page.select('#mic', '2');
+    await pick('Come');
+    assert.equal(await value('#jump'), '2', 'phrase audition preserves bar selection');
+    assert.equal((await page.$$('.block')).length, 0);
+    await page.waitForFunction(() => !document.querySelector('#karaoke').hidden);
+    assert.match(await text('#karaoke'), /Come|back/);
+    if (!(await page.$eval('#hear-guide', (el) => el.hidden))) {
+      const listen = page.waitForResponse((r) => r.url().includes('monitor=guide') && r.ok());
+      await page.click('#hear-guide');
+      await listen;
+      await readyAudio();
+    }
+    await page.click('#stop');
+    await page.select('#mode', 'hold');
+    await page.select('#rate', '2');
+    await page.click('#add');
+    assert.equal(await value('#start'), '2');
+    assert.equal(await value('#end'), '8');
+    await input('#jump', 4);
+    await pick('First');
+    await page.click('#add');
+    assert.equal((await page.$$('.block')).length, 2);
+    const handle = await page.$('.rail.m2 .block.active .edge');
+    await handle.scrollIntoView();
+    const rect = await handle.boundingBox();
+    const width = await page.$eval(
+      '.ticks',
+      (el) => el.getBoundingClientRect().width / el.querySelectorAll('button').length,
+    );
+    await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(rect.x + rect.width / 2 + width, rect.y + rect.height / 2, { steps: 6 });
+    await page.mouse.up();
+    assert.equal(await value('#start'), '5', 'dragged a shared boundary one original recording bar');
+    await input('#glide', 145);
+    await page.click('#inspector details:first-of-type > summary');
+    await page.select('#delay', '.5');
+    await input('#decay', 37);
+    await input('#reset', 7);
+    await input('#name', 'Browser arrangement');
+    await page.click('#final');
+    await page.click('#save');
+    await page.waitForFunction(() =>
+      document.querySelector('#save-status').textContent.startsWith('Saved Browser arrangement'),
+    );
+    const id = await value('#version'),
+      saved = await (await fetch(base + 'api/versions/' + encodeURIComponent(id))).json();
+    const lane = saved.parts.sort((a, b) => a.startBar - b.startBar);
+    assert.deepEqual(
+      lane.map((p) => [p.mic, p.startBar, p.endBar]),
+      [
+        [2, 2, 5],
+        [2, 5, 9],
+      ],
+    );
+    assert.equal(lane[0].rate, 2);
+    assert.equal(lane[0].mode, 'hold');
+    assert.equal(lane[1].delay.beats, 0.5);
+    assert.equal(lane[1].delay.decay, 0.37);
+    assert.equal(lane[1].delay.resetBar, 7);
+    assert.equal(saved.glideByBar['2']['5'], 145);
+    assert.equal(saved.final, true);
+    const direct = await fetch(base + 'api/lyrics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ draft: saved }),
+    });
+    assert.ok((await direct.json()).words.some((w) => w.mic === 2 && w.text === 'First'));
+    await page.select('#range', '1');
+    await page.select('#solo', '2');
+    await page.click('#play');
+    await readyAudio();
+    assert.equal(await page.$eval('#audio', (a) => a.loop), true);
+    await page.click('#stop');
+    await page.click('#blank');
+    assert.equal((await page.$$('.block')).length, 0);
+    await page.select('#version', id);
+    await page.waitForFunction(() => document.querySelectorAll('.block').length === 2);
+    await input('#jump', 5);
+    await page.select('#mic', '2');
+    assert.equal(await value('#glide'), '145');
+    await page.select('#source-filter', 'all');
+    await input('#lyrics-search', 'firework Come', 'input');
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll('.result').length === 1 &&
+        document.querySelector('.result').textContent.includes('Come'),
+    );
+    const before = await page.$eval('#favorite', (el) => el.getAttribute('aria-pressed'));
+    await page.click('#favorite');
+    await page.waitForFunction(
+      (v) => document.querySelector('#favorite').getAttribute('aria-pressed') !== v,
+      {},
+      before,
+    );
+    await page.setViewport({ width: 390, height: 844, isMobile: true, deviceScaleFactor: 1 });
+    await page.waitForFunction(() => document.querySelector('#match')?.options.length >= 4);
+    assert.ok(
+      await page.evaluate(() => document.documentElement.scrollWidth <= 391),
+      'phone layout fits viewport',
+    );
+    await page.click('#blank');
+    await input('#name', 'Empty version');
+    await page.click('#save');
+    await page.waitForFunction(() =>
+      document.querySelector('#save-status').textContent.startsWith('Saved Empty version'),
+    );
+    // Let a real save reach SQLite, then delay its response while the operator keeps editing.
+    await page.evaluate(() => {
+      const original = window.fetch.bind(window);
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        if (String(args[0]) === window.delayRoute) {
+          window.delayRoute = null;
+          await new Promise((resolve) => {
+            window.releaseResponse = resolve;
+          });
+        }
+        return response;
+      };
+      window.delayRoute = 'api/versions';
+    });
+    await input('#name', 'Save while editing');
+    await page.click('#save');
+    await page.waitForFunction(() => typeof window.releaseResponse === 'function');
+    await input('#glide', 270);
+    await page.evaluate(() => {
+      window.releaseResponse();
+      delete window.releaseResponse;
+    });
+    await page.waitForFunction(() =>
+      document.querySelector('#save-status').textContent.includes('Subsequent edits'),
+    );
+    assert.equal(await value('#glide'), '270');
+    // A rendered mix may arrive after a control was changed. It must never start playing.
+    await page.evaluate(() => {
+      window.delayRoute = 'api/preview';
+    });
+    await page.click('#play');
+    await page.waitForFunction(() => typeof window.releaseResponse === 'function');
+    await input('#glide', 290);
+    await page.evaluate(() => {
+      window.releaseResponse();
+      delete window.releaseResponse;
+    });
+    await page.waitForFunction(
+      () => document.querySelector('#audio').hidden && document.querySelector('#stop').disabled,
+    );
+    assert.deepEqual(errors, []);
+    console.log('Song builder browser tests passed.');
+  } catch (err) {
+    const out = process.env.BUILDER_TEST_EVIDENCE || 'build/evidence/song-builder';
+    fs.mkdirSync(out, { recursive: true });
+    await page.screenshot({ path: path.join(out, 'editor-failure.png'), fullPage: true });
+    fs.writeFileSync(
+      path.join(out, 'editor-failure.txt'),
+      JSON.stringify({ errors, status: await text('#status'), body: await text('main') }, null, 2),
+    );
+    throw err;
+  } finally {
+    await browser.close();
+  }
+}
+run().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

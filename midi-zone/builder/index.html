@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#13241e" />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="builder.css" />
+    <title>Song builder · MIDI Zone</title>
+  </head>
+  <body>
+    <header class="mast">
+      <span class="brand">MIDI Zone</span><span class="brand-sub">Song builder</span>
+    </header>
+    <main>
+      <div class="song-head">
+        <div>
+          <p id="artist"></p>
+          <h1 id="title">Choose a song</h1>
+        </div>
+        <button id="favorite" aria-pressed="false" disabled>☆ Top song</button>
+      </div>
+      <div class="song-controls">
+        <label>Find a lead song<input id="song-search" type="search" placeholder="Song or artist" /></label
+        ><label>Lead recording<select id="song"></select></label
+        ><label>MIDI arrangement<select id="arrangement"></select></label>
+      </div>
+      <p id="status" role="status">Loading library…</p>
+      <div id="workspace" hidden>
+        <section class="work">
+          <div class="section-heading">
+            <h2>Arrangement</h2>
+            <button id="blank">Start blank</button>
+          </div>
+          <div class="option-bar">
+            <label>Auto match<select id="match"></select></label
+            ><label
+              >Saved version<select id="version">
+                <option value="">Choose a version</option>
+              </select></label
+            >
+          </div>
+          <details id="preferences">
+            <summary>Match preferences</summary>
+            <div class="fields">
+              <label
+                >Musical variation<select id="variation">
+                  <option value="fixed">Keep the same tones</option>
+                  <option value="varied">Vary the voicing</option>
+                </select></label
+              >
+              <label
+                >Lyrics<select id="variety">
+                  <option value="refrain">Repeat refrains</option>
+                  <option value="varied">Vary the lyrics</option>
+                </select></label
+              >
+              <label
+                >Rank matches by<select id="relationship">
+                  <option value="fit">Musical fit</option>
+                  <option value="opposite">Opposite moods</option>
+                  <option value="words">Shared words</option>
+                  <option value="themes">Shared themes</option>
+                  <option value="favorites">Top songs</option>
+                </select></label
+              >
+            </div>
+            <button id="rematch">Find same-song matches</button>
+          </details>
+          <p id="summary" class="muted" hidden></p>
+          <div class="transport">
+            <button id="play" class="primary">▶ Listen</button><button id="stop" disabled>Stop</button
+            ><label
+              >Listen to<select id="range">
+                <option value="4">4 bars</option>
+                <option value="1">1 bar</option>
+                <option value="8">8 bars</option>
+                <option value="whole">Whole song</option>
+              </select></label
+            ><label
+              >Mix<select id="solo">
+                <option value="">All mics + lead</option>
+                <option value="1">Solo mic 1</option>
+                <option value="2">Solo mic 2</option>
+                <option value="3">Solo mic 3</option>
+              </select></label
+            ><label class="check"><input type="checkbox" id="loop" checked />Loop</label>
+          </div>
+          <audio controls id="audio" hidden></audio>
+          <div id="karaoke" aria-label="Active lyrics" hidden></div>
+          <div class="timeline-head">
+            <h3>Lead song timeline</h3>
+            <div>
+              <button id="previous" aria-label="Previous bars">‹</button
+              ><label class="inline">Bar <input id="jump" type="number" step="1" /></label
+              ><button id="next" aria-label="Next bars">›</button>
+            </div>
+          </div>
+          <div id="timeline" aria-label="Original song bars and three microphone lanes"></div>
+        </section>
+        <div class="edit-columns">
+          <section id="picker">
+            <div class="section-heading">
+              <h2>Vocal sections</h2>
+              <span id="section-count" class="muted"></span>
+            </div>
+            <input
+              id="lyrics-search"
+              type="search"
+              aria-label="Find vocal sections by lyric, title or artist"
+              placeholder="Find lyrics, song or artist…"
+            />
+            <label
+              >From<select id="source-filter">
+                <option value="current">This recording</option>
+                <option value="all">Song library</option>
+              </select></label
+            >
+            <div id="sections"></div>
+          </section>
+          <section id="inspector">
+            <div class="section-heading">
+              <h2 id="position"></h2>
+              <label
+                >Mic<select id="mic">
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                </select></label
+              >
+            </div>
+            <div id="placed"></div>
+            <p id="source-name" class="quote">Choose a vocal section.</p>
+            <label>Vocal line<select id="voice"></select></label>
+            <div class="toolbar">
+              <button id="audition">▶ Preview vocal MIDI</button
+              ><button id="hear-guide" hidden>Hear recorded words</button
+              ><button id="add" class="primary">Place at bar</button>
+            </div>
+            <fieldset>
+              <legend>Cover these MIDI parts</legend>
+              <div id="anchors"></div>
+            </fieldset>
+            <div class="fields">
+              <label
+                >Voice between syllables<select id="mode">
+                  <option value="gated">Gated</option>
+                  <option value="hold">Gapless hold</option>
+                </select></label
+              ><label
+                >Phrase speed<select id="rate">
+                  <option value=".5">Half speed</option>
+                  <option value="1" selected>Original</option>
+                  <option value="2">Double speed</option>
+                </select></label
+              ><label
+                >Glide at this bar (ms)<input id="glide" type="number" min="0" max="2000" step="1" value="0"
+              /></label>
+            </div>
+            <details>
+              <summary>Timing and effects</summary>
+              <div class="fields">
+                <label
+                  >Vocal offset (beats)<input
+                    id="offset"
+                    type="number"
+                    min="-16"
+                    max="16"
+                    step=".125"
+                    value="0" /></label
+                ><label
+                  >Sustain (ms)<input
+                    id="sustain"
+                    type="number"
+                    min="0"
+                    max="4000"
+                    step="10"
+                    value="0" /></label
+                ><label
+                  >Delay interval<select id="delay">
+                    <option value="0">Off</option>
+                    <option value=".25">Sixteenth note</option>
+                    <option value=".5">Eighth note</option>
+                    <option value=".75">Dotted eighth</option>
+                    <option value="1">Quarter note</option>
+                    <option value="2">Half note</option>
+                    <option value="4">Whole note</option>
+                  </select></label
+                ><label>Echo decay (%)<input id="decay" type="number" min="0" max="99" value="40" /></label
+                ><label
+                  >Reset echo on bar<input id="reset" type="number" step="1" placeholder="Chunk end"
+                /></label>
+              </div>
+            </details>
+            <div id="edges" hidden>
+              <div class="fields">
+                <label>First bar<input id="start" type="number" step="1" /></label
+                ><label>Last bar<input id="end" type="number" step="1" /></label>
+              </div>
+              <button id="remove">Remove chunk</button>
+            </div>
+            <details id="returns" hidden>
+              <summary>Matching bars</summary>
+              <div id="return-list"></div>
+              <button id="apply-returns">Place selected returns</button>
+            </details>
+          </section>
+        </div>
+        <section class="save">
+          <h2>Save a version</h2>
+          <div class="toolbar">
+            <label>Version name<input id="name" maxlength="120" placeholder="Version name" /></label
+            ><label class="check"><input type="checkbox" id="final" />Final for performance</label
+            ><button id="save" class="primary">Save as version</button>
+          </div>
+          <p id="save-status" class="muted" role="status"></p>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="editor.js"></script>
+  </body>
+</html>

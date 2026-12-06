@@ -5,7 +5,7 @@
 <main id="main"><header class="song"><div><p id="artist"></p><h1 id="title">Loading library…</h1></div></header>
 <div id="beat-approval"><button id="approve-beat" disabled>Approve beat</button> <span id="approval-state" role="status"></span></div>
 <p id="beat-note" hidden><strong>Beat ambiguous.</strong> <span id="beat-reason"></span> <a id="beat-report">View beat review</a></p>
-<section class="player"><div class="player-head"><div><span class="kicker">Piano roll</span><h2 id="variant-title">All parts</h2></div><span id="tempo"></span></div>
+<section class="player"><div class="player-head"><div><span class="kicker">Piano roll</span><h2 id="variant-title">All parts</h2></div><div><a id="open-builder" href="./builder/">Song builder</a> <span id="tempo"></span></div></div>
 <canvas id="roll" aria-label="Piano roll showing MIDI pitches and their timing"></canvas><input id="seek" type="range" min="0" max="1" step=".01" value="0" aria-label="Playback position">
 <div id="karaoke" aria-label="Karaoke lyrics" hidden></div>
 <div class="transport"><button id="play" class="accent" disabled>▶ Play</button><span id="bar"></span><span id="time">0:00 / 0:00</span><button id="chorus" hidden>Chorus</button><button id="loop" aria-pressed="false">Loop 4 bars</button><select id="sound" aria-label="MIDI preview sound"><option value="vox">Synth Vox</option><option value="written">Written instruments</option></select><select id="speed" aria-label="Playback speed"><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option></select></div><div id="state" role="status"></div></section>

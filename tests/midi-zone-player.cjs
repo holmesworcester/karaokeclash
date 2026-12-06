@@ -199,6 +199,11 @@ async function run() {
       await page.$eval('#seek',(e,t)=>{e.value=t;e.dispatchEvent(new Event('input'));},t);
       assert.equal(await page.$eval('#bar',e=>e.textContent),label);
     }
+    const builderLink=new URL(await page.$eval('#open-builder',e=>e.href));
+    assert.equal(builderLink.pathname,'/builder/');
+    assert.equal(builderLink.searchParams.get('song'),'firework-test');
+    assert.equal(builderLink.searchParams.get('bar'),'3');
+    assert.equal(Number(builderLink.searchParams.get('time')),2.5);
     await page.$eval('#seek',e=>{e.value=.55;e.dispatchEvent(new Event('input'));});
     await page.click('#loop');await page.click('#play');
     // Four measured bars from .55 end at 4.8 after crossing the longer second bar.
