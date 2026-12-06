@@ -64,13 +64,15 @@ class MicControls(unittest.TestCase):
         }
         library = SongLibrary()
         self.addCleanup(library.destroy)
-        library.show_catalog(songs, songs)
+        for key, song in songs.items():
+            song["id"] = key
+        library.show_catalog(songs, backing_loops(songs))
         for key, expected in (("work/full", ["Work It", "Missy Elliott"]),
                               ("blue/full", ["Blue (Da Ba Dee)", "Eiffel 65"]),
                               ("tipsy/full", ["Tipsy (Club Mix)", "J-Kwon"])):
             row = library.items[key]
             labels = [w.get_text() for w in descendants(row) if isinstance(w, Gtk.Label)]
-            self.assertEqual(labels, expected)
+            self.assertEqual(labels, expected + ["Backing only"])
             self.assertEqual(row.get_accessible().get_name(), " · ".join(expected))
         self.assertIn(albums, library.items["work/full"].get_tooltip_text())
         library.search.set_text("under construction")

@@ -78,3 +78,11 @@ scripts/install-downbeat-model
 scripts/install-pitch-model
 /usr/bin/python3 tests/scripted_import_smoke.py
 """
+
+[tasks.test-desk-playlist]
+description = "Build the desk and drive playlist gestures, the audience window and stereo playback under Xvfb"
+run = "bash scripts/test-desk.sh --playlist"
+
+[tasks.test-installed-playlist]
+description = "Exercise the playlist on the provisioned recording library and compare rendered stereo to its backings"
+run = "bash scripts/test-desk.sh --playlist-installed"

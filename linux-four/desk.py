@@ -26,6 +26,7 @@ from audio import IDS, PARAMS, VOICES, decode
 from audience import Audience, MIC_NAMES, grid_position, mic_panel, transport_bar
 from playback import catalog, playback_files
 from routing import SongLibrary, SongTarget
+from performance_playlist import PerformancePlaylist
 from song_import import SongImport
 from test_mode import TestMode, VOCAL_SOURCES
 from dial import Dial
@@ -300,7 +301,9 @@ class Desk:
         header = Gtk.Box(spacing=6)
         self.play = button("Play", self.play_pause)
         self.play.set_tooltip_text("Play or pause (Space)")
-        self.library = SongLibrary()
+        self.play.set_name("transport.play")
+        self.playlist = PerformancePlaylist(self)
+        self.library = SongLibrary(self.playlist.enqueue)
         self.test = TestMode(self)
         self.window.connect("key-press-event", self.transport_key)
         self.stage.connect("key-press-event", self.transport_key)
@@ -318,8 +321,12 @@ class Desk:
             button.playing {background-image:none;background-color:#c5dfbf;color:#18371d;}
             button.queued {background-image:none;background-color:#ffde98;color:#382808;}
         """)
+        self.playlist.add_button(header, "previous", "Previous song", lambda: self.playlist.step(-1),
+                                 "media-skip-backward-symbolic")
+        header.pack_start(self.play, False, False, 0)
+        self.playlist.add_button(header, "next", "Next song", lambda: self.playlist.step(1),
+                                 "media-skip-forward-symbolic")
         for w in [
-            self.play,
             self.mute,
             Gtk.Label(label="Ceiling dBFS"),
             self.ceiling,
@@ -369,7 +376,22 @@ class Desk:
         library = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL, spacing=8, width_request=215
         )
-        library.pack_start(self.library, True, True, 0)
+        search = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        search.pack_start(Gtk.Label(label="Song search", xalign=0), False, False, 0)
+        search.pack_start(self.library, True, True, 0)
+        actions = Gtk.Box(spacing=3)
+        for ident, label, action in (("enqueue", "Enqueue", self.playlist.enqueue),
+                                     ("play_next", "Play next", self.playlist.play_next)):
+            self.playlist.add_button(actions, ident, label, lambda fn=action: fn(self.library.selected_key()))
+        self.playlist.add_button(actions, "insert", "Insert before selected row",
+                                 lambda: self.playlist.enqueue(self.library.selected_key(),
+                                                               self.playlist.index(self.playlist.selected())),
+                                 "list-add-symbolic")
+        search.pack_end(actions, False, False, 0)
+        split = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+        split.pack1(search, True, False)
+        split.pack2(self.playlist, True, False)
+        library.pack_start(split, True, True, 0)
         library.add(Gtk.Separator())
         self.jobs = SongImport(self)
         library.pack_start(self.jobs, False, False, 0)
@@ -390,6 +412,8 @@ class Desk:
         self.master()
         self.apply_mutes()
         self.seek.set_sensitive(False)
+        if self.playlist.current:
+            self.load_playlist_item(self.playlist.current, False)
         GLib.timeout_add(35, self.tick)
 
     def save(self):
@@ -409,11 +433,16 @@ class Desk:
         self.loops = backing_loops(self.songs)
         self.audio.zone.bind(self.songs, self.loops)
         self.section_menus = {}
-        self.library.show_catalog(self.songs, self.loops)
+        self.library.show_catalog(self.songs, self.loops, self.has_midi)
+        self.playlist.refresh()
         groups = {family_key(self.songs[group]): group for group in self.loops}
         self.song_families = {
             key: groups[family_key(song)] for key, song in self.songs.items()
         }
+
+    def has_midi(self, key):
+        score = self.audio.backing_ids.get(key, self.songs[key].get("scoreId", key))
+        return self.audio.zone.reference(key, "full") or (score and self.audio.call("has_carrier", score.encode()))
 
     def source_button(self, slot):
         first = next(iter(self.source_buttons.values()), None)
@@ -998,6 +1027,47 @@ class Desk:
 
     def set_song_assignment(self, lane, field, value):
         self.strips[lane][field] = value
+        if hasattr(self, "playlist"):
+            self.playlist.remember_assignment(lane, field, value)
+
+    def load_playlist_item(self, item, play):
+        # A playlist change starts a new performance from its downbeat. Discard
+        # outstanding section launches and decodes on the outgoing song clock.
+        self.audio.call("transport", 0, False)
+        self.cancel_launch()
+        self.ready = self.resume_playing = self.test.start_when_ready = False
+        self.playing_slot = self.selected_mix = self.backing = self.master_clock = None
+        self.active_path = self.active_assignment = self.backing_slot = None
+        self.duration = 0
+        self.shown_source = (0, None)
+        self.slot_clocks.clear()
+        self.loop_choices.clear()
+        self.actions.clear()
+        self.nudges.clear()
+        key = item["song"] if item and item["song"] in self.songs else None
+        targets = item["targets"] if key else {}
+        modes = self.session.get("playlist_hear_modes", {})
+        for i, mic in enumerate(self.strips):
+            saved = targets.get(str(i), {})
+            lyrics = saved.get("lyrics")
+            mic["lyrics"] = lyrics if lyrics in self.songs else key
+            anchor = saved.get("anchor")
+            default = modes.get(str(i), key or "natural")
+            mic["anchor"] = anchor if anchor in self.songs or anchor in ("natural", "autotune") else default
+        for i, mic in enumerate(self.strips):
+            if resolve(self.strips, i) is None:
+                mic["anchor"] = key or "natural"
+        for pair in self.bar_pairs.values():
+            saved = targets.get(f"pair:{pair['first']}:{pair['second']}")
+            pair["lyrics"] = saved if saved in self.songs else self.strips[pair["first"]]["lyrics"]
+        self.configure()
+        if key:
+            self.resume_playing = play and self.open_audio()
+            for slot in self.source_buttons:
+                self.assignment_changed(slot)
+        elif item:
+            self.info = "Unavailable · " + item["label"]
+        self.refresh_loop_controls()
 
     def pitch_mask(self, lane):
         source = resolve(self.strips, lane)
@@ -1136,6 +1206,8 @@ class Desk:
             bed = task.result() if task else None
             seconds = len(bed) / 96000 if task else self.source_seconds
             region = self.scored_region(family, choice, song, seconds)
+            if self.playlist.current and choice == "full":
+                region["loop"] = False
             if not self.audio.prepare_track(bed, None, region):
                 raise ValueError("Backing contains no audio in this cut")
             playing = bool(self.audio.call("playing")) if self.ready else self.resume_playing
@@ -1192,6 +1264,7 @@ class Desk:
             self.backing_unavailable("Backing unavailable · " + str(exc))
 
     def backing_unavailable(self, message):
+        self.resume_playing = False
         self.audio.call("backing_enabled", False)
         self.backing_slot = None
         self.info = message
@@ -1327,6 +1400,12 @@ class Desk:
 
     def play_pause(self):
         self.test.start_when_ready = False
+        if self.playlist.entries and not self.playlist.current and not self.audio.call("playing"):
+            self.playlist.activate(self.playlist.entries[0]["id"], True)
+            return
+        if self.playlist.current and (self.playlist.ended or (not self.ready and not self.loading)):
+            self.playlist.activate(self.playlist.state["current"], True)
+            return
         if self.loading and not self.ready:
             if self.open_audio():
                 self.resume_playing = not self.resume_playing
@@ -1351,6 +1430,7 @@ class Desk:
 
     def seek_change(self, w):
         if self.ready and not self.updating:
+            self.playlist.ended = False
             self.cancel_launch()
             self.actions.clear()
             self.audio.call("transport", 1, round(w.get_value() * 48000))
@@ -1453,6 +1533,7 @@ class Desk:
         self.apply_slot_actions()
         if self.loading and self.loading.done():
             self.install()
+        self.playlist.check_end()
         if self.pending:
             p = self.pending
             beats = max(0, 4 * (self.master_clock.bar(p["boundary"]) - self.conductor_bar()))
@@ -1533,6 +1614,8 @@ class Desk:
         self.jobs.close()
         for i in range(4):
             self.stop_worker(i)
+        if self.dirty:
+            GLib.source_remove(self.dirty)
         self.flush()
         self.pool.shutdown(wait=True, cancel_futures=True)
         self.audio.close()

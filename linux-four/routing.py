@@ -8,6 +8,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gtk, Pango
 
+from backing_loops import family_key
 from playlist import Playlist, searchable
 
 SONG = Gtk.TargetEntry.new("application/x-karaoke-song", Gtk.TargetFlags.SAME_APP, 0)
@@ -18,10 +19,30 @@ _EDITION_SUFFIX = re.compile(rf"(?:\s*\({_EDITION}\)|\s*\[{_EDITION}\]|\s+[-–�
 
 
 class SongLibrary(Playlist):
-    def __init__(self):
-        super().__init__("Song library", "Search songs or artists", lambda key: None)
+    def __init__(self, enqueue=None):
+        super().__init__("Song library", "Search songs, artists or lyrics", lambda key: None)
+        self.enqueue = enqueue
+        self.search.set_name("library.search")
+        self.rows.set_name("library.song")
+        self.rows.set_activate_on_single_click(False)
+        self.rows.connect("key-press-event", self.result_key)
+        self.search.connect("activate", self.search_activate)
 
         self.request_rows = {}
+
+    def selected_key(self):
+        return getattr(self.rows.get_selected_row(), "key", None)
+
+    def result_key(self, _, event):
+        if self.enqueue and event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            return self.enqueue(self.selected_key())
+        return False
+
+    def search_activate(self, *_):
+        key = self.selected_key() or next((k for k, row in self.items.items() if row.get_child_visible()), None)
+        if self.enqueue and key:
+            self.rows.select_row(self.items[key])
+            self.enqueue(key)
 
     def show_requests(self, records, action):
         # Only user-visible changes rebuild a row, preserving an expanded prompt
@@ -82,14 +103,34 @@ class SongLibrary(Playlist):
             self.request_rows[job] = row
             row.show_all()
 
-    def show_catalog(self, songs, loops):
+    def show_catalog(self, songs, loops, midi_available=None):
         entries = []
         for key in loops:
             song = songs[key]
             title = _EDITION_SUFFIX.sub("", song["title"]) or song["title"]
             entries.append((key, title, song.get("artist", ""), ""))
         self.refill(sorted(entries, key=lambda row: (row[1].casefold(), row[2].casefold())))
-        for key in loops:
+        families = {}
+        for key, song in songs.items():
+            families.setdefault(family_key(song), []).append(song)
+        for key, options in loops.items():
+            row = self.items[key]
+            # Index the already-loaded lyric sheets, including alternate cuts,
+            # once per catalog refresh. Typing never reads a media file.
+            editions = families[family_key(songs[key])]
+            words = " ".join(word for song in editions for lines in song.get("rows", {}).values()
+                             for phrase, _ in lines for word in phrase)
+            row.terms += " " + searchable(songs[key]["title"] + " " + words)
+            guide = any(song.get("guide") and song["guide"].is_file() for song in editions)
+            midi = (midi_available(key) if midi_available is not None else bool(songs[key].get("score")))
+            has_sections = any(option.startswith("section/") for option in options)
+            badges = [text for available, text in ((guide, "Vocals"), (midi, "MIDI"), (has_sections, "Sections"))
+                      if available]
+            label = Gtk.Label(label=" · ".join(badges) or "Backing only", xalign=0)
+            label.get_style_context().add_class("dim-label")
+            row.get_child().get_child().add(label)
+            label.show()
+            row.get_accessible().set_description(label.get_text())
             request = songs[key].get("importRequest")
             if request:
                 row = self.items[key]
@@ -103,6 +144,8 @@ class SongLibrary(Playlist):
         for key, row in self.items.items():
             # Imported song IDs can end in /full. Search the displayed song and artist.
             row.terms = searchable(row.get_accessible().get_name())
+            for label in row.get_child().get_children():
+                label.set_max_width_chars(28)
             source = Gtk.EventBox()
             content = row.get_child()
             row.remove(content)
@@ -110,6 +153,12 @@ class SongLibrary(Playlist):
             row.add(source)
             source.show_all()
             source.connect("button-press-event", lambda _, event, r=row: self.rows.select_row(r) or False)
+            if self.enqueue:
+                # A single tap selects a result for the existing Hear/See targets.
+                gesture = Gtk.GestureMultiPress.new(source)
+                gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                gesture.connect("released", lambda g, n, x, y, k=key: self.enqueue(k) if n == 2 else None)
+                source.tap = gesture
             source.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [SONG], Gdk.DragAction.COPY)
             source.connect("drag-begin", self.show_drag_preview)
             source.connect("drag-data-get", self.drag_song, key)

@@ -16,6 +16,11 @@ if [[ ${1:-} == --source ]]; then
            test_tempo.RoomTempo.test_legacy_prepared_main_discards_partial_bars_at_both_ends
            test_recording_parts.RecordingParts.test_sliding_effect_drum_hits_and_guitar_partials_are_not_separate_keys
            test_recording_parts.RecordingParts.test_source_pan_reaches_the_monitor_clear_hold_and_tal_sidechain)
+elif [[ ${1:-} == --playlist || ${1:-} == --playlist-installed ]]; then
+    cases=(-v test_desk_playlist)
+    if [[ $1 == --playlist-installed ]]; then
+        export KARAOKE_TEST_INSTALLED_PLAYLIST=1
+    fi
 elif [[ ${1:-} == --routing ]]; then
     cases=(-v test_audio_routing test_tempo test_held_effects test_atc_carrier test_vocoder_bass test_voice_state)
 elif [[ ${1:-} == --import-scope ]]; then
@@ -41,15 +46,17 @@ if [[ $# == 0 ]]; then
     export KARAOKE_TTS_MODEL_DIR="${KARAOKE_TTS_MODEL_DIR:-$work/kokoro-v1}"
     scripts/install-speech-model "$KARAOKE_TTS_MODEL_DIR"
 fi
-if [[ ${1:-} != --source ]]; then scripts/desk-data link; fi
-scripts/install-downbeat-model
-scripts/install-transcript-model
+if [[ ${1:-} != --source && ${1:-} != --playlist ]]; then scripts/desk-data link; fi
+if [[ ${1:-} != --playlist* ]]; then
+    scripts/install-downbeat-model
+    scripts/install-transcript-model
+fi
 scripts/install-pitch-model
 scripts/install-tal-vst3
 scripts/install-chorale-vst3
 KARAOKE_DESK_ENGINE=$(scripts/build-engine.sh "${KARAOKE_LINUX_BUILD:-$KARAOKE_RUNTIME/build/linux-four}")
 export KARAOKE_STATE="$work/session.json"
-export KARAOKE_MIDI_ZONE="$work/midi-zone"
+if [[ ${1:-} != --playlist-installed ]]; then export KARAOKE_MIDI_ZONE="$work/midi-zone"; fi
 # Keep installed recordings in catalog tests, with a private request queue.
 installed_songs=$(PYTHONPATH="$KARAOKE_RUNTIME/linux-four" /usr/bin/python3 -c 'from library import IMPORTS; print(IMPORTS.resolve())')
 export KARAOKE_IMPORTS="$work/songs"
@@ -57,7 +64,13 @@ mkdir "$KARAOKE_IMPORTS"
 for manifest in "$installed_songs"/*/song.json; do
     [[ -f $manifest ]] || continue
     folder=${manifest%/*}
-    ln -s "$folder" "$KARAOKE_IMPORTS/${folder##*/}"
+    if [[ ${1:-} == --playlist-installed ]]; then
+        # Private directory entries allow the mixer to replace a derived cache
+        # without writing to an installed import or exposing the live job queue.
+        cp -as "$folder" "$KARAOKE_IMPORTS/${folder##*/}"
+    else
+        ln -s "$folder" "$KARAOKE_IMPORTS/${folder##*/}"
+    fi
 done
 export KARAOKE_DESK_ENGINE
 export PYTHONPATH="$PWD/tests:$KARAOKE_RUNTIME/linux-four"

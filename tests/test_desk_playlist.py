@@ -1,0 +1,307 @@
+"""GTK input, audience rendering and native stereo output, on an isolated X display."""
+import ctypes
+import os
+from contextlib import ExitStack
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import wave
+from unittest.mock import patch
+
+import cairo
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
+from desk import Desk, Gdk, GLib, Gtk
+from desk_audio import DeskAudio
+from audio import FP, decode
+from clip_clock import grid_position
+from playback import playback_files
+
+
+def pump(seconds=.025):
+    until = time.monotonic() + seconds
+    while True:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        if time.monotonic() >= until:
+            return
+        time.sleep(.003)
+
+
+def render(desk, frames):
+    left, right = np.zeros((2, frames), dtype="f4")
+    desk.audio.call("render", None, left.ctypes.data_as(FP), right.ctypes.data_as(FP), frames)
+    return np.stack((left, right))
+
+
+def point(widget, x, y):
+    top = widget.get_toplevel()
+    tx, ty = widget.translate_coordinates(top, x, y)
+    _, ox, oy = top.get_window().get_origin()
+    return tx + ox, ty + oy
+
+
+def pointer(*args):
+    with subprocess.Popen(["xdotool", *map(str, args)]) as proc:
+        while proc.poll() is None:
+            pump(.005)
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, proc.args)
+    pump()
+
+
+def drag(start, end):
+    pointer("mousemove", *start, "mousedown", 1)
+    for n in range(1, 9):
+        pointer("mousemove", *(round(a + (b-a)*n/8) for a, b in zip(start, end)))
+    pointer("mouseup", 1)
+
+
+def tap(widget, serial):
+    # Xvfb has no touchscreen. Feed paired GDK touch events through GTK's
+    # normal event dispatcher; each contact has its own opaque sequence token.
+    window = widget.get_window()
+    device = window.get_display().get_default_seat().get_pointer()
+    offset = next(f.get_offset() for f in Gdk.EventTouch.__info__.get_fields() if f.get_name() == "sequence")
+    _, ox, oy = window.get_origin()
+    for kind in (Gdk.EventType.TOUCH_BEGIN, Gdk.EventType.TOUCH_END):
+        event = Gdk.Event.new(kind)
+        event.touch.window = window
+        event.touch.x = event.touch.y = 8
+        event.touch.x_root, event.touch.y_root = ox + 8, oy + 8
+        event.touch.time = int(time.monotonic()*1000) % 2**32
+        event.touch.emulating_pointer = True
+        event.set_device(device)
+        event.set_source_device(device)
+        ctypes.c_void_p.from_address(hash(event) + offset).value = serial
+        Gtk.main_do_event(event)
+        pump(.01)
+
+
+class PlaylistDesk(unittest.TestCase):
+    def desk(self):
+        desk = Desk()
+        self.windows.callback(desk.window.destroy)
+        # Exercise the production mixer in-process, disconnected from JACK.
+        desk.open_audio = lambda: True
+        desk.jobs.poll()
+        desk.show_stage()
+        desk.window.get_window().raise_()
+        pump()
+        return desk
+
+    def result(self, desk, key, query):
+        desk.library.search.set_text(query)
+        pump()
+        row = desk.library.items[key]
+        self.assertTrue(row.get_child_visible())
+        rect = row.get_allocation()
+        desk.library.scroll.get_vadjustment().clamp_page(rect.y, rect.y + rect.height)
+        pump()
+        return row.get_child()
+
+    def order(self, desk):
+        return [row["song"] for row in desk.playlist.entries]
+
+    def queue_actions(self, desk, a, b, c):
+        q = desk.playlist
+        names = [desk.songs[key]["title"] for key in (a, b, c)]
+        first = self.result(desk, a, names[0])
+        tap(first, 1001)
+        self.assertEqual(desk.library.selected_key(), a)
+        self.assertEqual(self.order(desk), [])
+        tap(first, 1002)
+        self.assertEqual(self.order(desk), [a])
+        third = self.result(desk, c, names[2])
+        pointer("mousemove", *point(third, 12, 12), "click", "--repeat", 2, "--delay", 80, 1)
+        self.assertEqual(self.order(desk), [a, c])
+        self.assertIsNone(q.current)
+        self.assertFalse(desk.audio.call("playing"))
+        self.assertTrue(all(s["lyrics"] is None for s in desk.strips))
+        desk.play.clicked()
+        desk.install()
+        self.assertTrue(desk.audio.call("playing"))
+        self.assertEqual(q.current["song"], a)
+        self.assertTrue(desk.stage.get_mapped())
+        first_id = q.current["id"]
+        second = self.result(desk, b, names[1])
+        def row_point(i, bottom=False):
+            path = Gtk.TreePath.new_from_indices([i])
+            rect = q.rows.get_background_area(path, q.rows.get_column(0))
+            xy = q.rows.convert_bin_window_to_widget_coords(12, rect.y + (rect.height-2 if bottom else 2))
+            return point(q.rows, *xy)
+        drag(point(second, 12, 12), row_point(1))
+        self.assertEqual(self.order(desk), [a, b, c])
+        drag(row_point(2, True), row_point(0))
+        self.assertEqual(self.order(desk), [c, a, b])
+        self.assertEqual(q.current["id"], first_id)
+        third = self.result(desk, c, names[2])
+        pointer("mousemove", *point(third, 12, 12), "click", 1)
+        q.controls["play_next"].clicked()
+        self.assertEqual(self.order(desk), [c, a, c, b])
+        self.assertEqual(q.current["id"], first_id)
+        self.assertEqual(desk.active_assignment, a)
+        self.assertTrue(desk.audio.call("playing"))
+
+    def named_dialog(self, desk, name, save):
+        def choose():
+            dlg = next(w for w in Gtk.Window.list_toplevels() if isinstance(w, Gtk.Dialog) and w.get_visible())
+            names = dlg.get_content_area().get_children()[0]
+            if save:
+                names.get_child().set_text(name)
+            dlg.response(Gtk.ResponseType.OK)
+            return False
+        GLib.idle_add(choose)
+        desk.playlist.controls["save" if save else "load"].clicked()
+
+    def test_gestures_audio_targets_end_behavior_and_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            songs = {}
+            for i, key in enumerate(("Alpha", "Bravo", "Charlie"), 1):
+                song = songs[key] = dict(id=key, title=key, track=key, label=key, artist="Band "+str(i),
+                    bpm=120, start=0, end=2, loop=False, rows={"lead": [([key, "refrain"], [(50, 400), (410, 900)])]})
+                with wave.open(str(root / (key+".wav")), "wb") as wav:
+                    wav.setparams((2, 2, 48000, 0, "NONE", ""))
+                    frames = np.tile([i*700, i*300], (96000, 1)).astype("i2")
+                    wav.writeframes(frames.tobytes())
+            with patch("desk.catalog", return_value=songs), patch("desk.STATE", root/"session.json"), \
+                    patch("desk.playback_files", side_effect=lambda s: (root/(s["id"]+".wav"),)*2), \
+                    patch.object(DeskAudio, "resources"), patch("song_import.IMPORTS", root), ExitStack() as self.windows:
+                desk = self.desk()
+                desk.tempo.set_value(120)
+                self.result(desk, "Alpha", "refrain band 1")
+                desk.set_song_assignment(3, "anchor", "mic:0")
+                desk.source_buttons[2].set_active(True)
+                self.queue_actions(desk, "Alpha", "Bravo", "Charlie")
+                self.assertEqual(desk.playing_slot, 2)
+                self.assertEqual(desk.strips[3]["anchor"], "mic:0")
+                np.testing.assert_allclose(render(desk, 2000)[:, -1]*32768, (700, 300), atol=1)
+                q = desk.playlist
+                self.assertEqual(q.after.get_active_id(), "continue")
+                desk.pair_panes(1, 2)
+                desk.cells[1][0].assign("Bravo")
+                desk.cells[2][1].assign("Charlie")
+                desk.strips[2]["reverb"] = 23
+                q.controls["next"].clicked()
+                desk.install()
+                self.assertTrue(all(s["lyrics"] == "Charlie" for s in desk.strips))
+                self.assertEqual(desk.strips[2]["reverb"], 23)
+                np.testing.assert_allclose(render(desk, 300)[:, -1]*32768, (2100, 900), atol=1)
+                q.controls["previous"].clicked()
+                desk.install()
+                self.assertEqual(desk.strips[2]["anchor"], "Charlie")
+                self.assertEqual(desk.bar_pairs[2]["lyrics"], "Bravo")
+                self.assertEqual(desk.stage.panes[1].song_for(desk.backing, None)["id"], "Bravo")
+                name = "Friday / early set"
+                self.named_dialog(desk, name, True)
+                # The audio callback stops on the exact outgoing boundary.
+                desk.seek.set_value(1.99)
+                ending = render(desk, 2000)
+                np.testing.assert_allclose(ending[:, :480]*32768, [[700]*480, [300]*480], atol=1)
+                np.testing.assert_array_equal(ending[:, 480:], 0)
+                desk.tick()
+                desk.install()
+                self.assertEqual(q.current["song"], "Charlie")
+                self.assertTrue(desk.audio.call("playing"))
+                q.after.set_active_id("stop")
+                desk.seek.set_value(1.99)
+                render(desk, 1000)
+                desk.tick()
+                self.assertEqual(q.current["song"], "Charlie")
+                self.assertFalse(desk.audio.call("playing"))
+                self.named_dialog(desk, name, False)
+                desk.install()
+                self.assertEqual(q.current["song"], "Alpha")
+                self.assertFalse(desk.audio.call("playing"))
+                desk.window.destroy()
+                restored = self.desk()
+                restored.install()
+                self.assertEqual(self.order(restored), ["Charlie", "Alpha", "Charlie", "Bravo"])
+                self.assertEqual(restored.playlist.current["song"], "Alpha")
+                self.assertEqual(restored.strips[1]["lyrics"], "Bravo")
+                self.assertEqual(restored.strips[3]["anchor"], "mic:0")
+                self.assertFalse(restored.audio.call("playing"))
+                self.assertEqual(restored.playlist.after.get_active_id(), "stop")
+                self.assertIn(name, restored.playlist.named)
+                # The final occurrence stops without wrapping, even with Continue enabled.
+                rq = restored.playlist
+                rq.after.set_active_id("continue")
+                rq.rows.row_activated(Gtk.TreePath.new_from_indices([3]), rq.rows.get_column(0))
+                restored.install()
+                restored.seek.set_value(1.99)
+                render(restored, 2000)
+                restored.tick()
+                self.assertEqual(rq.current["song"], "Bravo")
+                self.assertFalse(restored.audio.call("playing"))
+                # Keyboard entry enqueues, Alt+Up moves that occurrence, and Delete removes it.
+                restored.library.search.grab_focus()
+                restored.library.search.set_text("refrain band 1")
+                restored.library.search.emit("activate")
+                self.assertEqual(self.order(restored)[-1], "Alpha")
+                self.assertFalse(restored.audio.call("playing"))
+                path = Gtk.TreePath.new_from_indices([4])
+                rq.rows.set_cursor(path)
+                rq.rows.grab_focus()
+                restored.window.get_window().focus(Gdk.CURRENT_TIME)
+                pointer("key", "alt+Up")
+                self.assertEqual(self.order(restored)[-2:], ["Alpha", "Bravo"])
+                pointer("key", "Delete")
+                self.assertEqual(self.order(restored)[-1], "Bravo")
+                rq.rows.set_cursor(Gtk.TreePath.new_from_indices([1]))
+                restored.playlist.controls["remove"].clicked()
+                self.assertEqual(self.order(restored), ["Charlie", "Charlie", "Bravo"])
+                restored.playlist.controls["clear"].clicked()
+                self.assertEqual(self.order(restored), [])
+                self.assertFalse(restored.ready)
+                restored.window.destroy()
+
+    @unittest.skipUnless(os.environ.get("KARAOKE_TEST_INSTALLED_PLAYLIST"), "requires installed recordings")
+    def test_installed_library(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
+        self.windows = self.enterContext(ExitStack())
+        desk = self.desk()
+        a, b, c = ("studio-firework/full", "studio-closing-time/full", "Get Low")
+        self.queue_actions(desk, a, b, c)
+        q = desk.playlist
+        for key in (a, c):
+            sheet = desk.stage.panes[0].song_for(desk.backing, None)
+            self.assertEqual(sheet["id"], key)
+            self.assertIn("MIDI", desk.library.items[key].get_accessible().get_description())
+            self.assertIn("Vocals", desk.library.items[key].get_accessible().get_description())
+            if key == a:
+                self.assertIn("Sections", desk.library.items[key].get_accessible().get_description())
+            region = desk.backing
+            cue = next(spans[0][0]/1000 for rows in sheet["rows"].values() for _, spans in rows
+                       if spans and spans[0][0]/1000 > region["start"]+3)
+            pos = cue - region["start"]
+            bar = int(grid_position(region, cue))
+            bar_length = grid_position(region, bar+1, True) - grid_position(region, bar, True)
+            desk.tempo.set_value(240/bar_length)
+            desk.seek.set_value(pos)
+            pcm = render(desk, 4096)
+            ref = decode(playback_files(sheet)[0], 2, start=cue, seconds=.15).reshape(-1, 2)[:4096].T
+            correlation = np.corrcoef(pcm.ravel(), ref.ravel())[0, 1]
+            rms = np.sqrt(np.mean(pcm**2))
+            print(f"{sheet['title']}: rendered RMS {rms:.4f}, backing correlation {correlation:.4f}", flush=True)
+            self.assertGreater(rms, .002)
+            self.assertGreater(correlation, .93)
+            for i, pane in enumerate(desk.stage.panes):
+                self.assertEqual(desk.strips[i]["anchor"], key)
+                self.assertTrue(desk.carrier_names[i])
+                lines, _ = pane.lines_at(sheet, region, pos, None)
+                self.assertTrue(lines)
+                surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, pane.get_allocated_width(), pane.get_allocated_height())
+                pane.draw(cairo.Context(surface))
+                self.assertGreater(np.ptp(np.frombuffer(surface.get_data(), dtype="u1")), 80)
+            desk.seek.set_value(desk.duration-.03)
+            render(desk, 9600)
+            desk.tick()
+            desk.install()
+        self.assertEqual(q.current["song"], b)
+        print(f"Checked {len(desk.library.items)} library recordings and four audience panes", flush=True)

@@ -451,7 +451,7 @@ class DeskAudio(Audio):
             len(guide) // 2 if guide is not None else 0,
             round(start * 48000),
             round(end * 48000),
-            True,
+            region.get("loop", True),
             region["bpm"],
             round(a * 48000),
             round(b * 48000),

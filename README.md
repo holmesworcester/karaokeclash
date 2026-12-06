@@ -25,10 +25,15 @@ The desktop application and command use the same checkout. Its mixer builds on f
 
 On one display the operator desk opens first. Choose **Audience** to open the singer window. With a second display connected, the singer window opens fullscreen there. **F11** toggles fullscreen.
 
-Each launch starts with empty song targets and keeps your mic and audio settings.
-The library lists each song once, with its artist. Drag a song from the left library onto the microphone icon to set a mic’s vocal anchor,
-or onto the video icon to set its audience lyrics.
-You can also select a song and click its destination. Each mic exposes all
+**Song search** filters the whole library by title, artist or lyrics as you type. Results show available recorded vocals, MIDI and song sections. Double-click, double-tap or press Enter on a result to enqueue it. **Play next** puts it directly after the current row (first if the playlist has not started). Drag a result between playlist rows to insert it there, or select a destination row and tap the insert button.
+
+**Play** starts the first song or resumes the current one. The arrow beside the current row stays with that occurrence when you reorder, even if a song appears twice. Double-click or press Enter on a playlist row to play it. Previous and Next change songs, staying paused if the desk is paused. Drag rows or use the up/down buttons or Alt+Up/Down to reorder. Delete removes the selected row. Removing the current song cues its neighbor paused. Clear empties the list. Full songs continue to the next row by default and stop at the end of the list. Choose **Stop after song** to pause between singers. Selecting a practice section keeps looping it until you return to Full or change songs.
+
+Each playlist row starts with the full song on all four panes. Hear sets the vocal anchor and its MIDI, See sets the audience lyrics, and the selected ♫ pane supplies the backing. Mic effects, MIDI arrangement choices and Follow settings carry across songs. Drag a result onto a mic or video icon, or select the result and click its target, to override that assignment for the current row. Each occurrence remembers its own overrides. The desk reopens with the queue and current row restored, paused. The playlist’s Save and Load buttons store named sets. You can also use the mic and video targets with an empty playlist.
+
+The playlist checks run under Xvfb with xdotool, the Linux desk build dependencies and FFmpeg. `mise run test-desk-playlist` drives the gesture and transport checks with generated stereo recordings. `mise run test-installed-playlist` also uses the provisioned runtime, recording library and MIDI Zone index on the Framework. It checks all four audience panes and compares captured mixer samples with the matching recorded backing.
+
+Each mic exposes all
 dials for pulse, delay, compression, reverb and the level of a scored vocal lead.
 
 Each mic has one voice selection. **Vocoder Clear** plays the assigned notes and rests on the desk’s own synthesizer.
