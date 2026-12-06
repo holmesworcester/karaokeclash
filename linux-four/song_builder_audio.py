@@ -63,23 +63,43 @@ def section_index(zone_path, song_id):
     return sections_from_cut(_edition(zone_path, song_id)[1])
 
 
-def _find_stems(root, key):
+@lru_cache(maxsize=512)
+def _import_audio(path, mtime):
+    manifest = json.loads(path.read_text())
+    return {c['id']: (path.parent / c['audio'], manifest.get('loopFamily'), c.get('loopRole'), c.get('end'))
+            for c in manifest['cuts']}
+
+
+def _find_stems(root, key, cut):
     """Resolve only assets from this edition on the desk playback clock."""
     desk = root / 'private/linux-four'
     runtime_config = Path.home() / '.config/karaokeclash/runtime'
     runtime = os.environ.get('KARAOKE_RUNTIME') or (runtime_config.read_text().strip()
                                                      if runtime_config.is_file() else None)
     guides = []
+    imports = Path(os.environ.get('KARAOKE_IMPORTS', desk / 'songs'))
+    imported = None
     if '/' in key:
         group, cut_id = key.split('/', 1)
-        folder = Path(os.environ.get('KARAOKE_IMPORTS', desk / 'songs')) / group
-        manifest = folder / 'song.json'
-        if not manifest.is_file():
+        manifest = imports / group / 'song.json'
+        if manifest.is_file():
+            imported = _import_audio(manifest, manifest.stat().st_mtime_ns).get(cut_id)
+        if imported is None:
             return {}
-        cut = next((c for c in json.loads(manifest.read_text())['cuts'] if c['id'] == cut_id), None)
-        if cut is None:
-            return {}
-        folder = folder / cut['audio']
+    else:
+        # A legacy family can acquire a Full master while keeping its old catalog key.
+        # Look for the authored full-role cut on this recording's clock.
+        for manifest in sorted(imports.glob('*/song.json')):
+            for candidate in _import_audio(manifest, manifest.stat().st_mtime_ns).values():
+                folder, family, role, end = candidate
+                if family == key and role == 'full' and end is not None and abs(
+                        end - (cut.get('start', 0) + cut['seconds'])) < .01:
+                    imported = candidate
+                    break
+            if imported:
+                break
+    if imported:
+        folder = imported[0]
         guides.append(folder / 'guide.wav')
     else:
         folder = desk / 'playback' / key
@@ -148,7 +168,7 @@ def load_song(zone_path, song_id, arrangement=None):
         ids = [by_track[i] for i in p.get('tracks', [p.get('track')]) if i in by_track]
         if ids:
             patterns.append(dict(length=p['length'], hits=p['hits'], instruments=ids))
-    stems = _find_stems(Path(os.environ.get('KARAOKE_DATA', zone.parent.parent)), data.get('key', song_id))
+    stems = _find_stems(Path(os.environ.get('KARAOKE_DATA', zone.parent.parent)), data.get('key', song_id), cut)
     if 'guide' in stems:
         for voice in voices:
             voice['sourceAudioLabel'] = 'Recorded vocal guide (may include other singers)'
@@ -450,11 +470,11 @@ def _synth_events(song, events, start, end, audio):
         audio[a:b, 1] += tone*math.sqrt((1+pan)*.5)
 
 
-def _stem(path, start, duration, frames):
+def _stem(path, start, duration, frames, *, allow_short=False):
     args = ['ffmpeg', '-nostdin', '-v', 'error', '-ss', str(start), '-i', str(path), '-t', str(duration),
             '-vn', '-ac', '2', '-ar', str(SAMPLE_RATE), '-f', 'f32le', 'pipe:1']
     audio = np.frombuffer(subprocess.check_output(args), '<f4').reshape(-1, 2)
-    if len(audio) + SAMPLE_RATE*.05 < frames:
+    if not allow_short and len(audio) + SAMPLE_RATE*.05 < frames:
         raise ValueError(f'{Path(path).name} ends before the selected bars')
     return audio[:frames]
 
@@ -481,7 +501,7 @@ def render_preview(song, sources, draft, first, end, solo, output_path):
         for role, level in [('drums', .70), ('guide', .78)]:
             path = song.get('_stems', {}).get(role)
             if path:
-                samples = _stem(path, start+song.get('cutStart', 0), stop-start, frames)
+                samples = _stem(path, start+song.get('cutStart', 0), stop-start, frames, allow_short=role == 'guide')
                 mix[:len(samples)] += samples * level
     arranged = _arranged_parts(song, sources, draft, start, stop, solo)
     _synth_events(song, _note_events(song, draft, arranged, start, stop), start, stop, mix)
@@ -513,6 +533,6 @@ def render_source_phrase(song, section_id, voice_id, output_path):
     span = section['end'] - section['start']
     frames = round(span*SAMPLE_RATE)
     mix = np.zeros((frames, 2), np.float32)
-    stem = _stem(source, section['start'] + song.get('cutStart', 0), span, frames)
+    stem = _stem(source, section['start'] + song.get('cutStart', 0), span, frames, allow_short=True)
     mix[:len(stem)] = stem
     _write(output_path, mix)

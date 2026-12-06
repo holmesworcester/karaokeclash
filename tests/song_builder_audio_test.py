@@ -179,6 +179,12 @@ class Audio(unittest.TestCase):
         self.assertGreater(np.mean(abs(read(self.path))),.01)
         render_phrase(song,source['id'],part['voice'],self.path)
         self.assertGreater(np.max(abs(read(self.path))),.01)
+        # The Milkshake library key used to point at a 7.6 s loop.
+        # Its present Full record is a separate 3:03 studio master in that family.
+        milkshake = load_song(zone, 'milkshake-e60cc3')
+        self.assertIn('studio-milkshake', milkshake['_stems']['drums'])
+        render_preview(milkshake, {}, {'parts':[]}, 36, 38, None, self.path)
+        self.assertGreater(np.mean(abs(read(self.path))),.01)
         instrumental = load_song(zone,'bellissima-2f0c9a')
         self.assertFalse(instrumental['voices'])
 
