@@ -90,12 +90,16 @@ class SongLibrary(Playlist):
             entries.append((key, title, song.get("artist", ""), ""))
         self.refill(sorted(entries, key=lambda row: (row[1].casefold(), row[2].casefold())))
         for key in loops:
+            row = self.items[key]
             request = songs[key].get("importRequest")
             if request:
-                row = self.items[key]
                 prompt = request["notes"]
                 row.terms += " " + searchable(request["source"] + " " + prompt)
                 row.set_tooltip_text("\n".join(filter(None, (row.get_accessible().get_name(), request["source"], prompt))))
+            estimate = songs[key].get("keyDetection", {})
+            if "disagreesWith" in estimate:
+                hint = f'Saved key: {estimate["disagreesWith"]} · Detected: {estimate["key"]} ({estimate["confidence"]:.0%})'
+                row.set_tooltip_text("\n".join(filter(None, (row.get_tooltip_text(), hint))))
         self.rows.invalidate_filter()
 
     def refill(self, entries):

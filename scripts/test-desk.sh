@@ -43,6 +43,7 @@ if [[ $# == 0 ]]; then
 fi
 if [[ ${1:-} != --source ]]; then scripts/desk-data link; fi
 scripts/install-downbeat-model
+scripts/install-key-model
 scripts/install-transcript-model
 scripts/install-pitch-model
 scripts/install-tal-vst3

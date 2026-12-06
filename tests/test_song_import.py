@@ -210,7 +210,12 @@ class SongRequests(unittest.TestCase):
         self.assertEqual(request["plan"], PLAN)
         self.assertEqual(calls, ["demucs","ctc","dettato"])
         vocals.assert_called_once()
-        full, = import_queue.read(target/"song.json")["cuts"]
+        published = import_queue.read(target/"song.json")
+        self.assertEqual(published["keySource"], "detected")
+        self.assertEqual(published["key"], published["keyDetection"]["key"])
+        self.assertEqual(published["keyDetection"]["sections"],
+                         import_queue.read(job/"analysis.json")["keyDetection"]["sections"])
+        full, = published["cuts"]
         self.assertTrue(full["lyricRegions"])
         self.assertEqual(full["extraction"]["plan"], PLAN)
         self.assertEqual((target/"all-parts.mid").read_bytes(), (target/full["extraction"]["arrangementMidi"]).read_bytes())

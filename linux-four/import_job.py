@@ -32,6 +32,7 @@ from scripted_song import PLAN, analyze_song, master_for
 from import_arrangement import install_arrangement, load_arrangement
 from import_patterns import recording_patterns
 from transcript_audit import audit as audit_transcript
+from song_key import KeyDetector, apply_detection, audio_stamp, cached_measurement, migrate_midi_key
 from import_queue import enqueue, job_root, read, save, sync_dir
 
 RATE = 48000
@@ -475,7 +476,15 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             extraction["gridReview"] = review
     seconds = duration(recording)
     section_loops = meta.get("loopScheme") == "song-sections-v1" or bool(request and request.get("mode") in ("scripted", "custom"))
+    detector = KeyDetector()
+    observation = cached_measurement(recording, job/"detected-key.json", detector, meta.get("downbeats", ()))
+    migrate_midi_key(meta, job, meta.get("extraction", {}).get("rawMidi"))
+    apply_detection(meta, observation)
     validate(meta, seconds, section_loops)
+    saved = read(job / "analysis.json")
+    fields = {k: meta[k] for k in ("key", "keySource", "keyDetection", "previousMidiKey") if k in meta}
+    if any(saved.get(k) != v for k, v in fields.items()):
+        save(job / "analysis.json", {**saved, **fields})
     imports.mkdir(parents=True, exist_ok=True)
     # The scanner reads only */song.json. Stage one level deeper on the target filesystem.
     with publication_folder(imports, job if request else None) as staging:
@@ -591,8 +600,13 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
                 cut["loopRole"] = "teaser"
                 cut["teaserWindowMs"] = [round(np.interp(ms / 1000, grid, np.arange(len(grid)))
                                               * BAR * 1000) for ms in gate]
+            cut["keyDetection"] = detector.measure(out / cut["audio"] / "backing.wav")
             cuts.append(cut)
-        record = {k: meta[k] for k in ("title", "artist", "key", "review")}
+        record = {k: meta[k] for k in ("title", "artist", "key", "keySource", "keyDetection", "review")}
+        if "previousMidiKey" in meta:
+            record["previousMidiKey"] = meta["previousMidiKey"]
+        record["keyDetection"] = dict(record["keyDetection"], input="recording", referenceCut="full",
+                                      backingStamp=audio_stamp(out / "backing.wav"))
         if section_loops:
             record["loopScheme"] = "song-sections-v1"
         if request:

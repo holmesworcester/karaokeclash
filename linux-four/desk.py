@@ -34,7 +34,8 @@ from vocoder_controls import VocoderControls, VOCODER_PARAMS, VOCODER_HINTS, VOC
 from midi_versions import VERSIONS
 from midi_catalog import current_song
 from pane_presets import PanePresets
-from library import lyric_position, resolve, scale_mask
+from library import lyric_position, position, resolve, scale_mask
+from song_key import playback_key
 
 BACKING_MIXES = {"full": "Full", "stripped": "Stripped", "carrier": "MIDI carrier",
                  "stripped_midi": "Stripped + MIDI"}
@@ -261,6 +262,7 @@ class Desk:
         self.loop_choices = {}
         self.slot_clocks = {}
         self.native_panes = {}
+        self.tuning = {}
         self.actions = {}
         self.nudges = {}
         self.master_clock = None
@@ -999,10 +1001,33 @@ class Desk:
     def set_song_assignment(self, lane, field, value):
         self.strips[lane][field] = value
 
+    def tuning_key(self, lane):
+        source = resolve(self.strips, lane)
+        if source["anchor"] != "autotune":
+            return None
+        song = self.songs.get(source["lyrics"], {})
+        if self.ready and song:
+            leader = next(i for i, strip in enumerate(self.strips) if strip is source)
+            clip, elapsed, _ = self.pane_transport(leader)
+            if clip and family_key(clip) == family_key(song):
+                return playback_key(clip, clip["start"] + position(clip, elapsed))
+            if clip:
+                return playback_key(song, lyric_position(song, clip, elapsed))
+        return playback_key(song)
+
     def pitch_mask(self, lane):
         source = resolve(self.strips, lane)
-        key = self.songs.get(source["lyrics"], {}).get("key")
-        return scale_mask(key) if source["anchor"] == "autotune" else 0
+        return scale_mask(self.tuning_key(lane)) if source["anchor"] == "autotune" else 0
+
+    def configure_pitch(self, lane, carrier, key):
+        strip = self.strips[lane]
+        tuned = resolve(self.strips, lane)["anchor"] == "autotune"
+        mask = scale_mask(key) if tuned else 0
+        flags = (int(strip["pulse"]) | int(strip["delay"]) << 1 |
+                 int(strip["compressor"]) << 2)
+        self.audio.call("config", lane, strip["voice"], carrier.encode(), mask, flags,
+                        (C.c_float * 14)(*strip["values"]))
+        self.tuning[lane] = (carrier, key)
 
     def show_midi_choices(self, lane, carrier, leader):
         if self.ready and carrier in self.songs:
@@ -1051,19 +1076,10 @@ class Desk:
             leader = next(index for index, strip in enumerate(self.strips) if strip is source)
             self.show_midi_choices(i, carrier, leader)
             self.audio.call("carrier_clock", i, leader, carrier_song.get("bpm", 0))
-            mask = self.pitch_mask(i)
-            flags = int(s["pulse"]) | int(s["delay"]) << 1 | int(s["compressor"]) << 2
+            key = self.tuning_key(i)
             self.audio.call("lead_level", i, s["lead"])
             self.audio.call("reverb", i, s["reverb"] / 100)
-            self.audio.call(
-                "config",
-                i,
-                s["voice"],
-                loaded_id.encode(),
-                mask,
-                flags,
-                (C.c_float * 14)(*s["values"]),
-            )
+            self.configure_pitch(i, loaded_id, key)
             lyrics, anc, fx, *_ = self.cells[i]
             pair = self.bar_pairs.get(i)
             song = self.songs.get(pair["lyrics"]) if pair else self.songs.get(s["lyrics"])
@@ -1074,7 +1090,7 @@ class Desk:
             if selected.startswith("mic:"):
                 title = f"Follow {MIC_NAMES[int(selected[4:])]}"
             elif selected == "autotune":
-                title = "Autotune · " + (self.songs.get(source["lyrics"], {}).get("key") or "Chromatic")
+                title = "Autotune · " + (key if key and key != "Unknown" else "Chromatic")
             elif selected == "natural":
                 title = None
             else:
@@ -1451,6 +1467,12 @@ class Desk:
             return False
         self.sync_launch()
         self.apply_slot_actions()
+        for lane, (carrier, previous) in self.tuning.items():
+            key = self.tuning_key(lane)
+            if key != previous:
+                self.configure_pitch(lane, carrier, key)
+                if self.strips[lane]["anchor"] == "autotune":
+                    self.cells[lane][1].show_assignment("Autotune · " + (key if key and key != "Unknown" else "Chromatic"))
         if self.loading and self.loading.done():
             self.install()
         if self.pending:

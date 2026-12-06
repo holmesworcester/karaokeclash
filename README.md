@@ -259,3 +259,53 @@ Run `mise run test-downbeats` for the generated tempo-changing groove and `mise 
 Run `mise run audit-downbeats` on a provisioned library to analyze each imported Full backing (or its longest available cut). Per-edition JSON in `build/evidence/downbeats` includes predicted beat and bar times, beat counts per bar, agreement with any stored downbeats, and `matchingRuns`. Each run begins at `firstIndex` and ends at the boundary `endIndex` in the model downbeat array. For an eight-bar match, select a run at least eight bars long in each song. Check musical phrasing at both entry points. Catalog agreement is a cross-check whose value depends on the existing grid. To audition the measurements, run `python3 linux-four/downbeat_review.py "$KARAOKE_IMPORTS" build/evidence/downbeats "$PRIVATE_WEB/midi-zone/downbeats"`.
 
 Model and benchmark sources are [Beat This!](https://github.com/CPJKU/beat_this), the [small0 ONNX network](https://huggingface.co/openmirlab/beat-this-onnx), the [log-mel frontend](https://huggingface.co/tuneperfect/beat-this-onnx), and the [GTZAN beat annotations](https://github.com/TempoBeatDownbeat/gtzan_tempo_beat).
+
+### Musical keys for Autotune and harmonies
+
+Add Song measures the complete recording on CPU and writes the effective `key` to both the job's `analysis.json` and the published `song.json`. `keySource` is `provided` or `detected`. A saved key keeps its spelling and takes precedence. The library row's tooltip shows a conflicting estimate. A separately rendered practice cut has its own `keyDetection` on its audio clock. The Full recording clock includes any intro skipped by the transport.
+
+```json
+{
+  "key": "E major",
+  "keySource": "detected",
+  "keyDetection": {
+    "method": "madmom-key-2018/8s-v2",
+    "key": "E major",
+    "confidence": 0.81,
+    "sections": [
+      {"startMs": 0, "endMs": 192000, "key": "E major", "confidence": 0.93},
+      {"startMs": 192000, "endMs": 260240, "key": "Ab major", "confidence": 0.95}
+    ]
+  }
+}
+```
+
+Intervals include the start and exclude the end. Use the backing position in milliseconds after applying cuts, seeks, tempo changes and loop wraps. Automatic keys use ASCII flats and `major` or `minor`. Silence or insufficient model support yields `Unknown`, for which the desk uses chromatic tuning. Autotune follows the active section on the lane’s playback clock. Existing modal keys are supported as provided values. `keyDetection.disagreesWith` gives the saved value when it differs or requires manual interpretation. Confidence is the selected class's pooled model score on a 0–1 scale. A value of 0.8 does not establish 80% empirical accuracy.
+
+The detector scores eight-second blocks with the 2018 madmom key CNN, pools log probabilities by audible duration for the recording key, and penalizes switches to retain sustained tonal sections. Boundaries are approximate. When a supplied bar grid places a downbeat within two seconds of a transition, the estimate snaps to it. On the Tony Moran mix of “My Heart Will Go On,” an offline stereo render through the native desk changed from E major to A-flat major at 192.000 s. The arrangement changes at 192.623 s. The Linux installer provisions the checksum-pinned OpenMIRLab ONNX conversion and spectral filters. The CPJKU/OFAI model and conversion use CC BY-NC-SA 4.0. [Model, credits and license](https://huggingface.co/openmirlab/madmom-onnx/tree/9073d159d6ff8973566ec528e7ec80614d8bf0a9)
+
+#### Detector comparison
+
+The selection set used 13 original playlist editions with independent TheoryTab transcriptions and 90 labeled GTZAN clips. GTZAN used the first ten available labeled clips in filename order for each of nine genres, with the existing pinned GTZAN audio mirror. These are selection-set results, with no guarantee of independence from model training. The CNN led on the larger public sample. Essentia BGate and beat-wise chords each found one additional exact key on the smaller playlist set. Sixty-second CNN pooling scored 53/90 and 9/13, so the pipeline uses eight seconds for both estimates.
+
+| Detector | GTZAN exact | Playlist exact | Playlist relative / parallel / fifth / other |
+|---|---:|---:|---:|
+| madmom CNN, eight-second pooling | 54/90 (60%) | 9/13 (69%) | 2 / 1 / 1 / 0 |
+| Essentia BGate | 51/90 (57%) | 10/13 (77%) | 2 / 0 / 1 / 0 |
+| Essentia EDMA | 48/90 (53%) | 9/13 (69%) | 2 / 0 / 1 / 1 |
+| Essentia Temperley | 38/90 (42%) | 9/13 (69%) | 2 / 0 / 1 / 1 |
+| Dettato MIDI note profile | — | 8/13 (62%) | 3 / 0 / 2 / 0 |
+| Triads inferred on measured beats from that MIDI | — | 10/13 (77%) | 3 / 0 / 0 / 0 |
+
+On GTZAN the selected CNN had 6 relative, 9 parallel, 6 fifth and 14 other errors, plus one abstention. “Fifth” counts either direction with the same mode. Enharmonic spellings match. The MIDI comparisons require a transcription. Reference song names, key labels and TheoryTab page slugs are in `tests/song-key-references.tsv`. The benchmark script writes per-track predictions and all confusion counts. [GTZAN key labels](https://github.com/hendriks73/directional_cnns/blob/095b6f524f666005adb138c4e336cf6da1f046e5/annotations/gtzan_key.tsv) · [GTZAN audio](https://huggingface.co/datasets/storylinez/gtzan-music-genre-dataset/tree/ddc37600cb4de661f1b6ba707dfcca45f56af6ee)
+
+For a provisioned desk use `mise run test-song-keys` for the deterministic rendered cadence and hand-key tests. `mise run test-installed-song-key` renders the Tony Moran edition without opening an audio device. It needs the Framework runtime, its prepared playback WAV and native build prerequisites. CI runs the first task on pull requests and the installed task on schedule or manual dispatch. The installed check saves its measured transition to `build/evidence/native-song-key.json`.
+
+For a private library backfill, run the following from the checkout. The runtime supplies desk worker modules. The optional `--follow` pass polls for finished playlist jobs, skips locked jobs and exits after the entire manifest is attached. It can resume from existing results. Each ready playlist master has a measurement in `private/playlist-keys/<recording-folder>.json` before its other extractions are published. Completed batch jobs retain their old automatic MIDI estimate in `previousMidiKey`. Legacy desk backings keep a source-stamped `backing.key.json` alongside the audio.
+
+```sh
+scripts/install-key-model
+runtime=$(cat ~/.config/karaokeclash/runtime)
+OPENBLAS_NUM_THREADS=1 PYTHONPATH="linux-four:$runtime/linux-four" chrt --idle 0 ionice -c3 \
+  /usr/bin/python3 linux-four/backfill_song_keys.py "${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}/private" --desk --playlist --follow
+```

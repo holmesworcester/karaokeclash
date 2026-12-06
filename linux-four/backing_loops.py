@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 
 from moran_chords import score as moran_score
+from song_key import apply_detection, audio_stamp
 
 PRESET_FILE = Path(__file__).with_name("loop-presets.json")
 PRESETS = json.loads(PRESET_FILE.read_text()) if PRESET_FILE.is_file() else {}
@@ -64,7 +65,14 @@ def calibrated_catalog(songs):
                     if part:
                         rows[role].append(tuple(zip(*part)))
             song["rows"] = rows
-        clock = reviewed_clock(key, song.get("carrierBacking"))
+        backing = song.get("carrierBacking")
+        if backing and not song.get("cuts"):
+            sidecar = Path(backing).with_suffix(".key.json")
+            if sidecar.is_file() and Path(backing).is_file():
+                observation = json.loads(sidecar.read_bytes())
+                if observation.get("audioStamp") == audio_stamp(Path(backing)):
+                    apply_detection(song, observation)
+        clock = reviewed_clock(key, backing)
         if clock:
             if "downbeats" in clock:
                 song["downbeats"] = clock["downbeats"]

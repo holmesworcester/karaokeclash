@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(dirname "$(dirname "$(realpath "$0")")")
+dest="$root/build/key-model"
+mkdir -p "$dest"
+work=$(mktemp -d "$dest/.install.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+fetch() {
+    local name=$1 hash=$2 url=$3
+    if echo "$hash  $dest/$name" | sha256sum --check --status 2>/dev/null; then return; fi
+    curl --fail --silent --show-error --location --retry 3 "$url" -o "$work/$name"
+    echo "$hash  $work/$name" | sha256sum --check
+    mv "$work/$name" "$dest/$name"
+}
+base=https://huggingface.co/openmirlab/madmom-onnx/resolve/9073d159d6ff8973566ec528e7ec80614d8bf0a9
+fetch key.onnx 3d614fc6460cfca1c32ea77c2a8aa862351bef955a7dde93d7f01bbda6f9bca8 "$base/key.onnx"
+fetch cnn-frontend.json 89a2f85f48ca1456d493808ba31ed0ee0abd3c5927f720469dfa6f890e4cb121 "$base/cnn-frontend.json"

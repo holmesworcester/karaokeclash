@@ -76,5 +76,24 @@ set -eu
 scripts/install-transcript-model
 scripts/install-downbeat-model
 scripts/install-pitch-model
+scripts/install-key-model
 /usr/bin/python3 tests/scripted_import_smoke.py
+"""
+
+[tasks.test-song-keys]
+description = "Install the key CNN and measure rendered modulations, cut clocks and hand edits"
+run = """
+set -eu
+scripts/install-key-model
+PYTHONPATH=linux-four OPENBLAS_NUM_THREADS=1 /usr/bin/python3 tests/check_song_keys.py
+"""
+
+[tasks.test-installed-song-key]
+description = "Render the provisioned Tony Moran recording through the native desk and measure its key change"
+run = """
+set -eu
+scripts/install-key-model
+export KARAOKE_RUNTIME="${KARAOKE_RUNTIME:-$(cat ~/.config/karaokeclash/runtime)}"
+export KARAOKE_DESK_ENGINE="${KARAOKE_DESK_ENGINE:-$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")}"
+PYTHONPATH="linux-four:$KARAOKE_RUNTIME/linux-four" OPENBLAS_NUM_THREADS=1 /usr/bin/python3 tests/check_installed_song_key.py
 """
