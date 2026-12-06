@@ -103,6 +103,9 @@ def source_inventory(app):
         partial = job / "rows.json"
         if partial.is_file():
             row["transcriptWords"] = sum(len(words) for words, _ in json.loads(partial.read_bytes()))
+        timing = job / "lyric-timing.json"
+        if timing.is_file():
+            row["lyricTimingMethod"] = json.loads(timing.read_bytes()).get("method")
         if not row["available"] and not row["extractionComplete"]:
             row["reason"] = (
                 "Timing work is in progress. The finished recording is not yet eligible for ranking."
