@@ -19,7 +19,7 @@
      /// Each processor is independent. `preparation` fixes the rate and the
 --- a/src/resynthesis.rs
 +++ b/src/resynthesis.rs
-@@ -442,7 +442,9 @@
+@@ -442,7 +442,13 @@
      correction: Q14,
      /// The Q14 half-life coefficient for correction updates. These updates
      /// usually occur every five frames.
@@ -27,10 +27,14 @@
 +    correction_decay: f64,
 +    correction_accumulator: f64,
 +    backing_intervals: Option<([i32; 4], u32)>,
++    backing_lead_note: Option<i32>,
++    // Previous readers overlap each period splice on the backing bus.
++    backing_old: [Q14; 4],
++    backing_fade: [Q14; 4],
      /// If `true`, the current correction target and octave are selected.
      scale_initialized: bool,
      /// The index of the active target. It is valid only if the correction
-@@ -533,7 +535,9 @@
+@@ -533,7 +539,12 @@
              formant_position: 0,
              post: [Biquad::new(), Biquad::new()],
              correction: Q14::ONE,
@@ -38,15 +42,21 @@
 +            correction_decay: 0.,
 +            correction_accumulator: 1.,
 +            backing_intervals: None,
++            backing_old: [Q14::ZERO; 4],
++            backing_fade: [Q14::ONE; 4],
++            backing_lead_note: None,
              scale_initialized: false,
              scale_index: 0,
              octave: 0,
-@@ -555,6 +559,18 @@
+@@ -555,6 +566,21 @@
          result
      }
 
 +    pub(crate) fn set_backing_intervals(&mut self, intervals: [i32; 4], mask: u32) {
 +        if self.backing_intervals != Some((intervals, mask)) {
++            if intervals.iter().all(|interval| *interval == 128) {
++                self.backing_lead_note = None;
++            }
 +            self.backing_intervals = Some((intervals, mask));
 +            self.control_counter = CONTROL_DUE;
 +        }
@@ -60,7 +70,7 @@
      /// Quantizes the controls and calculates the decay coefficients and the
      /// voice pan gains again.
      ///
-@@ -567,10 +583,10 @@
+@@ -567,10 +593,10 @@
          self.modulation = (self.config.harmonic_modulation as f64 / 8.0 * 16.0) as i32;
          self.dry_mix = Q8::from_f64((self.config.dry_mix * 100.0) as f64 / 100.0);
          self.correction_decay = if self.config.correction.retune_ms == 0.0 {
@@ -73,15 +83,25 @@
          };
          let base = (self.rate.hz() / 100.0) as f64 * 0.2;
          let decay = (-std::f64::consts::LN_2 / base).exp();
-@@ -715,6 +731,7 @@
+@@ -696,6 +722,8 @@
+         self.write = 0;
+         self.formant.reset();
+         self.harmony.reset();
++        self.backing_fade.fill(Q14::ONE);
++        self.backing_old.fill(Q14::ZERO);
+         self.filtered.fill(Q14::ZERO);
+         self.lead.fill(Q14::ZERO);
+         self.periods.fill(Q6::ZERO);
+@@ -715,6 +743,8 @@
          self.voice_ratios.fill(Q14::ONE);
          self.formant_position = 0;
          self.current_output_period = Q6::ZERO;
++        self.backing_lead_note = None;
 +        self.correction_accumulator = 1.;
          self.correction = Q14::ONE;
          self.scale_initialized = false;
      }
-@@ -878,6 +895,7 @@
+@@ -878,6 +908,7 @@
                  self.octave = 0;
                  target = self.shift.mul(period);
                  if target <= Q6::ZERO {
@@ -89,7 +109,7 @@
                      self.correction = Q14::ONE;
                      return;
                  }
-@@ -917,7 +935,11 @@
+@@ -917,7 +948,11 @@
                  target_ratio = target.div(denominator);
              }
          }
@@ -102,15 +122,21 @@
      }
 
      /// Selects the period and the correction.
-@@ -1064,6 +1086,7 @@
+@@ -1062,8 +1097,13 @@
+                 self.positions[voice] = self.positions[voice] - position_of(HISTORY as i32);
+             }
              self.old_position = self.old_position - position_of(HISTORY as i32);
++            for old in &mut self.backing_old {
++                *old = *old - position_of(HISTORY as i32);
++            }
          }
          if step.restarted {
++            self.backing_lead_note = None;
 +            self.correction_accumulator = 1.;
              self.correction = Q14::ONE;
              self.scale_initialized = false;
          }
-@@ -1209,15 +1232,41 @@
+@@ -1209,15 +1249,50 @@
              self.control_counter += 1;
              if counter == CONTROL_DUE {
                  self.control_counter = 0;
@@ -124,10 +150,18 @@
 +                    if period > Q6::ZERO {
 +                        let hz = self.rate.hz() * 64. / period.to_bits() as f32;
 +                        let pitch = 69. + 12. * (hz / 440.).log2();
++                        // Retain the sung note over a shallow vibrato excursion. The
++                        // unsmoothed period still drives resynthesis and real steps
++                        // crossing the outer threshold take effect immediately.
++                        let lead = match self.backing_lead_note {
++                            Some(note) if (pitch - note as f32).abs() < 0.72 => note,
++                            _ => pitch.round() as i32,
++                        };
++                        self.backing_lead_note = Some(lead);
 +                        for (slot, interval) in intervals.iter().enumerate() {
 +                            self.harmony_gains[slot] = Q12::ZERO;
 +                            if *interval == 128 { continue; }
-+                            let wanted = pitch.round() + *interval as f32;
++                            let wanted = (lead + *interval) as f32;
 +                            let center = wanted.round() as i32;
 +                            let note = (center-6..=center+6)
 +                                .filter(|k| (0..128).contains(k) && mask & (1 << (k % 12)) != 0)
@@ -144,6 +178,7 @@
 -                    let (ratio, gain) = self.harmony.advance_voice(corrected_period, voice);
 -                    self.harmony_ratios[voice] = ratio;
 -                    self.harmony_gains[voice] = gain;
++                        self.backing_lead_note = None;
 +                        self.harmony_gains.fill(Q12::ZERO);
 +                    }
 +                } else {
@@ -160,13 +195,31 @@
                  }
              }
              for slot in 0..5 {
-@@ -1233,6 +1282,9 @@
+@@ -1232,8 +1307,27 @@
+                 }
                  final_ratio = current;
                  self.voice_ratios[slot] = current;
++                let next = self.positions[slot] + current;
++                let backing = self.backing_intervals.is_some() && slot > 0;
                  let position = self.move_reader(slot, current, period, 0, false);
 +                // Keep the lead reader clock for the formant model, but only
 +                // the four MIDI-targeted readers belong in the vocal return.
 +                if slot == 0 { continue; }
                  let (mut value, _) = history::interpolation(&self.filtered, position);
++                if backing {
++                    let lane = slot - 1;
++                    if position != next {
++                        self.backing_old[lane] = next;
++                        self.backing_fade[lane] = Q14::ZERO;
++                    }
++                    let mix = self.backing_fade[lane];
++                    if mix < Q14::ONE {
++                        let old = history::interpolation(&self.filtered, self.backing_old[lane]).0;
++                        value = old.mul(Q14::ONE - mix) + value.mul(mix);
++                        self.backing_old[lane] = self.backing_old[lane] + current.min(Q14::from_bits(2 << 14));
++                        self.backing_fade[lane] = (mix + FADE_STEP).min(Q14::ONE);
++                    }
++                }
                  if slot > 0 {
                      value = value.mul(self.harmony_gains[slot - 1]);
+                 }

@@ -280,6 +280,10 @@ def singer_notes(path, start, seconds):
     x = np.frombuffer(raw, "<f4")
     if not len(x):
         return []
+    # Unpitched consonants still belong to the singer. Measure the broadband
+    # level in each hop independently of the longer pitch-analysis window.
+    padded = np.pad(x, (0, -len(x) % hop))
+    amplitude = np.sqrt(np.mean(padded.reshape(-1, hop) ** 2, axis=1))
     x = signal.sosfilt(signal.butter(3, [65, 2100], fs=rate, btype="band", output="sos"), x)
     frames = np.lib.stride_tricks.sliding_window_view(np.pad(x, (window // 2, window // 2)), window)[
         ::hop
@@ -287,7 +291,7 @@ def singer_notes(path, start, seconds):
     rms = np.sqrt(np.mean(frames**2, axis=1))
     floor = max(0.001, 0.025 * np.quantile(rms, 0.98))
     low, high = 11, 184
-    keys = np.full(len(frames), -1)
+    pitches = np.full(len(frames), np.nan)
     for first in range(0, len(frames), 256):
         chunk = frames[first : first + 256]
         power = np.c_[np.zeros(len(chunk)), np.cumsum(chunk**2, axis=1)]
@@ -306,7 +310,29 @@ def singer_notes(path, start, seconds):
             if len(peaks):
                 k = peaks[0]
                 delta = 0.5 * (row[k + 1] - row[k - 1]) / (2 * row[k] - row[k - 1] - row[k + 1])
-                keys[first + j] = round(69 + 12 * np.log2(rate / ((k + delta) * 440)))
+                pitches[first + j] = 69 + 12 * np.log2(rate / ((k + delta) * 440))
+    # Prefer a single sung note through vibrato. Fit the whole voiced phrase
+    # before choosing a semitone. A clear, sustained change earns its own note.
+    keys = np.full(len(pitches), -1)
+    edges = np.flatnonzero(np.diff(np.r_[False, np.isfinite(pitches), False]))
+    for first, end in edges.reshape(-1, 2):
+        phrase = pitches[first:end]
+        lowest = max(0, int(np.floor(phrase.min())))
+        highest = min(127, int(np.ceil(phrase.max())))
+        candidates = np.arange(lowest, highest + 1)
+        cost = (phrase[0] - candidates) ** 2
+        parents = np.empty((len(phrase), len(candidates)), dtype=np.uint8)
+        positions = np.arange(len(candidates))
+        for i in range(1, len(phrase)):
+            best = cost.argmin()
+            switch = cost[best] + 0.9
+            parents[i] = np.where(cost <= switch, positions, best)
+            cost = np.minimum(cost, switch) + (phrase[i] - candidates) ** 2
+        best = cost.argmin()
+        for i in range(len(phrase) - 1, -1, -1):
+            keys[first + i] = candidates[best]
+            if i:
+                best = parents[i, best]
     keys = ndimage.median_filter(keys, size=3, mode="nearest")
     edges = np.r_[0, np.flatnonzero(np.diff(keys)) + 1, len(keys)]
     notes = []
@@ -320,4 +346,13 @@ def singer_notes(path, start, seconds):
                     int(np.clip(82 + 10 * np.log10(np.median(rms[a:b]) / floor), 1, 120)),
                 ]
             )
+    # Bridge a short tracking loss only while there is audible source in every
+    # hop. Keep the previous note through the consonant. Phrase ownership is
+    # applied after this step, so a separate lyric can never inherit its pitch.
+    for left, right in zip(notes, notes[1:]):
+        gap = right[0] - left[1]
+        if 0 < gap <= 120:
+            energy = amplitude[left[1] // 10 : right[0] // 10]
+            if len(energy) and np.min(energy) > floor:
+                left[1] = right[0]
     return notes

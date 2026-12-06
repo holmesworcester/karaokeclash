@@ -157,9 +157,12 @@ def vocal_scores(job, original, parts, seconds, bpm, language, stage, vocal_inpu
         parts[ident] = part
 
     for ident, role, filename in vocal_inputs:
-        ident_file = job / (
-            ident + ("-singer-notes.json" if role == "lead-vocal" else "-backing-notes.json")
-        )
+        # Resumed jobs can contain the old chart with gaps on consonants.
+        # Keep the unchanged polyphonic loop transcription in its original cache.
+        suffix = "singer-notes-v2" if role == "lead-vocal" else "backing-notes-v2"
+        if role == "backing-vocal-loop":
+            suffix = "backing-notes"
+        ident_file = job / f"{ident}-{suffix}.json"
         if not ident_file.exists():
             transcribe = hear_voices if role == "backing-vocal-loop" else backing_notes
             if role == "lead-vocal":

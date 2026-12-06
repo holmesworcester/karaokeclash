@@ -15,6 +15,7 @@ void lead_tuner_render(LeadTuner *, unsigned mask, float ms, float *input, size_
 struct BackingInterval {
     double start, end;
     std::array<int,4> intervals;
+    double phraseStart, phraseEnd;
 };
 using BackingLine = std::vector<BackingInterval>;
 
@@ -73,7 +74,17 @@ public:
             float mid[64],side[64]{};
             std::copy_n(input+i,count,mid);
             score_harmony_render(dsp.get(),keys,levels,0,false,mid,side,count);
-            if (voices) std::copy_n(mid,count,out+i);
+            if (voices) {
+                // Fade only at the outside edges of a sung phrase. Consecutive
+                // interval changes share the same envelope, even in a fast run.
+                constexpr double fadeSeconds = .004;
+                for (unsigned j=0; j<count; ++j) {
+                    double t=at+j*step;
+                    double edge=std::min(t-row->phraseStart,row->phraseEnd-t);
+                    float envelope=float(std::clamp(edge/fadeSeconds,0.,1.));
+                    out[i+j]=mid[j]*envelope;
+                }
+            }
             at+=step*count;
             i+=count;
         }

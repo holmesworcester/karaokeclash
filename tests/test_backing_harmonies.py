@@ -95,6 +95,51 @@ class LiveHarmonies(unittest.TestCase):
         for a, b in ((0.02, 0.18), (0.865, 0.94), (1.57, 1.95)):
             self.assertLess(np.max(abs(wet[int(a * RATE) : int(b * RATE)])), 0.0001)
 
+    def test_consonant_keeps_its_backing_note_and_quiet_breath_keeps_its_rest(self):
+        from tempfile import TemporaryDirectory
+        from scipy.io import wavfile
+        from backing_harmonies import singer_notes
+
+        # The same held E continues across an unpitched /s/ and starts a
+        # separate syllable after an equally long, genuinely silent breath.
+        mic = vowel(np.full(RATE, 64))
+        fricative = slice(round(0.25 * RATE), round(0.33 * RATE))
+        noise = np.random.default_rng(43).normal(0, .035, fricative.stop - fricative.start)
+        mic[fricative] = signal.sosfilt(signal.butter(3, 3000, fs=RATE, btype="highpass", output="sos"), noise)
+        mic[round(.57 * RATE):round(.65 * RATE)] = 0
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "singer.wav"
+            wavfile.write(path, RATE, mic)
+            notes = singer_notes(path, 0, 1)
+        self.assertTrue(any(a <= 290 < b and key == 64 for a, b, key, _ in notes), notes)
+        self.assertFalse(any(a <= 610 < b for a, b, _, _ in notes), notes)
+
+    def test_vibrato_near_a_semitone_boundary_keeps_the_backing_note(self):
+        time = np.arange(2 * RATE) / RATE
+        center = np.where(time < .30, 60., np.where(time < 1.40, 60.32, 62.))
+        mic = vowel(center + .30 * np.sin(2 * np.pi * 5.4 * time))
+        off = mic_render(mic, [], tune=False, harmonize=False)
+        wet = mic_render(mic, [[0, 2000, [4]]], tune=False) - off
+        held = [pitch(wet[round((t-.016)*RATE):round((t+.016)*RATE)])
+                for t in np.arange(.40, 1.39, .01)]
+        lo, hi = np.percentile(held, [5, 95])
+        self.assertGreater(lo, 63.85)
+        self.assertLess(hi, 64.15)
+        self.assertAlmostEqual(pitch(wet[-16000:]), 65, delta=.2)
+
+    def test_gate_releases_smoothly_without_dipping_at_adjacent_notes(self):
+        mic = vowel(np.full(RATE, 60.0))
+        chart = [[120, 400, [4]], [400, 713, [3]]]
+        dry = mic_render(mic, [], tune=False, harmonize=False)
+        wet = mic_render(mic, chart, tune=False) - dry
+        peak = np.max(abs(wet))
+        release = round(.713 * RATE)
+        self.assertGreater(peak, .02)
+        self.assertLess(np.max(abs(wet[release-12:release+12])), .08 * peak)
+        for t in (.398, .400, .402):
+            window = wet[round((t-.001)*RATE):round((t+.001)*RATE)]
+            self.assertGreater(np.max(abs(window)), .12 * peak)
+
     def test_glide_half_life_from_rendered_pitch(self):
         mic = vowel(np.full(RATE * 2, 61.35))
         crossings = {}
@@ -184,6 +229,9 @@ class LiveHarmonies(unittest.TestCase):
             def align(args):
                 save(args[3] / "rows.json", backing_rows)
 
+            # A resumed import must replace the old per-hop transcription.
+            save(job / "lead-singer-notes.json", [[0, 2000, 40, 100]])
+            save(job / "backing-vocals-backing-notes.json", [[0, 2000, 41, 100]])
             parts = {}
             with patch("scripted_song.model_command", side_effect=align):
                 primary, _ = vocal_scores(job, root / "song.wav", parts, 2.0, 120, "en", lambda _: None)

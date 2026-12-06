@@ -11,6 +11,7 @@ from test_backing_harmonies import RATE, mic_render
 from check_recorded_harmonies import provision
 from backing_harmonies import recording_lines
 from import_queue import save
+from harmony_matching import phrase_match
 
 # MedleyVox segment 4 of Night Panther's “Fire”. The singer overdubbed the
 # same words in thirds and fourths on raw takes 07_01 (lead) and 03_08.
@@ -73,6 +74,13 @@ def main():
                ("recorded-backing", takes["backing"]))
     for label, pcm in samples:
         wavfile.write(out / f"pop-{label}.wav", RATE, pcm[round(5.55 * RATE) : round(15.85 * RATE)])
+    excerpt = slice(round(5.55 * RATE), round(15.85 * RATE))
+    match = phrase_match(mic[excerpt], takes["backing"][excerpt], harmony[excerpt], RATE)
+    save(out / "pop-phrase-match.json", match)
+    print("Fire, isolated backing on the recording clock", match)
+    if (match["sungFrames"] < 850 or match["nearSilentFrames"] > 0.02 * match["sungFrames"]
+            or match["envelopeErrorDb"] > 6.0 or match["isolatedImpulses"] > 3):
+        raise AssertionError(match)
     if any(abs(row[field] - row["target"]) > 0.55 for row in results for field in ("recorded", "rendered")):
         raise AssertionError(results)
     print("Night Panther, seven recorded and rendered notes match across the octave leap")

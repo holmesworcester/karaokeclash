@@ -27,9 +27,17 @@ struct SourceClock {
         for (int i=0;i<sectionCount;++i,keys+=3)
             key.sections.push_back({keys[0]*.001,keys[1]*.001,unsigned(keys[2])});
         for (int i=0;i<count;++i,rows+=6) {
-            BackingInterval row{rows[0]*.001,rows[1]*.001,{}};
+            double start=rows[0]*.001, end=rows[1]*.001;
+            double phraseStart=(!harmonies.empty() && harmonies.back().end==start)
+                ? harmonies.back().phraseStart : start;
+            BackingInterval row{start,end,{},phraseStart,end};
             std::copy_n(rows+2,4,row.intervals.begin());
             harmonies.push_back(row);
+        }
+        for (size_t i=harmonies.size(); i>1; --i) {
+            auto &previous=harmonies[i-2];
+            const auto &next=harmonies[i-1];
+            if (previous.end==next.start) previous.phraseEnd=next.phraseEnd;
         }
         clip = {p[0], p[1], p[2], p[3], 0, 1, {}};
         if (n) clip.bars.assign(grid, grid + n);
