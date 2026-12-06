@@ -1,5 +1,4 @@
 """Measure major/minor key on the clock of the supplied audio."""
-import fcntl
 import hashlib
 import json
 from pathlib import Path
@@ -96,6 +95,15 @@ def published_keys(record):
 
 
 def _key_at(song, seconds):
+    if "keyTimeline" in song:
+        timeline = song["keyTimeline"]
+        if seconds is None and timeline:
+            return timeline[0]["key"], timeline[0].get("source", "built")
+        if seconds is not None:
+            for row in timeline:
+                if row["startMs"]/1000 <= seconds < row["endMs"]/1000:
+                    return row["key"], row.get("source", "built")
+        return UNKNOWN, "unknown"
     observation = song.get("keyDetection", {})
     detected = observation.get("key")
     if seconds is not None:
@@ -120,7 +128,7 @@ def playback_key(song, seconds=None):
 def key_timeline(song, duration_ms):
     """Resolved intervals on the backing file clock for the desk and harmony consumers."""
     edges = {0, duration_ms}
-    for sections in (song.get("keyDetection", {}).get("sections", ()), song.get("keyChanges", ())):
+    for sections in (song.get("keyTimeline", ()), song.get("keyDetection", {}).get("sections", ()), song.get("keyChanges", ())):
         for section in sections:
             edges.update(t for t in (section["startMs"], section["endMs"]) if 0 < t < duration_ms)
     edges = sorted(edges)
@@ -141,32 +149,6 @@ def load_key_changes(audio):
         if data["audioStamp"] == audio_stamp(audio):
             return data["keyChanges"]
     return []
-
-
-def save_key_change(audio, stamp, duration_ms, start, end, key):
-    """Replace just [start, end), or restore automatic detection there with key=None."""
-    if not (type(start) is int and type(end) is int and 0 <= start < end <= duration_ms):
-        raise ValueError("Choose a start and end inside this recording.")
-    if key is not None and key != UNKNOWN and not re.fullmatch(r"[A-G][b#♭♯]? (major|minor|Dorian|Mixolydian)", key):
-        raise ValueError("Choose a supported key.")
-    with audio.with_suffix(".key-changes.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if stamp != audio_stamp(audio):
-            raise ValueError("The backing changed. Reopen the key editor.")
-        changes = []
-        for old in load_key_changes(audio):
-            if old["endMs"] <= start or old["startMs"] >= end:
-                changes.append(old)
-                continue
-            if old["startMs"] < start:
-                changes.append(dict(old, endMs=start))
-            if old["endMs"] > end:
-                changes.append(dict(old, startMs=end))
-        if key is not None:
-            changes.append(dict(startMs=start, endMs=end, key=key))
-        changes.sort(key=lambda change: change["startMs"])
-        save(audio.with_suffix(".key-changes.json"), dict(audioStamp=stamp, keyChanges=changes))
-    return changes
 
 
 def audio_stamp(path):

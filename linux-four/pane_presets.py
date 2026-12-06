@@ -91,12 +91,15 @@ class PanePresets(Gtk.MenuButton):
             self.refill(name)
             self.save()
 
+    def set_control(self, key, value):
+        self.bindings[key][3](deepcopy(value))
+
     def apply(self, *_):
         scope, name = self.scope.get_active_id(), self.names.get_active_id()
         values = self.bank.get(scope, {}).get(name)
         if values is not None:
             for key in self.keys(scope):
                 if key in values:
-                    self.bindings[key][3](deepcopy(values[key]))
+                    self.set_control(key, values[key])
             self.save()
             self.get_popover().popdown()

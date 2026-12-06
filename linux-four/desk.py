@@ -27,6 +27,7 @@ from audience import Audience, MIC_NAMES, grid_position, mic_panel, transport_ba
 from playback import catalog, playback_files
 from routing import SongLibrary, SongTarget
 from song_import import SongImport
+import song_builder_desk
 from test_mode import TestMode, VOCAL_SOURCES
 from dial import Dial
 from tal_controls import TalControls, TITLES
@@ -35,7 +36,6 @@ from midi_versions import VERSIONS
 from midi_catalog import current_song
 from pane_presets import PanePresets
 from library import lyric_position, position, resolve, scale_mask
-from key_editor import KeyEditor
 from song_key import playback_key
 
 BACKING_MIXES = {"full": "Full", "stripped": "Stripped", "carrier": "MIDI carrier",
@@ -239,6 +239,8 @@ def update_label(widget, text):
 class Desk:
     def __init__(self):
         self.songs = calibrated_catalog(catalog())
+        self.builder_songs = {}
+        self.builder_request = 0
         self.session = settings()
         self.strips = self.session["strips"]
         self.audio = Audio()
@@ -354,11 +356,8 @@ class Desk:
         if not self.quant.set_active_id(self.session.get("quantization", "cycle")):
             self.quant.set_active_id("cycle")
         self.quant.connect("changed", self.quant_changed)
-        self.key_editor_button = button("Edit keys…", self.edit_keys)
-        self.key_editor_button.set_sensitive(False)
         bar.add(self.time)
         bar.add(self.seek)
-        bar.add(self.key_editor_button)
         bar.add(Gtk.Label(label="BPM"))
         bar.add(self.tempo)
         bar.add(Gtk.Label(label="Launch on"))
@@ -376,6 +375,9 @@ class Desk:
             orientation=Gtk.Orientation.VERTICAL, spacing=8, width_request=215
         )
         library.pack_start(self.library, True, True, 0)
+        self.built_picker = picker("Built songs", song_builder_desk.choices, self.load_built_version)
+        self.built_picker.set_tooltip_text("Load a saved Song Builder version on mics 1–3")
+        library.pack_start(self.built_picker, False, False, 0)
         library.add(Gtk.Separator())
         self.jobs = SongImport(self)
         library.pack_start(self.jobs, False, False, 0)
@@ -415,7 +417,8 @@ class Desk:
         self.loops = backing_loops(self.songs)
         self.audio.zone.bind(self.songs, self.loops)
         self.section_menus = {}
-        self.library.show_catalog(self.songs, self.loops)
+        self.library.show_catalog(self.songs, {k:v for k,v in self.loops.items()
+                                              if self.songs[k].get("builderMic",1)==1})
         groups = {family_key(self.songs[group]): group for group in self.loops}
         self.song_families = {
             key: groups[family_key(song)] for key, song in self.songs.items()
@@ -431,7 +434,11 @@ class Desk:
         style.add_class("backing-note")
         style.add_provider(self.loop_style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         control.get_accessible().set_name("Audio from " + MIC_NAMES[slot - 1])
-        control.connect("toggled", lambda w: self.select_source() if w.get_active() else None)
+        def use_source(widget):
+            if widget.get_active():
+                self.builder_request += 1
+                self.select_source()
+        control.connect("toggled", use_source)
         self.source_buttons[slot] = control
         return control
 
@@ -597,6 +604,7 @@ class Desk:
         key = self.source_key(slot)
         if not key:
             return
+        self.builder_request += 1
         self.sync_launch()
         self.apply_slot_actions()
         try:
@@ -776,8 +784,24 @@ class Desk:
         else:
             self.loading = self.pool.submit(decode, path, 2)
 
+    def load_built_version(self, version):
+        self.builder_request += 1
+        token = self.builder_request
+        self.info = "Preparing built song"
+        task = self.pool.submit(song_builder_desk.prepare_version, song_builder_desk.database_path(), version)
+        def finished():
+            if self.closed or token != self.builder_request:
+                return False
+            try:
+                song_builder_desk.activate(self, task.result())
+            except Exception as exc:
+                self.info = "Built song unavailable · " + str(exc)
+            return False
+        task.add_done_callback(lambda _: GLib.idle_add(finished))
+
     def reload_songs(self):
         self.songs = calibrated_catalog(catalog())
+        self.songs.update(self.builder_songs)
         self.audio.import_scores(self.songs)
         self.refresh_lists()
         self.configure()
@@ -1003,37 +1027,8 @@ class Desk:
         return box
 
     def set_song_assignment(self, lane, field, value):
+        self.builder_request += 1
         self.strips[lane][field] = value
-
-    def edit_keys(self):
-        clip = self.backing
-        if not self.ready or not clip or clip.get("id") not in self.songs:
-            return
-        song = self.songs[clip["id"]]
-        audio = song["carrierBacking"]
-        playhead = clip["start"] + position(clip, self.elapsed())
-        try:
-            duration_ms = round(self.wave_duration(audio) * 1000)
-            if duration_ms < 1:
-                return
-            dialog = KeyEditor(self.window, song, duration_ms, round(playhead * 1000))
-        except (OSError, ValueError, wave.Error) as exc:
-            self.info = str(exc)
-            return
-        try:
-            while dialog.run() == Gtk.ResponseType.OK:
-                try:
-                    edits = dialog.apply()
-                except (ValueError, OSError) as exc:
-                    dialog.message.set_text(str(exc))
-                    continue
-                song["keyChanges"][:] = edits
-                for entry in self.songs.values():
-                    if entry.get("keyChangeBacking", entry.get("carrierBacking")) == dialog.audio:
-                        entry["keyChanges"][:] = edits
-                break
-        finally:
-            dialog.destroy()
 
     def tuning_key(self, lane):
         source = resolve(self.strips, lane)
@@ -1376,6 +1371,7 @@ class Desk:
         return True
 
     def play_pause(self):
+        self.builder_request += 1
         self.test.start_when_ready = False
         if self.loading and not self.ready:
             if self.open_audio():
@@ -1401,6 +1397,7 @@ class Desk:
 
     def seek_change(self, w):
         if self.ready and not self.updating:
+            self.builder_request += 1
             self.cancel_launch()
             self.actions.clear()
             self.audio.call("transport", 1, round(w.get_value() * 48000))
@@ -1527,7 +1524,6 @@ class Desk:
         self.updating = False
         update_label(self.time, f"{int(pos) // 60}:{int(pos) % 60:02}")
         self.seek.set_sensitive(self.ready)
-        self.key_editor_button.set_sensitive(bool(self.ready and self.backing.get("id") in self.songs))
         playing = self.resume_playing if self.loading and not self.ready else self.audio.call("playing")
         update_label(self.play, "Pause" if playing else "Play")
         for i, (_, _, _, live, hear, meter, label) in enumerate(self.cells):
