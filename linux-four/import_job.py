@@ -23,6 +23,7 @@ from library import IMPORTS
 from audio import DATA
 from recording import local_path, fetch
 from carrier import carrier
+from extraction import check_rows, independent_lyrics, preserve_extraction
 from import_bass import recording_bass, cut_bass as project_notes
 from import_queue import enqueue, job_root, read, save, sync_dir
 
@@ -105,6 +106,9 @@ distinct hook if appropriate. Keep both accompaniment seams on actual downbeats 
 groove. Include a pickup bar when needed. An extra whole bar to finish the chorus is fine.
 Check the first and last words, the vocal-free gap, and two consecutive passes with the guide
 against both backing and percussion. Describe the selected words and bar evidence in review.
+Keep the recording extraction described below in analysis.json, including local model estimates and their sources.
+The desk analysis tools are in {Path(__file__).resolve().parent}.
+{Path(__file__).with_name("extraction.md").read_text()}
 The requested Main length is {bars} bars. It can repeat whole choruses to approach that length.
 Inspect for gradual tempo drift and grid errors. Use actual downbeats across the recording. Do not invent timings or stems.
 If the real meter is incompatible, report that instead of passing it off as 4/4. Write a short source and verification
@@ -192,18 +196,7 @@ def validate(meta, seconds):
     rows = meta["rows"]
     if not rows:
         raise ValueError("No timed lyrics")
-    for words, spans in rows:
-        if not words or len(words) != len(spans):
-            raise ValueError("Word and span counts differ")
-        for w, (a, b) in zip(words, spans):
-            if (
-                not isinstance(w, str)
-                or not w.strip()
-                or not 0 <= a < b <= seconds * 1000 + 20
-            ):
-                raise ValueError("Invalid lyric interval")
-        if any(a[0] > b[0] for a, b in zip(spans, spans[1:])):
-            raise ValueError("Words out of order")
+    check_rows(rows, seconds)
     if not meta["hooks"]:
         raise ValueError("No singable hook")
     if not meta.get("teaser"):
@@ -362,7 +355,7 @@ def warped_stem(source, dest, grid, bars, voice_ms=None):
             prev = clip[-overlap:]
 
 
-def warped_rows(rows, grid, bars):
+def warped_rows(rows, grid, bars, voice_ms=None):
     n = len(grid) - 1
     out = []
     for cycle in range(0, bars, n):
@@ -375,11 +368,14 @@ def warped_rows(rows, grid, bars):
                 (cycle + i + (sec - grid[i]) / (grid[i + 1] - grid[i])) * BAR * 1000
             )
 
+        lo, hi = grid[0] * 1000, grid[count] * 1000
+        if voice_ms:
+            lo, hi = max(lo, voice_ms[0]), min(hi, voice_ms[1])
         for words, spans in rows:
             inside = [
-                (w, [project(a), project(b)])
+                (w, [project(max(lo, a)), project(min(hi, b))])
                 for w, (a, b) in zip(words, spans)
-                if a < grid[count] * 1000 and b > grid[0] * 1000
+                if a < hi and b > lo
             ]
             inside = [(w, t) for w, t in inside if t[0] < t[1]]
             if inside:
@@ -427,10 +423,16 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             "end": seconds,
             "loop": False,
             "bpm": meta["bpm"],
+            "meter": meta["meter"],
             "bars": "full",
             "rows": {"lead": meta["rows"]},
             "audio": ".",
         }
+        lanes = {}
+        if "extraction" in meta:
+            full["extraction"] = preserve_extraction(meta["extraction"], job, out, seconds, duration)
+            lanes = independent_lyrics(full["extraction"])
+            full["rows"].update(lanes)
         if "fullStartMs" in meta:
             start = meta["fullStartMs"]
             if type(start) is not int or not 0 <= start < seconds * 1000:
@@ -475,6 +477,9 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
                 "rows": {"lead": warped_rows(rows, grid, length)},
                 "score": carrier(part / "backing.wav", np.arange(length + 1) * BAR),
             }
+            for lane, words in lanes.items():
+                if projected := warped_rows(words, grid, length, gate):
+                    cut["rows"][lane] = projected
             cut["score"]["bassNotesMs"] = project_notes(bass, grid, length, BAR)
             vocal_part = voices if not gate else [
                 [max(a, gate[0]), min(b, gate[1]), pitch]

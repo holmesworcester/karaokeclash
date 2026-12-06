@@ -245,6 +245,80 @@ class SongRequests(unittest.TestCase):
         self.assertFalse(desk.library.request_rows)
         self.assertEqual(import_queue.requests(self.imports)[job]["state"], "ready")
 
+    def test_separated_recording_survives_publication_and_overlapping_words_follow_the_cut(self):
+        import mido
+
+        from extraction import independent_lyrics
+
+        write_tones(self.root / "keys.wav", 8, [330, 495])
+        write_tones(self.root / "harmony.wav", 8, [550])
+        for filename, channel, pitch in (("kit.mid", 9, 38), ("keys.mid", 0, 64), ("harmony.mid", 1, 72)):
+            midi = mido.MidiFile()
+            track = midi.add_track()
+            track.append(mido.Message("note_on", channel=channel, note=pitch, time=137))
+            track.append(mido.Message("note_off", channel=channel, note=pitch, time=233))
+            midi.save(self.root / filename)
+        sample = [[["one", "more"], [[300, 650], [700, 1200]]], [["again"], [[6250, 6900]]]]
+        parts = {
+            "singer": {"role": "lead-vocal", "audio": "guide.wav"},
+            "harmony": {"role": "lead-harmony", "audio": "harmony.wav", "midi": "harmony.mid",
+                        "follows": "singer", "rows": [[["Found"], [[520, 930]]]]},
+            "sample": {"role": "backing-vocal-loop", "rows": sample},
+            "keys": {"role": "instrument", "audio": "keys.wav", "midi": "keys.mid"},
+            "kit": {"role": "percussion", "audio": "drums.wav", "midi": "kit.mid"},
+        }
+        self.meta["extraction"] = dict(parts=parts, lyricPart="singer", beats=[.17, .655, 1.15],
+            regions=[dict(kind="verse", startMs=170, endMs=2800), dict(kind="chorus", startMs=2800, endMs=5200),
+                     dict(kind="verse", startMs=5200, endMs=7400)])
+        import_queue.save(self.root / "analysis.json", self.meta)
+        release = publish(self.root, self.root / "backing.wav", self.imports, 8)
+        songs = catalog()
+        full = songs[release.name + "/full"]
+        ext = full["extraction"]
+        self.assertEqual([r["label"] for r in ext["regions"]], ["Verse 1", "Chorus", "Verse 2"])
+        self.assertEqual(ext["regions"][0]["startMs"], 170)
+        self.assertEqual(ext["beats"], [.17, .655, 1.15])
+        self.assertEqual(ext["parts"]["sample"]["rows"], sample)
+        for ident, part in parts.items():
+            for fmt in ("audio", "midi"):
+                if fmt in part:
+                    self.assertEqual((release / ext["parts"][ident][fmt]).read_bytes(),
+                                     (self.root / part[fmt]).read_bytes())
+        percussion = mido.MidiFile(release / ext["parts"]["kit"]["midi"])
+        self.assertEqual([(m.channel, m.note, m.time) for m in percussion.tracks[0] if m.type == "note_on"],
+                         [(9, 38, 137)])
+        self.assertEqual(set(full["rows"]), {"lead", "part:sample"})
+        self.assertEqual(ext["parts"]["harmony"]["rows"][0][1], [[520, 930]])
+        ext["parts"]["harmony"]["separateLyrics"] = True
+        self.assertIn("part:harmony", independent_lyrics(ext))
+        teaser = songs[release.name + "/teaser"]
+        self.assertNotIn("extraction", teaser)
+        self.assertEqual(teaser["rows"]["part:sample"],
+                         [[["one", "more"], [[381, 619], [667, 952]]]])
+        main = songs[release.name + "/hook-1"]
+        rows = main["rows"]["part:sample"]
+        self.assertEqual([words for words, _ in rows], [["one", "more"], ["again"]] * 2)
+        self.assertAlmostEqual(rows[2][1][0][0] - rows[0][1][0][0], 4 * BAR * 1000, delta=1)
+
+    def test_invalid_extraction_never_reaches_the_library(self):
+        write_tones(self.root / "short.wav", 1, [110])
+        (self.root / "partial.mid").write_bytes(bytes.fromhex("4d546864000000060000000101e04d54726b0000002400"))
+        (self.root / "outside.wav").symlink_to(self.root / "guide.wav")
+        for extraction, error in [
+            (dict(parts={"guitar": dict(role="instrument", audio="short.wav")}), "source clock"),
+            (dict(parts={"guitar": dict(role="instrument", audio="outside.wav")}), "job-local"),
+            (dict(parts={"harmony": dict(role="lead-harmony", follows="missing")}), "to follow"),
+            (dict(regions=[dict(kind="chorus", startMs=600, endMs=1700),
+                           dict(kind="verse", startMs=1200, endMs=5000)]), "overlapping"),
+            (dict(beats=[.2, .7, .68]), "ordered beat"),
+            (dict(rawMidi="partial.mid"), "Incomplete MIDI track"),
+        ]:
+            self.meta["extraction"] = extraction
+            import_queue.save(self.root / "analysis.json", self.meta)
+            with self.subTest(extraction=extraction), self.assertRaisesRegex(ValueError, error):
+                publish(self.root, self.root / "backing.wav", self.imports, 4)
+            self.assertEqual(list(self.imports.iterdir()), [])
+
     def test_isolated_destinations_and_damaged_neighbor_records(self):
         foreign = self.root / "jobs" / "unbound"
         foreign.mkdir(parents=True)

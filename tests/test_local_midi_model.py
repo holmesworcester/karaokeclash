@@ -12,6 +12,7 @@ from scipy.io import wavfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from local_midi_model import melodic_parts
+from split_dettato import split_dettato
 from midi_reference import read_parts
 from midi_zone import add_catalog_review, add_model_trials, model_directory
 from dettato_voices import SR, clip_voices, combine_voices, hear_voices, voice_edition
@@ -19,6 +20,33 @@ from performance_midi import write_parts
 
 
 class LocalMidiModel(unittest.TestCase):
+    def test_split_preserves_tempo_changes_retriggers_and_one_percussion_track(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "model.mid"
+            midi = mido.MidiFile(ticks_per_beat=220)
+            clock = midi.add_track()
+            clock.append(mido.MetaMessage("set_tempo", tempo=510000))
+            clock.append(mido.MetaMessage("set_tempo", tempo=485000, time=130))
+            for name, ch, key in [("voice", 1, 64), ("synth voice", 2, 60), ("kick", 9, 36), ("hat", 9, 42)]:
+                track = midi.add_track(name)
+                track.append(mido.Message("control_change", channel=ch, control=10, value=25))
+                for gap in [89, 7]:
+                    track.append(mido.Message("note_on", channel=ch, note=key, time=gap, velocity=98))
+                    track.append(mido.Message("note_off", channel=ch, note=key, time=128))
+            midi.save(source)
+            out = root / "job"
+            result = split_dettato(source, out)
+            self.assertEqual((out / result["rawMidi"]).read_bytes(), source.read_bytes())
+            self.assertEqual([p["role"] for p in result["parts"].values()], ["mixed-vocals", "instrument", "percussion"])
+            expected = sorted((p["channel"], n) for p in read_parts(source) for n in p["notes"])
+            actual = sorted((p["channel"], n) for part in result["parts"].values()
+                            for p in read_parts(out / part["midi"]) for n in p["notes"])
+            self.assertEqual(actual, expected)
+            drums = mido.MidiFile(out / result["parts"]["percussion"]["midi"])
+            self.assertEqual(len(drums.tracks), 2)
+            self.assertTrue(any(m.type == "control_change" and m.value == 25 for m in drums.tracks[1]))
+
     def test_dettato_trial_keeps_drums_and_original_clock_alongside_previous_options(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
