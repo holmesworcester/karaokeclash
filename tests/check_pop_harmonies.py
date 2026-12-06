@@ -11,7 +11,7 @@ from test_backing_harmonies import RATE, mic_render
 from check_recorded_harmonies import provision
 from backing_harmonies import recording_lines
 from import_queue import save
-from harmony_matching import phrase_match
+from harmony_matching import consonant_losses, phrase_match, pitch_excursions
 
 # MedleyVox segment 4 of Night Panther's “Fire”. The singer overdubbed the
 # same words in thirds and fourths on raw takes 07_01 (lead) and 03_08.
@@ -78,6 +78,21 @@ def main():
     match = phrase_match(mic[excerpt], takes["backing"][excerpt], harmony[excerpt], RATE)
     save(out / "pop-phrase-match.json", match)
     print("Fire, isolated backing on the recording clock", match)
+    # This pop take contains a sibilant after the pitched low note ends.
+    # The original chart passed the full-phrase RMS test while muting it.
+    reported = dict(consonants=consonant_losses(mic[excerpt], harmony[excerpt], RATE, 35),
+                    pitch=pitch_excursions(takes["backing"][excerpt], harmony[excerpt], RATE, 35))
+    save(out / "pop-articulation-pitch.json", reported)
+    print("Held-note windows flagged for pitch review:", reported["pitch"]["flags"])
+    # The text review still flags local wobble here. Catch new locations or
+    # larger swings while keeping these known failures visible in the report.
+    known_wobble_ms = ((950, 1600), (2850, 3250), (7870, 8300), (8900, 10000))
+    unexpected = [row for row in reported["pitch"]["flags"]
+                  if row["renderedSwingCents"] - row["studioSwingCents"] > 120
+                  or abs(row["offsetCents"]) > 90
+                  or not any(a <= row["startMs"] and row["endMs"] <= b for a, b in known_wobble_ms)]
+    if reported["consonants"] or unexpected or reported["pitch"]["steadyWindows"] < 150:
+        raise AssertionError(reported)
     if (match["sungFrames"] < 850 or match["nearSilentFrames"] > 0.02 * match["sungFrames"]
             or match["envelopeErrorDb"] > 6.0 or match["isolatedImpulses"] > 3):
         raise AssertionError(match)

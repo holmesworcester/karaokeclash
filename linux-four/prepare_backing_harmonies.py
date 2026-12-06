@@ -6,7 +6,7 @@ import hashlib
 import json
 import wave
 
-from backing_harmonies import intervals, shared_words, singer_notes, split_notes
+from backing_harmonies import recording_lines, shared_words
 from import_queue import read, save
 from song_key import audio_stamp
 
@@ -64,9 +64,12 @@ def prepare(lead, double, cut_id, *, write=False):
             raise ValueError("Guide and backing sample clocks differ")
     spans = shared_words(lc["rows"]["lead"], bc["rows"]["lead"])
     seconds = count / rate
-    lead_notes = singer_notes(left / "guide.wav", 0, seconds)
-    back_notes = singer_notes(right / "guide.wav", 0, seconds)
-    line = intervals(lead_notes, split_notes(back_notes, spans)[0])
+    parts = {
+        "lead": dict(role="lead-vocal", audio="guide.wav"),
+        "double": dict(role="lead-harmony", follows="lead", singleSinger=True,
+                       audio=str((right / "guide.wav").resolve()), phraseSpansMs=spans),
+    }
+    line = recording_lines({"parts": parts}, left, seconds).get("lead", [])
     result = dict(
         backingHarmonyMs=line,
         phraseSpansMs=spans,

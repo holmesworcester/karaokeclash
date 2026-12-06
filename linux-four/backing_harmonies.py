@@ -190,20 +190,110 @@ def part_notes(part, folder, seconds):
     return backing_notes(folder / part["audio"], 0, seconds) if part.get("audio") else []
 
 
+def vocal_activity(path, seconds):
+    """Measure low-level vocal sound and consonant noise in recording-clock 10 ms hops."""
+    import subprocess
+    import numpy as np
+    from scipy import signal
+
+    rate, hop = 24000, 240
+    raw = subprocess.check_output([
+        "ffmpeg", "-nostdin", "-v", "error", "-i", path, "-t", str(seconds),
+        "-ar", str(rate), "-ac", "1", "-f", "f32le", "-",
+    ])
+    pcm = np.frombuffer(raw, "<f4")
+    if not len(pcm):
+        return np.zeros(0, bool), np.zeros(0, bool)
+    pcm = np.pad(pcm, (0, -len(pcm) % hop))
+    def energy(samples):
+        return np.sqrt(np.mean(samples.reshape(-1, hop) ** 2, axis=1))
+    total = energy(pcm)
+    high = energy(signal.sosfilt(signal.butter(3, 2600, fs=rate, btype="highpass", output="sos"), pcm))
+    floor = max(.0006, .035 * np.percentile(total, 95))
+    voiced_or_noise = total > floor
+    consonant = voiced_or_noise & (high > .29 * total)
+    return voiced_or_noise, consonant
+
+
+def shared_articulation(lead, frication, backing):
+    import numpy as np
+    from scipy import ndimage
+
+    shared = (lead & backing) | frication
+    # A stop closure in the backing stem can precede a strong /s/ on the lead.
+    # Link that noise to the vowel only while the lead stays audible throughout.
+    bridged = ndimage.binary_closing(shared, structure=np.ones(9, bool)) & lead
+    holes = np.flatnonzero(np.diff(np.r_[False, bridged & ~shared, False]))
+    for a, b in holes.reshape(-1, 2):
+        if np.any(frication[max(0, a-1):a]) or np.any(frication[b:b+1]):
+            shared[a:b] = True
+    return shared
+
+
+def articulate_notes(notes, active, seconds):
+    """Carry the outside edges of note groups through adjacent audible articulation."""
+    import numpy as np
+    from scipy import ndimage
+
+    if not notes or not len(active):
+        return notes
+    # Allow a 20 ms closure in a stop consonant. A larger silence ends the word.
+    active = active | ndimage.binary_closing(active, structure=np.ones(3, bool))
+    result = sorted((list(n) for n in notes), key=lambda n: n[0])
+    groups = []
+    for note in result:
+        start, end = note[:2]
+        if groups and start <= groups[-1][1]:
+            groups[-1][1] = max(end, groups[-1][1])
+            groups[-1][2].append(note)
+        else:
+            groups.append([start, end, [note]])
+    for i, (start, end, group) in enumerate(groups):
+        # Opposite sides of a short gap share the available time. Each side
+        # can reach a consonant up to 300 ms from its nearest pitched vowel.
+        lower = max(0, start - 300, (groups[i-1][1] + start)//2 if i else 0)
+        upper = min(round(seconds*1000), end + 300)
+        if i+1 < len(groups):
+            upper = min(upper, (end + groups[i+1][0])//2)
+        left, right = start, end
+        while left > lower and (left-1)//10 < len(active) and active[(left-1)//10]:
+            left = max(lower, ((left-1)//10)*10)
+        while right < upper and right//10 < len(active) and active[right//10]:
+            right = min(upper, (right//10+1)*10)
+        for note in group:
+            if note[0] == start:
+                note[0] = left
+            if note[1] == end:
+                note[1] = right
+    return result
+
+
 def recording_lines(extraction, folder, seconds):
     parts = extraction.get("parts", {})
     groups = defaultdict(list)
+    leads, activity = {}, {}
     for part in parts.values():
-        if part.get("role") == "lead-harmony" and part.get("follows") in parts:
-            notes = part_notes(part, folder, seconds)
-            if "phraseSpansMs" in part:
-                notes, _ = split_notes(notes, part["phraseSpansMs"])
-            groups[part["follows"]].extend(notes)
-    return {
-        lead: intervals(part_notes(parts[lead], folder, seconds), backing)
-        for lead, backing in groups.items()
-        if backing
-    }
+        lead = part.get("follows")
+        if part.get("role") != "lead-harmony" or lead not in parts:
+            continue
+        if lead not in leads:
+            leads[lead] = part_notes(parts[lead], folder, seconds)
+            if parts[lead].get("audio") and (folder / parts[lead]["audio"]).is_file():
+                activity[lead] = vocal_activity(folder / parts[lead]["audio"], seconds)
+                leads[lead] = articulate_notes(leads[lead], activity[lead][0], seconds)
+        notes = part_notes(part, folder, seconds)
+        if notes and lead in activity and part.get("audio") and (folder / part["audio"]).is_file():
+            sounding, consonant = activity[lead]
+            backing, _ = vocal_activity(folder / part["audio"], seconds)
+            length = min(len(sounding), len(backing))
+            # Separation often assigns shared /s/ and /t/ to the lead alone.
+            # Other releases need acoustic evidence on both isolated tracks.
+            shared = shared_articulation(sounding[:length], consonant[:length], backing[:length])
+            notes = articulate_notes(notes, shared, seconds)
+        if "phraseSpansMs" in part:
+            notes, _ = split_notes(notes, part["phraseSpansMs"])
+        groups[lead].extend(notes)
+    return {lead: intervals(leads[lead], backing) for lead, backing in groups.items() if backing}
 
 
 def project_lines(lines, cycles):

@@ -114,6 +114,62 @@ class LiveHarmonies(unittest.TestCase):
         self.assertTrue(any(a <= 290 < b and key == 64 for a, b, key, _ in notes), notes)
         self.assertFalse(any(a <= 610 < b for a, b, _, _ in notes), notes)
 
+    def test_word_final_hiss_admitted_before_the_gate_reaches_the_render_once(self):
+        from harmony_matching import consonant_losses, word_endings
+
+        mic = vowel(np.full(RATE, 60.0)) * (np.arange(RATE) < .48*RATE)
+        rng = np.random.default_rng(42)
+        hiss = signal.sosfilt(signal.butter(4, 3800, btype="highpass", fs=RATE, output="sos"),
+                              rng.normal(0, .08, round(.12*RATE)))
+        for start in (.50, .80):
+            i = round(start*RATE)
+            mic[i:i+len(hiss)] = hiss
+        dry = mic_render(mic, [], tune=False, harmonize=False)
+        wet = mic_render(mic, [[0, 620, [4]]], tune=False) - dry
+        # The second /s/ is an independent response outside the owned word.
+        self.assertLess(np.max(abs(wet[round(.82*RATE):])), .0001)
+        stop = round(.70*RATE)
+        muted = wet.copy()
+        muted[round(.53*RATE):stop] = 0
+        self.assertTrue(consonant_losses(mic[:stop], muted[:stop], RATE, 33))
+        self.assertFalse(consonant_losses(mic[:stop], wet[:stop], RATE, 33))
+        label = [("ends", 0, 620)]
+        bad = word_endings(mic[:stop], mic[:stop], muted[:stop], RATE, 33, label)[0]
+        fixed = word_endings(mic[:stop], mic[:stop], wet[:stop], RATE, 33, label)[0]
+        self.assertGreaterEqual(bad["missingBothMs"], 100)
+        self.assertLessEqual(fixed["missingBothMs"], 10)
+
+    def test_word_report_detects_a_lost_voiced_release(self):
+        from harmony_matching import consonant_losses, word_endings
+
+        # A low, resonant nasal ending lacks the high-band noise of an /s/.
+        mic = vowel(np.full(RATE, 59.0))
+        cut = round(.62*RATE)
+        mic[cut:] = signal.sosfilt(signal.butter(3, 650, fs=RATE, output="sos"), mic[cut:])*.42
+        mic[round(.79*RATE):] = 0
+        clipped = mic.copy()
+        clipped[cut:] = 0
+        self.assertFalse(consonant_losses(mic, clipped, RATE, 0))
+        ending = word_endings(mic, mic, clipped, RATE, 0, [("sing", 250, 790)])[0]
+        self.assertGreaterEqual(ending["missingBothMs"], 150)
+
+    def test_pitch_review_finds_local_wobble_without_flagging_a_shared_octave_leap(self):
+        from harmony_matching import pitch_excursions
+
+        t = np.arange(2*RATE)/RATE
+        notes = np.where(t<1.1, 60., 72.)
+        studio = vowel(notes)
+        delay = round(.05*RATE)
+        clean = np.r_[np.zeros(delay), studio]
+        self.assertFalse(pitch_excursions(studio, clean, RATE, 50)["flags"])
+        shaking = (t>.35) & (t<.92)
+        wet = np.r_[np.zeros(delay), vowel(notes+.85*np.sin(2*np.pi*6*t)*shaking)]
+        review = pitch_excursions(studio, wet, RATE, 50)
+        self.assertLess(abs(review["medianOffsetCents"]), 10)
+        self.assertTrue(any(250 <= row["startMs"] < 850 and row["renderedSwingCents"] > 100
+                            for row in review["flags"]))
+        self.assertTrue(all(row["endMs"] < 1200 for row in review["flags"]))
+
     def test_vibrato_near_a_semitone_boundary_keeps_the_backing_note(self):
         time = np.arange(2 * RATE) / RATE
         center = np.where(time < .30, 60., np.where(time < 1.40, 60.32, 62.))

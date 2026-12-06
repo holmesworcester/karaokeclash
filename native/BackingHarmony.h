@@ -84,6 +84,9 @@ public:
                     float envelope=float(std::clamp(edge/fadeSeconds,0.,1.));
                     out[i+j]=mid[j]*envelope;
                 }
+            } else {
+                // During a rest the DSP returns only previously admitted consonants.
+                std::copy_n(mid,count,out+i);
             }
             at+=step*count;
             i+=count;
