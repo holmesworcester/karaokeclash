@@ -18,7 +18,7 @@ from homer_timbre import monitor_delay
 
 
 def render_paced(audio, source):
-    # Match the launcher's 64-frame PipeWire quantum and drain the monitor.
+    # Stress the 64-frame low-latency override and drain the monitor.
     step = 64
     padded = np.pad(source, (0, -len(source) % step)).astype("f4")
     result = np.empty_like(padded)

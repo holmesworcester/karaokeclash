@@ -133,6 +133,7 @@ pub unsafe extern "C" fn score_harmony_render(
     notes: &[i32; 4],
     levels: &[[f32; 2]; 4],
     glide_ms: f32,
+    jumped: bool,
     input_mid: *mut f32,
     side: *mut f32,
     frames: usize,
@@ -148,13 +149,23 @@ pub unsafe extern "C" fn score_harmony_render(
     let mut events = [TimedEvent {
         offset: 0,
         event: ControlEvent::Midi(MidiEvent::AllNotesOff),
-    }; 4];
+    }; 8];
     let mut count = 0;
     for (i, &key) in notes.iter().enumerate() {
         if h.notes[i] == key {
             continue;
         }
         let channel = i as u8;
+        // On a transport jump, release the displaced key before attacking its
+        // replacement. Tunelet then snaps that reader while tied voices,
+        // pitch history and the consonant delay continue through the join.
+        if jumped && h.notes[i] >= 0 && key >= 0 {
+            events[count].event = ControlEvent::Midi(MidiEvent::NoteOff {
+                channel,
+                note: h.notes[i] as u8,
+            });
+            count += 1;
+        }
         let message = if key >= 0 {
             MidiEvent::NoteOn {
                 channel,

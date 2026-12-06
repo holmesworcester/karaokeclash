@@ -83,7 +83,13 @@ struct Track {
 struct Timeline {
     std::shared_ptr<Track> current, next;
     double origin = 0, boundary = INFINITY, offset = 0;
+    double seek = 0;
+    unsigned revision = 0;
     bool launched(double frame) const { return next && frame + 1e-7 >= boundary; }
+    void seekTo(int64_t frame) {
+        seek = origin + current->ticks(frame);
+        ++revision;
+    }
 };
 struct Engine {
     FourMixer mix;
@@ -97,24 +103,27 @@ struct Engine {
     std::atomic<Timeline *> timeline{nullptr};
     std::shared_ptr<Track> staged;
     int serial = 0;
-    std::atomic<unsigned> readers{0}, revision{0};
-    std::atomic<double> seek{0}, elapsed{0}, roomBpm{0};
+    std::atomic<unsigned> readers{0}, lastRevision{0};
+    std::atomic<double> elapsed{0}, roomBpm{0};
     TempoWarp backingWarp, guideWarp, singerWarp[lanes];
     std::vector<std::unique_ptr<Timeline>> plans;
     void publish(Timeline plan) {
         plans.push_back(std::make_unique<Timeline>(std::move(plan)));
         timeline.store(plans.back().get());
     }
-    double frame() const { return lastRevision.load() == revision.load() ? elapsed.load() : seek.load(); }
-    Timeline currentTimeline() const {
+    double frame(const Timeline &p) const { return lastRevision.load() == p.revision ? elapsed.load() : p.seek; }
+    Timeline currentTimeline(bool takeQueued = false) const {
         auto *p = timeline.load();
         if (!p)
             return {};
-        if (p->launched(frame()))
-            return {p->next, nullptr, p->boundary - p->offset};
-        return {p->current, nullptr, p->origin};
+        Timeline plan = *p;
+        if (plan.next && (takeQueued || plan.launched(frame(plan)))) {
+            plan.current = plan.next;
+            plan.origin = plan.boundary - plan.offset;
+        }
+        plan.next.reset();
+        return plan;
     }
-    std::atomic<unsigned> lastRevision{0};
     std::atomic<unsigned> testing{0}, mutedBackings{0};
     std::atomic<TestSinger *> singers[4]{};
     std::atomic<PanePlan *> pane[4]{};
@@ -140,9 +149,9 @@ struct Engine {
     void render(const float *const *input, float *left, float *right, unsigned frames) {
         readers.fetch_add(1);
         auto *plan = timeline.load();
-        unsigned rev = revision.load();
-        if (rev != lastRevision.load())
-            clock = seek.load();
+        unsigned rev = plan ? plan->revision : 0;
+        if (plan && rev != lastRevision.load())
+            clock = plan->seek;
         for (unsigned at = 0; at < frames;) {
             bool launched = plan && plan->launched(clock);
             auto *t = plan ? (launched ? plan->next : plan->current).get() : nullptr;
@@ -485,6 +494,7 @@ void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int 
     l.pulse = flags & 1;
     l.delayOn = flags & 2;
     l.dynamics.compressor = flags & 4;
+    l.effect.holdNotes = flags & 8;
     for (int j = 0; j < 8; j++)
         l.knobs[j] = v[j];
     auto &d = l.dynamics;
@@ -507,6 +517,9 @@ void desk_vocoder_shape(Engine *e, int i, float formant, float harmonics, int re
     effect.synthRegister=std::clamp(registerMode,-2,1);
     effect.formant=std::clamp(formant,-12.f,12.f);
     effect.targetHarmonics=std::clamp(harmonics*.01f,0.f,1.f);
+}
+void desk_harmony_register(Engine *e, int lane, int mode) {
+    e->mix.lane[lane].effect.harmonyRegister=std::clamp(mode,-2,3);
 }
 void desk_stereo_width(Engine *e, int lane, float percent) {
     e->mix.lane[lane].effect.stereoWidth = std::clamp(percent * .01f, 0.f, 1.f);
@@ -656,19 +669,25 @@ void desk_transport(Engine *e, int op, int64_t arg) {
     case 0:
         e->playing = arg;
         break;
-    case 1:
-        if (auto plan = e->currentTimeline(); plan.current) e->seek = plan.origin + plan.current->ticks(arg);
-        ++e->revision;
+    case 1: {
+        // Publish the selected track and its new position together. A rewind
+        // before a previous handoff must never replay the outgoing track.
+        auto plan = e->currentTimeline(true);
+        if (plan.current) {
+            plan.seekTo(arg);
+            e->publish(std::move(plan));
+        }
         break;
+    }
     case 2:
         e->guide = arg;
         break;
     }
 }
 int64_t desk_clock(Engine *e) {
-    auto frame = e->frame();
     auto *p = e->timeline.load();
     if (!p) return 0;
+    auto frame = e->frame(*p);
     bool launched = p->launched(frame);
     auto *track = (launched ? p->next : p->current).get();
     return track ? std::llround(track->sourceFrame(frame - (launched ? p->boundary-p->offset : p->origin))) : 0;
@@ -684,16 +703,16 @@ int desk_launch_at(Engine *e, int64_t boundary, int64_t offset) {
         return 0;
     auto plan = e->currentTimeline();
     if (boundary >= 0 && plan.current) {
-        if (e->frame() >= plan.origin + plan.current->launchTicks(boundary))
+        if (e->frame(plan) >= plan.origin + plan.current->launchTicks(boundary))
             return 0;
         plan.offset = e->staged->ticks(offset);
         plan.next = e->staged;
         plan.boundary = plan.origin + plan.current->launchTicks(boundary);
     } else {
         e->playing = false;
-        e->seek = e->staged->ticks(offset);
-        ++e->revision;
-        plan = {e->staged, nullptr, 0};
+        plan.current = e->staged;
+        plan.origin = 0;
+        plan.seekTo(offset);
     }
     int id = e->staged->id;
     e->publish(std::move(plan));

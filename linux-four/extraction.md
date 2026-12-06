@@ -26,6 +26,15 @@ For example, two overlapping lyric parts can share one recording clock.
 }
 ```
 
+## Reviewing a possible bridge
+
+1. Map the recurring verse, pre-chorus and chorus passages on the full recording. Use timed lyrics to find repeated phrases and the bar grid to locate their entrances. For an instrumental passage, follow the melody, chords and groove.
+2. Audition the passage between its neighbors. A pre-chorus regularly leads from a verse into the hook. A bridge interrupts an established cycle and sets up a return. Compare lead phrasing, harmony, bass movement, drum activity and instrumentation across those transitions. Reused words can serve either function. Position late in the song, unique words or a gap in the vocals alone provide insufficient evidence.
+3. Record the supported label for this edition. Keep an uncertain inference marked as estimated. For a MIDI Zone review, store the ordered region list under the edition ID in `midi-zone/section-reviews.json`. Use full-recording milliseconds for the region boundaries. Check that shorter cuts sharing the backing contain only the intersecting regions and retain their occurrence numbers.
+4. Audition the loop entrance and exit. The lyric region preserves the sung timing, while the player loops the surrounding measured bars. Check that the pickup is audible and that the loop returns before the next section starts.
+
+In September’s *Cry for You*, the repeated lead-in functions as a pre-chorus after each of the first two verses. Its later return between Chorus 2 and Chorus 3 has sparser bass and drums. The reviewed Bridge 1 lyric region spans 157468–170552 ms. The enclosing eight bars play from 155.935 to 170.704 seconds. The review uses existing transcriptions and listening checks. A dedicated bridge classifier is optional. The automatic lyric fallback can suggest repetitions, while assigning the bridge label here required comparing the surrounding sections.
+
 ## Scripted song-analysis environment
 
 The GTK Add Song button and `karaoke-playground-4 --add-song RECORDING` select `dettato-stem-vocals-v1`. Optional custom review uses the same baseline. Full stores this identifier in `extraction.plan`, the native MIDI in `rawMidi` and the vocal-inclusive performance in `arrangementMidi`. A practice cut retains its own projected `all-parts.mid`. All note and word endpoints follow the accepted bar map through cuts and repeats. Word timings and raw MIDI preserve their performed offsets.

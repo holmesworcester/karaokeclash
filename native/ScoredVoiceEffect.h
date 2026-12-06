@@ -30,9 +30,10 @@ class ScoredVoiceEffect {
     double rate=0, nextTime=0;
     float gate=0, mix=1.f, clarity=.5f, harmonics=.55f, lastAttack=5, lastRelease=40, lastFormant=0;
 public:
+    std::atomic<bool> holdNotes{false};
     std::atomic<float> stereoWidth{1.f};
     float width=1.f;
-    std::atomic<int> synthRegister{0};
+    std::atomic<int> synthRegister{0}, harmonyRegister{-3}; // Earlier clients shared the carrier register.
     std::atomic<float> glideMs{100}, targetLead{.7f};
     std::atomic<float> targetMix{1.f}, targetClarity{.5f}, attackMs{5}, releaseMs{40}, formant{0}, targetHarmonics{.55f};
 private:
@@ -66,7 +67,13 @@ public:
         // Let the mic or Hear sample audition the new score from its first attack.
         if (preview) time=changed ? score.chords.front().start : nextTime;
         previewing=preview;
-        if (changed || (mode!=vocoderHold && std::abs(time-nextTime)>.02)) {
+        // A backing loop or seek changes the score cursor while the mic keeps
+        // streaming. Held effects retarget from the new time without flushing
+        // the singer's pitch tracker, consonant delay or carrier oscillators.
+        const bool midiHold=holdNotes.load();
+        const bool hold=midiHold || mode==vocoderHold || fullyWet(mode);
+        const bool jumped = std::abs(time-nextTime)>.02;
+        if (changed || (!hold && jumped)) {
             previous=nullptr; previousRiff=-1; gate=0; chord.reset(); leadLevel=targetLead.load();
             vocoder.reset(); bass.reset(); talStereo.reset();
             if (tunesChord(mode)) harmony.reset(mode==chorale);
@@ -79,7 +86,6 @@ public:
         previousRegister=octave;
         chord.setRegister(octave);
 
-        const bool hold=mode==vocoderHold || fullyWet(mode);
         const float blend=targetMix.load(), detail=targetClarity.load(), bite=targetHarmonics.load();
         const double glide=glideMs.load()*.001*speed;
         const float leadTarget=targetLead.load();
@@ -89,7 +95,9 @@ public:
         const float targetWidth=stereoWidth.load();
         if (changed) width=targetWidth;
         if (tunesChord(mode)) {
-            harmony.render(signal,voiceSide,n,score,time,speed/rate,octave,leadTarget,targetWidth,glideMs.load(),mode==chorale);
+            const int voicing=harmonyRegister.load();
+            harmony.render(signal,voiceSide,n,score,time,speed/rate,voicing==-3 ? reg : voicing,leadTarget,targetWidth,
+                           glideMs.load(),mode==chorale,jumped && !changed);
             for (unsigned i=0;i<n;++i) {
                 mix+=std::clamp(blend-mix,-.005f,.005f);
                 signal[i]*=mix;
@@ -105,12 +113,12 @@ public:
             const double at=time+i*speed/rate;
             const Pitches *notes=nullptr;
             if (hold) {
-                if (auto held=score.heldAt(at)) notes=&held->notes;
+                if (auto held=score.heldAt(at, !midiHold)) notes=&held->notes;
             } else if (auto frame=score.at(at,true,glide>0)) {
                 notes=glide>0 ? &frame->legato : &frame->held;
             }
             Score::Slide slide;
-            if (glide>0 && at>=0)
+            if (glide>0 && at>=0 && (!midiHold || notes))
                 slide=Score::slideAt(score.upper,score.localTime(at),glide,score.loop,riffIndex,hold);
             if (notes!=previous || previousRiff!=slide.key) {
                 unsigned char keys[128]; unsigned count=0;
@@ -120,7 +128,7 @@ public:
             }
             leadLevel+=std::clamp(leadTarget-leadLevel,-.005f,.005f);
             Score::Slide melody;
-            if (leadLevel>0) melody=Score::slideAt(score.lead,at,glide,0,leadIndex);
+            if (leadLevel>0) melody=Score::slideAt(score.lead,at,glide,0,leadIndex,midiHold);
             float leadPitch=melody.key<0 ? -1 : melody.pitch;
             const float riffPitch=slide.key<0 ? -1 : slide.pitch;
             const float riffGain=slide.key<0 ? 0 : score.gains[slide.key];

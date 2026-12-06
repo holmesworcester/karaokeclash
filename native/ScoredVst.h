@@ -26,6 +26,7 @@ public:
     bool ready() const;
     int parameterCount() const;
     int parameterIndex(const char *name) const;
+    const float *voiceStem(unsigned voice,unsigned channel) const;
     unsigned latency() const;
     const TalParameter *parameter(int index) const;
     const char *display(int index, float value) const;

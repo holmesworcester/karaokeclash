@@ -251,6 +251,12 @@ struct ScoredVst::Processor {
     Notes notes;
     bool initialized = false, active = false, processing = false;
     std::array<float, blockSize> right{};
+    struct Stem {
+        std::array<std::array<float,blockSize>,2> samples{};
+        std::array<float *,2> channels{};
+    };
+    std::vector<Stem> stems;
+    std::vector<AudioBusBuffers> outputBuses;
     ~Processor() {
         if (processing) audio->setProcessing(false);
         if (active) component->setActive(false);
@@ -274,10 +280,22 @@ struct ScoredVst::Processor {
             return false;
         bool tal=kind==VstKind::Tal;
         SpeakerArrangement inputs[] = {tal ? SpeakerArr::kStereo : SpeakerArr::kMono, SpeakerArr::kStereo};
-        // Chorale also advertises optional stem buses. Only the main stereo mix is connected.
+        // Chorale's first auxiliary bus is the lead. Its next buses are the
+        // separately pitched MIDI voices, in the same order as the held keys.
         std::vector<SpeakerArrangement> outputs(component->getBusCount(kAudio,kOutput),SpeakerArr::kEmpty);
         if (outputs.empty()) return false;
         outputs.front()=SpeakerArr::kStereo;
+        outputBuses.resize(outputs.size());
+        if (!tal && outputs.size()>=6) {
+            stems.resize(4);
+            for (unsigned i=0;i<stems.size();++i) {
+                outputs[i+2]=SpeakerArr::kStereo;
+                auto &stem=stems[i];
+                stem.channels={stem.samples[0].data(),stem.samples[1].data()};
+                outputBuses[i+2].numChannels=2;
+                outputBuses[i+2].channelBuffers32=stem.channels.data();
+            }
+        }
         if (audio->setBusArrangements(inputs,tal ? 2 : 1,outputs.data(),outputs.size())!=kResultOk)
             return false;
         ProcessSetup setup{kRealtime, kSample32, blockSize, rate};
@@ -286,6 +304,8 @@ struct ScoredVst::Processor {
             (tal && component->activateBus(kAudio, kInput, 1, true) != kResultOk) ||
             component->activateBus(kAudio, kOutput, 0, true) != kResultOk)
             return false;
+        for (unsigned i=0;i<stems.size();++i)
+            if (component->activateBus(kAudio,kOutput,i+2,true)!=kResultOk) return false;
         if (component->getBusCount(kEvent,kInput)>0) component->activateBus(kEvent,kInput,0,true);
         active = component->setActive(true) == kResultOk;
         processing = active && audio->setProcessing(true) == kResultOk;
@@ -306,7 +326,9 @@ struct ScoredVst::Processor {
 
     bool render(float *mic, float *carrier, float *wet, unsigned frames) {
         float *main[] = {mic, mic}, *side[] = {carrier, carrier}, *stereo[] = {wet, right.data()};
-        AudioBusBuffers in[2], out;
+        AudioBusBuffers in[2];
+        auto &out=outputBuses.front();
+        for (auto &bus:outputBuses) bus.silenceFlags=0;
         in[0].numChannels = in[1].numChannels = out.numChannels = 2;
         in[0].channelBuffers32 = main;
         in[1].channelBuffers32 = side;
@@ -316,9 +338,9 @@ struct ScoredVst::Processor {
         bool tal=kind==VstKind::Tal;
         in[0].numChannels=tal ? 2 : 1;
         data.numInputs=tal ? 2 : 1;
-        data.numOutputs = 1;
+        data.numOutputs = int32(outputBuses.size());
         data.inputs = in;
-        data.outputs = &out;
+        data.outputs = outputBuses.data();
         const float previousMode=params.inputMode ? params.inputMode->applied : 0;
         data.inputParameterChanges = params.collect();
         data.inputEvents = &notes;
@@ -349,6 +371,11 @@ bool ScoredVst::render(float *mic, float *carrier, float *wet, unsigned frames, 
         wet[i]+=side[i];
     }
     return true;
+}
+
+const float *ScoredVst::voiceStem(unsigned voice,unsigned channel) const {
+    if (!processor || voice>=processor->stems.size() || channel>1) return nullptr;
+    return processor->stems[voice].samples[channel].data();
 }
 
 int ScoredVst::parameterCount() const { return processor ? processor->params.list.size() : 0; }
