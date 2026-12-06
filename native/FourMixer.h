@@ -3,6 +3,7 @@
 #include "RoomReverb.h"
 #include "ScoredVoiceEffect.h"
 #include "Singer.h"
+#include "BackingHarmony.h"
 #include "VocalDelay.h"
 #include <array>
 #include <map>
@@ -27,7 +28,12 @@ struct Lane {
     std::atomic<double> scoreBpm{0};
     std::atomic<int> follows{-1}, midiVersion{0};
     double samplePos = 0;
-    std::unique_ptr<Singer, decltype(&singer_free)> singer{nullptr, singer_free};
+    std::unique_ptr<LeadTuner, decltype(&lead_tuner_free)> tuner{nullptr, lead_tuner_free};
+    std::atomic<float> retuneMs{40};
+    std::atomic<unsigned> harmonyMask{0xfff};
+    std::atomic<bool> addHarmony{true};
+    bool wasTuned=false;
+    BackingHarmony backingHarmony;
     TechnologicVoice shifter;
     bool shifting = false, strict = false;
     ScoredVoiceEffect effect;
@@ -41,7 +47,8 @@ struct Lane {
     float sourceGain = 0;
     float filtered = 0, sideFiltered = 0;
     void prepare(double rate) {
-        singer.reset(singer_new(rate));
+        tuner.reset(lead_tuner_new(rate));
+        backingHarmony.prepare(rate);
         shifter.prepare(rate);
         effect.prepare(rate);
         compressor.prepare(rate);
@@ -59,6 +66,8 @@ struct FourMixer {
     double sourceTime[lanes] = {-1, -1, -1, -1};
     double scoreBar[lanes] = {NAN, NAN, NAN, NAN};
     double albumBar[lanes] = {};
+    const VocalKey *clipKey[lanes] = {};
+    const BackingLine *clipHarmony[lanes] = {};
     const Score *clipScore[lanes] = {};
     double clipTime[lanes] = {}, clipSpeed[lanes] = {};
     double roomBar = NAN;
@@ -130,6 +139,8 @@ struct FourMixer {
                 l.sideRoom.process(nullptr, 0, 0);
                 l.effect.deselect();
                 l.peak = 0;
+                l.wasTuned=false;
+                l.backingHarmony.stop();
                 l.sourceGain = 0;
                 continue;
             }
@@ -158,10 +169,28 @@ struct FourMixer {
                 peak = std::max(peak, std::abs(meter));
             }
             l.peak = std::max(peak, l.peak.load() * .95f);
-            if (l.tuned && !tunesChord(voice) && l.singer) {
-                singer_process(l.singer.get(), l.mask, l.signal.data(), l.wet.data(), n);
-                std::copy_n(l.wet.data(), n, l.signal.data());
+            Block backingVoice{};
+            const auto *line=clipHarmony[source];
+            const bool harmonize=l.addHarmony && line && !line->empty() && (live || id==0);
+            const bool tune=l.tuned && !tunesChord(voice) && l.tuner;
+            if (!harmonize) l.backingHarmony.stop();
+            if (tune && !l.wasTuned) lead_tuner_reset(l.tuner.get());
+            double step=clipSpeed[source]/rate;
+            for (unsigned pos=0; (harmonize || tune) && pos<n;) {
+                double at=clipTime[source]+pos*step, end=INFINITY;
+                const auto *tonality=clipKey[source];
+                unsigned key=tonality ? tonality->at(at,end) : 0;
+                unsigned count=n-pos;
+                if (std::isfinite(end) && step>0)
+                    count=unsigned(std::clamp(std::ceil((end-at)/step-1e-7),1.,double(count)));
+                if (harmonize)
+                    l.backingHarmony.render(l.signal.data()+pos,backingVoice.data()+pos,count,*line,
+                                            at,step,key ? key : l.harmonyMask.load());
+                if (tune) lead_tuner_render(l.tuner.get(),key ? key : l.mask.load(),l.retuneMs,
+                                            l.signal.data()+pos,count);
+                pos+=count;
             }
+            l.wasTuned=tune;
             if (live && voice >= 3)
                 transform(j, l.signal.data(), n);
             bool shift = id <= 0 && voice == 2;
@@ -219,6 +248,7 @@ struct FourMixer {
                 std::copy_n(audition.begin(), auditionFrames, l.signal.begin());
                 std::fill_n(side.begin(), auditionFrames, 0.f);
             }
+            for (unsigned i=0;i<n;++i) l.signal[i]+=backingVoice[i];
             if (l.pulse) {
                 const float depth = l.knobs[0] * .01f, width = std::max(.02f, l.knobs[1] * .01f);
                 const float blend = l.knobs[2] * .01f;

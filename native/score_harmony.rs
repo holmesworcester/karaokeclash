@@ -128,6 +128,11 @@ pub unsafe extern "C" fn score_harmony_reset(h: &mut Harmony) {
 }
 
 #[no_mangle]
+pub extern "C" fn score_backing_intervals(h: &mut Harmony, intervals: &[i32;4], mask: u32) {
+    h.dsp.set_backing_intervals(*intervals, mask);
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn score_harmony_render(
     h: &mut Harmony,
     notes: &[i32; 4],
@@ -236,5 +241,52 @@ pub unsafe extern "C" fn score_diction_process(
         let [l, r] = diction.process(*mic.add(i), [m - s, m + s]);
         *mid.add(i) = (l + r) * 0.5;
         *side.add(i) = (r - l) * 0.5;
+    }
+}
+
+// The lead uses Tunelet's single choir reader. Its retune control is the
+// half-life of the pitch correction after a new target has been detected.
+#[no_mangle]
+pub extern "C" fn lead_tuner_new(hz: u32) -> *mut Processor {
+    let rate = match hz {
+        48000 => SampleRate::Hz48000,
+        44100 => SampleRate::Hz44100,
+        _ => return std::ptr::null_mut(),
+    };
+    let cfg = ProcessorConfig::default();
+    Box::into_raw(Box::new(Processor::new(PrepareConfig::new(rate, 512).unwrap(), cfg).unwrap()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn lead_tuner_free(ptr: *mut Processor) {
+    if !ptr.is_null() {
+        drop(Box::from_raw(ptr));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn lead_tuner_reset(dsp: &mut Processor) {
+    dsp.reset();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn lead_tuner_render(dsp: &mut Processor, mask: u32, ms: f32,
+                                            input: *mut f32, frames: usize) {
+    let mut cfg = dsp.config();
+    let scale = tunelet_harmony::NoteMask::new(std::array::from_fn(|i| mask & (1 << i) != 0));
+    let control = &mut cfg.resynthesis.correction;
+    if control.notes != scale || control.retune_ms != ms {
+        control.notes = scale;
+        control.retune_ms = ms;
+        dsp.set_config(cfg).unwrap();
+    }
+    let signal = std::slice::from_raw_parts_mut(input, frames);
+    let mut pcm = [0i16; 512];
+    for (dst, &x) in pcm.iter_mut().zip(signal.iter()) {
+        *dst = (32767. * x.clamp(-1., 1.)).round() as i16;
+    }
+    dsp.process_mono_in_place(&mut pcm[..frames], &[]).unwrap();
+    for (x, &s) in signal.iter_mut().zip(pcm.iter()) {
+        *x = s as f32 / 32768.;
     }
 }

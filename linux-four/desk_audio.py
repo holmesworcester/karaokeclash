@@ -15,6 +15,7 @@ from midi_catalog import current_song, exempt
 from carrier import prepare_score
 from midi_versions import VERSIONS, arrangements
 from vocoder_bass import PARTS
+from library import scale_mask
 from audio import Audio, BUILD, DATA, MEDIA, ROOT, D, F, FP, Hop, I, IDS, L, P, S, SP, U, decode
 
 
@@ -36,6 +37,10 @@ class DeskAudio(Audio):
             build = Path(__file__).resolve().parents[1] / "scripts/build-engine.sh"
             engine = subprocess.check_output([build, BUILD], text=True).strip()
         self.lib = C.CDLL(engine)
+        # Bind the extended clock API. The library also exports the original
+        # nine-field ABI for previously installed native clients.
+        self.lib.desk_stage_clock = self.lib.desk_stage_clock_with_vocals
+        self.lib.desk_pane_clock = self.lib.desk_pane_clock_with_vocals
         strings = C.POINTER(S)
         hop = C.POINTER(Hop)
         specs = {
@@ -67,6 +72,7 @@ class DeskAudio(Audio):
             "chorale_ready": (I, (P, I)),
             "tal_ready": (I, (P, I)),
             "has_carrier": (I, (P, S)),
+            "live_vocals": (None, (P, I, F, I, U)),
             "config": (None, (P, I, I, S, I, I, FP)),
             "live": (None, (P, I, I)),
             "harmony_register": (None, (P, I, I)),
@@ -85,7 +91,7 @@ class DeskAudio(Audio):
             "wet": (I, (P, I)),
             "misses": (I, (P, I)),
             "render": (None, (P, C.POINTER(FP), FP, FP, U)),
-            "tune_recording": (None, (SP, I, I)),
+            "tune_recording_at": (None, (SP, I, I, F)),
             "test_lanes": (None, (P, U)),
             "mute_lanes": (None, (P, U)),
             "stage_backing_enabled": (None, (P, I)),
@@ -105,8 +111,8 @@ class DeskAudio(Audio):
             "transport": (None, (P, I, L)),
             "playing": (I, (P,)),
             "prepare": (L, (P, SP, I, SP, I, I, I, I, D, I, I)),
-            "stage_clock": (None, (P, C.POINTER(D), C.POINTER(D), I, S)),
-            "pane_clock": (None, (P, I, D, C.POINTER(D), C.POINTER(D), I, S, C.POINTER(D), C.POINTER(D), I, S)),
+            "stage_clock": (None, (P, C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I)),
+            "pane_clock": (None, (P, I, D, C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I, C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I)),
             "launch_at": (I, (P, L, L)),
             "launch": (I, (P, L)),
             "cancel": (None, (P,)),
@@ -411,9 +417,9 @@ class DeskAudio(Audio):
             ids[entry] = ident
         return ident
 
-    def tune_recording(self, pcm, mask):
+    def tune_recording(self, pcm, mask, ms=40):
         tuned = np.array(pcm, dtype=np.int16, copy=True)
-        self.lib.desk_tune_recording(tuned.ctypes.data_as(SP), len(tuned), mask)
+        self.lib.desk_tune_recording_at(tuned.ctypes.data_as(SP), len(tuned), mask, ms)
         return tuned
 
     def test_source(self, lane, pcm=None, song=None, backing=None):
@@ -461,10 +467,24 @@ class DeskAudio(Audio):
     @staticmethod
     def clock_args(clock, lyric_track=None):
         if clock is None:
-            return None, None, 0, None
+            return None, None, 0, None, None, 0, None, 0
         r = clock.region
         a, b = r.get("vocal_window", (r["start"], r["end"]))
-        spec = (D * 9)(r["start"], r["end"], r["bpm"], r.get("beat_zero", 0),
-                       clock.origin, a, b, lyric_track == r["track"], r.get("album_bar_offset", 0))
+        root = scale_mask(r["key"]) if r.get("key") else 0
+        spec = (D * 10)(r["start"], r["end"], r["bpm"], r.get("beat_zero", 0),
+                       clock.origin, a, b, lyric_track == r["track"], r.get("album_bar_offset", 0), root)
         bars = r.get("downbeats", [])
-        return spec, (D * len(bars))(*bars), len(bars), r.get("backingScoreId", "").encode()
+        events = r.get("backingHarmonyMs", ())
+        if r.get("lyricPart") and "backingHarmonyByLead" in r:
+            events = r["backingHarmonyByLead"].get(r["lyricPart"], ())
+        rows = []
+        for start, end, intervals in events:
+            lo, hi = max(round(a*1000), start), min(round(b*1000), end)
+            if lo < hi:
+                rows.extend((lo, hi, *intervals[:4], *([128] * max(0,4-len(intervals)))))
+        sections = []
+        if r.get("keySource") == "detected":
+            for section in r.get("keyDetection", {}).get("sections", ()):
+                sections.extend((section["startMs"],section["endMs"],scale_mask(section["key"])))
+        return (spec, (D * len(bars))(*bars), len(bars), r.get("backingScoreId", "").encode(),
+                (I * len(rows))(*rows), len(rows)//6, (I * len(sections))(*sections), len(sections)//3)

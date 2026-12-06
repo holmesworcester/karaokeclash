@@ -11,6 +11,10 @@ Save an `extraction` object in `analysis.json`. Use the exact edition's recordin
 * The existing `downbeats` array holds bar boundaries in recording seconds. When individual beats are measured, keep them as `extraction.beats` in recording seconds with a `beatSource`. Keep the model's performed note times. Any quantized score is a derivative.
 * `regions` is an ordered list of objects with `kind`, integer `startMs` and exclusive `endMs`. Use `intro`, `verse`, `pre-chorus`, `chorus`, `bridge`, `instrumental`, `outro` or the actual section type. Record each occurrence. The publisher labels successive verses Verse 1, Verse 2, and so on. Keep partial bars and pickups. Check automatic labels against lyric changes, downbeats and changes in arrangement. Include `source` for model estimates or reviewed labels. Leave uncertain spans unlabelled or mark them `unknown`.
 
+### Routing a backing phrase
+
+The live harmonizer and the distinct-vocal split use the same ownership rule for each sung passage. When the backing singer sings the lead's words with the same phrasing, route the measured phrase to `lead-harmony` and set `follows` to that lead's part ID. When the backing singer answers later, even with identical words, or sings an independent line over the lead, route that phrase to the distinct-vocal split. If a singer switches roles between verse and chorus, divide the performances at the change. Each phrase takes one route. Keep uncertain passages in the combined guide for review. Overlap in pitch or time alone cannot establish that the words match.
+
 For example, two overlapping lyric parts can share one recording clock.
 
 ```json

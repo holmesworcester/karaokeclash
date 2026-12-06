@@ -121,6 +121,25 @@ class Keys(unittest.TestCase):
                     playlist(private, detector)
                 self.assertEqual(read(analysis), saved)
 
+    def test_short_rehearsal_pickup_uses_only_its_exact_retained_recording(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = root/"songs"/"edition"/"song.json"
+            source = root/"sources"/"edition"
+            source.mkdir(parents=True)
+            wav(manifest.parent/"backing.wav",np.zeros(22050,dtype=np.int16))
+            wav(source/"master.webm",cadence(60))
+            save(manifest,dict(cuts=[dict(id="full",audio=".",start=0,end=1)],
+                               review=dict(recording="my-edition")))
+            detector = KeyDetector()
+            for edition, expected in (("different-edition","Unknown"),("my-edition","C major")):
+                save(source/"master.info.json",dict(id=edition))
+                desk_import(manifest,detector)
+                observed = read(manifest)["keyDetection"]
+                self.assertEqual(observed["key"],expected)
+                self.assertEqual(observed["sections"][0]["endMs"],1000)
+            self.assertEqual(observed["sourceRecording"],"my-edition")
+
     def test_silence_and_enharmonics(self):
         self.assertEqual(key_id("A-flat major"), key_id("G# major"))
         with tempfile.TemporaryDirectory() as temp:

@@ -47,6 +47,7 @@ class LoopLaunch(unittest.TestCase):
                 # second pane's rehearsal vocal has separate markers in both ears.
                 vocal = np.repeat(np.arange(1, 5, dtype="i2") * 1000, frames)
                 desk.test.dry_sources[("Singer", "auto")] = vocal
+                desk.tune_controls[1].set_active(False)  # Preserve the raw bar markers.
                 desk.strips[1]["compressor"] = False
                 desk.test.buttons[1].clicked()
                 self.assertTrue(desk.audio.call("playing"))

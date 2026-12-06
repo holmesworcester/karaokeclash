@@ -55,10 +55,31 @@ class VoiceState(unittest.TestCase):
         self.assertEqual([strip["voice"] for strip in desk.strips], voices)
         self.assertEqual([cell[2].get_label() for cell in desk.cells], [VOICES[v] for v in voices])
 
+    def test_live_vocal_defaults_and_per_mic_choices_survive_relaunch(self):
+        def controls(root):
+            yield root
+            if isinstance(root, Gtk.Container):
+                for child in root.get_children():
+                    yield from controls(child)
+        widgets = {w.get_name():w for w in controls(self.desk.window)}
+        for i in range(1,5):
+            self.assertTrue(widgets[f"mic.{i}.autotune"].get_active())
+            self.assertTrue(widgets[f"mic.{i}.harmonize"].get_active())
+            self.assertEqual(widgets[f"mic.{i}.retune_ms"].get_value(), 40)
+        widgets["mic.2.harmonize"].set_active(False)
+        widgets["mic.3.retune_ms"].set_value(0)
+        widgets["mic.4.autotune"].set_active(False)
+        self.desk.flush()
+        restored = self.open_desk()
+        self.assertEqual([s["harmonize"] for s in restored.strips], [True,False,True,True])
+        self.assertEqual([s["retune_ms"] for s in restored.strips], [40,40,0,40])
+        self.assertEqual([s["autotune"] for s in restored.strips], [True,True,True,False])
+        self.assertEqual(restored.pitch_mask(3), 0)
+
     def test_hear_button_shows_follow_target_and_resolved_song(self):
         d = self.desk
         mode = d.hear_modes[1]
-        self.assertEqual(mode.get_label(), "Natural")
+        self.assertEqual(mode.get_label(), "Autotune")
         d.cells[0][1].assign("notes")
         d.cells[1][0].assign("words")
         choose(mode, "mic:0")

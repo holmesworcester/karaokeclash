@@ -1,0 +1,245 @@
+"""Exercise the desk's pitch controls through the native float microphone input."""
+
+import ctypes as C
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+from scipy import signal
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
+from audio import FP, PARAMS
+from clip_clock import ClipClock
+from desk_audio import DeskAudio
+from library import scale_mask
+
+RATE = 48000
+
+
+def mic_render(
+    mic,
+    events,
+    *,
+    tune=True,
+    harmonize=True,
+    ms=40,
+    key="C major",
+    lane=0,
+    key_change=None,
+    key_fields=None,
+):
+    duration = len(mic) / RATE
+    clip = dict(start=0.0, end=duration, bpm=120, track="recording", backingHarmonyMs=events)
+    clip.update(key_fields or {})
+    audio = DeskAudio()
+    try:
+        audio.prepare_track(np.zeros(len(mic) * 2, "i2"), None, clip)
+        audio.call("stage_clock", *audio.clock_args(ClipClock(clip)))
+        audio.call("launch_at", -1, 0)
+        audio.call("transport", 0, 1)
+        audio.call("live", lane, 1)
+        mask = scale_mask(key)
+        values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
+        audio.call("config", lane, 0, b"", mask if tune else 0, 0, values)
+        audio.call("live_vocals", lane, ms, harmonize, mask)
+        audio.call("master", 0.0, 0)
+        stereo = np.zeros((2, len(mic)), "f4")
+        mic = np.ascontiguousarray(mic, dtype="f4")
+        inputs = (FP * 4)()
+        boundary = round(key_change[0] * RATE) if key_change else len(mic)
+        for a, b in ((0, boundary), (boundary, len(mic))):
+            if b <= a:
+                continue
+            if a:
+                mask = scale_mask(key_change[1])
+                audio.call("config", lane, 0, b"", mask if tune else 0, 0, values)
+                audio.call("live_vocals", lane, ms, harmonize, mask)
+            inputs[lane] = mic[a:].ctypes.data_as(FP)
+            audio.call("render", inputs, *(x[a:].ctypes.data_as(FP) for x in stereo), b - a)
+        return stereo.mean(axis=0)
+    finally:
+        audio.close()
+
+
+def hz(note):
+    return 440 * 2 ** ((note - 69) / 12)
+
+
+def vowel(notes):
+    phase = 2 * np.pi * np.cumsum(hz(np.asarray(notes))) / RATE
+    return (0.13 * np.sin(phase) + 0.06 * np.sin(2 * phase) + 0.034 * np.sin(3 * phase)).astype("f4")
+
+
+def fundamental(x):
+    window = np.hanning(len(x))
+    spec = np.abs(np.fft.rfft(x * window, n=32768))
+    peaks = signal.find_peaks(spec[:1800], height=np.max(spec) * 0.20)[0]
+    k = next((k for k in peaks if k * RATE / 32768 > 80), 1)
+    a, b, c = np.log(np.maximum(1.0e-10, spec[k - 1 : k + 2]))
+    return (k + 0.5 * (a - c) / (a - 2 * b + c)) * RATE / 32768
+
+
+def pitch(x):
+    return 69 + 12 * np.log2(fundamental(x) / 440)
+
+
+class LiveHarmonies(unittest.TestCase):
+    def test_relative_harmony_and_rests_reach_the_live_mic_return(self):
+        events = [[200, 850, [4]], [950, 1550, [-3]]]
+        mic = vowel(np.r_[np.full(48000, 60.15), np.full(48000, 64.12)])
+        dry = mic_render(mic, events, tune=False, harmonize=False)
+        wet = mic_render(mic, events, tune=False) - dry
+        for a, b, expected in ((0.35, 0.80, 64), (1.16, 1.5, 60)):
+            self.assertAlmostEqual(pitch(wet[int(a * RATE) : int(b * RATE)]), expected, delta=0.35)
+        for a, b in ((0.02, 0.18), (0.865, 0.94), (1.57, 1.95)):
+            self.assertLess(np.max(abs(wet[int(a * RATE) : int(b * RATE)])), 0.0001)
+
+    def test_glide_half_life_from_rendered_pitch(self):
+        mic = vowel(np.full(RATE * 2, 61.35))
+        crossings = {}
+        for ms in (0, 15, 40, 80):
+            y = mic_render(mic, [], ms=ms, key="D major", key_change=(1.0, "C major"))
+            ts = np.arange(0.995, 1.34, 0.001)
+            pitches = np.asarray(
+                [pitch(y[round((t - 0.010) * RATE) : round((t + 0.010) * RATE)]) for t in ts]
+            )
+            self.assertAlmostEqual(pitch(y[-12000:]), 62.0, delta=0.10)
+            crossings[ms] = [
+                float((ts[np.flatnonzero(pitches >= v)[0]] - 1) * 1000) for v in (61.1, 61.5, 61.9)
+            ]
+        snap = crossings[0][1]
+        self.assertLess(crossings[0][2] - crossings[0][0], 14)
+        for ms in (15, 40, 80):
+            self.assertAlmostEqual(crossings[ms][1] - snap, ms, delta=5)
+        print("Retune 10%, 50%, 90% crossing times (ms) from a live key change", crossings)
+
+    def test_detected_sections_tune_the_mic_and_harmony_and_an_authored_key_wins(self):
+        mic = vowel(np.full(RATE * 2, 61.35))
+        chart = [[0, 2000, [5]]]
+        sections = [
+            dict(startMs=0, endMs=1000, key="D major"),
+            dict(startMs=1000, endMs=2000, key="C major"),
+        ]
+        for source, lead_end, harmony_end in (("detected", 62, 65), ("provided", 61, 66)):
+            fields = dict(key="D major", keySource=source, keyDetection=dict(sections=sections))
+            tuned = mic_render(mic, chart, key_fields=fields, harmonize=False)
+            harmony = mic_render(mic, chart, key_fields=fields) - tuned
+            self.assertAlmostEqual(pitch(tuned[24000:42000]), 61, delta=0.15)
+            self.assertAlmostEqual(pitch(tuned[-20000:]), lead_end, delta=0.15)
+            self.assertAlmostEqual(pitch(harmony[-20000:]), harmony_end, delta=0.25)
+
+    def test_live_singer_onset_and_note_change_latency(self):
+        from scipy.ndimage import uniform_filter1d
+
+        t = np.arange(2 * RATE) / RATE
+        mic = vowel(np.where(t < 1, 60.0, 62.0)) * (t >= 0.35)
+        dry = mic_render(mic, [], tune=False)
+        wet = mic_render(mic, [[0, 2000, [4]]], tune=False) - dry
+
+        def onset(pcm):
+            energy = np.sqrt(np.maximum(0.0, uniform_filter1d(pcm.astype(float) ** 2, 240)))
+            return np.argmax(energy >= 0.3 * np.mean(energy[30000:36000])) / RATE
+
+        delay = 1000 * (onset(wet) - onset(dry))
+        self.assertTrue(0 < delay < 50, delay)
+        # The singer moves C -> D. Its recorded major third becomes E -> F in C major.
+        self.assertAlmostEqual(pitch(wet[25000:43000]), 64.0, delta=0.2)
+        self.assertAlmostEqual(pitch(wet[62000:85000]), 65.0, delta=0.2)
+        centers = np.arange(0.99, 1.14, 0.001)
+        tracking = [pitch(wet[round((c - 0.014) * RATE) : round((c + 0.014) * RATE)]) for c in centers]
+        landed = np.flatnonzero(np.abs(np.array(tracking) - 65.0) < 0.25)
+        self.assertTrue(len(landed))
+        change = 1000 * (centers[landed[0]] - 1)
+        self.assertTrue(0 < change < 65, change)
+        print(f"Vocal onset delay {delay:.1f} ms, live note change {change:.1f} ms")
+
+    def test_import_splits_the_actual_backing_stem_at_the_change_of_lyrics(self):
+        from scipy.io import wavfile
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from backing_harmonies import recording_lines
+        from import_queue import save
+        from scripted_song import vocal_scores
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = root / "job"
+            job.mkdir()
+            lead_rows = [[["Come", "home"], [[140, 540], [545, 1000]]]]
+            backing_rows = [*lead_rows, [["My", "answer"], [[1120, 1390], [1400, 1850]]]]
+            save(job / "rows.json", lead_rows)
+            t = np.arange(2 * RATE) / RATE
+            lead = vowel(np.full(len(t), 60)) * ((t >= 0.14) & (t < 1.0))
+            backing = (vowel(np.full(len(t), 64)) + 0.9 * vowel(np.full(len(t), 67))) * (
+                (t >= 0.14) & (t < 1.0)
+            )
+            backing += vowel(np.full(len(t), 69)) * ((t >= 1.12) & (t < 1.85))
+            wavfile.write(root / "song.lead.wav", RATE, lead)
+            wavfile.write(root / "song.backing-vocals.wav", RATE, backing)
+            (root / "song.backing-vocals.lrc").write_text("[00:00.14]Come home\n[00:01.12]My answer")
+
+            # Supply the forced aligner's word times. All note transcription,
+            # audio partitioning, MIDI writing and chart generation run here.
+            def align(args):
+                save(args[3] / "rows.json", backing_rows)
+
+            parts = {}
+            with patch("scripted_song.model_command", side_effect=align):
+                primary, _ = vocal_scores(job, root / "song.wav", parts, 2.0, 120, "en", lambda _: None)
+            line = recording_lines(dict(parts=parts), job, 2.0)[primary]
+            self.assertTrue(any(a <= 500 < b and {4, 7}.issubset(chord) for a, b, chord in line), line)
+            self.assertTrue(all(140 <= a < b <= 1000 for a, b, _ in line))
+            owned = parts["backing-vocals-double"]
+            other = parts["backing-vocals"]
+            self.assertEqual(owned["follows"], primary)
+            self.assertEqual(other["rows"], backing_rows[1:])
+            _, doubled = wavfile.read(job / owned["audio"])
+            _, remaining = wavfile.read(job / other["audio"])
+            np.testing.assert_array_equal(doubled + remaining, backing)
+            self.assertFalse(np.any(doubled[round(1.12 * RATE) :]))
+            self.assertFalse(np.any(remaining[:RATE]))
+
+            # The full-song sheet also contains the duet response. On an
+            # unsupervised import only the independently heard lead may own it.
+            (root / "song.backing-vocals.lrc").unlink()
+            save(job / "rows.json", backing_rows)
+
+            def observation(path):
+                rows = lead_rows if path.name == "lead.wav" else backing_rows
+                return dict(
+                    words=[[a, b, word] for labels, times in rows for word, (a, b) in zip(labels, times)]
+                )
+
+            parts = {}
+            with patch("transcript_audit.recognizer", return_value=(observation, None, None)):
+                vocal_scores(job, root / "song.wav", parts, 2.0, 120, "en", lambda _: None)
+            self.assertEqual(parts["backing-vocals-double"]["phraseSpansMs"], [[140, 1000]])
+            self.assertEqual(parts["backing-vocals"]["role"], "mixed-vocals")
+
+    def test_phrase_ownership_polyphonic_notes_and_repeated_cut(self):
+        from backing_harmonies import shared_words, split_notes, intervals, project_lines
+        from import_job import projection_cycles, BAR
+
+        lead = [[["Come", "home"], [[0, 420], [450, 1000]]]]
+        back = [
+            [["Come", "home"], [[25, 405], [465, 920]]],
+            [["Come", "home"], [[1100, 1550], [1560, 2000]]],
+            [["new", "line"], [[0, 450], [450, 920]]],
+        ]
+        self.assertEqual(shared_words(lead, back), [])  # Conflicting words in the same stem.
+        spans = shared_words(lead, back[:2])
+        self.assertEqual(spans, [[25, 920]])
+        owned, other = split_notes([[0, 600, 64, 90], [400, 1200, 67, 82]], spans)
+        self.assertEqual(other, [[0, 25, 64, 90], [920, 1200, 67, 82]])
+        chart = intervals([[0, 500, 60, 90], [500, 800, 62, 95]], owned)
+        self.assertEqual(
+            chart, [[25, 400, [4]], [400, 500, [4, 7]], [500, 600, [2, 5]], [600, 800, [5]]]
+        )
+        projected = project_lines(chart, projection_cycles([0, 1], 2, [200, 750]))
+        self.assertEqual(projected[0][0], round(0.2 * BAR * 1000))
+        self.assertEqual(projected[-1][1], round(1.75 * BAR * 1000))
+
+
+if __name__ == "__main__":
+    unittest.main()

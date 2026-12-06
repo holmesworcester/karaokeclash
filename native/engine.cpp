@@ -15,10 +15,22 @@ struct Recording {
 struct SourceClock {
     SingerClock clip{};
     const Score *backingScore = nullptr;
+    BackingLine harmonies;
+    VocalKey key;
     double origin = 0, first = 0, bars = 0, length = 0;
     double voiceStart = 0, voiceEnd = 0, albumBarOffset = 0;
     bool same = false;
-    void set(const double *p, const double *grid, int n) {
+    void set(const double *p, const double *grid, int n, const int *rows, int count, const int *keys, int sectionCount) {
+        harmonies.clear();
+        key.root=unsigned(p[9]);
+        key.sections.clear();
+        for (int i=0;i<sectionCount;++i,keys+=3)
+            key.sections.push_back({keys[0]*.001,keys[1]*.001,unsigned(keys[2])});
+        for (int i=0;i<count;++i,rows+=6) {
+            BackingInterval row{rows[0]*.001,rows[1]*.001,{}};
+            std::copy_n(rows+2,4,row.intervals.begin());
+            harmonies.push_back(row);
+        }
         clip = {p[0], p[1], p[2], p[3], 0, 1, {}};
         if (n) clip.bars.assign(grid, grid + n);
         origin = p[4];
@@ -219,6 +231,8 @@ struct Engine {
                     (independent ? source->clip.bar(source->clip.start+phase) : t->clock.clip.bar(pos/48000.)) : NAN;
                 mix.albumBar[j] = mix.scoreBar[j] + (independent ? source->albumBarOffset : t ? t->clock.albumBarOffset : 0);
                 const SourceClock *clip = independent ? source : t ? &t->clock : nullptr;
+                mix.clipKey[j] = run && clip && clip->key.root ? &clip->key : nullptr;
+                mix.clipHarmony[j] = run && clip ? &clip->harmonies : nullptr;
                 mix.clipScore[j] = clip ? clip->backingScore : nullptr;
                 mix.clipTime[j] = independent ? source->clip.start + phase : pos/48000.;
                 mix.clipSpeed[j] = independent ? source->clip.secondsPerBar(mix.clipTime[j])*tempo/240. : speed;
@@ -505,6 +519,12 @@ void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int 
     d.maxLiftDB = v[12];
     d.floorDB = v[13];
 }
+void desk_live_vocals(Engine *e,int i,float ms,int harmonize,unsigned scale) {
+    auto &lane=e->mix.lane[i];
+    lane.retuneMs=std::clamp(ms,0.f,400.f);
+    lane.addHarmony=harmonize!=0;
+    lane.harmonyMask=scale ? scale : 4095;
+}
 void desk_vocoder(Engine *e, int i, float mix, float clarity, float attack, float release) {
     auto &effect=e->mix.lane[i].effect;
     effect.targetMix=std::clamp(mix*.01f,0.f,1.f);
@@ -554,16 +574,20 @@ void desk_buffer(Engine *e, int k) {
         lane.hops = (k == 2 ? 2 : 4);
 }
 // Bake the upstream pitch stage into pre-rendered character vocals on a worker thread.
-void desk_tune_recording(int16_t *pcm, int frames, unsigned mask) {
-    std::unique_ptr<Singer, decltype(&singer_free)> singer(singer_new(48000), singer_free);
-    Block in{}, out{};
+void desk_tune_recording_at(int16_t *pcm, int frames, unsigned mask, float ms) {
+    if (!mask) return;
+    std::unique_ptr<LeadTuner, decltype(&lead_tuner_free)> tuner(lead_tuner_new(48000), lead_tuner_free);
+    Block samples{};
     for (int pos = 0; pos < frames;) {
-        int n = std::min<int>(quantum, frames - pos);
-        for (int i = 0; i < n; ++i) in[i] = pcm[pos+i] / 32768.f;
-        singer_process(singer.get(), mask, in.data(), out.data(), n);
-        for (int i = 0; i < n; ++i) pcm[pos+i] = std::clamp(std::lround(out[i]*32768.f), -32768L, 32767L);
+        const int n = std::min<int>(quantum, frames - pos);
+        for (int i=0; i<n; ++i) samples[i] = pcm[pos+i]/32768.f;
+        lead_tuner_render(tuner.get(), mask, std::clamp(ms,0.f,400.f), samples.data(), n);
+        for (int i=0; i<n; ++i) pcm[pos+i] = std::clamp(std::lround(samples[i]*32768.f), -32768L, 32767L);
         pos += n;
     }
+}
+void desk_tune_recording(int16_t *pcm, int frames, unsigned mask) {
+    desk_tune_recording_at(pcm,frames,mask,40.f);
 }
 void desk_test_lanes(Engine *e, unsigned mask) { e->testing = mask; }
 void desk_backing_enabled(Engine *e, int enabled) {
@@ -611,29 +635,47 @@ void desk_test_source(Engine *e, int lane, const int16_t *pcm, int frames, int s
     if (e->current[lane]) e->retired.push_back(std::move(e->current[lane]));
     e->current[lane] = std::move(source);
 }
-void desk_stage_clock(Engine *e, const double *p, const double *grid, int n, const char *score) {
+void desk_stage_clock_with_vocals(Engine *e, const double *p, const double *grid, int n, const char *score,
+                                 const int *rows, int count, const int *keys, int sectionCount) {
     if (e->staged) {
-        e->staged->clock.set(p, grid, n);
+        e->staged->clock.set(p, grid, n, rows,count,keys,sectionCount);
         e->staged->clock.backingScore = e->carrier(score);
     }
 }
-void desk_pane_clock(Engine *e, int lane, double boundary,
-                     const double *p, const double *grid, int n, const char *score,
-                     const double *q, const double *nextGrid, int m, const char *nextScore) {
+void desk_pane_clock_with_vocals(Engine *e, int lane, double boundary,
+                     const double *p, const double *grid, int n, const char *score, const int *rows,int count,const int *keys,int sectionCount,
+                     const double *q, const double *nextGrid, int m, const char *nextScore, const int *nextRows,int nextCount,const int *nextKeys,int nextSectionCount) {
     std::unique_ptr<PanePlan> plan;
     if (p) {
         plan = std::make_unique<PanePlan>();
         plan->boundary = boundary;
-        plan->current.set(p, grid, n);
+        plan->current.set(p, grid, n, rows,count,keys,sectionCount);
         plan->current.backingScore = e->carrier(score);
         if (q) {
-            plan->next.set(q, nextGrid, m);
+            plan->next.set(q, nextGrid, m, nextRows,nextCount,nextKeys,nextSectionCount);
             plan->next.backingScore = e->carrier(nextScore);
         }
     }
     e->pane[lane].store(plan.get());
     if (e->paneOwners[lane]) e->retiredPanes.push_back(std::move(e->paneOwners[lane]));
     e->paneOwners[lane] = std::move(plan);
+}
+// Older desk binaries pass nine clock fields and no vocal score.
+void desk_stage_clock(Engine *e, const double *p, const double *grid, int n, const char *score) {
+    double clock[10]{};
+    if (!p) return;
+    std::copy_n(p, 9, clock);
+    desk_stage_clock_with_vocals(e, clock, grid, n, score, nullptr, 0, nullptr, 0);
+}
+void desk_pane_clock(Engine *e, int lane, double boundary,
+                     const double *p, const double *grid, int n, const char *score,
+                     const double *q, const double *nextGrid, int m, const char *nextScore) {
+    double current[10]{}, next[10]{};
+    if (p) std::copy_n(p, 9, current);
+    if (q) std::copy_n(q, 9, next);
+    desk_pane_clock_with_vocals(e, lane, boundary,
+        p ? current : nullptr, grid, n, score, nullptr, 0, nullptr, 0,
+        q ? next : nullptr, nextGrid, m, nextScore, nullptr, 0, nullptr, 0);
 }
 void desk_collect(Engine *e) {
     if (!e->readers.load()) {

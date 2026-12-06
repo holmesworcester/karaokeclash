@@ -12,6 +12,18 @@ from import_queue import read, save
 from song_key import METHOD, KeyDetector, apply_detection, audio_stamp, cached_measurement, migrate_midi_key
 
 
+def short_cut_key(observation, master, recording_id):
+    """A two-second drum pickup can have too little tonal evidence to name the song."""
+    sections = observation.get("sections", [])
+    if (observation["key"] != "Unknown" or not sections or sections[-1]["endMs"] >= 8000
+            or not master or master["key"] == "Unknown"):
+        return observation
+    return dict(observation, key=master["key"], confidence=master["confidence"],
+                shortCutEstimate="Unknown", sourceRecording=recording_id,
+                sections=[dict(s, key=master["key"], confidence=master["confidence"],
+                               source="recording") if s["key"] == "Unknown" else s for s in sections])
+
+
 def desk_import(manifest, detector):
     song = read(manifest)
     by_audio = {}
@@ -25,6 +37,16 @@ def desk_import(manifest, detector):
     cuts = song["cuts"]
     main = next((cut for cut in cuts if cut["id"] == "full"),
                 max(cuts, key=lambda c: c["end"] - c["start"]))
+    # Older imports can label a one-bar rehearsal splice "Full". Require
+    # matching edition IDs before consulting the retained original recording.
+    review = song.get("review")
+    recording_id = review.get("recording") if isinstance(review, dict) else None
+    source = manifest.resolve().parents[2] / "sources" / manifest.parent.name
+    if (recording_id and by_audio[main["audio"]]["key"] == "Unknown"
+            and (source/"master.info.json").is_file() and (source/"master.webm").is_file()
+            and read(source/"master.info.json").get("id") == recording_id):
+        master = cached_measurement(source/"master.webm", source/"master.key.json", detector)
+        by_audio = {name: short_cut_key(value, master, recording_id) for name,value in by_audio.items()}
     observation = by_audio[main["audio"]]
     original = song.get("keyDetection", {})
     if (original.get("method") == METHOD and original.get("input") == "recording"

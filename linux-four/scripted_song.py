@@ -11,6 +11,8 @@ from urllib.request import Request, urlopen
 
 import numpy as np
 from audio import DATA
+from backing_harmonies import backing_notes, partition_rows, partition_stem, shared_words, singer_notes, split_notes
+from backing_stems import separate_guide
 from dettato_voices import hear_voices, voice_edition
 from import_queue import CURRENT_PLAN as PLAN, read, save
 from lyric_sections import recording_regions, section_sheet
@@ -96,44 +98,156 @@ def model_command(args):
     subprocess.run([py, *args], env=env, check=True)
 
 
-def vocal_scores(job, original, parts, seconds, bpm, language, stage):
+def prepare_vocal_inputs(job, original, stage):
     vocal_inputs = []
     if original:
-        for ident, role in (("lead", "lead-vocal"), ("backing-vocals", "backing-vocal"),
-                            ("harmony", "lead-harmony"), ("vocal-loop", "backing-vocal-loop")):
+        for ident, role in (
+            ("lead", "lead-vocal"),
+            ("backing-vocals", "backing-vocal"),
+            ("harmony", "lead-harmony"),
+            ("vocal-loop", "backing-vocal-loop"),
+        ):
             stem = original.with_name(original.stem + "." + ident + ".wav")
             if stem.is_file():
-                shutil.copyfile(stem, job / (ident+".wav"))
-                vocal_inputs.append((ident, role, ident+".wav"))
+                shutil.copyfile(stem, job / (ident + ".wav"))
+                vocal_inputs.append((ident, role, ident + ".wav"))
+    missing = []
     if not any(role == "lead-vocal" for _, role, _ in vocal_inputs):
-        vocal_inputs.insert(0, ("vocals", "mixed-vocals", "guide.wav"))
+        missing.append(("lead", "lead-vocal", "lead.wav"))
+    if not any(role != "lead-vocal" for _, role, _ in vocal_inputs):
+        missing.append(("backing-vocals", "backing-vocal", "backing-vocals.wav"))
+    if missing:
+        stage("Separating lead and backing voices on the vocal guide clock")
+        if any(not (job / filename).is_file() for _, _, filename in missing):
+            with tempfile.TemporaryDirectory(dir=job) as tmp:
+                generated = Path(tmp)
+                separate_guide(job / "guide.wav", generated)
+                for _, _, filename in missing:
+                    (generated / filename).replace(job / filename)
+        vocal_inputs.extend(missing)
+        vocal_inputs.sort(key=lambda part: part[1] != "lead-vocal")
+    return vocal_inputs
+
+
+def vocal_scores(job, original, parts, seconds, bpm, language, stage, vocal_inputs=None):
+    if vocal_inputs is None:
+        vocal_inputs = prepare_vocal_inputs(job, original, stage)
     primary = vocal_inputs[0][0]
-    stage("Extracting Basic Pitch notes from the available vocal parts")
+    lead_rows = read(job / "rows.json")
+    stage("Transcribing vocal stems and matching simultaneous words")
     voices = {}
-    for ident, role, filename in vocal_inputs:
-        ident_file = job / (ident+"-notes.json")
-        if not ident_file.exists():
-            save(ident_file, hear_voices(job/filename, 0, seconds))
-        events = [[max(0,a), min(b,round(seconds*1000)), k, v] for a,b,k,v in read(ident_file)
-                  if max(0,a) < min(b,round(seconds*1000))]
-        part = parts[ident] = dict(label=ident, audio=filename, role=role, source="Vocal stem / Basic Pitch")
+    lead_observation = None
+
+    def observed_rows(observe, filename):
+        return [
+            [[word], [[a, b]]]
+            for a, b, word in observe(job / filename)["words"]
+            if 0 <= a < b <= seconds * 1000
+        ]
+
+    def store_part(ident, role, filename, events, rows, source, **fields):
+        part = dict(label=ident, audio=filename, role=role, source=source, **fields)
+        if rows:
+            part["rows"] = rows
         if events:
             mid = job / (ident + ".mid")
             write_parts(mid, ident, [(ident, 52, 64, events)], seconds, bpm)
             part["midi"] = mid.name
             voices[ident] = events
-        if role == "lead-harmony":
-            if any(r == "lead-vocal" for _, r, _ in vocal_inputs):
-                part["follows"] = primary
-            else:
-                part["role"] = "backing-vocal"
-        if original and ident != primary:
-            sheet = original.with_name(original.stem + "." + ident + ".lrc")
-            if sheet.is_file():
-                with tempfile.TemporaryDirectory(dir=job) as tmp:
-                    model_command([HERE/"song_models.py", "align", job/filename, Path(tmp),
-                                   "--kit", KIT, "--lrc", sheet, "--language", language])
-                    part["rows"] = read(Path(tmp)/"rows.json")
+        parts[ident] = part
+
+    for ident, role, filename in vocal_inputs:
+        ident_file = job / (
+            ident + ("-singer-notes.json" if role == "lead-vocal" else "-backing-notes.json")
+        )
+        if not ident_file.exists():
+            transcribe = hear_voices if role == "backing-vocal-loop" else backing_notes
+            if role == "lead-vocal":
+                transcribe = singer_notes
+            save(ident_file, transcribe(job / filename, 0, seconds))
+        events = [
+            [max(0, a), min(b, round(seconds * 1000)), k, v]
+            for a, b, k, v in read(ident_file)
+            if max(0, a) < min(b, round(seconds * 1000))
+        ]
+        sheet = original.with_name(original.stem + "." + ident + ".lrc") if original else None
+        rows = []
+        if ident != primary and sheet and sheet.is_file():
+            with tempfile.TemporaryDirectory(dir=job) as tmp:
+                model_command(
+                    [
+                        HERE / "song_models.py",
+                        "align",
+                        job / filename,
+                        Path(tmp),
+                        "--kit",
+                        KIT,
+                        "--lrc",
+                        sheet,
+                        "--language",
+                        language,
+                    ]
+                )
+                rows = read(Path(tmp) / "rows.json")
+        if role in ("lead-vocal", "mixed-vocals", "backing-vocal-loop"):
+            store_part(
+                ident,
+                role,
+                filename,
+                events,
+                rows,
+                "Isolated singer pitch" if role == "lead-vocal" else "Vocal stem / Basic Pitch",
+            )
+            continue
+        aligned = bool(sheet and sheet.is_file())
+        if aligned:
+            spans = shared_words(lead_rows, rows)
+        else:
+            from transcript_audit import recognizer
+
+            observe, _, _ = recognizer(job / "transcript-observations")
+            rows = observed_rows(observe, filename)
+            spans = shared_words(lead_rows, rows, aligned=False)
+            if spans:
+                if lead_observation is None:
+                    lead_observation = observed_rows(observe, vocal_inputs[0][2])
+                # A master lyric sheet can include the response or both duet
+                # parts. Both isolated singers must support the same words.
+                confirmed = shared_words(lead_observation, rows, aligned=False)
+                spans, _ = split_notes(spans, confirmed)
+        rest_role = "backing-vocal" if sheet and sheet.is_file() else "mixed-vocals"
+        if not spans:
+            store_part(
+                ident,
+                rest_role,
+                filename,
+                events,
+                rows if rest_role == "backing-vocal" else [],
+                "Backing stem without a confirmed simultaneous lyric",
+            )
+            continue
+        harmony, other = split_notes(events, spans)
+        doubled, independent = partition_rows(rows, spans)
+        owned, rest = ident + "-double", ident + "-remaining.wav"
+        partition_stem(job / filename, spans, job / (owned + ".wav"), job / rest)
+        store_part(
+            owned,
+            "lead-harmony",
+            owned + ".wav",
+            harmony,
+            doubled,
+            "Matching words and overlapping phrasing on the isolated backing stem",
+            follows=primary,
+            phraseSpansMs=spans,
+        )
+        store_part(
+            ident,
+            rest_role,
+            rest,
+            other,
+            independent if rest_role == "backing-vocal" else [],
+            "Residual backing stem after removing lead-harmony passages",
+        )
     return primary, voices
 
 
@@ -164,8 +278,8 @@ def analyze_song(job, recording, request, seconds, stage):
                     shutil.copyfile(supplied[label], dest / (label+".wav"))
                 (dest / (label+".wav")).replace(job / (label+".wav"))
         save(stem_marker, list(supplied))
-    lead_stem = original.with_name(original.stem+".lead.wav") if original else None
-    timing_vocal = lead_stem if lead_stem and lead_stem.is_file() else job / "guide.wav"
+    vocal_inputs = prepare_vocal_inputs(job, original, stage)
+    timing_vocal = job / vocal_inputs[0][2]
     from transcript_audit import recognizer
     clean_sheet, labels = section_sheet((job/"reference.lrc").read_text(encoding="utf-8-sig"))
     (job/"sung-words.lrc").write_text(clean_sheet)
@@ -200,7 +314,7 @@ def analyze_song(job, recording, request, seconds, stage):
         part = parts.setdefault(ident, dict(label=name.title(), role=role))
         part["audio"] = name + ".wav"
         part["audioSource"] = "Provided stem" if name in supplied else "HT-Demucs six-source separation"
-    ext["lyricPart"], voices = vocal_scores(job, original, parts, seconds, bpm, language, stage)
+    ext["lyricPart"], voices = vocal_scores(job, original, parts, seconds, bpm, language, stage, vocal_inputs)
     voice_edition(native, job/"all-parts.mid", 0, seconds, voices, whole=True)
     ext["plan"] = PLAN
     ext["arrangementMidi"] = "all-parts.mid"

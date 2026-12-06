@@ -59,6 +59,7 @@ class MicEffects(unittest.TestCase):
                     desk.voice(0, 0)
                     desk.install()
                     desk.test.refresh()
+                    desk.tune_controls[1].set_active(False)  # Compare original guide and carrier frequencies.
                     desk.test.buttons[1].clicked()
 
                     def spectrum():

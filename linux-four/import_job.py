@@ -26,6 +26,7 @@ from recording import local_path, fetch
 from carrier import carrier
 from bar_agreement import matching_runs
 from downbeats import BeatTracker
+from backing_harmonies import project_lines, recording_lines
 from extraction import check_rows, independent_lyrics, preserve_extraction
 from import_bass import recording_bass, cut_bass as project_notes
 from scripted_song import PLAN, analyze_song, master_for
@@ -507,7 +508,12 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
         lanes = {}
         if "extraction" in meta:
             full["extraction"] = preserve_extraction(meta["extraction"], job, out, seconds, duration)
-            lanes = independent_lyrics(full["extraction"])
+            ext = full["extraction"]
+            harmony = recording_lines(ext, out, seconds)
+            if harmony:
+                full["backingHarmonyByLead"] = harmony
+                full["backingHarmonyMs"] = harmony.get(ext.get("lyricPart"), [])
+            lanes = independent_lyrics(ext)
             full["rows"].update(lanes)
         bar_ms = 240000 / full["bpm"]
         full["lyricPatterns"] = lyric_patterns(full["rows"], bar_ms)
@@ -582,6 +588,11 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
                 "score": carrier(part / "backing.wav", np.arange(length + 1) * BAR),
             }
             cut.update(cut_lyric_form(full, grid, length, gate))
+            if "backingHarmonyByLead" in full:
+                cut["backingHarmonyByLead"] = {
+                    lead: project_lines(line, projection_cycles(grid, length, gate))
+                    for lead, line in full["backingHarmonyByLead"].items()}
+                cut["backingHarmonyMs"] = cut["backingHarmonyByLead"].get(full["extraction"].get("lyricPart"), [])
             for lane, words in lanes.items():
                 if projected := warped_rows(words, grid, length, gate):
                     cut["rows"][lane] = projected

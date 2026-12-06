@@ -2,7 +2,12 @@
 description = "Build the Linux desk and test the controls and native transport with synthetic songs"
 run = "bash scripts/test-desk.sh --source"
 
+[tasks.test-recorded-harmonies]
+description = "Build the desk and compare its live return to two recorded choir singers"
+run = "bash scripts/test-desk.sh --recorded-harmonies"
+
 [tasks.test-desk]
+depends = ["test-recorded-harmonies"]
 description = "Prepare the Linux runtime and test the GTK desk and native playback"
 run = "bash scripts/test-desk.sh"
 
@@ -76,6 +81,7 @@ set -eu
 scripts/install-transcript-model
 scripts/install-downbeat-model
 scripts/install-pitch-model
+scripts/install-backing-vocal-model
 scripts/install-key-model
 /usr/bin/python3 tests/scripted_import_smoke.py
 """
