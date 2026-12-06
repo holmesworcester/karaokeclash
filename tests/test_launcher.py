@@ -24,7 +24,7 @@ class InstalledDesk(unittest.TestCase):
             probe.mkdir()
             capture = tmp / "arguments"
             jack = probe / "pw-jack"
-            jack.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$LAUNCH_CAPTURE"\n')
+            jack.write_text('#!/bin/sh\nprintf "%s\\n" "$PIPEWIRE_LATENCY" "$@" > "$LAUNCH_CAPTURE"\n')
             jack.chmod(0o755)
             env = {
                 **os.environ,
@@ -35,6 +35,7 @@ class InstalledDesk(unittest.TestCase):
                 "LAUNCH_CAPTURE": str(capture),
             }
             env.pop("KARAOKE_RUNTIME", None)
+            env.pop("KARAOKE_PERIOD", None)
             cli = Path(env["XDG_BIN_HOME"]) / "karaoke-playground-4"
             cli.parent.mkdir()
             # Reinstall over an earlier menu command and a broken legacy symlink.
@@ -43,7 +44,10 @@ class InstalledDesk(unittest.TestCase):
             self.assertEqual(cli.resolve(), ROOT / "scripts/karaoke-playground-4")
             expected = ["/usr/bin/python3", str(ROOT / "preview.py"), str(runtime)]
             subprocess.run([cli, "--help"], env=env, check=True)
-            self.assertEqual(capture.read_text().splitlines(), expected + ["--help"])
+            self.assertEqual(capture.read_text().splitlines(), ["256/48000", *expected, "--help"])
+
+            subprocess.run([cli, "--help"], env={**env, "KARAOKE_PERIOD": "128"}, check=True)
+            self.assertEqual(capture.read_text().splitlines(), ["128/48000", *expected, "--help"])
 
             capture.unlink()
             entry = Path(env["XDG_DATA_HOME"]) / "applications/karaoke-playground-4.desktop"
@@ -52,10 +56,11 @@ class InstalledDesk(unittest.TestCase):
             for key, value in env.items():
                 context.setenv(key, value)
             context.unsetenv("KARAOKE_RUNTIME")
+            context.unsetenv("KARAOKE_PERIOD")
             self.assertTrue(info.launch([], context))
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 if capture.exists() and capture.read_text().endswith("\n"):
                     break
                 time.sleep(0.01)
-            self.assertEqual(capture.read_text().splitlines(), expected)
+            self.assertEqual(capture.read_text().splitlines(), ["256/48000", *expected])

@@ -70,6 +70,7 @@ class DeskAudio(Audio):
             "has_carrier": (I, (P, S)),
             "config": (None, (P, I, I, S, I, I, FP)),
             "live": (None, (P, I, I)),
+            "harmony_register": (None, (P, I, I)),
             "vocoder_shape": (None, (P, I, F, F, I)),
             "vocoder": (None, (P, I, F, F, F, F)),
             "reverb": (None, (P, I, F)),

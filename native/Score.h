@@ -44,6 +44,40 @@ struct Score {
     double cycle = 0;        // optional break fill, in seconds
     double loop = 0, downbeat = 0; // repeating chant, on its backing clock
 
+    // Transpose the full written harmony together. Prefer its original octave
+    // while the center of its ordinary chords is in a practical vocal register.
+    int harmonyTranspose = 0;
+    void findHarmonyRegister() {
+        std::array<double, 128> duration{};
+        double total = 0;
+        for (size_t i=1; i<frames.size(); ++i) {
+            const auto &frame=frames[i-1];
+            const double span=frames[i].start-frame.start;
+            for (int key=0; key<128; ++key) if (frame.held[key]) {
+                duration[key]+=span;
+                total+=span;
+            }
+        }
+        harmonyTranspose = 0;
+        double sum = 0;
+        for (int key = 0; key < 128 && total > 0; ++key) {
+            sum += duration[key];
+            if (sum < total * .5) continue;
+            if (key<48 || key>64)
+                harmonyTranspose = 12 * int(std::round((55 - key) / 12.));
+            break;
+        }
+    }
+
+    int vocalKey(int key) const {
+        int pitch = key + harmonyTranspose;
+        // Exceptionally wide instrumental stacks can still contain sub-bass or
+        // piccolo parts. Fold those outliers by whole octaves only.
+        while (pitch < 40) pitch += 12;
+        while (pitch > 74) pitch -= 12;
+        return pitch;
+    }
+
     int speechOctave = 0;
     void findSpeechRegister() {
         // Choose one transposition for the whole melody, using the median
@@ -98,6 +132,7 @@ struct Score {
                 active = change.notes;
             }
         }
+        findHarmonyRegister();
         compileLegato();
         // Follow the highest attacked part. Releasing it must not turn a
         // sustained bass note into the next pitch of a slide.
@@ -233,8 +268,12 @@ struct Score {
         return i==frames.begin() ? nullptr : &*std::prev(i);
     }
 
-    const CarrierChord *heldAt(double t) const {
+    const CarrierChord *heldAt(double t, bool anticipateFirst=true) const {
         if (chords.empty() || !std::isfinite(t)) return nullptr;
+        // The backing starts on its first attack. Held vocal effects can also
+        // voice a singer during the intro, before the score has played a note.
+        const double first=(loop>0 ? downbeat : 0) + chords.front().start;
+        if (!anticipateFirst && t<first) return nullptr;
         t=localTime(t);
         auto next = std::upper_bound(chords.begin(), chords.end(), t,
             [](double time, const CarrierChord &c) { return time < c.start; });

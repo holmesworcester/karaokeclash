@@ -10,7 +10,10 @@ if [[ ${1:-} == --source ]]; then
            test_polyphonic_carrier test_screens test_routing test_mic_effects test_vocal_toggle
            test_performance_midi test_catalog_rhythm test_midi_reference test_stem_phrasing test_scored_phrases test_stem_score_review test_import_bass test_song_import
            test_song_loops.SongLoops.test_import_preserves_pickup_and_gate_on_every_repeat
+           test_loop_launch.LoopLaunch.test_pane_and_room_arrows_move_the_rendered_tracks_on_the_launch_grid
+           test_loop_launch.LoopLaunch.test_launch_on_outgoing_grid_with_replacement_and_named_cuts
            test_tempo.RoomTempo.test_global_tempo_edit_keeps_a_pending_fractional_handoff_and_pitch
+           test_tempo.RoomTempo.test_tempo_warp_keeps_an_off_center_stereo_stem_in_phase
            test_tempo.RoomTempo.test_native_transport_warps_each_measured_bar_and_preserves_wrap_phase
            test_tempo.RoomTempo.test_harmonizer_follows_leaders_note_changes_on_the_global_beat
            test_tempo.RoomTempo.test_legacy_prepared_main_discards_partial_bars_at_both_ends
@@ -38,6 +41,7 @@ if [[ -z ${KARAOKE_RUNTIME:-} ]]; then
     KARAOKE_RUNTIME="$work/KaraokePlayground-4-linux-x86_64"
 fi
 if [[ $# == 0 ]]; then
+    export KARAOKE_TEST_LIVE_DEADLINES=1
     export KARAOKE_TTS_MODEL_DIR="${KARAOKE_TTS_MODEL_DIR:-$work/kokoro-v1}"
     scripts/install-speech-model "$KARAOKE_TTS_MODEL_DIR"
 fi

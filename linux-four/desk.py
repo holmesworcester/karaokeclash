@@ -102,6 +102,7 @@ def strip(lyrics):
         anchor="natural",
         playback_mode="full",
         midi_version="all",
+        midi_hold=False,
         test_source="auto",
         muted=False,
         voice=0,
@@ -111,6 +112,7 @@ def strip(lyrics):
         reverb=0,
         lead=70,
         stereo_width=100,
+        harmony_register=2,
         tal_source_level=0,
         tal_params={},
         vocoder=[default for _, _, _, _, default in VOCODER_PARAMS],
@@ -167,6 +169,7 @@ def settings():
                 s.pop("test_source", None)
             if s.get("midi_version") not in VERSIONS:
                 s["midi_version"] = "all"
+            s["midi_hold"] = s.get("midi_hold") is True
             knobs = s.get("vocoder")
             defaults = [spec[-1] for spec in VOCODER_PARAMS]
             if isinstance(knobs, list) and len(knobs) == 4:
@@ -181,6 +184,8 @@ def settings():
             params = s.get("tal_params")
             s["tal_params"] = {k: v for k, v in params.items() if isinstance(v, (int, float))
                                and 0 <= v <= 1} if isinstance(params, dict) else {}
+            if s.get("harmony_register") not in (-2, -1, 0, 1, 2, 3):
+                s.pop("harmony_register", None)
             width = s.get("stereo_width", 100)
             s["stereo_width"] = max(0, min(100, width)) if isinstance(width, (int, float)) else 100
             dry = s.get("tal_source_level", 0)
@@ -271,7 +276,7 @@ class Desk:
         self.loop_controls = {}
         self.shown_source = (0, None)
         self.backing_slot = None
-        self.resume_at = 0
+        self.seek_on_load = None
         self.resume_playing = False
         self.bar_pairs = {}
         self.hear_modes = []
@@ -337,6 +342,12 @@ class Desk:
         self.seek.set_draw_value(False)
         self.seek.set_hexpand(True)
         self.seek.connect("value-changed", self.seek_change)
+        self.room_back = button("◀", lambda: self.queue_moves(self.loop_controls, -1))
+        self.room_forward = button("▶", lambda: self.queue_moves(self.loop_controls, 1))
+        for arrow, hint in ((self.room_back, "Move all panes back one bar"),
+                            (self.room_forward, "Move all panes forward one bar")):
+            arrow.get_accessible().set_name(hint)
+            arrow.set_tooltip_text(hint + " on the launch grid")
         self.tempo = Gtk.SpinButton.new_with_range(20, 999, .1)
         self.tempo.set_digits(1)
         self.tempo.get_accessible().set_name("Global BPM")
@@ -355,7 +366,9 @@ class Desk:
             self.quant.set_active_id("cycle")
         self.quant.connect("changed", self.quant_changed)
         bar.add(self.time)
+        bar.add(self.room_back)
         bar.add(self.seek)
+        bar.add(self.room_forward)
         bar.add(Gtk.Label(label="BPM"))
         bar.add(self.tempo)
         bar.add(Gtk.Label(label="Launch on"))
@@ -448,10 +461,21 @@ class Desk:
         return anchor if anchor in self.songs else mic["lyrics"]
 
     def assignment_changed(self, slot):
+        key = self.source_key(slot)
+        current = self.slot_clocks.get(slot)
+        if current and current[0] != key:
+            self.slot_clocks.pop(slot)
+            self.actions.pop(slot, None)
+            self.nudges.pop(slot, None)
         active = next(i for i, w in self.source_buttons.items() if w.get_active())
-        if not self.source_key(active) and self.source_key(slot):
+        if not self.source_key(active) and key:
             self.source_buttons[slot].set_active(True)
         self.select_source()
+        if key and slot != self.shown_source[0]:
+            try:
+                self.slot_clock(slot, key)
+            except (OSError, wave.Error) as error:
+                self.info = str(error)
         self.refresh_loop_controls()
 
     def change_mix(self, widget, slot):
@@ -576,10 +600,10 @@ class Desk:
                 del self.actions[slot]
 
     def choose_loop(self, slot, choice):
-        self.queue_move(slot, choice, 0)
+        self.queue_moves((slot,), 0, choice)
 
-    def partner_full_clock(self, slot, region, edge):
-        """Join a different singer's Full part at its position on the same recording."""
+    def partner_full_clock(self, slot, region, edge, *, include_same_part=False):
+        """Find another singer's Full pass on the same recording."""
         for other, current in self.slot_clocks.items():
             if other == slot:
                 continue
@@ -587,50 +611,77 @@ class Desk:
             if move and move[3] <= edge + 1e-8:
                 current = move[:3]
             key, choice, clock = current
-            if (choice == "full" and key == self.source_key(other) and clock.region["id"] != region["id"]
+            if (choice == "full" and key == self.source_key(other)
+                    and (include_same_part or clock.region["id"] != region["id"])
                     and clock.region["track"] == region["track"]
                     and clock.region["start"] == region["start"] and clock.region["end"] == region["end"]):
                 return clock
         return None
 
-    def skip_bar(self, slot, bars):
-        key = self.source_key(slot)
-        if key:
-            self.queue_move(slot, self.loop_choice(slot, key), bars)
+    def slot_clock(self, slot, key):
+        """Give a newly assigned pane its own position on the room's bar grid."""
+        current = self.slot_clocks.get(slot)
+        if current and current[0] == key:
+            return current
+        choice = self.loop_choice(slot, key)
+        region = self.slot_region(slot, choice)
+        origin = grid_position(region, region["start"])
+        if choice == "full":
+            partner = self.partner_full_clock(slot, region, self.conductor_bar(), include_same_part=True)
+            if partner:
+                origin = partner.origin
+        current = (key, choice, ClipClock(region, origin))
+        self.slot_clocks[slot] = current
+        return current
 
-    def queue_move(self, slot, choice, bars):
+    def skip_bar(self, slot, bars):
+        self.queue_moves((slot,), bars)
+
+    def queue_moves(self, slots, bars, loop=None):
         self.builder_request += 1
-        key = self.source_key(slot)
-        if not key:
-            return
         self.sync_launch()
         self.apply_slot_actions()
-        try:
-            region = self.slot_region(slot, choice)
-        except (OSError, wave.Error) as error:
-            self.info = str(error)
-            return
-        selected = slot == self.shown_source[0]
-        now = self.conductor_bar()
+        moves = {}
+        for slot in slots:
+            key = self.source_key(slot)
+            if not key:
+                continue
+            choice = loop or self.loop_choice(slot, key)
+            try:
+                current = self.slot_clock(slot, key)
+                region = current[2].region if current[1] == choice else self.slot_region(slot, choice)
+                moves[slot] = (choice, region)
+            except (OSError, wave.Error) as error:
+                self.info = str(error)
+                return
+        selected = self.shown_source[0]
+        if selected in moves:
+            self.cancel_launch()
         running = self.ready and self.audio.call("playing")
+        now = self.conductor_bar()
         edge = now
         if running:
             elapsed = self.scheduling_time()
             edge = self.master_clock.bar(self.master_clock.next_edge(elapsed, self.quant.get_active_id()))
+            # Further taps can edit a move already queued for the upcoming edge.
+            for slot in moves:
+                queued = self.actions.get(slot)
+                if queued and now < queued[3] < edge:
+                    edge = queued[3]
+        for slot, (choice, region) in moves.items():
+            self.plan_slot_move(slot, choice, region, bars, edge, running)
+        if selected in moves:
+            self.select_source()
+        self.refresh_loop_controls()
+
+    def plan_slot_move(self, slot, choice, region, bars, edge, running):
+        current = self.slot_clocks[slot]
+        key = current[0]
+        selected = slot == self.shown_source[0]
         old = self.actions.get(slot)
-        current = self.slot_clocks.get(slot)
         if selected and not bars and self.selected_mix and self.selected_mix[:2] == (self.song_families[key], choice):
             current = (key, choice, self.master_clock)
-        if not current or current[0] != key:
-            default = self.loop_choice(slot, key)
-            initial = self.slot_region(slot, default)
-            origin = grid_position(initial, initial["start"]) if not self.ready else 0
-            if default == "full" and (partner := self.partner_full_clock(slot, initial, now)):
-                origin = partner.origin
-            current = (key, default, ClipClock(initial, origin))
-        if old and old[0] == key and old[3] > now:
-            edge = old[3]
-        self.slot_clocks[slot] = current
+            self.slot_clocks[slot] = current
         base = old if old and old[:2] == (key, choice) else current
         origin = base[2].origin if base[:2] == (key, choice) else launch_origin(choice, edge)
         if choice == "full" and not bars and (partner := self.partner_full_clock(slot, region, edge)):
@@ -641,23 +692,19 @@ class Desk:
             self.nudges[slot] = (self.nudges.get(slot, 0) if old else 0) + bars
         else:
             self.nudges.pop(slot, None)
-        if selected:
-            self.cancel_launch()
         if current[:2] == (key, choice) and abs(current[2].origin - clock.origin) < 1e-8:
             self.actions.pop(slot, None)
         else:
             self.actions[slot] = (key, choice, clock, edge)
-        if selected:
-            self.select_source()
-        elif not running:
+        if not selected and not running:
             self.slot_clocks[slot] = (key, choice, clock)
             self.actions.pop(slot, None)
-        self.refresh_loop_controls()
 
     def pane_transport(self, index):
         """Use the pane's own loop while another source supplies the audio."""
         slot = index + 1
-        if slot == self.playing_slot or not self.ready:
+        if not self.ready or (slot == self.playing_slot and
+                              (not self.pending or self.pending["slot"] == slot)):
             return self.backing, self.elapsed(), self.pending
         key = self.source_key(slot)
         current = self.slot_clocks.get(slot)
@@ -690,6 +737,9 @@ class Desk:
 
     def refresh_loop_controls(self):
         self.update_pane_audio()
+        can_skip = self.ready and any(self.source_key(slot) for slot in self.loop_controls)
+        self.room_back.set_sensitive(can_skip)
+        self.room_forward.set_sensitive(can_skip)
         queued = self.pending["target"] if self.pending else self.request
         for slot, (select, back, forward) in self.loop_controls.items():
             key = self.source_key(slot)
@@ -732,6 +782,7 @@ class Desk:
             self.sync_launch()
         self.pending = None
         self.request = None
+        self.seek_on_load = None
         self.info = ""
 
     def select_source(self):
@@ -855,6 +906,12 @@ class Desk:
         midi.handler = midi.connect("changed", choose_version)
         presets.bind("midi_version", "MIDI arrangement", None, lambda: s["midi_version"],
                      lambda v: change("midi_version", v))
+        hold = Gtk.CheckButton(label="Hold notes")
+        hold.get_accessible().set_name(MIC_NAMES[i] + " MIDI hold notes")
+        hold.set_tooltip_text("Sustain the MIDI carrier until the next note or chord.")
+        hold.set_active(s["midi_hold"])
+        hold.connect("toggled", lambda w: change("midi_hold", w.get_active()))
+        presets.bind("midi_hold", "MIDI hold notes", None, hold.get_active, hold.set_active)
 
         targets = Gtk.Box(spacing=4)
         anchor = SongTarget("Hear", self.library, lambda key: assign("anchor", key))
@@ -1010,6 +1067,7 @@ class Desk:
         arrangement = Gtk.Box(spacing=6)
         arrangement.add(Gtk.Label(label="MIDI"))
         arrangement.add(midi)
+        arrangement.add(hold)
         arrangement.add(vocoder.monitor_glide)
         arrangement.pack_end(presets, False, False, 0)
         rack.pack_start(arrangement, False, False, 0)
@@ -1081,7 +1139,8 @@ class Desk:
             self.show_midi_choices(i, carrier, leader)
             self.audio.call("carrier_clock", i, leader, carrier_song.get("bpm", 0))
             mask = self.pitch_mask(i)
-            flags = int(s["pulse"]) | int(s["delay"]) << 1 | int(s["compressor"]) << 2
+            flags = (int(s["pulse"]) | int(s["delay"]) << 1 |
+                     int(s["compressor"]) << 2 | int(s["midi_hold"]) << 3)
             self.audio.call("lead_level", i, s["lead"])
             self.audio.call("reverb", i, s["reverb"] / 100)
             self.audio.call(
@@ -1158,6 +1217,7 @@ class Desk:
             return
         target, self.request = self.request, None
         task, self.loading = self.loading, None
+        seek, self.seek_on_load = self.seek_on_load, None
         family, choice, mode = target
         item = self.loops[family][choice]
         song = self.songs[item.source]
@@ -1175,10 +1235,12 @@ class Desk:
             move = self.actions.get(slot)
             now = self.conductor_bar()
             edge = now if self.ready else grid_position(region, region["start"])
-            if playing and self.ready and (not same_loop or move or slot != self.playing_slot):
+            if playing and self.ready and seek is None and (not same_loop or move or slot != self.playing_slot):
                 future = self.scheduling_time()
                 at = self.master_clock.next_edge(future, self.quant.get_active_id())
-                if move and self.master_clock.seconds(move[3]) >= future:
+                # All panes already have this musical boundary. The period
+                # guard is needed when choosing a new edge, only once per tap.
+                if move and self.master_clock.seconds(move[3]) > pos:
                     at = self.master_clock.seconds(move[3])
                 boundary = round(at * 48000)
                 edge = self.master_clock.bar(at)
@@ -1203,6 +1265,8 @@ class Desk:
                 outgoing = boundary / 48000 if boundary >= 0 else self.elapsed()
                 region["turn_offset"] = transport_bar(self.backing, outgoing) - transport_bar(region, pos)
             clock = ClipClock(region, edge - ClipClock(region).bar(pos))
+            if seek is not None:
+                pos = min(seek, length)
             self.audio.call("stage_lane", slot - 1)
             self.audio.call("stage_backing_enabled", self.backing_slot is not None)
             self.audio.call("stage_backing_mix", mode != "carrier", mode in MIDI_MIXES)
@@ -1380,11 +1444,27 @@ class Desk:
         self.audio.call("transport", 0, on)
 
     def seek_change(self, w):
-        if self.ready and not self.updating:
-            self.builder_request += 1
+        if not self.ready or self.updating:
+            return
+        self.builder_request += 1
+        self.sync_launch()
+        self.actions.clear()
+        pos = w.get_value()
+        if self.shown_source == (self.playing_slot, self.active_assignment) and (self.pending or self.loading):
+            # Scrubbing the current pane supersedes its queued loop or bar move.
             self.cancel_launch()
-            self.actions.clear()
-            self.audio.call("transport", 1, round(w.get_value() * 48000))
+        if self.loading:
+            # Keep decoding the selected pane. Silence the outgoing backing
+            # until the new recording can start at the last requested sample.
+            self.seek_on_load = pos
+            self.audio.call("backing_enabled", False)
+        else:
+            if self.pending:
+                region = self.pending["region"]
+                pos = min(pos, region["end"] - region["start"])
+            self.audio.call("transport", 1, round(pos * 48000))
+            self.sync_launch()
+        self.refresh_loop_controls()
 
     def sync_character_workers(self, requests):
         waiting = "GPU in use · direct vocal"
@@ -1498,6 +1578,8 @@ class Desk:
         pos = self.elapsed()
         if self.duration and self.backing["loop"]:
             pos %= self.duration
+        if self.seek_on_load is not None:
+            pos = self.seek_on_load
         self.seek.set_value(pos)
         self.updating = False
         update_label(self.time, f"{int(pos) // 60}:{int(pos) % 60:02}")

@@ -44,7 +44,7 @@ def main():
     # Add Song starts the importer in a child interpreter.
     os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [*sys.path[:2], os.environ.get("PYTHONPATH")]))
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-    os.environ.setdefault("PIPEWIRE_LATENCY", "64/48000")
+    os.environ.setdefault("PIPEWIRE_LATENCY", f"{os.environ.get('KARAOKE_PERIOD', '256')}/48000")
     os.environ.setdefault("PIPEWIRE_RATE", "1/48000")
     if (root / "karaoke-playground-4").is_file():
         data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))

@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import FP
-from desk import Desk, VOCODER_HOLD, settings
+from desk import Desk, Gtk, VOCODER_HOLD, settings
 from desk_audio import DeskAudio
 
 
@@ -145,6 +145,52 @@ class AudioRouting(unittest.TestCase):
         self.assert_output(self.render(256), (0, 0))
         self.assertFalse(dial.monitor_glide.get_visible())
 
+    def test_midi_hold_sustains_the_current_chord_through_repeated_beats(self):
+        d = self.desk
+        d.songs["red"]["score"] = {"duration": 1, "events": [
+            [0, []], [.08, [57, 64]], [.14, []], [.38, [57, 64]],
+            [.42, []], [.69, [74]], [.75, []]]}
+        d.audio.import_scores(d.songs)
+        d.cells[0][0].assign("red")
+        d.mix_controls[1].set_active_id("carrier")
+        d.play.clicked()
+        self.render(8640)  # .18 s, inside the first gap
+        self.assert_output(self.render(2400), (0, 0))
+
+        def hold_control(lane):
+            return next(w for w in d.midi_controls[lane].get_parent()
+                        if isinstance(w, Gtk.CheckButton) and w.get_label() == "Hold notes")
+
+        hold = hold_control(0)
+        frame = d.audio.call("clock")
+        hold.set_active(True)
+        self.assertEqual(d.audio.call("clock"), frame)
+        pcm = self.render(33120)[:, 0]  # .23–.92 s
+
+        def level(samples, hz):
+            t = np.arange(len(samples)) / 48000
+            return abs(np.dot(samples * np.hanning(len(t)), np.exp(-2j*np.pi*hz*t))) / len(t)
+
+        # The entire first chord sounds in each gap and across the repeated attack.
+        for window in np.split(pcm[:19200], 8):
+            for hz in (220, 329.63):
+                self.assertGreater(level(window, hz), 100)
+        final = pcm[-4800:]
+        self.assertGreater(level(final, 587.33), 100)
+        self.assertLess(level(final, 220), 5)
+        self.assertLess(level(final, 329.63), 5)
+
+        d.tick()  # Update the seek control to the rendered position.
+        d.seek.set_value(0)
+        self.assert_output(self.render(2400), (0, 0))  # Silence before the first note.
+        d.seek.set_value(.8)
+        self.assertGreater(level(self.render(2400)[:, 0], 587.33), 100)
+        hold_control(1).set_active(True)
+        hold.set_active(False)
+        self.assert_output(self.render(2400), (0, 0))
+        d.flush()
+        self.assertEqual([s["midi_hold"] for s in settings()["strips"]], [False, True, False, False])
+
     def test_carrier_backing_follows_the_selected_mic_and_reports_a_missing_score(self):
         d = self.desk
         d.audio.call("note", b"red", 0, 1, 60)
@@ -158,6 +204,8 @@ class AudioRouting(unittest.TestCase):
         self.assertGreater(self.render(3000)[:, 0].std(), 500)
         d.tick()
         self.assertIn("MIDI carrier · red", d.status.get_text())
+        d.seek.set_value(0)
+        self.assertGreater(self.render(3000)[:, 0].std(), 500)
         d.mix_controls[2].set_active_id("mute")
         self.assert_output(self.render(256), (0, 0))
         d.cells[1][1].assign("blue")
@@ -253,6 +301,76 @@ class AudioRouting(unittest.TestCase):
         self.assertEqual(d.playing_slot, 2)
         self.assertEqual(d.backing["id"], "blue")
         self.assertEqual(d.strips[1]["anchor"], "mic:0")
+
+    def test_rewind_after_a_pane_handoff_keeps_the_selected_backing(self):
+        d = self.desk
+        d.play.clicked()
+        self.render(4800)
+        d.source_buttons[2].clicked()
+        d.install()
+        self.assert_output(self.render(7200), self.STEMS["red"][0])
+        self.assert_output(self.render(2400), self.STEMS["blue"][0])
+        d.tick()
+        self.assertEqual(d.playing_slot, 2)
+        token = d.audio.call("active")
+
+        # Replay the entire interval on both sides of the old handoff at .25 s.
+        for paused in (False, True):
+            if paused:
+                d.play.clicked()
+            d.seek.set_value(0)
+            self.assertEqual(d.audio.call("clock"), 0)
+            self.assertEqual(d.audio.call("active"), token)
+            if paused:
+                self.assertFalse(d.audio.call("playing"))
+                self.assert_output(self.render(256), (0, 0))
+                d.play.clicked()
+            self.assert_output(self.render(14400), self.STEMS["blue"][0])
+            d.tick()
+            self.assertTrue(d.source_buttons[2].get_active())
+
+    def test_rewind_while_a_pane_switch_is_queued_uses_the_selected_pane(self):
+        d = self.desk
+        d.play.clicked()
+        self.render(4800)
+        d.tick()
+        d.source_buttons[2].clicked()
+        d.install()
+        token = d.pending["token"]
+        d.seek.set_value(0)
+        self.assertEqual(d.audio.call("active"), token)
+        self.assertEqual(d.audio.call("clock"), 0)
+        self.assert_output(self.render(14400), self.STEMS["blue"][0])
+        d.tick()
+        self.assertEqual(d.playing_slot, 2)
+
+        # Switch back, then rewind after the audio callback has crossed the
+        # launch boundary but before GTK's next tick acknowledges the switch.
+        d.source_buttons[1].clicked()
+        d.install()
+        self.assert_output(self.render(10000)[-128:], self.STEMS["red"][0])
+        d.seek.set_value(0)
+        self.assert_output(self.render(14400), self.STEMS["red"][0])
+        self.assertEqual(d.playing_slot, 1)
+
+    def test_scrubbing_while_the_selected_backing_decodes_uses_the_last_position(self):
+        d = self.desk
+        d.play.clicked()
+        self.render(4800)
+        d.tick()
+        d.source_buttons[2].clicked()
+        d.seek.set_value(.5)
+        self.assert_output(self.render(256), (0, 0))
+        # GTK's timer must leave the thumb at the requested position.
+        with patch.object(d.loading, "done", return_value=False):
+            d.tick()
+        self.assertEqual(d.seek.get_value(), .5)
+        d.seek.set_value(0)
+        d.install()
+        self.assertEqual(d.audio.call("clock"), 0)
+        self.assert_output(self.render(14400), self.STEMS["blue"][0])
+        d.tick()
+        self.assertEqual(d.playing_slot, 2)
 
     def test_backing_and_test_vocal_stems_can_be_muted_independently(self):
         d = self.desk
