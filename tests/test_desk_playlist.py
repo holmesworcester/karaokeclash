@@ -83,6 +83,34 @@ def tap(widget, serial):
 
 
 class PlaylistDesk(unittest.TestCase):
+    def test_volume_faders_show_the_mic_color_and_level(self):
+        from audience import MIC_COLORS
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
+        self.enterContext(patch("desk.catalog", return_value={}))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        self.windows = self.enterContext(ExitStack())
+        desk = self.desk()
+
+        for level in (0, 100, 200):
+            for fader in desk.mic_mix.volumes:
+                fader.set_value(level)
+            pump()
+            for color, fader in zip(MIC_COLORS, desk.mic_mix.volumes):
+                width, height = fader.get_allocated_width(), fader.get_allocated_height()
+                image = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+                fader.draw(cairo.Context(image))
+                image.flush()
+                pixels = np.frombuffer(image.get_data(), dtype=np.uint32).reshape(height, -1) & 0xffffff
+                self.assertGreater(np.count_nonzero(pixels == color), width * height / 3)
+                base = np.array([(color >> shift) & 255 for shift in (16, 8, 0)])
+                for y, filled in ((height // 4, level == 200), (height * 3 // 4, level >= 100)):
+                    value = int(pixels[y, width // 2])
+                    actual = [(value >> shift) & 255 for shift in (16, 8, 0)]
+                    expected = base + (255 - base) * .48 if filled else base * .55
+                    np.testing.assert_allclose(actual, expected, atol=1)
+
     def desk(self):
         desk = Desk()
         self.windows.callback(desk.window.destroy)

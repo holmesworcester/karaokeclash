@@ -2,7 +2,7 @@
 from gi.repository import Gtk
 
 from audio import PARAMS
-from audience import MIC_NAMES, mic_panel
+from audience import MIC_COLORS, MIC_NAMES, mic_panel
 from dial import Dial
 
 
@@ -10,6 +10,24 @@ COMPRESSOR_FIELDS = (
     ("threshold", " dB"), ("ratio", ":1"), ("attack", " ms"),
     ("release", " ms"), ("max_lift", " dB"), ("room_floor", " dB"),
 )
+
+
+def color_volume_fader(fader, lane):
+    color = f"#{MIC_COLORS[lane]:06x}"
+    style = Gtk.CssProvider()
+    style.load_from_data(f"""
+        scale {{background-color: {color}; border-radius: 0; padding: 8px 3px 2px;}}
+        scale trough, scale highlight, scale slider {{
+            background-image: none; border: 0; border-radius: 0; box-shadow: none;
+        }}
+        scale trough {{min-width: 9px; background-color: mix({color}, black, 0.45);}}
+        scale highlight {{background-color: mix({color}, white, 0.48);}}
+        scale slider {{min-width: 23px; min-height: 7px; margin: -1px -7px;
+            background-color: mix({color}, white, 0.88); border: 1px solid mix({color}, black, 0.75);}}
+        scale value {{background-color: mix({color}, black, 0.50); color: white; padding: 1px 2px;}}
+        scale:focus {{outline: 1px dashed white; outline-offset: -2px;}}
+    """.encode())
+    fader.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
 
 
 class MicMix(Gtk.Box):
@@ -26,6 +44,7 @@ class MicMix(Gtk.Box):
             fader.set_inverted(True)
             fader.set_size_request(38, 74)
             fader.set_value(strip["volume"])
+            color_volume_fader(fader, lane)
             desk.audio.call("mic_volume", lane, strip["volume"] / 100)
 
             def change(widget, i=lane):
