@@ -1,4 +1,4 @@
-/* Exercise the two static song-page design alternatives with their real rendered excerpt. */
+/* Exercise the static song-page design alternatives with their real rendered excerpt. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -357,20 +357,231 @@ async function check(page, layout, size) {
     wordTime: t, mic3FirstTwoBarsRms: rms, openScreen, closedScreen, boxes };
 }
 
+async function checkCenterList(page, size) {
+  const url = new URL(pageUrl);
+  url.searchParams.set('layout', 'list');
+  await page.goto(url.href);
+  await page.waitForSelector('body[data-layout=list][data-ready=true] #list-dock #pick-menu', { visible: true });
+  const data = await page.evaluate(async () => (await fetch('data.json')).json());
+  const mics = new Map(data.mics.map((m) => [m.mic, m]));
+  const query = '#list-dock #source-query', choices = '#list-dock #choices';
+  const sort = (key) => '#list-headers button[data-sort="' + key + '"]';
+  const row = (id) => choices + ' .choice[data-id="' + id + '"]';
+  const value = (selector) => page.$eval(selector, (el) => el.value);
+  const shown = () => page.$$eval(choices + ' .choice', (rows) => rows.map((r) => r.dataset.id));
+  const selected = () => page.$eval(choices + ' .choice[aria-selected="true"]', (r) => r.dataset.id);
+  const active = () => page.$eval('#roll', (el) => Number(el.dataset.mic));
+  const panel = (n) => '#mic-panes .mic-pane[data-mic="' + n + '"]';
+  const press = (selector) => size === 'phone' ? page.tap(selector) : page.click(selector);
+  async function target(n) {
+    // This element is the lyric body, outside the existing small mic-name button.
+    await press(panel(n) + ' .audience-lines');
+    assert.equal(await active(), n);
+    assert.ok(await page.$(panel(n) + '[data-active=true]'));
+    await page.waitForSelector('#list-dock #pick-menu', { visible: true });
+  }
+  function barLength(o, bar) {
+    return o.barFit.find((b) => b.index === bar.index).contiguousBars;
+  }
+  async function contents(n, bar) {
+    const displayed = await page.$$eval(choices + ' .choice', (rows) => rows.map((el) => ({
+      id: el.dataset.id, cells: ['title', 'artist', 'section', 'fit', 'length'].map((field) =>
+        el.querySelector('.cell-' + field).textContent.trim())
+    })));
+    const options = mics.get(n).options;
+    assert.deepEqual(displayed.map((r) => r.id).sort(), options.map((o) => o.id).sort());
+    for (const { id, cells } of displayed) {
+      const o = options.find((o) => o.id === id);
+      assert.deepEqual(cells.slice(0, 3), [o.title, o.artist, o.sectionLabel]);
+      assert.equal(parseInt(cells[3]), Math.round(o.fit * 100), 'match cell is the measured fit');
+      assert.equal(parseInt(cells[4]) || 0, barLength(o, bar), 'length cell covers the selected original bar');
+    }
+    return displayed.map((r) => options.find((o) => o.id === r.id));
+  }
+  async function order(n, bar, key, direction) {
+    const entries = await contents(n, bar);
+    assert.equal(await page.$eval(sort(key), (el) => el.dataset.direction), direction);
+    assert.equal((await page.$$('#list-headers [data-direction]')).length, 1);
+    for (let i = 1; i < entries.length; i++) {
+      const a = entries[i - 1], b = entries[i];
+      const field = key === 'section' ? 'sectionLabel' : key;
+      let pair;
+      if (key === 'length') pair = barLength(a, bar) - barLength(b, bar);
+      else if (key === 'fit') pair = a.fit - b.fit;
+      else pair = a[field].localeCompare(b[field], 'en', { sensitivity: 'base', numeric: true });
+      assert.ok(direction === 'desc' ? pair >= 0 : pair <= 0, key + ' ' + direction + ' must order real options');
+      if (!pair && key === 'length') assert.ok(a.fit >= b.fit, 'equal lengths are ranked by fit');
+    }
+    return entries.map((o) => o.id);
+  }
+  const [first, second] = data.window.bars;
+  assert.equal(await value('#bar'), String(second.number));
+  assert.equal(await active(), 2);
+  await order(2, second, 'length', 'desc');
+  const bounds = await page.evaluate(() => {
+    window.scrollTo(0, 0);
+    const box = (el) => {
+      const { left, top, right, bottom, width, height } = el.getBoundingClientRect();
+      return { left, top, right, bottom, width, height };
+    };
+    return { width: document.documentElement.scrollWidth,
+      columns: ['stage','list-dock','arrangement'].map((id) => box(document.getElementById(id))),
+      panes: [...document.querySelectorAll('#mic-panes .mic-pane')].map(box),
+      lanes: [...document.querySelectorAll('#lanes .lane-row')].map(box),
+      widgets: ['source-query','list-headers','choices','keep','roll','original-grid'].map((id) => box(document.getElementById(id)))
+    };
+  });
+  const { width, height } = page.viewport();
+  const [stage, dock, arrangement] = bounds.columns;
+  assert.equal(bounds.panes.length, 4);
+  assert.equal(bounds.lanes.length, 3);
+  for (const box of [...bounds.columns, ...bounds.panes, ...bounds.lanes, ...bounds.widgets]) {
+    assert.ok(box.width > 20 && box.height > 10 && box.top >= -1 && box.bottom <= height + 1 &&
+      box.left >= -1 && box.right <= width + 1, 'entire performance workspace visible: ' + JSON.stringify(bounds));
+  }
+  assert.ok(bounds.width <= width + 1);
+  if (size === 'phone') {
+    assert.ok(stage.bottom <= dock.top + 1 && dock.bottom <= arrangement.top + 1, 'phone panel order');
+  } else {
+    assert.ok(stage.right <= dock.left + 1 && dock.right <= arrangement.left + 1, 'three columns from left to right');
+    assert.ok(stage.left < width * .025 && arrangement.right > width * .975, 'the desktop workspace spans the screen');
+  }
+  await page.screenshot({ path: path.join(evidenceDir, 'list-' + size + '-open.png') });
+  await target(1);
+  const beforeBar = await order(1, second, 'length', 'desc');
+  await page.select('#bar', String(first.number));
+  const afterBar = await order(1, first, 'length', 'desc');
+  assert.notDeepEqual(beforeBar, afterBar, 'sorting recomputes after selecting another original bar');
+  await page.select('#bar', String(second.number));
+  for (const key of ['title', 'artist', 'section', 'fit', 'length']) {
+    const initial = ['fit', 'length'].includes(key) ? 'desc' : 'asc';
+    await press(sort(key));
+    await order(1, second, key, initial);
+    await press(sort(key));
+    await order(1, second, key, initial === 'asc' ? 'desc' : 'asc');
+  }
+  async function filter(term) {
+    await page.focus(query);
+    await page.keyboard.down('Control'); await page.keyboard.press('a'); await page.keyboard.up('Control');
+    await page.keyboard.press('Backspace');
+    if (term) await page.type(query, term);
+  }
+  const requests = [];
+  const recordRequest = (request) => requests.push(request.url());
+  page.on('request', recordRequest);
+  await filter('no singer with this exact name');
+  assert.deepEqual(await shown(), []);
+  await filter('Daft Punk');
+  assert.deepEqual(await shown(), mics.get(1).options.filter((o) => o.artist === 'Daft Punk').map((o) => o.id));
+  await target(2);
+  assert.equal(await value(query), 'Daft Punk');
+  assert.deepEqual(await shown(), mics.get(2).options.filter((o) => o.artist === 'Daft Punk').map((o) => o.id));
+  assert.equal(await page.$eval(sort('length'), (el) => el.dataset.direction), 'asc');
+  await filter('');
+  page.off('request', recordRequest);
+  assert.deepEqual(requests, [], 'typing and retargeting filters the already-loaded source options locally');
+
+  const expected = Object.fromEntries(data.mics.map((m) => [m.mic, m.options.find((o) => o.id === m.defaultId)]));
+  const picks = { 1: 'Get Low', 2: 'Technologic', 3: 'Freaky Girl' };
+  const chosen = Object.fromEntries(data.mics.map((m) => [m.mic, m.options.find((o) => o.title === picks[m.mic])]));
+  const defaults = { ...expected };
+  const asset = (file) => new URL(file, url.href).href;
+  async function playback() {
+    const wanted = [data.audio.drums, data.audio.lead, ...Object.values(expected).map((o) => o.audio)].map(asset);
+    await page.waitForFunction(({ wanted, duration }) => {
+      const actual = window.probePlaying();
+      if (actual.length !== wanted.length || wanted.some((file) => !actual.includes(file))) return false;
+      const now = Number(document.querySelector('#transport').dataset.time), positions = window.probePositions();
+      return wanted.every((file) => {
+        const diff = Math.abs(now - positions[file]);
+        return Math.min(diff, duration - diff) < .15;
+      });
+    }, { timeout: 5500 }, { wanted, duration: data.window.duration });
+  }
+  await page.select('#lead-mode', 'real');
+  await press('#play');
+  await playback();
+  const initial = await page.$eval('#transport', (el) => ({ time: Number(el.dataset.time), wall: performance.now() }));
+  for (const n of [1, 2, 3]) {
+    await target(n);
+    await press(row(chosen[n].id));
+    expected[n] = chosen[n];
+    await playback();
+    assert.equal(await selected(), chosen[n].id);
+  }
+  await press(panel(0) + ' .audience-lines');
+  assert.equal(await active(), 3, 'the original lead is not an editable accompaniment mic');
+  await press('#keep');
+  await page.waitForSelector('#list-dock #pick-menu', { visible: true });
+  assert.ok(await page.$eval('#revert', (el) => el.disabled));
+  await target(1);
+  assert.equal(await selected(), chosen[1].id);
+  await press('#revert');
+  expected[1] = defaults[1];
+  await playback();
+  await page.waitForSelector('#list-dock #pick-menu', { visible: true });
+  await target(2);
+  assert.equal(await selected(), chosen[2].id);
+  await press('#keep');
+  await target(3);
+  assert.equal(await selected(), chosen[3].id);
+  assert.ok(await page.$eval('#revert', (el) => el.disabled), 'another mic could not revert the kept take');
+  const options = await shown();
+  const keyboardDrafts = [['Home', 0], ['ArrowDown', 1], ['ArrowUp', 0], ['End', options.length - 1]];
+  await page.focus(choices);
+  for (const [key, index] of keyboardDrafts) {
+    await page.keyboard.press(key);
+    expected[3] = mics.get(3).options.find((o) => o.id === options[index]);
+    assert.equal(await selected(), expected[3].id, 'keyboard audition ' + key);
+    await playback();
+  }
+  await page.keyboard.press('Home');
+  if ((await selected()) === chosen[3].id) await page.keyboard.press('ArrowDown');
+  await press('#revert');
+  expected[3] = chosen[3];
+  await playback();
+  const phaseError = await page.$eval('#transport', (el, { initial, duration }) => {
+    const predicted = (initial.time + (performance.now() - initial.wall) / 1000) % duration;
+    const diff = Math.abs(Number(el.dataset.time) - predicted);
+    return Math.min(diff, duration - diff);
+  }, { initial, duration: data.window.duration });
+  assert.ok(phaseError < .4, 'changing, sorting or reverting a mic should never rewind the shared clock');
+  await press('#play');
+  await page.waitForFunction(() => document.querySelector('#transport').dataset.playing === 'false');
+  if (size === 'phone') {
+    await page.setViewport({ width: 375, height: 667, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const compact = await page.evaluate(() => {
+      const list = document.getElementById('choices');
+      return {
+        width: document.documentElement.scrollWidth,
+        bottom: document.getElementById('lanes').getBoundingClientRect().bottom,
+        visible: list.clientHeight,
+        total: list.scrollHeight
+      };
+    });
+    assert.ok(compact.width <= 375 && compact.bottom <= 667, 'the smaller phone fits through the last mic lane');
+    assert.ok(compact.visible >= 2 * 21 && compact.visible < compact.total, 'additional options scroll inside the list');
+  }
+  return { layout: 'list', size, bounds, phaseError, donors: picks };
+}
+
 async function run() {
   const browser = await puppeteer.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
     headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--autoplay-policy=no-user-gesture-required'] });
   const results = [];
   try {
     for (const [size, width, height] of [['phone', 390, 844], ['desktop', 1365, 960]]) {
-      for (const layout of ['pane', 'timeline']) {
+      for (const layout of ['pane', 'timeline', 'list']) {
         const page = await browser.newPage();
         const errors = [];
         page.on('pageerror', (e) => errors.push(e.message));
         try {
-          await page.setViewport({ width, height, deviceScaleFactor: 1, isMobile: size === 'phone', hasTouch: size === 'phone' });
+          const desktopList = size === 'desktop' && layout === 'list';
+          await page.setViewport({ width: desktopList ? 1920 : width, height: desktopList ? 1080 : height,
+            deviceScaleFactor: 1, isMobile: size === 'phone', hasTouch: size === 'phone' });
           await page.evaluateOnNewDocument(observePlayback);
-          results.push(await check(page, layout, size));
+          results.push(layout === 'list' ? await checkCenterList(page, size) : await check(page, layout, size));
           assert.deepEqual(errors, []);
         } catch (err) {
           await page.screenshot({ path: path.join(evidenceDir, layout + '-' + size + '-failure.png'), fullPage: true });
@@ -379,7 +590,7 @@ async function run() {
       }
     }
     fs.writeFileSync(path.join(evidenceDir, 'browser-checks.json'), JSON.stringify(results, null, 2) + '\n');
-    console.log('Passed both picker layouts on phone and desktop.');
+    console.log('Passed all three picker layouts on phone and desktop.');
   } finally { await browser.close(); }
 }
 run().catch((err) => { console.error(err); process.exitCode = 1; });

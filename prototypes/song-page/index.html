@@ -14,7 +14,8 @@
       <strong>MIDI Zone</strong>
       <nav aria-label="Compare vocal picker layouts">
         <span>Vocal picker</span><a id="layout-pane" href="?layout=pane">In pane</a
-        ><a id="layout-timeline" href="?layout=timeline">In timeline</a>
+        ><a id="layout-timeline" href="?layout=timeline">In timeline</a
+        ><a id="layout-list" href="?layout=list">Center list</a>
       </nav>
     </header>
     <main>
@@ -55,6 +56,9 @@
               </div>
             </header>
             <div id="mic-panes"></div>
+          </section>
+          <section id="list-dock" class="desk" aria-labelledby="list-title">
+            <header class="desk-head"><h2 id="list-title">Vocal picks</h2></header>
           </section>
           <section id="arrangement" class="desk" aria-labelledby="arrangement-heading">
             <header class="desk-head">
@@ -102,6 +106,13 @@
           aria-controls="choices"
           autocomplete="off"
         />
+        <div id="list-headers" role="group" aria-label="Sort vocal picks">
+          <button type="button" data-sort="title">Song</button>
+          <button type="button" data-sort="artist">Artist</button>
+          <button type="button" data-sort="section">Section</button>
+          <button type="button" data-sort="fit">Best match</button>
+          <button type="button" data-sort="length">Longest match</button>
+        </div>
         <div id="choices" role="listbox" aria-label="Vocal options"></div>
         <p id="option-detail"></p>
         <div class="picker-actions">

@@ -902,3 +902,391 @@ h1 {
     right: 5px;
   }
 }
+
+/* A permanent vocal list shares the screen with both performance views. */
+#list-dock,
+#list-headers {
+  display: none;
+}
+body[data-layout='list'] :is(.mast, main) {
+  max-width: none;
+  padding-inline: clamp(8px, 1vw, 22px);
+}
+body[data-layout='list'] .desks {
+  display: grid;
+  grid-template-columns: minmax(0, 0.93fr) minmax(360px, 1.24fr) minmax(0, 1fr);
+  gap: 8px;
+}
+body[data-layout='list'] .desk {
+  min-width: 0;
+}
+body[data-layout='list'] #list-dock {
+  --dock-pad: 11px;
+  --pick-columns: minmax(0, 1.26fr) minmax(0, 1.05fr) minmax(43px, 0.75fr) minmax(63px, 0.72fr)
+    minmax(82px, 0.9fr);
+  --pick-padding: 6px;
+  position: relative;
+  display: block;
+  padding: var(--dock-pad);
+}
+body[data-layout='list'] #list-dock .desk-head {
+  margin-bottom: 5px;
+}
+#list-dock #picker {
+  position: static;
+}
+#list-dock :is(#open-picker, #close-picker) {
+  display: none;
+}
+#list-dock #pick-menu {
+  width: 100%;
+  position: static;
+  padding: 0;
+  box-shadow: none;
+  border: 0;
+  background: transparent;
+}
+#list-dock .picker-title {
+  position: absolute;
+  top: var(--dock-pad);
+  right: var(--dock-pad);
+  min-height: 32px;
+  align-items: center;
+  margin: 0;
+  color: var(--quiet);
+  font-size: 12px;
+}
+#list-dock #source-query {
+  min-height: 31px;
+  font-size: 14px;
+  margin: 0 0 7px;
+}
+#list-dock #list-headers,
+#list-dock .choice {
+  display: grid;
+  grid-template-columns: var(--pick-columns);
+  align-items: center;
+  padding-inline: var(--pick-padding);
+  column-gap: 4px;
+}
+#list-dock #list-headers {
+  background: #20352a;
+  border-block: 1px solid #455b4d;
+}
+#list-headers button {
+  position: relative;
+  margin: 0;
+  padding: 5px 1px;
+  border: 0;
+  border-radius: 0;
+  min-width: 0;
+  min-height: 29px;
+  font-size: clamp(10px, 0.82vw, 13px);
+  font-weight: 650;
+  line-height: 1.15;
+  text-align: left;
+  background: transparent;
+  color: #c6d6cb;
+  white-space: nowrap;
+}
+#list-headers button:hover,
+#list-headers button:focus-visible {
+  color: white;
+  background: #304539;
+}
+#list-headers [data-direction='asc']::after,
+#list-headers [data-direction='desc']::after {
+  content: '';
+  display: inline-block;
+  width: 0;
+  border-inline: 3px solid transparent;
+  margin-left: 2px;
+  vertical-align: 0.18em;
+}
+#list-headers [data-direction='asc']::after {
+  border-bottom: 4px solid currentColor;
+}
+#list-headers [data-direction='desc']::after {
+  border-top: 4px solid currentColor;
+}
+#list-dock #choices {
+  max-height: min(38vh, 390px);
+  margin: 0 0 7px;
+  scrollbar-width: thin;
+}
+#list-dock .choice {
+  min-height: 28px;
+  padding-block: 4px;
+  line-height: 1.2;
+  font-size: clamp(12px, 0.865vw, 15px);
+  color: #e4ebe5;
+}
+#list-dock .choice > span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#list-dock .cell-title {
+  font-weight: 650;
+}
+#list-dock .cell-artist,
+#list-dock .cell-section {
+  color: #c3d1c6;
+}
+#list-dock :is(.cell-fit, .cell-length) {
+  font-variant-numeric: tabular-nums;
+}
+#list-dock .choice[aria-selected='true'] {
+  background: #304738;
+  color: #fff;
+  box-shadow: inset 2px 0 var(--mint);
+}
+body[data-layout='list'] .mic-pane[data-active='true']:not([data-mic='0']) {
+  border-top-color: var(--tone);
+  background: color-mix(in srgb, var(--bg), var(--tone) 22%);
+  box-shadow: inset 0 0 0 3px var(--tone);
+}
+body[data-layout='list'] .mic-pane:not([data-mic='0']) {
+  cursor: pointer;
+}
+body[data-layout='list'] .mic-pane[data-active='true'] .mic-name {
+  color: #fff;
+}
+@media (min-width: 1200px) {
+  body[data-layout='list'] .mic-pane {
+    min-height: clamp(152px, 14vw, 230px);
+  }
+  body[data-layout='list'] .lyrics {
+    font-size: clamp(20px, 1.4vw, 28px);
+  }
+  body[data-layout='list'] #roll {
+    height: clamp(158px, 10vw, 222px);
+  }
+}
+@media (min-width: 761px) and (max-width: 1000px) {
+  body[data-layout='list'] .desks {
+    grid-template-columns: minmax(0, 0.86fr) minmax(300px, 1.18fr) minmax(0, 1fr);
+    gap: 4px;
+  }
+  body[data-layout='list'] .desk {
+    padding: 7px;
+  }
+  body[data-layout='list'] #list-dock {
+    --dock-pad: 7px;
+  }
+  #list-dock {
+    --pick-padding: 2px;
+  }
+  #list-headers button {
+    font-size: 9px;
+  }
+  #list-dock .choice {
+    font-size: 11px;
+  }
+}
+@media (max-width: 760px), (max-width: 1000px) and (orientation: portrait) {
+  body[data-layout='list'] :is(.mast, main) {
+    padding-inline: 6px;
+  }
+  body[data-layout='list'] .mast {
+    height: 32px;
+  }
+  body[data-layout='list'] .song-head {
+    align-items: baseline;
+    padding: 4px 2px;
+  }
+  body[data-layout='list'] .song-head > div {
+    display: flex;
+    gap: 7px;
+    align-items: baseline;
+    flex-direction: row-reverse;
+  }
+  body[data-layout='list'] .song-head h1 {
+    font-size: 21px;
+  }
+  body[data-layout='list'] #transport {
+    padding: 3px 6px;
+    margin: 0 0 4px;
+    border-radius: 5px;
+  }
+  body[data-layout='list'] #play {
+    min-height: 27px;
+    padding: 2px 7px;
+  }
+  body[data-layout='list'] .desks {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0;
+    gap: 4px;
+    border: 0;
+    background: none;
+  }
+  body[data-layout='list'] .desk {
+    display: block;
+    padding: 4px 6px;
+    border-radius: 6px;
+  }
+  body[data-layout='list'] .desk .desk-head {
+    min-height: 19px;
+    margin: 0 0 3px;
+  }
+  body[data-layout='list'] .desk-head h2 {
+    font-size: 15px;
+  }
+  body[data-layout='list'] #stage {
+    order: 0;
+  }
+  body[data-layout='list'] #list-dock {
+    order: 1;
+    --dock-pad: 5px;
+    --pick-padding: 3px;
+  }
+  body[data-layout='list'] #arrangement {
+    order: 2;
+  }
+  body[data-layout='list'] #mic-panes {
+    gap: 3px;
+  }
+  body[data-layout='list'] .mic-pane {
+    height: 72px;
+    min-height: 72px;
+    padding: 3px 6px;
+    border-top-width: 4px;
+  }
+  body[data-layout='list'] .mic-name,
+  body[data-layout='list'] .mic-head h3 {
+    font-size: 12px;
+  }
+  body[data-layout='list'] .mic-pane .source {
+    margin: 0 0 2px;
+    font-size: 10px;
+    line-height: 1.1;
+  }
+  body[data-layout='list'] .mic-pane .lyrics {
+    height: 2.3em;
+    min-height: 0;
+    font-size: 13px;
+    line-height: 1.14;
+  }
+  #list-dock .picker-title {
+    min-height: 19px;
+    right: 7px;
+    font-size: 11px;
+  }
+  #list-dock #source-query {
+    font-size: 16px;
+    min-height: 26px;
+    height: 26px;
+    padding: 1px 6px;
+    margin-bottom: 3px;
+  }
+  #list-dock #list-headers,
+  #list-dock .choice {
+    column-gap: 3px;
+  }
+  #list-dock #list-headers button {
+    min-height: 22px;
+    padding-block: 2px;
+    font-size: 10px;
+  }
+  #list-dock #choices {
+    margin: 0 0 3px;
+    max-height: 131px;
+  }
+  #list-dock .choice {
+    min-height: 21px;
+    padding-block: 2px;
+    font-size: 12px;
+  }
+  #list-dock #option-detail {
+    margin-bottom: 2px;
+    line-height: 1.2;
+    font-size: 10px;
+  }
+  #list-dock .picker-actions button {
+    min-height: 22px;
+    padding: 1px 6px;
+    font-size: 11px;
+  }
+  #list-dock .picker-actions span {
+    font-size: 10px;
+  }
+  body[data-layout='list'] .bar-label select {
+    min-height: 21px;
+    padding: 0 4px;
+  }
+  body[data-layout='list'] .roll-heading {
+    margin: 0 0 2px;
+  }
+  body[data-layout='list'] #roll {
+    height: 76px;
+  }
+  body[data-layout='list'] #original-grid {
+    gap: 1px;
+    margin: 3px 0;
+  }
+  body[data-layout='list'] .bar-tick {
+    min-height: 16px;
+    padding: 1px;
+  }
+  body[data-layout='list'] .grid-span {
+    padding-block: 1px;
+    font-size: 10px;
+  }
+  body[data-layout='list'] #lanes {
+    gap: 2px;
+  }
+  body[data-layout='list'] .lane-block {
+    min-height: 22px;
+    padding: 2px 4px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: start;
+    gap: 5px;
+  }
+  body[data-layout='list'] .lane-block strong {
+    width: auto;
+    flex-shrink: 0;
+    max-width: 50%;
+  }
+  body[data-layout='list'] .lane-block small {
+    width: auto;
+  }
+  body[data-layout='list'] .lane-mic {
+    min-height: 22px;
+  }
+}
+
+@media (max-width: 760px) and (max-height: 805px) {
+  #list-dock #choices {
+    /* Keep the arrangement on screen while longer result sets scroll inside the list. */
+    max-height: clamp(62px, calc(100dvh - 677px), 126px);
+  }
+  body[data-layout='list'] .mic-pane {
+    height: 61px;
+    min-height: 61px;
+  }
+  body[data-layout='list'] .mic-pane .lyrics {
+    margin: 0;
+    height: 2.2em;
+  }
+}
+@media (max-width: 760px) and (max-height: 705px) {
+  body[data-layout='list'] #stage .desk-head {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  body[data-layout='list'] #arrangement .desk-head h2 {
+    opacity: 0;
+  }
+  body[data-layout='list'] .roll-heading {
+    position: absolute;
+    inset: 6px 96px auto 7px;
+  }
+  body[data-layout='list'] #roll {
+    height: 64px;
+  }
+}

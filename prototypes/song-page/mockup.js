@@ -12,6 +12,9 @@ const searchText = (s) =>
     .toLocaleLowerCase();
 const percent = (n) => Math.round(n * 100) + '%';
 const tones = ['#e5ca8e', '#f0a18a', '#91c5e4', '#a8d6ad'];
+const layouts = ['pane', 'timeline', 'list'];
+const layoutFrom = (name) => (layouts.includes(name) ? name : 'pane');
+const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
 async function open() {
   const response = await fetch('data.json');
@@ -39,6 +42,8 @@ async function open() {
     openPicker = false,
     cursor = 0,
     filterResults = [];
+  let sortColumn = 'length',
+    sortDirection = 'desc';
   let ctx,
     master,
     playing = false,
@@ -73,6 +78,9 @@ async function open() {
       const select = make('button', 'mic-name', 'Mic ' + lane);
       select.setAttribute('aria-label', 'Edit mic ' + lane);
       select.onclick = () => selectMic(lane);
+      pane.addEventListener('click', (event) => {
+        if (layout === 'list' && !event.target.closest('button')) selectMic(lane);
+      });
       label.replaceChildren(select);
       const slot = make('div', 'pane-pick');
       slots.set(lane, slot);
@@ -374,14 +382,17 @@ async function open() {
     }
   }
   function mountPicker() {
-    (layout === 'timeline' ? laneSlots : slots).get(mic).append($('picker'));
+    const dock = layout === 'list' ? $('list-dock') : (layout === 'timeline' ? laneSlots : slots).get(mic);
+    if ($('picker').parentElement !== dock) dock.append($('picker'));
     $('picker').hidden = false;
     $('picker-title').textContent = 'Mic ' + mic + ' · Bar ' + bar.number;
     $('open-picker').firstChild.textContent =
       (chosen.get(mic) === kept.get(mic) ? 'Choose vocal' : 'Review audition') + ' ';
     $('open-picker').setAttribute('aria-label', 'Choose a vocal for mic ' + mic + ' at bar ' + bar.number);
-    $('pick-menu').hidden = !openPicker;
-    $('open-picker').setAttribute('aria-expanded', String(openPicker));
+    const visible = openPicker || layout === 'list';
+    $('pick-menu').hidden = !visible;
+    $('open-picker').setAttribute('aria-expanded', String(visible));
+    $('choices').tabIndex = layout === 'list' ? 0 : -1;
   }
   function togglePicker(show, focus = false) {
     openPicker = show;
@@ -399,13 +410,13 @@ async function open() {
   function selectMic(number) {
     if (isLead(number)) return;
     if (number !== mic) {
-      if (chosen.get(mic) !== kept.get(mic)) {
+      if (layout !== 'list' && chosen.get(mic) !== kept.get(mic)) {
         chosen.set(mic, kept.get(mic));
         setWords(mic);
         replaceAudio(mic).catch(showError);
       }
       mic = number;
-      $('source-query').value = '';
+      if (layout !== 'list') $('source-query').value = '';
       cursor = 0;
     }
     document.documentElement.style.setProperty('--active', tones[mic]);
@@ -465,6 +476,61 @@ async function open() {
     if (oldFocus) $('source-query').focus({ preventScroll: true });
     replaceAudio(mic).catch(showError);
   }
+  function comparePicks(a, b) {
+    const runDifference = rangeFor(a).count - rangeFor(b).count;
+    const fitDifference = a.fit - b.fit;
+    if (layout !== 'list') return -runDifference || -fitDifference;
+    let primary;
+    if (sortColumn === 'length') primary = runDifference;
+    else if (sortColumn === 'fit') primary = fitDifference;
+    else {
+      const key = sortColumn === 'section' ? 'sectionLabel' : sortColumn;
+      primary = byName.compare(a[key], b[key]);
+    }
+    return (
+      (sortDirection === 'asc' ? primary : -primary) ||
+      -fitDifference ||
+      -runDifference ||
+      byName.compare(a.title, b.title) ||
+      byName.compare(a.sectionLabel, b.sectionLabel)
+    );
+  }
+  const sortButtons = [...$('list-headers').querySelectorAll('button[data-sort]')];
+  function updateHeaders() {
+    for (const button of sortButtons) {
+      const active = button.dataset.sort === sortColumn;
+      const name = button.textContent;
+      button.setAttribute('aria-pressed', String(active));
+      if (active) button.dataset.direction = sortDirection;
+      else delete button.dataset.direction;
+      button.setAttribute(
+        'aria-label',
+        active
+          ? name + ', sorted ' + (sortDirection === 'asc' ? 'ascending' : 'descending') + '. Reverse order'
+          : 'Sort by ' + name,
+      );
+    }
+  }
+  for (const button of sortButtons)
+    button.onclick = () => {
+      const next = button.dataset.sort;
+      if (next === sortColumn) sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
+      else sortDirection = ['length', 'fit'].includes(next) ? 'desc' : 'asc';
+      sortColumn = next;
+      updateHeaders();
+      drawChoices();
+    };
+  updateHeaders();
+
+  function pickCells(o, run) {
+    const length = run.count + (run.count === 1 ? ' bar' : ' bars');
+    const fields = { title: o.title, artist: o.artist, section: o.sectionLabel, fit: percent(o.fit), length };
+    return Object.entries(fields).map(([key, value]) => {
+      const cell = make('span', 'cell-' + key, value);
+      cell.title = key === 'length' && run.count ? length + ' (bars ' + run.range + ')' : value;
+      return cell;
+    });
+  }
   function drawChoices() {
     const query = searchText($('source-query').value).trim().split(/\s+/);
     filterResults = singers
@@ -474,7 +540,7 @@ async function open() {
           searchText([o.title, o.artist, o.sectionLabel, o.excerpt].join(' ')).includes(term),
         ),
       );
-    filterResults.sort((a, b) => rangeFor(b).count - rangeFor(a).count || b.fit - a.fit);
+    filterResults.sort(comparePicks);
     cursor = clamp(cursor, 0, Math.max(0, filterResults.length - 1));
     const frag = document.createDocumentFragment();
     filterResults.forEach((o, i) => {
@@ -484,24 +550,39 @@ async function open() {
       button.id = 'choice-' + i;
       button.setAttribute('role', 'option');
       button.setAttribute('aria-selected', String(o.id === chosen.get(mic)));
-      button.classList.toggle('cursor', i === cursor);
+      button.classList.toggle('cursor', layout !== 'list' && i === cursor);
       const tagged = o.id === kept.get(mic) ? ' · Kept' : '';
       const run = rangeFor(o),
         range = run.count
           ? run.count + (run.count === 1 ? ' bar' : ' bars') + ' (' + run.range + ')'
           : 'No run here';
-      button.append(
-        make('strong', '', o.title + ' · ' + o.artist),
-        make('small', '', o.sectionLabel + ' · ' + range + ' · ' + percent(o.fit) + ' fit' + tagged),
-      );
+      if (layout === 'list') {
+        button.tabIndex = -1;
+        button.append(...pickCells(o, run));
+        button.setAttribute(
+          'aria-label',
+          [o.title, o.artist, o.sectionLabel, range, percent(o.fit) + ' fit' + tagged].join(', '),
+        );
+      } else {
+        button.append(
+          make('strong', '', o.title + ' · ' + o.artist),
+          make('small', '', o.sectionLabel + ' · ' + range + ' · ' + percent(o.fit) + ' fit' + tagged),
+        );
+      }
       button.onclick = () => {
         cursor = i;
         audition(o);
+        if (layout === 'list') $('choices').focus({ preventScroll: true });
       };
       frag.append(button);
     });
     if (!filterResults.length) frag.append(make('p', 'rest', 'No matching vocals.'));
     $('choices').replaceChildren(frag);
+    if (layout === 'list') {
+      const row = $('choices').querySelector('[aria-selected=true]');
+      if (row) $('choices').setAttribute('aria-activedescendant', row.id);
+      else $('choices').removeAttribute('aria-activedescendant');
+    }
     $('source-query').setAttribute('aria-activedescendant', filterResults.length ? 'choice-' + cursor : '');
     const o = choice(mic),
       diff = kept.get(mic) !== o.id,
@@ -525,12 +606,37 @@ async function open() {
   };
   $('picker').onkeydown = (e) => {
     if (e.key === 'Escape') {
+      if (layout === 'list') return;
       e.preventDefault();
       togglePicker(false);
       $('open-picker').focus({ preventScroll: true });
       return;
     }
-    if (!openPicker || !(e.target === $('source-query') || e.target.closest('#choices'))) return;
+    if (
+      (!openPicker && layout !== 'list') ||
+      !(e.target === $('source-query') || e.target.closest('#choices'))
+    )
+      return;
+    if (layout === 'list' && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      if (e.target === $('source-query') && ['Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      if (!filterResults.length) return;
+      const index = filterResults.findIndex((o) => o.id === chosen.get(mic));
+      const direction = e.key === 'ArrowDown' ? 1 : -1;
+      if (e.key === 'Home' || (index < 0 && direction > 0)) cursor = 0;
+      else if (e.key === 'End' || index < 0) cursor = filterResults.length - 1;
+      else cursor = clamp(index + direction, 0, filterResults.length - 1);
+      audition(filterResults[cursor]);
+      const row = document.getElementById('choice-' + cursor);
+      row?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (layout === 'list' && (e.key === 'Enter' || (e.key === ' ' && e.target === $('choices')))) {
+      e.preventDefault();
+      const selected = filterResults.find((o) => o.id === chosen.get(mic));
+      if (filterResults.length) audition(selected || filterResults[0]);
+      return;
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       cursor = clamp(cursor + (e.key === 'ArrowDown' ? 1 : -1), 0, Math.max(0, filterResults.length - 1));
@@ -542,29 +648,36 @@ async function open() {
       audition(filterResults[cursor]);
     }
   };
+  function finishChoice() {
+    if (layout === 'list') {
+      $('choices').focus({ preventScroll: true });
+    } else {
+      togglePicker(false);
+      $('open-picker').focus({ preventScroll: true });
+    }
+  }
   $('keep').onclick = () => {
     kept.set(mic, chosen.get(mic));
     drawChoices();
-    togglePicker(false);
-    $('open-picker').focus({ preventScroll: true });
+    finishChoice();
   };
   $('revert').onclick = () => {
     audition(singers.get(mic).options.find((o) => o.id === kept.get(mic)));
-    togglePicker(false);
-    $('open-picker').focus({ preventScroll: true });
+    finishChoice();
   };
   function setLayout(next) {
-    layout = next === 'timeline' ? 'timeline' : 'pane';
+    layout = layoutFrom(next);
     document.body.dataset.layout = layout;
-    for (const id of ['pane', 'timeline']) {
+    for (const id of layouts) {
       const link = $('layout-' + id);
       if (layout === id) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
     mountPicker();
+    drawChoices();
     paint();
   }
-  for (const name of ['pane', 'timeline'])
+  for (const name of layouts)
     $('layout-' + name).onclick = (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
@@ -667,8 +780,8 @@ async function open() {
   drawOriginal();
   drawLanes();
   const params = new URL(location.href).searchParams;
-  layout = params.get('layout') === 'timeline' ? 'timeline' : 'pane';
-  const initiallyOpen = params.get('picker') === 'open';
+  layout = layoutFrom(params.get('layout'));
+  const initiallyOpen = params.get('picker') === 'open' || layout === 'list';
   const firstMic = Number(params.get('mic')) || (initiallyOpen ? 2 : 1);
   const firstBar =
     bars.find((b) => params.has('bar') && b.number === Number(params.get('bar'))) ||
