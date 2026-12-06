@@ -65,13 +65,17 @@ class SongSounds(unittest.TestCase):
         from unittest.mock import patch
 
         from scipy.io.wavfile import write
-        from song_voice_review import decode, review
+        from song_voice_review import decode, recorded_voice, review
 
         t = np.arange(int(2.5 * RATE)) / RATE
         voice = np.sin(2 * np.pi * 200 * t + 2 * np.sin(2 * np.pi * 4 * t))
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             write(root / "take.wav", RATE, (voice * 5000).astype(np.int16))
+            write(root / "narrow.wav", 22050, np.zeros(22050, np.int16))
+            with self.assertRaisesRegex(ValueError, "22050"):
+                recorded_voice(root / "narrow.wav")
+            np.testing.assert_array_equal(recorded_voice(root / "take.wav"), decode(root / "take.wav"))
             key = "hide-and-seek"
             row = {
                 "mic": "take.wav",
@@ -88,7 +92,7 @@ class SongSounds(unittest.TestCase):
                 review(manifest, root)
             page = (root / "index.html").read_text()
             section = page.split(f'<section id="{key}">')[1]
-            clips = [f"{key}-{label}.mp3" for label in ("mic", "desk", "reference")]
+            clips = [f"{key}-{label}.wav" for label in ("mic", "desk", "reference")]
             positions = [section.index(f'src="{name}"') for name in clips]
             self.assertEqual(positions, sorted(positions))
             self.assertLess(positions[-1], section.index("<details>"))
@@ -225,13 +229,13 @@ class SongSounds(unittest.TestCase):
             for key in presets:
                 self.assertEqual(result[key]["notes"], notes)
                 self.assertEqual(len(result[key]["matchedPhrase"]["pitches"]), 15)
-                first = decode(folder / f"{key}-reference.mp3")
-                desk[key] = decode(folder / f"{key}-desk.mp3")
+                first = decode(folder / f"{key}-reference.wav", channels=2).mean(axis=1)
+                desk[key] = decode(folder / f"{key}-desk.wav", channels=2).mean(axis=1)
                 pair = decode(folder / f"{key}-pair.mp3")
-                switch = decode(folder / f"{key}-switch.wav", channels=2)
-                self.assertEqual(switch.shape, (len(first), 2))
-                for side, expected in zip(switch.T, (first, desk[key])):
-                    np.testing.assert_allclose(side, expected, atol=5e-5)
+                switch = decode(folder / f"{key}-switch.wav", channels=4)
+                self.assertEqual(switch.shape, (len(first), 4))
+                for stereo, label in zip((switch[:, :2], switch[:, 2:]), ("reference", "desk")):
+                    np.testing.assert_allclose(stereo, decode(folder / f"{key}-{label}.wav", channels=2), atol=2e-7)
                 self.assertEqual(len(first), round(5.065 * RATE))
                 self.assertEqual(len(pair), 2 * len(first) + RATE // 3)
                 self.assertGreater(np.corrcoef(pair[:len(first)], first)[0, 1], .99)
@@ -265,6 +269,39 @@ class SongSounds(unittest.TestCase):
             ("love-lockdown", "hide-and-seek"),
         ]:
             self.assertGreater(np.linalg.norm(spectra[a] - spectra[b]), 0.04, (a, b))
+
+    def test_held_chant_controls_word_level_before_either_carrier(self):
+        t = np.arange(2 * RATE) / RATE
+        vowel = .38 * np.sin(2*np.pi*192*t) + .09 * np.sin(2*np.pi*576*t)
+        mic = vowel * np.where(t < 1, .16, 1.)
+        notes = [(0, 2, note) for note in (63, 68, 72)]
+        for preset in ("doin-it-right", "vc10", "microkorg"):
+            wet = render_voice(mic, notes, [(0, 2, preset)]).mean(axis=1)
+            quiet = wet[RATE//2:9*RATE//10].std()
+            loud = wet[3*RATE//2:19*RATE//10].std()
+            self.assertGreater(quiet, .003)
+            self.assertTrue(2 < 20*np.log10(loud/quiet) < 7, preset)
+
+    def test_ensemble_chords_leave_room_for_loud_vowels(self):
+        t = np.arange(2 * RATE) / RATE
+        mic = sum(g * np.sin(2*np.pi*178*h*t) for h, g in [(1,.24),(2,.20),(4,.17),(10,.12)])
+        mic *= .8 + .2*np.sin(2*np.pi*3*t)
+        notes = [(0, 2, key) for key in (63, 68, 72, 75)]
+        for preset in ("vp330-strings", "juno-poly", "o-superman", "hide-and-seek"):
+            wet = render_voice(mic, notes, [(0, 2, preset)])
+            self.assertGreater(wet.std(), .02, preset)
+            # The native mic fader is at -6 dB. Flat samples here indicate an
+            # earlier full-scale clamp even when a delivery file is normalized.
+            self.assertLess(np.max(abs(wet)), 10**(-6/20)-.001, preset)
+
+    def test_fixed_vocoder_carries_speech_without_keyboard_notes(self):
+        t = np.arange(2 * RATE) / RATE
+        wave = .15*np.sin(2*np.pi*189*t) + .08*np.sin(2*np.pi*378*t)
+        phrase = wave*((t > .20) & (t < .63) | (t > .9) & (t < 1.43))
+        wet = render_voice(phrase, [], [(0, 2, "voice-of-energy")]).mean(axis=1)
+        self.assertGreater(wet[RATE:RATE+RATE//4].std(), .01)
+        self.assertLess(np.max(abs(wet[:RATE//6])), 1e-6)
+        self.assertLess(np.max(abs(wet[-RATE//4:])), .0002)
 
     def test_talk_box_bends_to_the_top_note_and_adds_vibrato_only_on_the_hold(self):
         t = np.arange(2 * RATE) / RATE

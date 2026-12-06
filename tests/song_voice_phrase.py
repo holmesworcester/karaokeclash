@@ -7,13 +7,19 @@ from song_voice_alignment import speech_eq, speech_stages
 from song_voice_render import RATE, render_voice
 
 
-def render_phrase(voice, recipe, preset):
+def render_phrase(voice, recipe, preset, *, takes=None):
     seconds = recipe["seconds"]
     t = np.arange(round(seconds * RATE)) / RATE
-    _, _, words = speech_stages(voice, recipe["words"], RATE)
-    dry = voice.perform(recipe["tail"])
-    start = round(recipe["wordStart"] * RATE)
-    dry[start : start + len(words)] += words
+    if takes is None:
+        _, _, words = speech_stages(voice, recipe["words"], RATE)
+        dry = voice.perform(recipe["tail"])
+        start = round(recipe["wordStart"] * RATE)
+        dry[start : start + len(words)] += words
+        pulse_mic = voice.perform(recipe["pulse"])
+    else:
+        dry, pulse_mic = takes
+        if len(dry) != len(t) or len(pulse_mic) != len(t):
+            raise ValueError("The lead and pulse need the complete song clock")
     # TAL's oscillator mix has an audible lower octave. The score is in sounding pitch.
     keys = [(a, b, key + recipe["carrierTranspose"]) for a, b, key in recipe["notes"]]
     shaped = speech_eq(dry, RATE, recipe["micEq"])
@@ -23,7 +29,7 @@ def render_phrase(voice, recipe, preset):
     lead *= np.interp(t, times, gains)[:, None]
 
     loop = recipe["pulse"]
-    pulse = render_voice(voice.perform(loop), [], [(0, seconds, loop["preset"])], bpm=loop["bpm"])
+    pulse = render_voice(pulse_mic, [], [(0, seconds, loop["preset"])], bpm=loop["bpm"])
     offset = round(loop["offset"] * RATE)
     if not 0 <= offset < len(pulse):
         raise ValueError("Pulse offset outside phrase")

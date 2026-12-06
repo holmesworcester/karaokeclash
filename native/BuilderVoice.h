@@ -102,9 +102,14 @@ class ChantPresence {
             z2=b0*x-a2*y;
             return y;
         }
-    } highpass, lowpass, articulation, detailLowpass;
+    } highpass, lowpass, articulation, detailLowpass, speechHigh, speechLow, sibilants;
+    float micLow=0, detector=0, micPole=0, gainAttack=0, gainRelease=0;
 public:
     void prepare(double rate) {
+        micPole=1-std::exp(-6.2831853f*1800/rate);
+        gainAttack=1-std::exp(-1/(.003*rate)); gainRelease=1-std::exp(-1/(.016*rate));
+        sibilants.prepare(rate,3900,true);
+        speechHigh.prepare(rate,630,true); speechLow.prepare(rate,6100,false);
         highpass.prepare(rate,800,true);
         lowpass.prepare(rate,2900,false);
         // Keep the singer's articulation in the 1.7–2.8 kHz region without
@@ -113,9 +118,22 @@ public:
         detailLowpass.prepare(rate,2800,false);
     }
     void reset() {
+        micLow=detector=0;
+        sibilants.z1=sibilants.z2=0;
+        speechHigh.z1=speechHigh.z2=speechLow.z1=speechLow.z2=0;
         highpass.z1=highpass.z2=lowpass.z1=lowpass.z2=0;
         articulation.z1=articulation.z2=detailLowpass.z1=detailLowpass.z2=0;
     }
+    float levelChant(float mic) {
+        micLow+=micPole*(mic-micLow);
+        const float tilted=micLow+.60f*(mic-micLow);
+        const float peak=std::abs(tilted);
+        detector+=(peak>detector ? gainAttack : gainRelease)*(peak-detector);
+        const float gain=.033f/std::max(.033f,detector);
+        return 2.f*tilted*std::sqrt(gain*std::sqrt(gain));
+    }
+    float breath(float mic) { return sibilants.process(mic); }
+    float diction(float mic) { return speechLow.process(speechHigh.process(mic)); }
     float speechDetail(float mic) { return detailLowpass.process(articulation.process(mic)); }
     float process(float vocoded,float mic) {
         return vocoded+lowpass.process(highpass.process(1.7f*vocoded+1.1f*mic));
@@ -136,8 +154,9 @@ class BuilderVoice {
     int saw=-1, pulse=-1, chorus=-1, release=-1, esser=-1;
     ClearChord::Oscillator solo{};
     float soloPitch=-1, talkBoxSlide=0;
-    ClearVoice::Filter horn;
-    float hornB=0, hornA1=0, hornA2=0;
+    ClearVoice::Filter horn, harmonyBody, harmonySide;
+    float bodyB=0, bodyA1=0, bodyA2=0;
+    float hornB=0, hornA1=0, hornA2=0, mouthPole=0, mouthLow=0, mouthLow2=0;
     const BuilderScore::Frame *held=nullptr;
 
     struct Tone {
@@ -197,7 +216,7 @@ class BuilderVoice {
 
     float bassGain=0, airGain=0, lowCoef=0, highCoef=0;
     void select(const BuilderFx *chunk) {
-        fx=chunk; syllable.reset(); presence.reset(); horn={}; written=0; held=nullptr; soloPitch=-1;
+        fx=chunk; syllable.reset(); presence.reset(); horn={}; harmonyBody={}; harmonySide={}; mouthLow=mouthLow2=0; written=0; held=nullptr; soloPitch=-1;
         if (!fx) return;
         const auto &sound=fx->sound;
         bassGain=std::pow(10.f,sound.bassDb/20)-1;
@@ -224,14 +243,21 @@ public:
         release=tal.parameterIndex("enveloperelease");
         tal.setParameter(tal.parameterIndex("inputmode"),0);
         tal.setParameter(tal.parameterIndex("polymode"),1);
+        // Leave headroom for four simultaneous notes and for the EQ after TAL.
+        tal.setParameter(tal.parameterIndex("volume"),.16f);
         return true;
     }
     void prepare(double hz) {
         for (unsigned i=0;i<=tableSize;++i) sineTable[i]=std::sin(6.283185307179586*i/tableSize);
         lowCoef=1-std::exp(-6.2831853f*700/hz);
         highCoef=1-std::exp(-6.2831853f*2200/hz);
-        // Broad driver resonance ahead of the mic output, shared by all mouth shapes.
-        const double angle=6.2831853*1050/hz, alpha=std::sin(angle)/(2*.95);
+        // Body resonance on the harmonized vocal.
+        const double bodyAngle=6.2831853*390/hz, bodyAlpha=std::sin(bodyAngle)/(2*.92);
+        bodyB=bodyAlpha/(1+bodyAlpha); bodyA1=-2*std::cos(bodyAngle)/(1+bodyAlpha);
+        bodyA2=(1-bodyAlpha)/(1+bodyAlpha);
+        // Driver response shared by the talk box mouth shapes.
+        mouthPole=1-std::exp(-6.2831853*2050/hz);
+        const double angle=6.2831853*1150/hz, alpha=std::sin(angle)/(2*.95);
         hornB=alpha/(1+alpha); hornA1=-2*std::cos(angle)/(1+alpha); hornA2=(1-alpha)/(1+alpha);
         rate=hz; talkBoxSlide=1-std::exp(-1/(.016*hz));
         capacity=size_t(48*hz)+2;
@@ -316,13 +342,14 @@ public:
                         const float vibrato=.35f*std::min(1.,held/.44)*std::sin(6.2831853*4.9*held);
                         sum=.65f*chord.soloSaw(solo,soloPitch+vibrato);
                     } else soloPitch=-1;
-                } else if (top>=0 && engine==BuilderEngine::Fixed) {
+                } else if (engine==BuilderEngine::Fixed) {
                     // The German voice has harmonics spaced by 57.3 Hz.
                     sum=.65f*chord.builderTone(solo,33.71f,sound.brightness);
                 }
-                carrier[i]=sum; sounding[i]=top>=0;
+                carrier[i]=sum; sounding[i]=top>=0 || engine==BuilderEngine::Fixed;
                 if (monitor) monitor[i]=sum;
-                shaped[i]=engine==BuilderEngine::ArticulatedHold && f && f->shaped;
+                const bool chant=engine==BuilderEngine::ArticulatedHold || engine==BuilderEngine::Hold;
+                shaped[i]=chant && f && f->shaped;
                 if (monitorOnly) {
                     if (shaped[i] && monitor) partialReturn(score,*f,lane,at,speed,monitor+i);
                     continue;
@@ -332,6 +359,7 @@ public:
                     sounding[i]=true;
                 } else if (engine==BuilderEngine::Tal) tal.notes(keys,i-begin);
                 else if (engine!=BuilderEngine::Tunelet && engine!=BuilderEngine::Chorale) {
+                    if (chant) signal[i]=presence.levelChant(signal[i]);
                     const float detail=std::clamp(sound.consonants+(clarity-.5f),0.f,1.f);
                     wet[i]=voice.process(signal[i],sum,true,1.f,detail);
                     if (shaped[i])
@@ -352,9 +380,26 @@ public:
                     }
                     if (engine==BuilderEngine::ArticulatedHold) {
                         wet[i]=presence.process(wet[i],signal[i]);
-                        if (shaped[i]) wet[i]=.20f*wet[i]+harmonics[i]+2.9f*presence.speechDetail(signal[i]);
+                        if (shaped[i]) wet[i]=.20f*wet[i]+harmonics[i]+1.35f*presence.speechDetail(signal[i]);
                     }
-                    if (engine==BuilderEngine::TalkBox) wet[i]+=horn.run(wet[i],hornB,hornA1,hornA2);
+                    if (engine==BuilderEngine::Hold && shaped[i])
+                        wet[i]=.36f*wet[i]+.9f*harmonics[i]+1.05f*presence.speechDetail(signal[i]);
+                    if (engine==BuilderEngine::Fixed)
+                        wet[i]=.45f*wet[i]+1.8f*presence.diction(signal[i]);
+                    if (engine==BuilderEngine::TalkBox) {
+                        const float vowel=wet[i]+2.1f*horn.run(wet[i],hornB,hornA1,hornA2);
+                        mouthLow+=mouthPole*(vowel-mouthLow);
+                        mouthLow2+=mouthPole*(mouthLow-mouthLow2);
+                        wet[i]=.22f*vowel+.78f*mouthLow2;
+                    }
+                    if (engine==BuilderEngine::Chorale) {
+                        // Keep the chord in tune and bring the singer’s consonants into the center.
+                        const float lead=.72f*wet[i]+.36f*presence.speechDetail(signal[i]);
+                        wet[i]=.28f*(lead+1.85f*harmonyBody.run(lead,bodyB,bodyA1,bodyA2));
+                        side[i]=.22f*(side[i]+1.85f*harmonySide.run(side[i],bodyB,bodyA1,bodyA2));
+                    }
+                    if ((engine==BuilderEngine::Tal || engine==BuilderEngine::Chorale) && sound.through>0)
+                        wet[i]+=sound.through*presence.breath(signal[i]);
                     if (!sounding[i]) { wet[i]=0; side[i]=0; }
                     if (fx && fx->beats>0 && fx->decay>0 && time+i*step<fx->reset) {
                         auto back=size_t(std::clamp(std::round(fx->beats*beatSeconds*rate),1.,double(capacity-1)));

@@ -11,7 +11,7 @@ scripts/install-chorale-vst3
 KARAOKE_DESK_ENGINE=$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")
 export KARAOKE_DESK_ENGINE PYTHONPATH="$PWD/tests:$PWD/linux-four:$KARAOKE_RUNTIME/linux-four"
 fixtures=/mnt/storage/holmes-karaoke/private
-assets=${KARAOKE_VOICE_ASSETS:-$fixtures/voice-preset-references-v2}
+assets=${KARAOKE_VOICE_ASSETS:-$fixtures/voice-preset-references-v3}
 manifest=${KARAOKE_VOICE_REFERENCES:-tests/fixtures/song-voice/listening-catalog.json}
 if [[ -n ${KARAOKE_VOICE_REFERENCES:-} && -z ${KARAOKE_VOICE_ASSETS:-} ]]; then
     assets=$(dirname "$manifest")

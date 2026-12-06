@@ -6,10 +6,39 @@
       "key": "lock",
       "recipe": "album-phrases.json"
     },
-    "speechModel": "en_US-libritts_r-medium.onnx",
-    "micSource": "The AI singer performs the first refrain with its rising notes and lower ending.",
-    "passage": "808s & Heartbreak, separated vocal from the album preview at 10.40–12.96 s.",
-    "alignSamples": 1296
+    "micSource": "Six words recorded for Lingua Libre are assembled into the first refrain and retuned to its melody.",
+    "passage": "The separated vocal on the first refrain, 10.40–12.96 seconds into the album preview.",
+    "alignSamples": 1296,
+    "recordedMic": "recorded-lock.wav",
+    "micCredit": "Individual recorded pronunciations edited for timing, pitch and level.",
+    "credits": [
+      {
+        "label": "so · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-so.wav"
+      },
+      {
+        "label": "keep · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-keep.wav"
+      },
+      {
+        "label": "your · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-your.wav"
+      },
+      {
+        "label": "love · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-love.wav"
+      },
+      {
+        "label": "locked · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-locked.wav"
+      },
+      {
+        "label": "down · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-down.wav"
+      }
+    ],
+    "previousRender": "v8-love-lockdown.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset"
   },
   "hide-and-seek": {
     "reference": "hide-ref.wav",
@@ -18,23 +47,42 @@
       "key": "hide",
       "recipe": "album-phrases.json"
     },
-    "speechModel": "en_US-libritts_r-medium.onnx",
-    "micSource": "The AI singer holds the title phrase across the three chord changes.",
-    "passage": "Speak for Yourself album preview, 12.89–18.76 s. The exposed vocal stack is audible throughout.",
-    "alignSamples": -864
+    "micSource": "Anna Dellaria sings the title phrase from her acoustic performance with stories. Both desk versions use this take.",
+    "passage": "The exposed album vocal stack on the title phrase, 12.89–18.76 seconds into the album preview.",
+    "alignSamples": -864,
+    "recordedMic": "recorded-hide.wav",
+    "micCredit": "Lead estimated from the public 48 kHz Opus mix at about 1:09. The same continuous phrase was retimed and pitched to the album. Some guitar and room sound may remain.",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=NdseLN4RfDc",
+        "label": "Anna Dellaria with stories"
+      }
+    ],
+    "previousRender": "v8-hide-and-seek.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 4
   },
   "doin-it-right": {
     "matchedPhrase": "doin-it-right-korg.json",
     "performanceScore": {
-      "manifest": "album-scores.json",
+      "manifest": "recorded-carriers.json",
       "key": "doin-it-right",
       "fittedCarrier": true
     },
-    "speechModel": "en_US-libritts_r-medium.onnx",
     "reference": "chant-stem.flac",
-    "passage": "Doin’ It Right, opening chant from the drumless edition. A separated vocal estimate retains some bass synth.",
-    "micSource": "One aligned AI take performs the opening chant at the transcribed bass and chord changes.",
-    "micCredit": "Piper LibriTTS-R speaker 0 supplies the words. The bass and upper voices follow the opening arrangement at 89 BPM."
+    "passage": "Opening chant from the drumless edition. Its separated vocal estimate retains some bass synth.",
+    "micSource": "Elliot Wilson sings the opening chant in his independent a cappella cover. All four desk versions use the same excerpt.",
+    "micCredit": "A continuous passage from the public 48 kHz Opus performance, edited to the album word timings. The cover includes stacked voices.",
+    "recordedMic": "recorded-chant.wav",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=TPNAPuSf4Jw",
+        "label": "Elliot Wilson’s a cappella performance"
+      }
+    ],
+    "previousRender": "v8-doin-it-right.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 5
   },
   "fragments-of-time": {
     "reference": "fragments-opening-focus.wav",
@@ -43,25 +91,56 @@
       "manifest": "album-scores.json",
       "key": "fragments-of-time"
     },
-    "speechModel": "en_US-libritts_r-medium.onnx",
-    "micSource": "An AI voice shapes the three wordless solo notes.",
-    "passage": "Three vowels from the AI speaker are held and crossfaded. A pitch-wheel point every 20 ms follows the three-note talk-box line at 2:44.36. The reference isolates lead harmonics from the mix, with some backing still audible.",
+    "micSource": "Three sustained vowels from VocalSet singer F1 shape the three notes of the wordless solo.",
+    "passage": "The wordless lead at 2:44.36. The filtered album excerpt includes some backing.",
     "context": {
       "audio": "fragments-context.wav",
       "cueSeconds": 6.89,
       "caption": "The album clip starts at 2:37.6, as Todd Edwards finishes the chorus. At about 0:07 in the player, listen for the wordless lead rising three notes and wavering on the last one.",
       "sourceUrl": "https://www.youtube.com/watch?v=ykcefQSaWDg&t=158s"
     },
-    "alignSamples": -131
+    "alignSamples": -131,
+    "recordedMic": "recorded-fragments.wav",
+    "micCredit": "44.1 kHz human long tones, taken from the straight-tone recordings and crossfaded. The desk supplies the pitch bends.",
+    "credits": [
+      {
+        "url": "https://zenodo.org/records/1442513",
+        "label": "VocalSet · Wilkins, Seetharaman, Wahl and Pardo (CC BY 4.0)"
+      }
+    ],
+    "previousRender": "v8-fragments-of-time.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset"
   },
   "o-superman": {
     "reference": "o-judge-complete.flac",
     "matchedPhrase": "o-judge.json",
-    "passage": "Big Science, 14.70–19.35 seconds. The separated album vocal includes the low “O Judge” chord, the upper A♭ tail and the middle-C ha underneath.",
-    "micSource": "A generic Piper voice sings “O Judge” into TAL. The second mic supplies one independently synthesized “ha” to the desk loop.",
-    "micCredit": "LibriTTS-R medium, Piper speakers 11 (lead) and 0 (pulse). The score uses the sounding notes. TAL’s oscillator mix is keyed up one octave for this passage. The lead has a separate mix EQ.",
-    "speechModel": "en_US-libritts_r-medium.onnx",
-    "maxPresenceErrorDb": 2.5
+    "passage": "Big Science, 14.70–19.35 seconds. The vocal estimate includes the low chord on the words, its high tail and the separate ha.",
+    "micSource": "A recorded “Oh” and “judge,” a sustained sung vowel and a separately recorded “ha” play the two mic parts.",
+    "micCredit": "The spoken words come from Grendelkhan. VocalSet singer F1 supplies the sustained vowel. The takes were trimmed, retimed and mixed onto the written notes.",
+    "maxPresenceErrorDb": 2.5,
+    "recordedMic": "recorded-judge.wav",
+    "credits": [
+      {
+        "label": "oh · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-oh.wav"
+      },
+      {
+        "label": "judge · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-judge.wav"
+      },
+      {
+        "label": "ha · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-ha.wav"
+      },
+      {
+        "url": "https://zenodo.org/records/1442513",
+        "label": "VocalSet · Wilkins, Seetharaman, Wahl and Pardo (CC BY 4.0)"
+      }
+    ],
+    "recordedPulse": "recorded-judge-pulse.wav",
+    "previousRender": "v8-o-superman.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 4
   },
   "voice-of-energy": {
     "reference": "energy-ref.wav",
@@ -70,30 +149,92 @@
       "key": "energy",
       "recipe": "album-phrases.json"
     },
-    "speechModel": "de_DE-thorsten-medium.onnx",
-    "micSource": "A German AI speaker performs the opening sentence at the recorded syllable times.",
-    "passage": "Radio-Activity, 2009 remaster, 10.15–14.45 s. The underlying drone remains audible in the reference.",
-    "alignSamples": -624
+    "micSource": "Native German speakers supply the six words, edited onto the recorded entrances.",
+    "passage": "The opening German line at 10.15–14.45 seconds on the 2009 remaster. The underlying drone remains audible.",
+    "alignSamples": -624,
+    "recordedMic": "recorded-energy.wav",
+    "micCredit": "Recorded pronunciations, trimmed and time-stretched. Sources are 44.1 or 48 kHz, including four Vorbis recordings. The German excerpts are adapted under their linked licenses.",
+    "credits": [
+      {
+        "label": "hier · Sebastian Wallroth (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q188_(deu)-Sebastian_Wallroth-hier.wav"
+      },
+      {
+        "label": "spricht · Natschoba (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q188_(deu)-Natschoba-spricht.wav"
+      },
+      {
+        "label": "die · joni (CC BY-SA 3.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-die.ogg"
+      },
+      {
+        "label": "Stimme · Jeuwre (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-Stimme.ogg"
+      },
+      {
+        "label": "der · joni (CC BY-SA 3.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-der.ogg"
+      },
+      {
+        "label": "Energie · Jeuwre (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-Energie.ogg"
+      }
+    ],
+    "previousRender": "v8-voice-of-energy.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 4
   },
   "vp330-strings": {
     "reference": "o-judge-complete.flac",
     "matchedPhrase": "o-judge.json",
-    "passage": "Big Science, 14.70–19.35 seconds. The separated album vocal includes the low “O Judge” chord, the upper A♭ tail and the middle-C ha underneath. This audition uses the desk’s classic string-ensemble patch.",
-    "micSource": "A generic Piper voice sings “O Judge” into TAL. The second mic supplies one independently synthesized “ha” to the desk loop.",
-    "micCredit": "LibriTTS-R medium, Piper speakers 11 (lead) and 0 (pulse). The score uses the sounding notes. TAL’s oscillator mix is keyed up one octave for this passage. The lead has a separate mix EQ.",
-    "speechModel": "en_US-libritts_r-medium.onnx"
+    "passage": "Big Science, 14.70–19.35 seconds. The vocal estimate includes the low chord on the words, its high tail and the separate ha.",
+    "micSource": "A recorded “Oh” and “judge,” a sustained sung vowel and a separately recorded “ha” play the two mic parts.",
+    "micCredit": "The spoken words come from Grendelkhan. VocalSet singer F1 supplies the sustained vowel. The takes were trimmed, retimed and mixed onto the written notes.",
+    "recordedMic": "recorded-judge.wav",
+    "credits": [
+      {
+        "label": "oh · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-oh.wav"
+      },
+      {
+        "label": "judge · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-judge.wav"
+      },
+      {
+        "label": "ha · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-ha.wav"
+      },
+      {
+        "url": "https://zenodo.org/records/1442513",
+        "label": "VocalSet · Wilkins, Seetharaman, Wahl and Pardo (CC BY 4.0)"
+      }
+    ],
+    "recordedPulse": "recorded-judge-pulse.wav",
+    "previousRender": "v8-vp330-strings.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 4
   },
   "vc10": {
     "matchedPhrase": "doin-it-right-korg.json",
     "performanceScore": {
-      "manifest": "album-scores.json",
-      "key": "doin-it-right"
+      "manifest": "recorded-carriers.json",
+      "key": "vc10",
+      "fittedCarrier": true
     },
-    "speechModel": "en_US-libritts_r-medium.onnx",
     "reference": "chant-stem.flac",
-    "passage": "Doin’ It Right, opening chant from the drumless edition. A separated vocal estimate retains some bass synth.",
-    "micSource": "The same aligned AI performance and 23 scored notes as the Daft Punk reconstruction, played through this Korg-style preset.",
-    "micCredit": "Piper LibriTTS-R speaker 0 supplies the words. The bass and upper voices follow the opening arrangement at 89 BPM."
+    "passage": "Opening chant from the drumless edition. Its separated vocal estimate retains some bass synth.",
+    "micSource": "Elliot Wilson sings the opening chant in his independent a cappella cover. All four desk versions use the same excerpt.",
+    "micCredit": "A continuous passage from the public 48 kHz Opus performance, edited to the album word timings. The cover includes stacked voices.",
+    "recordedMic": "recorded-chant.wav",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=TPNAPuSf4Jw",
+        "label": "Elliot Wilson’s a cappella performance"
+      }
+    ],
+    "previousRender": "v8-vc10.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 4
   },
   "ems2000": {
     "reference": "energy-ref.wav",
@@ -102,22 +243,60 @@
       "key": "energy",
       "recipe": "album-phrases.json"
     },
-    "speechModel": "de_DE-thorsten-medium.onnx",
-    "micSource": "A German AI speaker performs the opening sentence at the recorded syllable times.",
-    "passage": "Radio-Activity, 2009 remaster, 10.15–14.45 s. The underlying drone remains audible in the reference.",
-    "alignSamples": -624
+    "micSource": "Native German speakers supply the six words, edited onto the recorded entrances.",
+    "passage": "The opening German line at 10.15–14.45 seconds on the 2009 remaster. The underlying drone remains audible.",
+    "alignSamples": -624,
+    "recordedMic": "recorded-energy.wav",
+    "micCredit": "Recorded pronunciations, trimmed and time-stretched. Sources are 44.1 or 48 kHz, including four Vorbis recordings. The German excerpts are adapted under their linked licenses.",
+    "credits": [
+      {
+        "label": "hier · Sebastian Wallroth (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q188_(deu)-Sebastian_Wallroth-hier.wav"
+      },
+      {
+        "label": "spricht · Natschoba (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q188_(deu)-Natschoba-spricht.wav"
+      },
+      {
+        "label": "die · joni (CC BY-SA 3.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-die.ogg"
+      },
+      {
+        "label": "Stimme · Jeuwre (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-Stimme.ogg"
+      },
+      {
+        "label": "der · joni (CC BY-SA 3.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-der.ogg"
+      },
+      {
+        "label": "Energie · Jeuwre (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-Energie.ogg"
+      }
+    ],
+    "previousRender": "v8-ems2000.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset"
   },
   "vsm201": {
     "matchedPhrase": "doin-it-right-korg.json",
     "performanceScore": {
-      "manifest": "album-scores.json",
-      "key": "doin-it-right"
+      "manifest": "recorded-carriers.json",
+      "key": "vsm201",
+      "fittedCarrier": false
     },
-    "speechModel": "en_US-libritts_r-medium.onnx",
     "reference": "chant-stem.flac",
-    "passage": "Doin’ It Right, opening chant from the drumless edition. A separated vocal estimate retains some bass synth.",
-    "micSource": "One aligned AI take performs the opening chant at the transcribed bass and chord changes.",
-    "micCredit": "Piper LibriTTS-R speaker 0 supplies the words. The bass and upper voices follow the opening arrangement at 89 BPM."
+    "passage": "Opening chant from the drumless edition. Its separated vocal estimate retains some bass synth.",
+    "micSource": "Elliot Wilson sings the opening chant in his independent a cappella cover. All four desk versions use the same excerpt.",
+    "micCredit": "A continuous passage from the public 48 kHz Opus performance, edited to the album word timings. The cover includes stacked voices.",
+    "recordedMic": "recorded-chant.wav",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=TPNAPuSf4Jw",
+        "label": "Elliot Wilson’s a cappella performance"
+      }
+    ],
+    "previousRender": "v8-vsm201.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset"
   },
   "juno-poly": {
     "reference": "hide-ref.wav",
@@ -126,23 +305,43 @@
       "key": "hide",
       "recipe": "album-phrases.json"
     },
-    "speechModel": "en_US-libritts_r-medium.onnx",
-    "micSource": "The AI singer holds the title phrase across the three chord changes.",
-    "passage": "Speak for Yourself album preview, 12.89–18.76 s. The exposed vocal stack is audible throughout.",
+    "micSource": "Anna Dellaria sings the title phrase from her acoustic performance with stories. Both desk versions use this take.",
+    "passage": "The exposed album vocal stack on the title phrase, 12.89–18.76 seconds into the album preview.",
     "carrierTranspose": 12,
-    "alignSamples": -1632
+    "alignSamples": -1632,
+    "recordedMic": "recorded-hide.wav",
+    "micCredit": "Lead estimated from the public 48 kHz Opus mix at about 1:09. The same continuous phrase was retimed and pitched to the album. Some guitar and room sound may remain.",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=NdseLN4RfDc",
+        "label": "Anna Dellaria with stories"
+      }
+    ],
+    "previousRender": "v8-juno-poly.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 4
   },
   "microkorg": {
     "matchedPhrase": "doin-it-right-korg.json",
     "performanceScore": {
-      "manifest": "album-scores.json",
-      "key": "doin-it-right"
+      "manifest": "recorded-carriers.json",
+      "key": "microkorg",
+      "fittedCarrier": true
     },
-    "speechModel": "en_US-libritts_r-medium.onnx",
     "reference": "chant-stem.flac",
-    "passage": "Doin’ It Right, opening chant from the drumless edition. A separated vocal estimate retains some bass synth.",
-    "micSource": "The same aligned AI performance and 23 scored notes as the Daft Punk reconstruction, played through this Korg-style preset.",
-    "micCredit": "Piper LibriTTS-R speaker 0 supplies the words. The bass and upper voices follow the opening arrangement at 89 BPM."
+    "passage": "Opening chant from the drumless edition. Its separated vocal estimate retains some bass synth.",
+    "micSource": "Elliot Wilson sings the opening chant in his independent a cappella cover. All four desk versions use the same excerpt.",
+    "micCredit": "A continuous passage from the public 48 kHz Opus performance, edited to the album word timings. The cover includes stacked voices.",
+    "recordedMic": "recorded-chant.wav",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=TPNAPuSf4Jw",
+        "label": "Elliot Wilson’s a cappella performance"
+      }
+    ],
+    "previousRender": "v8-microkorg.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 4
   },
   "o-superman-ha": {
     "reference": "exposed-ha.flac",
@@ -151,9 +350,8 @@
       "manifest": "album-scores.json",
       "key": "o-superman-ha"
     },
-    "speechModel": "en_US-libritts_r-medium.onnx",
-    "micSource": "The desk loops one independently synthesized ha against the opening pulse.",
-    "passage": "One AI speaker says “ha” once. The desk captures the vowel and repeats it. The timing guide contains one beat time per pulse, transcribed from loudness alone across the full intro. Only the first two seconds set the comparison delay and gain.",
+    "micSource": "The desk captures one recorded human “ha” and repeats it on the album clock.",
+    "passage": "The repeated pulse at the beginning of O Superman. The lead enters in the longer album-context clip.",
     "context": {
       "audio": "anderson-ha-context.wav",
       "cueSeconds": 7.3,
@@ -167,6 +365,16 @@
       "widthMs": 15,
       "pitchHz": 12
     },
-    "alignSamples": 4938
+    "alignSamples": 4938,
+    "recordedMic": "recorded-ha.wav",
+    "micCredit": "Grendelkhan’s 48 kHz recording was trimmed and retimed. The loop plays the captured vowel and breath.",
+    "credits": [
+      {
+        "label": "ha · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-ha.wav"
+      }
+    ],
+    "previousRender": "v8-o-superman-ha.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset"
   }
 }

@@ -1,4 +1,4 @@
-// One stereo file carries both mono auditions on the same media sample clock.
+// One four-channel file carries two stereo auditions on the same media sample clock.
 (() => {
   const jump = document.querySelector('#voice-example');
   if (jump) {
@@ -23,12 +23,15 @@
           context ||= new Audio();
           if (!gains) {
             const source = context.createMediaElementSource(audio);
-            const channels = context.createChannelSplitter(2);
+            const channels = context.createChannelSplitter(4);
             source.connect(channels);
             gains = buttons.map((_, i) => {
               const gain = context.createGain();
               gain.gain.value = 0;
-              channels.connect(gain, i);
+              const stereo = context.createChannelMerger(2);
+              channels.connect(stereo, 2 * i, 0);
+              channels.connect(stereo, 2 * i + 1, 1);
+              stereo.connect(gain);
               gain.connect(context.destination);
               return gain;
             });

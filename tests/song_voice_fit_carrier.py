@@ -9,7 +9,7 @@ from scipy import linalg, ndimage, signal, sparse
 from song_voice_presets import SOUNDS
 from song_voice_regenerate import SpeechMic
 from song_voice_render import RATE, render_voice
-from song_voice_review import decode
+from song_voice_review import decode, recorded_voice
 
 
 def fit_carriers(mic, reference, key, notes, bpm, reserve):
@@ -32,7 +32,8 @@ def fit_carriers(mic, reference, key, notes, bpm, reserve):
     envelope = np.array(envelope)
     rate = RATE // 4
     r = signal.resample_poly(reference, 1, 4)
-    base = 0.20 * signal.resample_poly(play(notes, None), 1, 4)
+    silent_oscillators = [[i, 1, 0, 0, 0] for i in range(len(notes))]
+    base = signal.resample_poly(play(notes, silent_oscillators), 1, 4)
     t = np.arange(len(r)) / rate
     centers = np.geomspace(preset.low, preset.high, preset.bands)
 
@@ -113,12 +114,15 @@ def fit_carriers(mic, reference, key, notes, bpm, reserve):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
-    parser.add_argument("model", type=Path)
+    parser.add_argument("input", type=Path, help="Aligned recorded microphone or Piper .onnx model")
     parser.add_argument("output", type=Path)
     parser.add_argument("--preset", default="doin-it-right")
     args = parser.parse_args()
     row = json.loads(args.manifest.read_text())[args.preset]
-    mic = SpeechMic(args.model).perform(row)
+    mic = (SpeechMic(args.input).perform(row) if args.input.suffix.lower() == ".onnx"
+           else recorded_voice(args.input))
+    if len(mic) != round(row["seconds"] * RATE):
+        parser.error("The microphone must cover the full scored passage")
     ref = decode(args.manifest.parent / row["reference"])[: len(mic)]
     full, validation = fit_carriers(
         mic, ref, args.preset, row["notes"], row["bpm"], row["validation"]["exclude"]

@@ -67,7 +67,7 @@ class SyllableLoop {
         }
         // Keep each partial tied to energy in the captured mic. The exposed
         // pulse has a rounded front and loses most of its overtones on release.
-        constexpr float balance[]={.89f,.18f,.28f,.19f};
+        constexpr float balance[]={.89f,.22f,.31f,.23f};
         constexpr float relativePhase[]={0.f,1.55f,-2.68f,-1.48f};
         const float rms=.80f*std::sqrt(power);
         const float fundamentalPhase=std::atan2(im[0],re[0]);
@@ -92,8 +92,16 @@ class SyllableLoop {
             }
             cycle[i]=residual; residualPower+=residual*residual;
         }
-        const float residualGain=std::min(1.f,(release ? .05f : .14f)*rms/std::sqrt(residualPower/bins+1e-9f));
-        for (unsigned i=0;i<bins;++i) shaped[i]+=residualGain*cycle[i];
+        const float residualGain=std::min(1.f,(release ? .035f : .075f)*rms/std::sqrt(residualPower/bins+1e-9f));
+        // The sustained vowel has two resonances above the low chord, at
+        // about 1.55 and 3.3 kHz when played on middle C. Excite these with
+        // the captured overtone energy so a silent mic still yields silence.
+        const float upper=(release ? .30f : 1.f)*std::min(rms,2*std::sqrt(residualPower/bins));
+        for (unsigned i=0;i<bins;++i) {
+            const float angle=6.2831853f*i/bins-fundamentalPhase;
+            shaped[i]+=residualGain*cycle[i]+upper*(.12f*std::cos(6*angle)
+                      +.055f*std::cos(12*angle)+.064f*std::cos(13*angle)+.037f*std::cos(14*angle));
+        }
         shaped[bins]=shaped[0];
         const float offset=bins*(1+fundamentalPhase/6.2831853f);
         for (unsigned i=0;i<bins;++i) {
