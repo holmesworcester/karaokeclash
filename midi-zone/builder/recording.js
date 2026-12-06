@@ -2,7 +2,7 @@
 const element = (tag, text, className = '') =>
   Object.assign(document.createElement(tag), { textContent: text, className });
 
-export function showRecording(song, hearPart, hearSection) {
+export function showRecording(song, hearPart, hearSection, editSection) {
   const parts = document.getElementById('original-parts');
   const verses = document.getElementById('original-sections');
   const barNumber = (i) => i + (song.firstBar ?? 1);
@@ -51,11 +51,14 @@ export function showRecording(song, hearPart, hearSection) {
     const play = element('button', 'Play from here');
     play.setAttribute('aria-label', 'Play from ' + section.label);
     play.onclick = () => hearSection(section);
-    const label = element('strong', section.label);
+    const label = element('button', section.label);
+    label.setAttribute('aria-label', 'Edit ' + section.label);
+    label.onclick = () => editSection(section);
     label.append(
       element('small', 'Bars ' + barNumber(section.startBar) + '–' + barNumber(section.endBar - 1)),
     );
-    heading.append(label, play);
+    heading.append(play, label);
+    heading.style.flexDirection = 'row-reverse';
     row.append(heading, element('p', section.text));
     verses.append(row);
   }

@@ -16,7 +16,9 @@ shutil.copyfile("/usr/share/sounds/sf2/TimGM6mb.sf2", zone / "soundfont.sf2")
 edition = root / "private/linux-four/songs/studio-firework"
 audio = edition / "recording"
 audio.mkdir(parents=True)
-(edition / "song.json").write_text(json.dumps({"cuts": [{"id": "full", "audio": "recording"}]}))
+(edition / "song.json").write_text(json.dumps({"cuts": [{"id": "full", "audio": "recording", "keyDetection": {"key":"E major", "sections":[
+    {"startMs":0,"endMs":4000,"key":"E major","confidence":.96},
+    {"startMs":4000,"endMs":9000,"key":"Ab major","confidence":.94}]}}]}))
 rate = 24000
 t = np.arange(8 * rate) / rate
 beat = np.maximum(0, 1 - (t % .25) / .04)

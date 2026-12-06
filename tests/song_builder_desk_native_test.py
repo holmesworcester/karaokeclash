@@ -31,7 +31,9 @@ def database():
         stems[role]=str(dest)
     song = dict(id='fixture',title='Library master',artist='Test',arrangement='score',seconds=4.,
                 bars=[0.,2.,4.], _stems=stems, sections=[], parts=[], voices=[])
-    draft = dict(song=song['id'], parts=[], name='Club rehearsal', arrangement='score', final=True)
+    song['detectedKeys'] = [dict(startMs=0,endMs=2000,key='E major',source='detected'),
+                            dict(startMs=2000,endMs=4000,key='Ab major',source='detected')]
+    draft = dict(song=song['id'], parts=[],keyChanges=[dict(startMs=2000,endMs=2500,key='E major')], name='Club rehearsal', arrangement='score', final=True)
     for i,(text, pitch) in enumerate([('Wait here',48),('I am going',62),('Goodbye',71)]):
         s = dict(id=str(i),startBar=0,endBar=1,start=0.,end=2.,
                  words=[[w,.06+j*.07,.115+j*.07] for j,w in enumerate(text.split())])
@@ -123,6 +125,34 @@ class BuiltDesk(unittest.TestCase):
         # New saves are visible in the picker without changing the loaded version.
         self.store.save(dict(self.version,name='New revision'),self.store.sources(self.version['id']))
         self.assertEqual([s['lyrics'] for s in d.strips[:3]],keys)
+
+    def test_duet_puts_the_saved_singers_in_separate_audience_panes(self):
+        sources = self.store.sources(self.version["id"])
+        lead = sources[self.version["song"]]
+        word = dict(text="Together",start=.1,end=.8,mic=0,line=0)
+        lead["leadWords"] = [word]
+        lead["otherLeads"] = [dict(label="Second singer",words=[dict(word,text="Answer")])]
+        self.version = self.store.save(dict(self.version,leadLayout="duet"),sources)
+        self.choose()
+        d = self.desk
+        for lane, text in [(2,"Answer"),(3,"Together")]:
+            track = d.stage.panes[lane].song_for(d.backing,None)
+            self.assertEqual(track["rows"]["lead"][0][0],[text])
+            self.assertEqual(track["builderNotes"],[])
+            self.assertEqual(d.strips[lane]["voice"],0)
+
+    def test_performance_reads_the_frozen_musical_key_at_a_seek(self):
+        from library import scale_mask
+        self.choose()
+        d = self.desk
+        self.assertFalse(hasattr(d, 'key_editor_button'))
+        d.strips[0]['anchor'] = 'autotune'
+        d.configure()
+        for when, expected in [(2.25,'E major'), (2.5,'Ab major'), (1.5,'E major')]:
+            d.audio.call('transport', 1, round(when*48000))
+            d.tick()
+            self.assertEqual(d.pitch_mask(0), scale_mask(expected))
+        self.assertEqual(d.songs[d.strips[0]['lyrics']]['keyTimeline'], self.version['keyTimeline'])
 
     def test_dry_monitor_and_true_unison_pitch(self):
         self.choose()

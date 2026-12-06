@@ -494,13 +494,17 @@ int desk_export_notes(Engine *e, const char *anchor, int version, int *out, int 
     return count;
 }
 int desk_has_carrier(Engine *e, const char *anchor) { return e->carrier(anchor) != nullptr; }
+void desk_pitch_mask(Engine *e, int i, int mask) {
+    auto &lane = e->mix.lane[i];
+    lane.mask = mask;
+    lane.tuned = mask != 0;
+}
 void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int flags, const float *v) {
     auto &l = e->mix.lane[i];
     l.score = e->carrier(anchor);
     if (voice==chorale) l.effect.prepareChorale(); // Construct the VST on the control thread.
     l.voice = voice;
-    l.tuned = mask != 0;
-    l.mask = mask;
+    desk_pitch_mask(e, i, mask);
     l.pulse = flags & 1;
     l.delayOn = flags & 2;
     l.dynamics.compressor = flags & 4;

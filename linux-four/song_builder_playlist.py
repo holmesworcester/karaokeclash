@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 
+from song_builder_keys import source_keys
 from lyric_sections import karaoke_data
 from midi_reference import read_parts
 from song_builder_audio import lead_words, sections_from_cut
@@ -93,13 +94,21 @@ class FinishedRecordings:
         lead_lines = cut["lyricLines"] if lead is None else [
             [[word, a, b] for word, (a, b) in zip(tokens, spans)] for tokens, spans in lead
         ]
+        extra = []
+        for name, rows in lanes.items():
+            role = data.get("extraction", {}).get("parts", {}).get(name, {})
+            if rows is lead or (not name.lower().startswith("lead") and role.get("role") != "lead-vocal"):
+                continue
+            lines = [[[w, a, b] for w, (a,b) in zip(words, times)] for words, times in rows]
+            if lines and lines != lead_lines:
+                extra.append(dict(label=role.get("label", name), words=lead_words(lines, seconds)))
         detector = data.get("extraction", {}).get("detectedGrid", {})
         counts = detector.get("beatsPerBar", []) if isinstance(detector, dict) else []
         observed = {}
         if isinstance(detector, dict) and detector.get("downbeats") == data["downbeats"]:
             observed = {str(leading+i): n for i, n in enumerate(counts) if isinstance(n, int) and n > 0}
         return dict(bars=grid, firstBar=1-leading, seconds=seconds, sections=sections_from_cut(cut),
-                    leadWords=lead_words(lead_lines, seconds), observedBeatsByBar=observed)
+                    leadWords=lead_words(lead_lines, seconds), otherLeads=extra, observedBeatsByBar=observed)
 
     def lyric_lines(self, song):
         rows = read(self.folder(song) / "analysis.json").get("rows", [])
@@ -133,7 +142,10 @@ class FinishedRecordings:
         for voice in voices:
             if "guide" in stems:
                 voice["sourceAudioLabel"] = "Recorded vocal guide"
-        return dict(**self.metadata(song, stamp), **self.sections(song, stamp),
+        clock = self.sections(song, stamp)
+        keys = source_keys(data.get("keyDetection", {}), data.get("key") if data.get("keySource") != "detected" else None,
+                           0, clock["seconds"])
+        return dict(**self.metadata(song, stamp), **clock, detectedKeys=keys,
                     arrangement="playlist-vocals", arrangements=[dict(id="playlist-vocals", label="Instruments and vocals")],
                     key=song, cutStart=0, parts=parts, voices=voices, percussion=percussion, patterns=[],
                     stemStatus={k: k in stems for k in ("guide", "drums")},

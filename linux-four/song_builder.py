@@ -79,6 +79,8 @@ def validate(draft, lead, sources):
     for key, expected in draft.get("sourceRevisions", {}).items():
         if key in sources and str(sources[key].get("revision")) != str(expected):
             raise StaleSource("The source recording or bar grid was updated. Reopen the recording before saving or previewing.")
+    if draft.get("leadLayout", "shared") not in ("shared","duet","trio"):
+        raise ValueError("Unknown lead layout")
     bars = len(lead["bars"]) - 1
     chunks = draft.get("parts")
     if not isinstance(chunks, list) or len(chunks) > bars * 3:
@@ -88,6 +90,8 @@ def validate(draft, lead, sources):
         mic = number(part["mic"], 1, 3, "Mic", integer=True)
         first = number(part["startBar"], 0, bars - 1, "First bar", integer=True)
         end = number(part["endBar"], first + 1, bars, "End bar", integer=True)
+        if "phraseStartBar" in part:
+            number(part["phraseStartBar"], 0, bars - 1, "Phrase origin", integer=True)
         if occupied[mic - 1].intersection(range(first, end)):
             raise ValueError(f"Overlapping chunks on Mic {mic}")
         occupied[mic - 1].update(range(first, end))
@@ -268,7 +272,7 @@ class Builder:
             needs_presets = original_parts and ("percussion" not in frozen or any(
                 "program" not in lane and "presets" not in lane
                 for group in ("voices", "parts", "percussion") for lane in frozen.get(group, ())))
-            if "leadWords" in frozen and not needs_presets:
+            if all(field in frozen for field in ("leadWords","detectedKeys","otherLeads")) and not needs_presets:
                 return frozen
             # Enrich an old immutable snapshot only from the original edition
             # and recording clock. Its saved notes remain the performance score.
@@ -280,6 +284,9 @@ class Builder:
                 if (current.get("revision") == frozen["revision"] and current["bars"] == frozen["bars"]
                         and current["seconds"] == frozen["seconds"] and
                         current.get("cutStart", 0) == frozen.get("cutStart", 0)):
+                    for field in ("detectedKeys", "otherLeads"):
+                        if field not in frozen and field in current:
+                            frozen = dict(frozen, **{field: current[field]})
                     if needs_presets:
                         frozen = audio.enrich_original_parts(frozen, current)
                     if "leadWords" not in frozen:
@@ -388,7 +395,8 @@ class Builder:
                                     else audio.section_index(self.zone, key))
                         for s in sections:
                             result = dict(song=key, title=entry["title"], artist=entry.get("artist", ""),
-                                          id=s["id"], label=s["label"], text=s["text"], playlist=entry.get("playlist", False))
+                                          id=s["id"], label=s["label"], text=s["text"], startBar=s["startBar"],
+                                          endBar=s["endBar"], playlist=entry.get("playlist", False))
                             index.append((normalized(" ".join(result[k] for k in ("title", "artist", "label", "text"))), result))
                         self.section_cache[key] = (stamp, index)
                     index = self.section_cache[key][1]

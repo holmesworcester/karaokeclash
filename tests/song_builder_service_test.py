@@ -152,6 +152,24 @@ class ServiceTest(unittest.TestCase):
         self.assertGreaterEqual(len(pcm), round(7.87 * 24000) * 2)
         self.assertTrue(any(pcm[-48000:]))
 
+    def test_keys_are_frozen_per_version_and_correctable_by_passage(self):
+        source = self.req("api/songs/" + self.song)[1]
+        self.assertEqual([r["key"] for r in source["detectedKeys"]], ["E major", "Ab major"])
+        draft = dict(song=self.song, parts=[], name="Detected keys")
+        status, first = self.req("api/versions", draft)
+        self.assertEqual(status, 201)
+        boundary = source["detectedKeys"][1]["startMs"]
+        correction = dict(startMs=boundary, endMs=boundary+623, key="E major")
+        status, second = self.req("api/versions", dict(first, name="Bar-line correction", keyChanges=[correction],
+                                                       keyTimeline=[{"key":"invalid client score"}]))
+        self.assertEqual(status, 201)
+        self.assertEqual(second["keyTimeline"][1], dict(correction, source="edited"))
+        self.assertEqual(second["keyTimeline"][2]["key"], "Ab major")
+        self.assertEqual(first["keyTimeline"], self.req("api/versions/"+first["id"])[1]["keyTimeline"])
+        self.assertEqual(first["keyTimeline"], self.req("api/versions", dict(second,keyChanges=[]))[1]["keyTimeline"])
+        for changes in [[dict(correction,endMs=boundary-1)], [correction,correction], [dict(correction,key="junk")]]:
+            self.assertEqual(self.req("api/versions",dict(first,keyChanges=changes))[0], 400)
+
     def test_reopen_snapshot_and_duplicate(self):
         code, matches = self.req("api/matches", {"song": self.song})
         self.assertEqual(code, 200)

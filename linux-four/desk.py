@@ -239,6 +239,7 @@ class Desk:
     def __init__(self):
         self.songs = calibrated_catalog(catalog())
         self.builder_songs = {}
+        self.pitch_masks = {}
         self.builder_request = 0
         self.session = settings()
         self.strips = self.session["strips"]
@@ -1030,8 +1031,18 @@ class Desk:
 
     def pitch_mask(self, lane):
         source = resolve(self.strips, lane)
-        key = self.songs.get(source["lyrics"], {}).get("key")
-        return scale_mask(key) if source["anchor"] == "autotune" else 0
+        if source["anchor"] != "autotune":
+            return 0
+        song = self.songs.get(source["lyrics"], {})
+        key = song.get("key")
+        if self.ready and song.get("keyTimeline"):
+            leader = next(i for i, strip in enumerate(self.strips) if strip is source)
+            clip, elapsed, _ = self.pane_transport(leader)
+            if clip:
+                t = lyric_position(song, clip, elapsed)
+                key = next((r["key"] for r in song["keyTimeline"]
+                            if r["startMs"]/1000 <= t < r["endMs"]/1000), "Unknown")
+        return scale_mask(key)
 
     def show_midi_choices(self, lane, carrier, leader):
         if self.ready and carrier in self.songs:
@@ -1080,7 +1091,7 @@ class Desk:
             leader = next(index for index, strip in enumerate(self.strips) if strip is source)
             self.show_midi_choices(i, carrier, leader)
             self.audio.call("carrier_clock", i, leader, carrier_song.get("bpm", 0))
-            mask = self.pitch_mask(i)
+            mask = self.pitch_masks[i] = self.pitch_mask(i)
             flags = int(s["pulse"]) | int(s["delay"]) << 1 | int(s["compressor"]) << 2
             self.audio.call("lead_level", i, s["lead"])
             self.audio.call("reverb", i, s["reverb"] / 100)
@@ -1482,6 +1493,11 @@ class Desk:
             return False
         self.sync_launch()
         self.apply_slot_actions()
+        for lane, previous in self.pitch_masks.items():
+            mask = self.pitch_mask(lane)
+            if previous != mask:
+                self.audio.call("pitch_mask", lane, mask)
+                self.pitch_masks[lane] = mask
         if self.loading and self.loading.done():
             self.install()
         if self.pending:

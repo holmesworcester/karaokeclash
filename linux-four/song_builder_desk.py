@@ -10,7 +10,7 @@ import tempfile
 
 import numpy as np
 
-from song_builder_audio import compile_draft, render_preview, singer_cues
+from song_builder_audio import lead_lanes, saved_lead_words, compile_draft, render_preview, singer_cues
 from song_builder_store import VersionStore, database_path
 
 
@@ -28,7 +28,7 @@ def _bed(path, song):
         raise ValueError('This recording has no prepared drum stem for the desk')
     # Rehearsals and saved versions sharing the exact recording reuse its decoded bed.
     signature = [(p, os.stat(p).st_size, os.stat(p).st_mtime_ns) for p in media.values()]
-    signature += [song.get('cutStart', 0), song['seconds'], song['bars'][0], song['bars'][-1]]
+    signature += ['full-cut-clock', song.get('cutStart', 0), song['seconds']]
     key = hashlib.sha256(json.dumps(signature).encode()).hexdigest()
     folder = path.parent / 'performance-audio' / key
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -39,7 +39,7 @@ def _bed(path, song):
         with tempfile.NamedTemporaryFile(dir=folder, suffix='.wav', delete=False) as handle:
             temp = Path(handle.name)
         try:
-            render_preview(track, {}, {'parts':[]}, 0, len(song['bars'])-1, None, temp)
+            render_preview(dict(track, bars=[0., song['seconds']]), {}, {'parts':[]}, 0, 1, None, temp)
             temp.replace(final)
         finally:
             with suppress(FileNotFoundError):
@@ -72,15 +72,23 @@ def prepare_version(path, version):
     bars = lead['bars']
     bpm = 240 / median(b-a for a,b in zip(bars,bars[1:]))
     bed = _bed(path, lead)
+    timeline = draft.get('keyTimeline', [])
     songs = {}
-    for mic in (1,2,3):
+    lanes = lead_lanes(draft.get("leadLayout","shared"))
+    sheets = [{"words":saved_lead_words(lead)}, *lead.get("otherLeads", [])]
+    for mic in ((1,2,3,0) if "leadLayout" in draft else (1,2,3)):
+        is_lead = mic in lanes
+        words = cues["words"]
+        if is_lead:
+            index = lanes.index(mic)
+            words = [dict(w,mic=mic) for w in sheets[index]["words"]] if index < len(sheets) else []
         key = f'built-{version}-mic-{mic}'
         title = f"{draft['name']} · Mic {mic}"
         notes = [[e['start'],e['end'],e['pitch'],e['previousPitch'],e['glideMs']/1000,e['velocity']/127]
                  for e in score['events'] if e['mic']==mic]
         effects = []
         for p in draft['parts']:
-            if p['mic']!=mic:
+            if is_lead or p['mic']!=mic:
                 continue
             delay = p.get('delay') or {}
             end = min(lead['seconds'],bars[p['endBar']])
@@ -91,9 +99,9 @@ def prepare_version(path, version):
                           track=f'built-{version}', loopFamily=key, loopScheme='song-sections-v1',
                           # On a built version "Full" is its lead + drums and "Stripped" its drums.
                           cuts=True, bed=bed, guide=None, start=0.,end=lead['seconds'],loop=False,
-                          bpm=bpm, beat_zero=bars[0],downbeats=bars,rows={'lead':_rows(cues['words'],mic)},
-                          cue=[],key='',scoreId=key,backingScoreId=key, builderVersion=version,
-                          builderNotes=notes, builderEffects=effects, builderMic=mic)
+                          bpm=bpm, beat_zero=bars[0],downbeats=bars,rows={'lead':_rows(words,mic)},
+                          cue=[],key=timeline[0]['key'] if timeline else '',keyTimeline=timeline,scoreId=key,backingScoreId=key, builderVersion=version,
+                          builderNotes=notes, builderEffects=effects, builderMic=mic, builderLead=is_lead)
     return songs
 
 
@@ -142,7 +150,7 @@ def activate(desk, songs):
     desk.builder_songs.update(songs)
     desk.songs.update(songs)
     for i,key in enumerate(songs):
-        desk.strips[i].update(lyrics=key,anchor='natural',voice=1,midi_version='all',playback_mode='full',muted=False)
+        desk.strips[i].update(lyrics=key,anchor='natural',voice=0 if songs[key]['builderLead'] else 1,midi_version='all',playback_mode='full',muted=False)
     desk.refresh_lists()
     for i in range(3):
         desk.mix_controls[i+1].set_active_id('full')

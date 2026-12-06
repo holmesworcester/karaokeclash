@@ -242,7 +242,7 @@ class Audio(unittest.TestCase):
         (job/"analysis.json").write_text(json.dumps(analysis))
         catalog=FinishedRecordings(library,library)
         with patch.object(catalog,"stamp",return_value=1), patch.object(catalog,"metadata",return_value={}), \
-             patch.object(catalog,"sections",return_value={}):
+             patch.object(catalog,"sections",return_value={"seconds": 1.0}):
             song=catalog.load("playlist-kit",None)
         self.assertEqual([row["id"] for row in song["parts"]],["keys"])
         self.assertEqual([n[2] for n in song["parts"][0]["notes"]],[60,67])

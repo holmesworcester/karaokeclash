@@ -1,8 +1,10 @@
+import { prepareWorkspace, createChoiceList } from './workspace.js';
+import { bindSongKeys } from './song-keys.js';
 import { createAudience, clockLabel } from './player.js';
 import { showRecording } from './recording.js';
 import { isSongPage, searchKey, recordingEditions } from './library.js';
 import { createRhythmPicker } from './rhythm-picker.js';
-import { atBar, correspondingBars, fitHints, place, resize } from './grid.js';
+import { atBar, correspondingBars, fitHints, place, placeRange, resize } from './grid.js';
 
 const $ = (id) => document.getElementById(id);
 const audio = $('audio');
@@ -13,6 +15,8 @@ let position = 0,
   clockTick,
   reviewedSong,
   draggingBoundary = false;
+let targetRange = null;
+const leadsFor = () => ({ shared: [0], duet: [0, 3], trio: [0, 3, 2] })[draft.leadLayout || 'shared'];
 const blankDrafts = new WeakSet();
 const params = new URLSearchParams(location.search);
 const opt = (text, value) => new Option(text, value);
@@ -79,6 +83,7 @@ function blankDraft() {
   const value = {
     song: song.id,
     arrangement: song.arrangement,
+    leadLayout: 'shared',
     name: 'Blank arrangement',
     parts: [],
     glideByBar: {},
@@ -357,8 +362,20 @@ function hydrateAudience() {
       end: song.bars[part.endBar],
     });
   const fill = (words, lead = leadWords(song), missingWords = 'No timed words', rests = {}) => {
-    audience.setLane(0, lead, assignments[0], 'No timed lead lyrics');
+    const leads = leadsFor();
+    for (const [j, lane] of leads.entries()) {
+      const sheet = j ? song.otherLeads?.[j - 1] : { words: lead, label: song.title };
+      const singer =
+        leads.length > 1 && song.otherLeads?.length ? sheet?.label.match(/\(([^()]+)\)$/)?.[1] : null;
+      audience.setLane(
+        lane,
+        sheet?.words || [],
+        sheet ? [{ title: singer || sheet.label, end: song.seconds }] : [],
+        sheet ? 'No timed lead lyrics' : 'No separate lead sheet',
+      );
+    }
     for (let i = 1; i <= 3; i++) {
+      if (leads.includes(i)) continue;
       const empty = assignments[i].length ? missingWords : 'No vocal assigned';
       audience.setLane(
         i,
@@ -385,13 +402,24 @@ function hydrateAudience() {
       }
     });
 }
+const drawKeys = bindSongKeys(
+  () => ({ song, draft, position }),
+  () => dirty(false),
+);
 function selectDraft(value, savedId = null) {
   draft = value;
   versionId = savedId;
   draft.parts ||= [];
+  draft.leadLayout ||= 'shared';
+  renderLeadLayout();
+  drawKeys(Math.round(position * 1000));
   if (reviewedSong !== song) {
     reviewedSong = song;
-    showRecording(song, action(auditionOriginalPart), action(playFromSection));
+    targetRange = null;
+    populateTargets();
+    showRecording(song, action(auditionOriginalPart), action(playFromSection), (section) =>
+      focusTarget('section', section.id),
+    );
   }
   $('save-status').textContent = edited.has(draft) ? 'Unsaved edits' : '';
   $('final').checked = !!draft.final;
@@ -404,6 +432,7 @@ function selectDraft(value, savedId = null) {
   $('summary').hidden = !summary;
   showSourceFilters();
   refreshSections();
+  if (targetRange) setTargetKeyRange();
   hydrateAudience();
   updateLink();
 }
@@ -578,7 +607,11 @@ function selectBar(value, lane) {
   const oldBar = bar;
   bar = clamp(Math.round(value) || 0, 0, count() - 1);
   if (oldBar !== bar && audioState?.kind !== 'mix') displayTime(Math.max(0, song.bars[bar]));
-  mic = lane;
+  if (targetRange && (bar < targetRange.startBar || bar >= targetRange.endBar)) {
+    clearTarget();
+    drawKeys(Math.round(Math.max(0, song.bars[bar]) * 1000));
+  }
+  mic = leadsFor().includes(lane) ? 1 : lane;
   rhythmPicker.setBar();
   if (bar < page || bar >= page + width()) page = Math.floor(bar / width()) * width();
   const part = active();
@@ -608,6 +641,11 @@ function drawTimeline() {
   const selected = active();
   $('timeline-selection').textContent =
     'Editing mic ' + mic + ' · Bar ' + number(bar) + ' · ' + (selected ? placementLabel(selected) : 'Empty');
+  paintRoll(size);
+  drawTargetTracks(size);
+  if (targetRange)
+    $('timeline-selection').textContent =
+      targetRange.label + ' · Bars ' + labelRange(targetRange) + ' · Mic ' + mic;
   for (let lane = 0; lane <= 3; lane++) {
     const row = node('div', '', 'lane'),
       rail = node('div', '', lane ? 'rail m' + lane : 'rail ticks');
@@ -617,12 +655,14 @@ function drawTimeline() {
       const b = page + i,
         cell = node('button', lane ? '' : number(b), lane ? 'cell' : 'tick');
       cell.classList.toggle('current', b === bar && (!lane || lane === mic));
+      cell.classList.toggle('in-scope', !!targetRange && b >= targetRange.startBar && b < targetRange.endBar);
+      if (lane && leadsFor().includes(lane)) cell.disabled = true;
       cell.dataset.bar = b;
       cell.setAttribute('aria-label', (lane ? 'Mic ' + lane + ', ' : '') + 'bar ' + number(b));
       cell.onclick = () => selectBar(b, lane || mic);
       rail.append(cell);
     }
-    if (lane)
+    if (lane && !leadsFor().includes(lane))
       for (const part of draft.parts.filter(
         (p) => p.mic === lane && p.startBar < page + size && p.endBar > page,
       )) {
@@ -809,7 +849,9 @@ function drawInspector() {
   showSheetNote();
   showReview(section);
   $('add').disabled = !section || !voices.length || !song.parts.length;
-  $('add').textContent = 'Place at bar ' + number(bar);
+  $('add').textContent = targetRange ? 'Place in ' + targetRange.label : 'Place at bar ' + number(bar);
+  $('place-choice').disabled = $('add').disabled;
+  $('place-choice').textContent = 'Place · ' + (targetRange ? labelRange(targetRange) : number(bar));
   const selected = new Set(part?.instruments || (song.parts.length ? [song.parts[0].id] : []));
   const anchors = $('anchors');
   anchors.replaceChildren();
@@ -856,8 +898,7 @@ function drawInspector() {
     }
   }
   drawReturns();
-  for (const row of $('sections').children)
-    row.classList.toggle('selected', row.dataset.song === source?.id && row.dataset.section === section?.id);
+  choices.highlight(source?.id, section?.id);
 }
 function inputPart() {
   const section = selectedSection();
@@ -894,8 +935,14 @@ function applySettings() {
   try {
     const values = inputPart();
     delete values.startBar;
-    Object.assign(part, values);
-    delete part.reason;
+    if (targetRange) {
+      const copy = { ...part, ...values, phraseStartBar: part.phraseStartBar ?? part.startBar };
+      delete copy.reason;
+      placeRange(draft.parts, copy, targetRange.startBar, targetRange.endBar);
+    } else {
+      Object.assign(part, values);
+      delete part.reason;
+    }
     dirty();
     drawReturns();
     message('');
@@ -979,7 +1026,7 @@ function refreshSections() {
 }
 function showResults(rows) {
   const box = $('sections');
-  box.replaceChildren();
+  choices.set(rows);
   $('section-count').textContent = rows.length + ' found';
   if (!rows.length) {
     const favorites = $('source-filter').value === 'favorites';
@@ -991,32 +1038,24 @@ function showResults(rows) {
           : 'No matching vocal sections.';
     box.append(node('p', hint, 'muted'));
   }
-  for (const row of rows) {
-    const btn = node('button', '', 'result');
-    btn.dataset.song = row.song;
-    btn.dataset.section = row.id;
-    btn.classList.toggle('selected', row.song === picked?.source.id && row.id === picked.sectionId);
-    btn.append(
-      node('small', recordingLabel(row.song, row.title, row.artist)),
-      node('strong', row.label),
-      node('span', row.text),
-    );
-    btn.onclick = action(async () => {
-      const generation = ++pickGeneration;
-      let source = sources.get(row.song);
-      if (!source) source = await request('songs/' + enc(row.song));
-      if (generation !== pickGeneration) return;
-      sources.set(source.id, source);
-      picked = { source, sectionId: row.id };
-      pending = true;
-      drawInspector();
-      if ($('voice').value) await playPhrase();
-      else if (source.stemStatus?.guide) await playPhrase(true);
-      else message('This section has no usable sung MIDI line.');
-    });
-    box.append(btn);
-  }
 }
+prepareWorkspace(message);
+const choices = createChoiceList(
+  action(async (row) => {
+    const generation = ++pickGeneration;
+    let source = sources.get(row.song);
+    if (!source) source = await request('songs/' + enc(row.song));
+    if (generation !== pickGeneration) return;
+    sources.set(source.id, source);
+    picked = { source, sectionId: row.id };
+    pending = true;
+    drawInspector();
+    if ($('voice').value) await playPhrase();
+    else if (source.stemStatus?.guide) await playPhrase(true);
+    else message('This section has no usable sung MIDI line.');
+  }),
+  () => (targetRange ? targetRange.endBar - targetRange.startBar : 0),
+);
 function updateKaraoke() {
   if (!audioState || audio.hidden) return;
   const state = audioState,
@@ -1185,8 +1224,9 @@ async function playPhrase(guide = false) {
 }
 async function playMix(replace = false) {
   const whole = $('range').value === 'whole';
-  const first = whole ? 0 : bar;
-  const end = whole ? count() : Math.min(count(), bar + num('range')),
+  const selection = $('range').value === 'selection' ? targetRange : null;
+  const first = whole ? 0 : (selection?.startBar ?? bar);
+  const end = whole ? count() : (selection?.endBar ?? Math.min(count(), bar + num('range'))),
     solo = num('solo') || null;
   const start = whole ? 0 : Math.max(0, song.bars[first]);
   const current =
@@ -1242,7 +1282,7 @@ async function auditionOriginalPart(part) {
 }
 async function playFromSection(section) {
   stopAudio();
-  selectBar(section.startBar, mic);
+  focusTarget('section', section.id);
   displayTime(section.start);
   $('range').value = 'whole';
   $('solo').value = '';
@@ -1402,7 +1442,8 @@ $('range').onchange = action(async () => {
 $('add').onclick = action(() => {
   const part = inputPart();
   pinSource(picked.source);
-  place(draft.parts, part, count());
+  if (targetRange) placeRange(draft.parts, part, targetRange.startBar, targetRange.endBar);
+  else place(draft.parts, part, count());
   stopAudio();
   dirty();
   selectBar(bar, mic);
@@ -1437,7 +1478,8 @@ for (const [id, side] of [
 $('remove').onclick = () => {
   const part = active();
   if (!part) return;
-  draft.parts.splice(draft.parts.indexOf(part), 1);
+  if (targetRange) placeRange(draft.parts, { mic }, targetRange.startBar, targetRange.endBar, true);
+  else draft.parts.splice(draft.parts.indexOf(part), 1);
   dirty();
   selectBar(bar, mic);
 };
@@ -1531,6 +1573,10 @@ addEventListener('focus', refreshLibrary);
 setInterval(() => {
   if (!document.hidden && song) refreshLibrary();
 }, 60000);
+for (const name of ['section', 'pattern'])
+  $(name + '-target').onchange = (e) => focusTarget(name, e.target.value);
+$('place-choice').onclick = () => $('add').click();
+
 await action(async () => {
   indexCatalog(await request('songs'));
   const explicitVersion = params.get('version');
@@ -1559,3 +1605,154 @@ await action(async () => {
     time: params.get('time'),
   });
 })();
+
+function renderLeadLayout() {
+  const leads = leadsFor();
+  for (const input of $('lead-layout').querySelectorAll('input')) {
+    input.checked = input.value === draft.leadLayout;
+    input.onchange = () => {
+      draft.leadLayout = input.value;
+      renderLeadLayout();
+      selectBar(bar, mic);
+      dirty();
+    };
+  }
+  for (const panel of $('karaoke').children) {
+    const lane = Number(panel.dataset.mic),
+      i = leads.indexOf(lane);
+    const name = i < 0 ? 'Mic ' + lane : leads.length === 1 ? 'Lead' : 'Lead ' + (i + 1);
+    panel.querySelector('h3').textContent = name;
+    panel.setAttribute('aria-label', name + ' lyrics');
+    panel.onclick = () => {
+      if (i < 0 && mic !== lane) selectBar(bar, lane);
+    };
+  }
+  for (const option of $('mic').options) option.disabled = leads.includes(Number(option.value));
+}
+function populateTargets() {
+  const sections = $('section-target'),
+    patterns = $('pattern-target');
+  sections.length = patterns.length = 1;
+  function add(select, key, label, range) {
+    const option = opt(label + ' · ' + labelRange(range), key);
+    option.dataset.start = range.startBar;
+    option.dataset.end = range.endBar;
+    option.dataset.label = label;
+    select.append(option);
+  }
+  for (const s of song.sections) add(sections, s.id, s.label, s);
+  const names = new Map(song.parts.map((p) => [p.id, p.label]));
+  (song.patterns || []).forEach((p, i) => {
+    const label = p.instruments.map((id) => names.get(id) || id).join(' + ') || 'Pattern ' + (i + 1);
+    for (const hit of p.hits)
+      if (hit >= 0 && hit + p.length <= count())
+        add(patterns, i + '-' + hit, label, { startBar: hit, endBar: hit + p.length });
+  });
+  patterns.disabled = patterns.length === 1;
+  sections.disabled = sections.length === 1;
+  clearTarget();
+}
+function clearTarget() {
+  targetRange = null;
+  $('section-target').value = $('pattern-target').value = '';
+  if ($('range').value === 'selection') $('range').value = 'whole';
+  $('range').querySelector('[value=selection]').hidden = true;
+  choices.render();
+}
+function focusTarget(kind, id) {
+  const select = $(kind + '-target');
+  select.value = id;
+  const option = select.selectedOptions[0];
+  if (!option?.value) {
+    clearTarget();
+    selectBar(bar, mic);
+    return;
+  }
+  $(kind === 'section' ? 'pattern-target' : 'section-target').value = '';
+  targetRange = {
+    startBar: Number(option.dataset.start),
+    endBar: Number(option.dataset.end),
+    label: option.dataset.label,
+  };
+  choices.render();
+  stopAudio();
+  selectBar(targetRange.startBar, mic);
+  displayTime(Math.max(0, song.bars[bar]));
+  $('range').querySelector('[value=selection]').hidden = false;
+  $('range').value = 'selection';
+  setTargetKeyRange();
+}
+function setTargetKeyRange() {
+  const first = Math.max(0, song.bars[targetRange.startBar]);
+  drawKeys(Math.round(first * 1000));
+  $('key-from').value = first.toFixed(3);
+  $('key-to').value = Math.min(song.seconds, song.bars[targetRange.endBar]).toFixed(3);
+}
+function drawTargetTracks(size) {
+  const host = $('target-tracks');
+  host.replaceChildren();
+  for (const kind of ['section', 'pattern']) {
+    const select = $(kind + '-target');
+    const lane = node('div', '', 'target-lane');
+    lane.setAttribute('aria-label', kind === 'section' ? 'Lyric sections' : 'Note patterns');
+    let previous = page;
+    const options = Array.from(select.options).slice(1);
+    options.sort(
+      (a, b) =>
+        Number(a.dataset.start) - Number(b.dataset.start) || Number(b.dataset.end) - Number(a.dataset.end),
+    );
+    for (const option of options) {
+      const start = Number(option.dataset.start),
+        end = Number(option.dataset.end);
+      if (
+        end <= page ||
+        start >= page + size ||
+        (Math.max(page, start) < previous && option.value !== select.value)
+      )
+        continue;
+      const left = Math.max(page, start),
+        right = Math.min(page + size, end);
+      const button = node('button', option.dataset.label);
+      button.style.left = ((left - page) * 100) / size + '%';
+      button.style.width = ((right - left) * 100) / size + '%';
+      button.setAttribute('aria-pressed', String(option.value === select.value));
+      button.title = option.textContent;
+      button.onclick = () => focusTarget(kind, option.value);
+      lane.append(button);
+      previous = right;
+    }
+    if (lane.children.length) host.append(lane);
+  }
+}
+function paintRoll(size) {
+  const canvas = $('piano-roll'),
+    ctx = canvas.getContext('2d');
+  const w = (canvas.width = Math.max(200, canvas.clientWidth)),
+    h = (canvas.height = 65);
+  const first = song.bars[page],
+    end = song.bars[page + size],
+    scale = w / (end - first);
+  ctx.fillStyle = '#334a3e';
+  for (const t of song.bars.slice(page, page + size + 1)) ctx.fillRect((t - first) * scale, 0, 1, h);
+  const visible = [];
+  for (const track of song.parts)
+    for (const n of track.notes) {
+      if (n[0] >= end) break;
+      if (n[1] > first) visible.push(n);
+    }
+  if (!visible.length) return;
+  let low = 127,
+    high = 0;
+  for (const n of visible) {
+    low = Math.min(low, n[2]);
+    high = Math.max(high, n[2]);
+  }
+  ctx.fillStyle = '#a0bdab';
+  for (const [a, b, pitch] of visible)
+    ctx.fillRect(
+      (a - first) * scale,
+      3 + ((high - pitch) * (h - 7)) / Math.max(1, high - low),
+      Math.max(2, (b - a) * scale),
+      2,
+    );
+}

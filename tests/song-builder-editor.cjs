@@ -829,6 +829,114 @@ async function run() {
       await new Promise((resolve) => mounted.close(resolve));
     }
     assert.deepEqual(errors, []);
+    await page.goto(base + '?song=' + song + '&blank=1');
+    await page.waitForSelector('#key-passage option:nth-child(2)');
+    await input('#key-passage', await page.$eval('#key-passage option:nth-child(2)', (o) => o.value));
+    await input('#key-to', '5.500');
+    await input('#key-choice', 'G minor');
+    await page.click('#key-apply');
+    assert.match(await text('#key-passage'), /G minor \(edited\)/);
+    await input('#name', 'Key editor browser take', 'input');
+    await page.click('#save');
+    await page.waitForFunction(() =>
+      document.querySelector('#save-status').textContent.includes('Saved Key editor browser take'),
+    );
+    const keyTake = await value('#version');
+    await page.goto(base + '?song=' + song + '&version=' + keyTake);
+    await page.waitForFunction(() =>
+      document.querySelector('#key-passage').textContent.includes('G minor (edited)'),
+    );
+    assert.match(await text('#key-passage'), /Ab major \(detected\)/);
+    {
+      await page.setViewport({ width: 1440, height: 900, isMobile: false });
+      await page.goto(base + '?song=' + song + '&arrangement=2&blank=1');
+      await page.waitForSelector('#section-target option:nth-child(2)');
+      await page.waitForSelector('.result');
+      const bounds = (selector) =>
+        page.$eval(selector, (el) => {
+          const r = el.getBoundingClientRect();
+          return { x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom };
+        });
+      const stage = await bounds('.stage-column'),
+        list = await bounds('#picker'),
+        arrangement = await bounds('.arrangement-view');
+      assert.ok(stage.x < list.x && list.x < arrangement.x);
+      assert.ok(
+        Math.abs(stage.width - stage.height) < 2 &&
+          Math.abs(stage.bottom - list.bottom) < 2 &&
+          Math.abs(stage.bottom - arrangement.bottom) < 2,
+      );
+      const geometry = await page.$eval('.list-scroll', (e) => ({
+        width: e.clientWidth,
+        full: e.scrollWidth,
+        height: e.clientHeight,
+      }));
+      assert.ok(geometry.height > stage.height * 0.7 && geometry.full > geometry.width);
+      await page.$eval('.list-scroll', (e) => (e.scrollLeft = 100));
+      assert.ok(await page.$eval('.list-scroll', (e) => e.scrollLeft > 0));
+      await page.$eval('.list-scroll', (e) => (e.scrollLeft = 0));
+      async function dragBy(selector, dx) {
+        const h = await page.$(selector);
+        await h.scrollIntoView();
+        const b = await h.boundingBox();
+        const x = b.x + b.width / 2,
+          y = b.y + b.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + dx, y, { steps: 5 });
+        await page.mouse.up();
+      }
+      await dragBy('[aria-label="Resize arrangement"]', -65);
+      assert.ok((await bounds('.arrangement-view')).width > arrangement.width + 55);
+      const titleCol = await bounds('[data-field=title]');
+      await dragBy('[aria-label="Resize Song column"]', 40);
+      assert.ok((await bounds('[data-field=title]')).width > titleCol.width + 35);
+      await page.focus('[data-field=title] button');
+      await page.keyboard.down('Alt');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.up('Alt');
+      assert.equal(await page.$eval('#pick-columns .column-heading', (e) => e.dataset.field), 'artist');
+      const target = await page.$eval('#section-target option:nth-child(2)', (e) => ({
+        id: e.value,
+        first: +e.dataset.start,
+        end: +e.dataset.end,
+      }));
+      await input('#section-target', target.id);
+      assert.equal(await value('#range'), 'selection');
+      await input('#lyrics-search', 'Come', 'input');
+      await page.click('.result span:first-child');
+      await page.waitForFunction(() => !document.querySelector('#place-choice').disabled);
+      await page.click('#place-choice');
+      assert.equal(await value('#end'), String(target.end + grid.firstBar - 1));
+      assert.equal(await value('#key-to'), Math.min(grid.seconds, grid.bars[target.end]).toFixed(3));
+      const pattern = await page.$eval('#pattern-target option:nth-child(2)', (o) => o.value);
+      await input('#pattern-target', pattern);
+      assert.equal(await value('#section-target'), '');
+      assert.equal(await value('#range'), 'selection');
+      await page.click('#lead-layout label:has([value=duet])');
+      assert.equal(await text('#karaoke [data-mic="3"] h3'), 'Lead 2');
+      await page.click('#karaoke', { clickCount: 2 });
+      await page.waitForFunction(
+        () =>
+          document.fullscreenElement?.id === 'karaoke' || document.querySelector('#karaoke.preview-overlay'),
+      );
+      await page.evaluate(() =>
+        document.fullscreenElement
+          ? document.exitFullscreen()
+          : document.querySelector('#karaoke').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })),
+      );
+      await input('#name', 'Duet section take', 'input');
+      await page.click('#save');
+      await page.waitForFunction(() =>
+        document.querySelector('#save-status').textContent.includes('Saved Duet section take'),
+      );
+      const duetId = await value('#version');
+      await page.goto(base + '?version=' + duetId);
+      await page.waitForSelector('#lead-layout [value=duet]:checked');
+      assert.equal(await page.$eval('#pick-columns .column-heading', (e) => e.dataset.field), 'artist');
+      await page.click('#back-songs');
+      await page.waitForSelector('#song-list');
+    }
     console.log('Song builder browser tests passed.');
   } catch (err) {
     const out = process.env.BUILDER_TEST_EVIDENCE || 'build/evidence/song-builder';

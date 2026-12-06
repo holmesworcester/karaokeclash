@@ -1,4 +1,5 @@
 """Compile bar-anchored singer parts and render them with MIDI Zone's Synth Voice."""
+from song_builder_keys import source_keys
 from bisect import bisect_left, bisect_right
 from contextlib import ExitStack, contextmanager
 import ctypes
@@ -100,7 +101,9 @@ def section_index(zone_path, song_id):
 @lru_cache(maxsize=512)
 def _import_audio(path, mtime):
     manifest = json.loads(path.read_text())
-    return {c['id']: (path.parent / c['audio'], manifest.get('loopFamily'), c.get('loopRole'), c.get('end'))
+    return {c['id']: (path.parent / c['audio'], manifest.get('loopFamily'), c.get('loopRole'), c.get('end'),
+                      (c.get('key') if c.get('keySource') != 'detected' else None) or (manifest.get('key') if manifest.get('keySource') != 'detected' else None), c.get('keyDetection') or
+                      (manifest.get('keyDetection', {}) if c['id'] == 'full' else {}))
             for c in manifest['cuts']}
 
 
@@ -119,13 +122,13 @@ def _find_stems(root, key, cut):
         if manifest.is_file():
             imported = _import_audio(manifest, manifest.stat().st_mtime_ns).get(cut_id)
         if imported is None:
-            return {}
+            return {}, []
     else:
         # A legacy family can acquire a Full master while keeping its old catalog key.
         # Look for the authored full-role cut on this recording's clock.
         for manifest in sorted(imports.glob('*/song.json')):
             for candidate in _import_audio(manifest, manifest.stat().st_mtime_ns).values():
-                folder, family, role, end = candidate
+                folder, family, role, end = candidate[:4]
                 if family == key and role == 'full' and end is not None and abs(
                         end - (cut.get('start', 0) + cut['seconds'])) < .01:
                     imported = candidate
@@ -142,17 +145,62 @@ def _find_stems(root, key, cut):
                   'O Superman - Ah': 'O Superman'}.get(key, key)
         folder = desk / 'playback' / parent
         if key == 'Bellissima' and (desk / 'playback/Bellissima - Radio Mix/drums.wav').is_file():
-            return {'drums': str(desk / 'playback/Bellissima - Radio Mix/drums.wav')}
+            folder = desk / 'playback/Bellissima - Radio Mix'
+            guides = []
         roots = [Path(os.environ.get('KARAOKE_FOUR_LIBRARY', root / 'chants-lbd/media')),
                  root / 'playground-integrated/o-superman']
         if runtime:
             roots.append(Path(runtime) / 'assets/chants')
             if key == 'Get Low':
                 guides.append(Path(runtime) / 'mockups/four-mics/media/get-low/guide.m4a')
-        guides.extend(f / (key + ' - Guide.m4a') for f in roots)
+        if not (key == 'Bellissima' and folder.name == 'Bellissima - Radio Mix'):
+            guides.extend(f / (key + ' - Guide.m4a') for f in roots)
     candidates = {'guide': guides, 'drums': [folder / 'drums.wav']}
+    fallback, observation = imported[4:] if imported else (None, {})
+    backing = folder / 'backing.wav'
+    sidecar = backing.with_suffix('.key.json')
+    if not observation and sidecar.is_file() and backing.is_file():
+        measured = json.loads(sidecar.read_bytes())
+        st = backing.stat()
+        if measured.get('audioStamp') == [st.st_size, st.st_mtime_ns]:
+            observation = measured
+    keys = source_keys(observation, fallback, cut.get('start', 0), cut['seconds'])
     return {role: str(next(p for p in paths if p.is_file())) for role, paths in candidates.items()
-            if any(p.is_file() for p in paths)}
+            if any(p.is_file() for p in paths)}, keys
+
+
+def _other_leads(zone, key, cut, stems):
+    """Pair singer editions only when their backing file and cut clock are identical."""
+    if "/" not in key or "drums" not in stems:
+        return []
+    group, cut_id = key.split("/", 1)
+    root = Path(os.environ.get("KARAOKE_DATA", zone.parent.parent))
+    imports = Path(os.environ.get("KARAOKE_IMPORTS", root / "private/linux-four/songs"))
+    folder = Path(stems["drums"]).parent
+    master = folder / "backing.wav"
+    if not master.is_file() or master.stat().st_nlink < 2:
+        return []
+    matches = {}
+    for other in imports.glob("*/" + folder.name + "/backing.wav"):
+        if other.parent == folder or not other.samefile(master):
+            continue
+        matches[other.parent.parent.name + "/" + cut_id] = other
+    sheets = []
+    if matches:
+        for entry in catalog(zone):
+            if entry.get("key") not in matches:
+                continue
+            data, sibling = _edition(zone, entry["id"])
+            if abs(sibling.get("start",0)-cut.get("start",0)) > .002 or abs(sibling["seconds"]-cut["seconds"]) > .002:
+                continue
+            lines = sibling.get("lyricLines", [])
+            if lines and lines != cut.get("lyricLines"):
+                sheets.append(dict(label=data["title"], words=lead_words(lines,cut["seconds"])))
+    return sheets
+
+
+def lead_lanes(layout):
+    return {"shared": (0,), "duet": (0,3), "trio": (0,3,2)}[layout]
 
 
 def _tracks(zone, version):
@@ -205,7 +253,7 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
         ids = [by_track[i] for i in p.get('tracks', [p.get('track')]) if i in by_track]
         if ids:
             patterns.append(dict(length=p['length'], hits=p['hits'], instruments=ids))
-    stems = {} if vocals_only else _find_stems(
+    stems, keys = ({}, []) if vocals_only else _find_stems(
         Path(os.environ.get('KARAOKE_DATA', zone.parent.parent)), data.get('key', song_id), cut)
     if 'guide' in stems:
         for voice in voices:
@@ -213,9 +261,10 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
     return dict(id=song_id, title=data['title'], artist=data.get('artist', ''), arrangement=version['id'],
                 arrangements=[dict(id=v['id'], label=v['label']) for v in versions],
                 key=data.get('key', song_id), asset=version['asset'], bars=cut['bars'],
-                firstBar=cut.get('firstBar', 1), seconds=cut['seconds'], cutStart=cut.get('start', 0),
+                firstBar=cut.get('firstBar', 1), seconds=cut['seconds'], detectedKeys=keys, cutStart=cut.get('start', 0),
                 parts=parts, voices=voices, percussion=percussion, sections=sections_from_cut(cut), patterns=patterns,
                 leadWords=lead_words(cut.get("lyricLines", []), cut["seconds"]),
+                otherLeads=_other_leads(zone, data.get("key", song_id), cut, stems),
                 stemStatus={k: k in stems for k in ('guide', 'drums')}, _stems=stems,
                 _soundfont=str(zone / 'soundfont.sf2'))
 
@@ -233,7 +282,7 @@ def _project(source, song, part, section, pairs):
     rate = float(part.get('rate', 1))
     if not math.isfinite(rate) or rate <= 0:
         raise ValueError('Phrase speed must be positive')
-    origin = part['startBar'] + float(part.get('offsetBeats', 0))/4
+    origin = part.get('phraseStartBar', part['startBar']) + float(part.get('offsetBeats', 0))/4
     repeats = part.get('repeat', False)
     stride = max(1, section['endBar'] - section['startBar']) / rate
     target_end = min(song['seconds'], dest_bars[part['endBar']])
@@ -351,7 +400,10 @@ def _echoes(events, delay, bars, edge, lo, hi):
 
 def _arranged_parts(song, sources, draft, lo, hi, solo=None):
     bars = song['bars']
+    reserved = lead_lanes(draft.get('leadLayout', 'shared'))
     for part in draft['parts']:
+        if part['mic'] in reserved:
+            continue
         if not 0 <= part['startBar'] < part['endBar'] < len(bars):
             raise ValueError('Part lies outside this recording')
         if solo is not None and solo != part['mic']:

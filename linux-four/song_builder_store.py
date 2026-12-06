@@ -1,4 +1,5 @@
 """Immutable song-builder versions shared by the browser and the operator desk."""
+from song_builder_keys import built_keys
 from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
@@ -103,6 +104,12 @@ class VersionStore:
     def save(self, draft, sources):
         created = datetime.now(timezone.utc).isoformat()
         saved = {**draft, "id": uuid4().hex, "created": created, "final": bool(draft.get("final"))}
+        if saved["song"] in sources:
+            saved["keyTimeline"] = built_keys(sources[saved["song"]], saved.get("keyChanges", []))
+        elif saved.get("keyChanges"):
+            raise ValueError("Timed key corrections require a recording")
+        else:
+            saved["keyTimeline"] = []
         with closing(self.connect()) as db, db:
             db.execute("INSERT INTO versions VALUES (?,?,?,?,?,?)",
                        (saved["id"], saved["song"], saved["name"], saved["final"], created,
