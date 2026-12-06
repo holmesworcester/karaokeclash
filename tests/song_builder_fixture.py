@@ -1,0 +1,34 @@
+"""A recording-clock test library with isolated PCM drums and a sung guide."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import wave
+
+import numpy as np
+
+root = Path(sys.argv[1])
+zone = root / "tracks/midi-zone"
+zone.mkdir(parents=True)
+subprocess.run([sys.executable, Path(__file__).with_name("midi_zone_fixture.py"), zone], check=True)
+shutil.copyfile("/usr/share/sounds/sf2/TimGM6mb.sf2", zone / "soundfont.sf2")
+edition = root / "private/linux-four/songs/studio-firework"
+audio = edition / "recording"
+audio.mkdir(parents=True)
+(edition / "song.json").write_text(json.dumps({"cuts": [{"id": "full", "audio": "recording"}]}))
+rate = 24000
+t = np.arange(8 * rate) / rate
+beat = np.maximum(0, 1 - (t % .25) / .04)
+for name, velocity in [("drums", beat * np.sin(2 * np.pi * 65 * t)),
+                       ("guide", .5 * (np.sin(4 * np.pi * t) > 0) * np.sin(2 * np.pi * 440 * t))]:
+    with wave.open(str(audio / (name + ".wav")), "wb") as stream:
+        stream.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        stream.writeframes((4000 * velocity).astype("<i2").tobytes())
+# Pick the voice-inclusive score on first load, same default ID as the published library.
+for manifest in (zone / "songs").glob("*.json"):
+    book = json.loads(manifest.read_text())
+    for cut in book["cuts"]:
+        voice = next(v for v in cut["versions"] if v["id"] == "2")
+        cut["versions"].append(dict(voice, id="dettato"))
+    manifest.write_text(json.dumps(book))

@@ -1,0 +1,372 @@
+"""Private MIDI Zone song builder. Serve this loopback listener behind the same-origin web proxy."""
+import argparse
+from contextlib import contextmanager
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+import time
+import traceback
+import unicodedata
+from urllib.parse import parse_qs, urlsplit
+
+import song_builder_audio as audio
+from song_builder_match import suggest
+from song_builder_playlist import FinishedRecordings, PREFIX
+from song_builder_store import VersionStore, database_path
+
+
+def normalized(text):
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text.casefold())
+                   if not unicodedata.combining(ch))
+
+
+def number(value, low, high, name, *, integer=False):
+    types = (int,) if integer else (int, float)
+    if type(value) not in types or not math.isfinite(value) or not low <= value <= high:
+        raise ValueError(f"{name} must be between {low} and {high}")
+    return value
+
+
+class StaleSource(ValueError):
+    pass
+
+
+def validate(draft, lead, sources):
+    for key, expected in draft.get("sourceRevisions", {}).items():
+        if key in sources and str(sources[key].get("revision")) != str(expected):
+            raise StaleSource("The source recording or bar grid was updated. Reopen the recording before saving or previewing.")
+    bars = len(lead["bars"]) - 1
+    chunks = draft.get("parts")
+    if not isinstance(chunks, list) or len(chunks) > bars * 3:
+        raise ValueError("Expected at most one chunk per mic per bar")
+    occupied = [set() for _ in range(3)]
+    for part in chunks:
+        mic = number(part["mic"], 1, 3, "Mic", integer=True)
+        first = number(part["startBar"], 0, bars - 1, "First bar", integer=True)
+        end = number(part["endBar"], first + 1, bars, "End bar", integer=True)
+        if occupied[mic - 1].intersection(range(first, end)):
+            raise ValueError(f"Overlapping chunks on Mic {mic}")
+        occupied[mic - 1].update(range(first, end))
+        instrument_ids = {p["id"] for p in lead["parts"]}
+        instruments = part.get("instruments")
+        if not isinstance(instruments, list) or set(instruments) - instrument_ids:
+            raise ValueError("Unknown backing instrument")
+        source = sources[part["sourceSong"]]
+        if part["section"] not in {s["id"] for s in source["sections"]}:
+            raise ValueError("Unknown lyric section")
+        if part["voice"] not in {v["id"] for v in source["voices"]}:
+            raise ValueError("Unknown source vocal")
+        if part.get("mode", "gated") not in ("gated", "hold"):
+            raise ValueError("Unknown gate setting")
+        if part.get("rate", 1) not in (.5, 1, 2):
+            raise ValueError("Choose half, normal or double speed")
+        number(part.get("glideMs", 0), 0, 5000, "Glide")
+        number(part.get("sustainMs", 0), 0, 5000, "Sustain")
+        number(part.get("offsetBeats", 0), -32, 32, "Beat offset")
+        delay = part.get("delay") or {}
+        beats = number(delay.get("beats", 0), 0, 16, "Delay fraction")
+        if 0 < beats < 1/16:
+            raise ValueError("Delay interval must be at least 1/16 of a beat")
+        number(delay.get("decay", 0), 0, 1, "Delay decay")
+        if delay.get("resetBar") is not None:
+            number(delay["resetBar"], 0, bars, "Delay reset bar", integer=True)
+    for mic, changes in draft.get("glideByBar", {}).items():
+        if mic not in ("1", "2", "3") or not isinstance(changes, dict):
+            raise ValueError("Invalid glide lane")
+        for bar, ms in changes.items():
+            number(int(bar), 0, bars - 1, "Glide bar", integer=True)
+            number(ms, 0, 5000, "Glide")
+    if not isinstance(draft.get("final", False), bool):
+        raise ValueError("Final must be true or false")
+
+
+class Builder:
+    def __init__(self, zone, db, recordings=None):
+        self.zone = Path(zone)
+        self.store = VersionStore(db)
+        self.finished = FinishedRecordings(recordings or self.zone.parent.parent / "private/playlist-extraction/recordings", self.zone)
+        self.workers = threading.BoundedSemaphore(2)
+        self.song_cached = lru_cache(maxsize=16)(self._read_song)
+        self.section_cache = {}
+        self.index_lock = threading.Lock()
+
+    @contextmanager
+    def work(self):
+        if not self.workers.acquire(timeout=15):
+            raise TimeoutError("Another preview is processing. Try again in a moment.")
+        try:
+            yield
+        finally:
+            self.workers.release()
+
+    def catalog(self):
+        favorites = self.store.favorites()
+        rows = []
+        for row in audio.catalog(self.zone):
+            manifest = self.zone / "songs" / (row["id"] + ".json")
+            if manifest.is_file():
+                rows.append({**row, "favorite": row["id"] in favorites, "revision": str(manifest.stat().st_mtime_ns)})
+        rows.extend({**entry, "favorite": entry["id"] in favorites} for entry in self.finished.catalog())
+        return sorted(rows, key=lambda s: (not s["favorite"], normalized(s["title"]), s["id"]))
+
+    def check_song(self, song):
+        if not isinstance(song, str) or not song or Path(song).name != song:
+            raise ValueError("Invalid song id")
+        if song.startswith(PREFIX):
+            self.finished.stamp(song)
+            return
+        if not (self.zone / "songs" / (song + ".json")).is_file():
+            raise KeyError("Unknown song")
+
+    def _read_song(self, song, arrangement, stamp, minute):
+        if song.startswith(PREFIX):
+            return self.finished.load(song, arrangement)
+        return dict(audio.load_song(self.zone, song, arrangement), revision=str(stamp))
+
+    def source(self, song, arrangement=None, snapshots=None):
+        frozen = (snapshots or {}).get(song)
+        if frozen is not None and (not arrangement or frozen["arrangement"] == arrangement):
+            return frozen
+        self.check_song(song)
+        stamp = (self.finished.stamp(song) if song.startswith(PREFIX) else
+                 (self.zone / "songs" / (song + ".json")).stat().st_mtime_ns)
+        score = self.song_cached(song, arrangement or None, stamp, int(time.monotonic() // 120))
+        reviews = self.store.reviews(song)
+        if reviews:
+            sections = []
+            for section in score["sections"]:
+                text, tags = reviews.get(section["id"], (None, None))
+                sections.append(dict(section, review=tags) if text == section["text"] else section)
+            return dict(score, sections=sections)
+        return score
+
+    def resolve(self, draft):
+        if not isinstance(draft, dict) or not isinstance(draft.get("parts"), list):
+            raise ValueError("Expected a song draft with parts")
+        base = draft.get("id") or draft.get("baseVersion")
+        snapshots = self.store.sources(base) if base else {}
+        lead = self.source(draft["song"], draft.get("arrangement"), snapshots)
+        sources = {lead["id"]: lead}
+        for part in draft["parts"]:
+            key = part["sourceSong"]
+            if key not in sources:
+                sources[key] = self.source(key, snapshots=snapshots)
+        validate(draft, lead, sources)
+        return lead, sources
+
+    def search(self, query, song=None, favorites=False):
+        terms = normalized(query).split()
+        rows = []
+        for entry in self.catalog():
+            key = entry["id"]
+            if (song and key != song) or (favorites and not entry["favorite"]):
+                continue
+            try:
+                stamp = int(entry["revision"])
+                with self.index_lock:
+                    cached = self.section_cache.get(key)
+                    if not cached or cached[0] != stamp:
+                        index = []
+                        sections = (self.finished.sections(key, stamp)["sections"] if entry.get("playlist")
+                                    else audio.section_index(self.zone, key))
+                        for s in sections:
+                            result = dict(song=key, title=entry["title"], artist=entry.get("artist", ""),
+                                          id=s["id"], label=s["label"], text=s["text"], playlist=entry.get("playlist", False))
+                            index.append((normalized(" ".join(result[k] for k in ("title", "artist", "label", "text"))), result))
+                        self.section_cache[key] = (stamp, index)
+                    index = self.section_cache[key][1]
+            except (FileNotFoundError, ValueError):
+                continue
+            for search_text, result in index:
+                if all(term in search_text for term in terms):
+                    rows.append(result)
+                    if len(rows) == 60:
+                        return rows
+        return rows
+
+
+class Handler(BaseHTTPRequestHandler):
+    def send_body(self, status, body, kind, **headers):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in headers.items():
+            self.send_header(k, str(v))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def json(self, value, status=200):
+        self.send_body(status, json.dumps(value, ensure_ascii=False, allow_nan=False,
+                                         separators=(",", ":")).encode(), "application/json; charset=utf-8")
+
+    def wav(self, render, *args, **headers):
+        with self.server.app.work(), tempfile.TemporaryDirectory(prefix="builder-preview-") as work:
+            path = Path(work) / "preview.wav"
+            render(*args, path)
+            with path.open("rb") as stream:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(path.stat().st_size))
+                self.send_header("Cache-Control", "no-store")
+                for key, val in headers.items():
+                    self.send_header(key, str(val))
+                self.end_headers()
+                shutil.copyfileobj(stream, self.wfile)
+
+    def get(self, route, args):
+        app = self.server.app
+        if route == "api/songs":
+            return self.json(app.catalog())
+        if route.startswith("api/songs/"):
+            version = args.get("version")
+            song = app.source(route.removeprefix("api/songs/"), args.get("arrangement"),
+                              app.store.sources(version) if version else None)
+            return self.json({k: v for k, v in song.items() if not k.startswith("_")})
+        if route == "api/sections":
+            return self.json(app.search(args.get("q", ""), args.get("song"), args.get("favorites") == "1"))
+        if route == "api/versions":
+            return self.json(app.store.list_versions(args.get("song")))
+        if route.startswith("api/versions/"):
+            return self.json(app.store.read(route.removeprefix("api/versions/")))
+        if route == "api/phrase":
+            snapshots = app.store.sources(args["version"]) if args.get("version") else {}
+            song = app.source(args["song"], args.get("arrangement"), snapshots)
+            section = next((s for s in song["sections"] if s["id"] == args["section"]), None)
+            if not section:
+                raise ValueError("Unknown lyric section")
+            renderer = audio.render_source_phrase if args.get("monitor") == "guide" else audio.render_phrase
+            return self.wav(renderer, song, args["section"], args["voice"],
+                            **{"X-Phrase-Start": section["start"]})
+        filename = route or "index.html"
+        if "/" in filename or filename.startswith(".") or filename.endswith((".py", ".db")):
+            raise KeyError("Unknown route")
+        static = self.server.static / filename
+        mime = {".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript",
+                ".svg": "image/svg+xml"}.get(static.suffix)
+        if not mime or not static.is_file():
+            raise KeyError("Unknown page")
+        self.send_body(200, static.read_bytes(), mime)
+
+    def post(self, route, data):
+        app = self.server.app
+        if route == "api/section-reviews":
+            song = app.source(data["song"])
+            section = next((s for s in song["sections"] if s["id"] == data["section"]), None)
+            if not section:
+                raise ValueError("Unknown lyric section")
+            if data.get("reset") is True:
+                tags = None
+            else:
+                tags = {}
+                for key in ("mood", "themes"):
+                    if key not in data:
+                        continue
+                    value = data[key]
+                    if not isinstance(value, list) or len(value) > 24 or not all(
+                            isinstance(v, str) and 0 < len(v.strip()) <= 64 for v in value):
+                        raise ValueError("Use short mood and theme labels")
+                    tags[key] = list(dict.fromkeys(v.strip().casefold() for v in value))
+                if not tags:
+                    raise ValueError("Choose moods or themes to review")
+            app.store.review(song["id"], section, tags)
+            return self.json(tags or {})
+        if route == "api/favorites":
+            app.check_song(data["song"])
+            if type(data["favorite"]) is not bool:
+                raise ValueError("Choose whether this is a top song")
+            app.store.favorite(data["song"], data["favorite"])
+            return self.json({"favorite": data["favorite"]})
+        if route == "api/matches":
+            song = app.source(data["song"], data.get("arrangement"))
+            preferences = data.get("preferences", {})
+            if not isinstance(preferences, dict):
+                raise ValueError("Invalid match preferences")
+            with app.work():
+                options = suggest(song, preferences)
+                for option in options:
+                    option["sourceRevisions"] = {song["id"]: song["revision"]}
+                return self.json(options)
+        if route == "api/versions":
+            lead, sources = app.resolve(data)
+            name = data.get("name", "").strip()
+            if not 1 <= len(name) <= 200:
+                raise ValueError("Give the version a name of up to 200 characters")
+            return self.json(app.store.save({**data, "song": lead["id"], "arrangement": lead["arrangement"],
+                                             "name": name}, sources), 201)
+        if route in ("api/preview", "api/lyrics"):
+            draft = data["draft"]
+            song, sources = app.resolve(draft)
+            if route == "api/lyrics":
+                with app.work():
+                    words = audio.compile_draft(song, sources, draft, words_only=True)["words"]
+                return self.json({"words": words, "bars": song["bars"]})
+            limit = len(song["bars"]) - 1
+            first = number(data.get("first", 0), 0, limit - 1, "Start bar", integer=True)
+            end = number(data.get("end", limit), first + 1, limit, "End bar", integer=True)
+            solo = data.get("solo")
+            if solo is not None:
+                number(solo, 1, 3, "Solo mic", integer=True)
+            return self.wav(audio.render_preview, song, sources, draft, first, end, solo)
+        raise KeyError("Unknown route")
+
+    def dispatch(self, method):
+        url = urlsplit(self.path)
+        route = url.path.lstrip("/")
+        try:
+            if method == "GET":
+                return self.get(route, {k: v[-1] for k, v in parse_qs(url.query).items()})
+            origin = self.headers.get("Origin")
+            if (origin is not None and origin not in self.server.origins) or self.headers.get_content_type() != "application/json":
+                return self.json({"error": "Send JSON from this builder's origin"}, 403)
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 < length <= 4 * 1024 * 1024:
+                raise ValueError("Invalid draft size")
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError("Expected an object")
+            self.post(route, data)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except KeyError as exc:
+            self.json({"error": str(exc.args[0])}, 404)
+        except StaleSource as exc:
+            self.json({"error": str(exc)}, 409)
+        except (ValueError, TypeError, AttributeError, FileNotFoundError) as exc:
+            self.json({"error": str(exc)}, 400)
+        except TimeoutError as exc:
+            self.json({"error": str(exc)}, 503)
+        except Exception:
+            traceback.print_exc()
+            self.json({"error": "Could not process this song. See the builder service log."}, 500)
+
+    def do_GET(self):
+        self.dispatch("GET")
+
+    def do_POST(self):
+        self.dispatch("POST")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--zone", type=Path, required=True)
+    parser.add_argument("--db", type=Path, default=database_path())
+    parser.add_argument("--port", type=int, default=8769)
+    parser.add_argument("--origin", action="append", default=[])
+    args = parser.parse_args()
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.app = Builder(args.zone, args.db)
+        server.static = Path(__file__).resolve().parents[1] / "midi-zone/builder"
+        server.origins = set(args.origin) | {f"http://127.0.0.1:{server.server_port}", f"http://localhost:{server.server_port}"}
+        print(server.server_port, flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

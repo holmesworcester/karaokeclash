@@ -1,0 +1,103 @@
+"""Read finished recordings directly from the extraction queue without publishing or modifying jobs."""
+from functools import lru_cache
+import json
+import math
+from pathlib import Path
+
+from lyric_sections import karaoke_data
+from midi_reference import read_parts
+from song_builder_audio import sections_from_cut
+
+PREFIX = "playlist-"
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+class FinishedRecordings:
+    def __init__(self, root, zone):
+        self.root = Path(root)
+        self.zone = Path(zone)
+        self.metadata = lru_cache(maxsize=1024)(self._metadata)
+        self.sections = lru_cache(maxsize=128)(self._sections)
+
+    def folder(self, song):
+        name = song.removeprefix(PREFIX)
+        if not song.startswith(PREFIX) or not name or name in (".", "..") or Path(name).name != name:
+            raise KeyError("Unknown playlist recording")
+        return self.root / name
+
+    def stamp(self, song):
+        folder = self.folder(song)
+        # The batch and lyric recovery workers publish their completion/analysis files atomically.
+        return max((folder / f).stat().st_mtime_ns for f in ("complete.json", "analysis.json"))
+
+    def _metadata(self, song, stamp):
+        analysis = read(self.folder(song) / "analysis.json")
+        return dict(id=song, title=analysis["title"], artist=analysis.get("artist", ""),
+                    revision=str(stamp), playlist=True)
+
+    def catalog(self):
+        rows = []
+        for marker in self.root.glob("*/complete.json"):
+            song = PREFIX + marker.parent.name
+            try:
+                rows.append(self.metadata(song, self.stamp(song)))
+            except (FileNotFoundError, KeyError, ValueError):
+                continue
+        return rows
+
+    def _sections(self, song, stamp):
+        folder = self.folder(song)
+        data = read(folder / "analysis.json")
+        seconds = float(read(folder / "source.json")["seconds"])
+        grid = list(data["downbeats"])
+        if len(grid) < 2 or not all(math.isfinite(t) for t in grid) or any(a >= b for a, b in zip(grid, grid[1:])):
+            raise ValueError("Recording needs a usable bar grid before it can be arranged")
+        # Preserve its detected downbeats. Extend only the partial bars at either end.
+        step = grid[1] - grid[0]
+        leading = max(0, math.ceil(grid[0] / step))
+        grid = [grid[0]-i*step for i in range(leading, 0, -1)] + grid
+        tail_step = grid[-1] - grid[-2]
+        trailing = max(0, math.ceil((seconds-grid[-1])/tail_step))
+        grid.extend([grid[-1]+i*tail_step for i in range(1, trailing+1)])
+        cut = dict(start=0, seconds=seconds, bars=grid, bpm=data["bpm"])
+        words = data["rows"]
+        aligned = {"rows": words if isinstance(words, dict) else {"lead": words}, "lyricPatterns": []}
+        regions = data.get("lyricRegions") or data.get("extraction", {}).get("regions")
+        if regions:
+            aligned["lyricRegions"] = regions
+        cut.update(karaoke_data(aligned, cut))
+        return dict(bars=grid, firstBar=1-leading, seconds=seconds, sections=sections_from_cut(cut))
+
+    def load(self, song, arrangement):
+        if arrangement and arrangement != "playlist-vocals":
+            raise ValueError("Unknown playlist arrangement")
+        folder = self.folder(song)
+        stamp = self.stamp(song)
+        data = read(folder / "analysis.json")
+        ext = data["extraction"]
+        parts, voices = [], []
+        for ident, source in ext["parts"].items():
+            if not source.get("midi") or source.get("role") in ("percussion", "accompaniment"):
+                continue
+            tracks = read_parts(folder / source["midi"])
+            notes = sorted(n for t in tracks if t["channel"] != 9 for n in t["notes"])
+            if not notes:
+                continue
+            lane = dict(id=ident, label=source["label"], notes=notes)
+            if ident == ext.get("lyricPart") or "vocal" in source.get("role", ""):
+                voices.append(lane)
+            else:
+                parts.append(lane)
+        voices.sort(key=lambda lane: lane["id"] != ext.get("lyricPart"))
+        stems = {k: str(folder / (k + ".wv")) for k in ("guide", "drums") if (folder / (k + ".wv")).is_file()}
+        for voice in voices:
+            if "guide" in stems:
+                voice["sourceAudioLabel"] = "Recorded vocal guide"
+        return dict(**self.metadata(song, stamp), **self.sections(song, stamp),
+                    arrangement="playlist-vocals", arrangements=[dict(id="playlist-vocals", label="Instruments and vocals")],
+                    key=song, cutStart=0, parts=parts, voices=voices, patterns=[],
+                    stemStatus={k: k in stems for k in ("guide", "drums")},
+                    _stems=stems, _soundfont=str(self.zone / "soundfont.sf2"))

@@ -78,3 +78,11 @@ scripts/install-downbeat-model
 scripts/install-pitch-model
 /usr/bin/python3 tests/scripted_import_smoke.py
 """
+
+[tasks.test-song-builder]
+description = "Build a timed MIDI and stem fixture, then exercise the arranger, PCM renderer, SQLite service and Chromium editor"
+run = "bash scripts/test-song-builder"
+
+[tasks.test-song-builder-library]
+description = "Verify full arrangements and saved audio against the provisioned private MIDI Zone library"
+run = "bash scripts/test-song-builder --library"

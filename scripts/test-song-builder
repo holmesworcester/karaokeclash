@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$PWD/linux-four${PYTHONPATH:+:$PYTHONPATH}"
+if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+mkdir -p build/evidence/song-builder
+if [[ ${1:-} == --library ]]; then
+    export KARAOKE_BUILDER_REAL_ZONE="${KARAOKE_MIDI_ZONE:-/mnt/storage/holmes-karaoke/tracks/midi-zone}"
+    export SONG_BUILDER_TEST_ZONE="$KARAOKE_BUILDER_REAL_ZONE"
+    /usr/bin/python3 -m unittest discover -s tests -p 'song_builder_audio_test.py' -v
+    /usr/bin/python3 -m unittest discover -s tests -p 'song_builder_match_test.py' -v
+    exec /usr/bin/python3 tests/song_builder_library.py
+fi
+work=$(mktemp -d)
+service=
+cleanup() {
+    if [[ -n $service ]]; then kill "$service" 2>/dev/null || true; wait "$service" 2>/dev/null || true; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+export KARAOKE_DATA="$work/library" KARAOKE_SONG_BUILDER_DB="$work/test.sqlite3"
+export KARAOKE_IMPORTS="$KARAOKE_DATA/private/linux-four/songs"
+export BUILDER_TEST_ZONE="$KARAOKE_DATA/tracks/midi-zone"
+/usr/bin/python3 tests/song_builder_fixture.py "$KARAOKE_DATA"
+/usr/bin/python3 -m unittest discover -s tests -p 'song_builder_audio_test.py' -v
+/usr/bin/python3 -m unittest discover -s tests -p 'song_builder_match_test.py' -v
+/usr/bin/python3 linux-four/song_builder.py --zone "$BUILDER_TEST_ZONE" --port 0 > "$work/port" 2>build/evidence/song-builder/server.log &
+service=$!
+for _ in {1..100}; do
+    if [[ -s $work/port ]]; then break; fi
+    if ! kill -0 "$service" 2>/dev/null; then cat build/evidence/song-builder/server.log; exit 1; fi
+    sleep .1
+done
+read -r port < "$work/port"
+export BUILDER_TEST_URL="http://127.0.0.1:$port/"
+/usr/bin/python3 tests/song_builder_service_test.py -v
+cp midi-zone/{package.json,package-lock.json} "$work/"
+npm ci --prefix "$work" --no-audit --no-fund
+export NODE_PATH="$work/node_modules"
+node tests/song-builder-editor.cjs "$BUILDER_TEST_URL" firework-test

@@ -259,3 +259,23 @@ Run `mise run test-downbeats` for the generated tempo-changing groove and `mise 
 Run `mise run audit-downbeats` on a provisioned library to analyze each imported Full backing (or its longest available cut). Per-edition JSON in `build/evidence/downbeats` includes predicted beat and bar times, beat counts per bar, agreement with any stored downbeats, and `matchingRuns`. Each run begins at `firstIndex` and ends at the boundary `endIndex` in the model downbeat array. For an eight-bar match, select a run at least eight bars long in each song. Check musical phrasing at both entry points. Catalog agreement is a cross-check whose value depends on the existing grid. To audition the measurements, run `python3 linux-four/downbeat_review.py "$KARAOKE_IMPORTS" build/evidence/downbeats "$PRIVATE_WEB/midi-zone/downbeats"`.
 
 Model and benchmark sources are [Beat This!](https://github.com/CPJKU/beat_this), the [small0 ONNX network](https://huggingface.co/openmirlab/beat-this-onnx), the [log-mel frontend](https://huggingface.co/tuneperfect/beat-this-onnx), and the [GTZAN beat annotations](https://github.com/TempoBeatDownbeat/gtzan_tempo_beat).
+
+### Compose a song for three mics
+
+In MIDI Zone, open **Song builder** on the lead recording's timeline. Opening a recording generates same-song accompaniment options from its timed lyrics and vocal MIDI. **Start blank** starts an empty arrangement. A star moves a recording to the top of the song list. The library also reads completed playlist extractions from the data directory while the extraction queue runs. A recording needs timed lyrics, sung MIDI and at least one pitched backing part to produce automatic options.
+
+Pick a mic and an original-song bar, search the words, then select a lyric section, its vocal line and the instrument parts to cover. **Preview lyrics** plays the selected MIDI and highlights the recording's word sheet. **Hear recorded words** plays the available vocal guide, which can combine multiple singers. Press **Place at bar** to insert the chunk. It extends to the next chunk on that mic or the end of the song. Drag its edges to adjust the boundary. Listen to a loop, the full mix or a mic solo. The mix uses the recording's drum and vocal stems wherever available.
+
+Gated notes require a sung note and a backing pitch at the same time. Gapless holds the carrier through rests. Half and double speed change the placement of syllables against the original bar grid. Glide carries forward on its mic until a later bar changes it. Sustain and beat-synced delay can extend a phrase, with a decay amount and a bar to reset echoes.
+
+The initial matcher draws its three mic lanes from the lead recording. Musical variation, lyric variety and lyric relationship can be adjusted independently. Coverage counts the written note attacks reproduced at the corresponding pitch and time. Select **Save as version** to create an immutable named take. Open a take, edit it, and save again to create another. The final checkbox marks the particular take for performance.
+
+Start the web service on the machine hosting the private library:
+
+```sh
+/usr/bin/python3 linux-four/song_builder.py --zone "$KARAOKE_DATA/tracks/midi-zone" --port 8769
+```
+
+The standalone editor is served at the root of this loopback service. For integration with a private MIDI Zone deployment, mount the service at its adjacent `builder/` route, with that prefix removed by the proxy, and pass `--origin` with the externally visible scheme, host and port. The browser never opens the database file directly. The default store is `$KARAOKE_DATA/private/song-builder/versions.sqlite3`; set `KARAOKE_SONG_BUILDER_DB` to use another location on the host. Each save retains the exact section timing, MIDI, stems and soundfont in this database. Identical assets are stored once. For a consistent backup while the service is running, use SQLite's backup command. The sibling `.media` directory is a disposable playback cache.
+
+Run `mise run test-song-builder` with system Python (3.11 or later), mido, NumPy, SciPy, libfluidsynth3, TimGM6mb, FFmpeg, Node/npm and Chrome. Set `CHROME_BIN` if Chrome is installed elsewhere. The task generates a tempo-changing fixture and stems, starts an isolated SQLite service, and runs the waveform, arrangement, persistence and browser checks. The provisioned `mise run test-song-builder-library` task uses the private MIDI Zone and its desk stems for Blue, Sweet Dreams, Closing Time, Stand by Me (orchestral) and Bellissima. CI runs the deterministic suite on pull requests and checks the provisioned library weekly and on manual dispatch. Failure metrics are written under `build/evidence/song-builder`.
