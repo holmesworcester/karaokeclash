@@ -260,6 +260,81 @@ class PlaylistDesk(unittest.TestCase):
                 self.assertFalse(restored.ready)
                 restored.window.destroy()
 
+    def test_versions_recall_knobs_midi_and_four_screens_on_the_playing_row(self):
+        from desk_midi import decode
+        from song_builder_desk_native_test import database
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, KARAOKE_SONG_BUILDER_DB=str(directory / "takes.sqlite3")))
+        self.enterContext(patch("desk.STATE", directory / "session.json"))
+        self.enterContext(patch("desk.catalog", return_value={}))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        self.windows = self.enterContext(ExitStack())
+        store, draft = database()
+        sources = store.sources(draft["id"])
+        cc = dict(source=["*", 2, "cc", 21], mode="absolute", min=0, max=1)
+        bright = store.save(dict(draft, name="Open",
+                                performanceControls=[dict(id="dj.eq.low", value=100, mapping=cc)]), sources)
+        dark = store.save(dict(draft, name="Kill", performanceControls=[
+            dict(id="dj.eq."+band, value=0, **({"mapping":cc} if band=="mid" else {}))
+            for band in ("low", "mid", "high")]), sources)
+        d = self.desk()
+        d.mic_mix.volumes[0].set_value(83)
+        d.ceiling.set_value(-9)
+        d.dj.controls["dj.eq.low"].set_value(112)
+        q = d.playlist
+        for take in (bright, dark):
+            q.enqueue("fixture")
+            item = q.entries[-1]
+            q.rows.get_selection().select_path(Gtk.TreePath.new_from_indices([len(q.entries)-1]))
+            row = next(r for r in d.versions.store if r[0] == take["id"])
+            d.versions.rows.get_selection().select_iter(row.iter)
+            self.assertEqual(item["version"], take["id"])
+            self.assertFalse(d.audio.call("playing"))
+        q.save_named("Soundcheck")
+        def ready(take):
+            limit = time.monotonic()+8
+            while not (d.ready and d.version_rack.scope == take["id"]) and time.monotonic()<limit:
+                pump(.02)
+            self.assertTrue(d.ready, d.info)
+            self.assertEqual(d.version_rack.scope, take["id"], d.info)
+        d.play.clicked()
+        ready(bright)
+        self.assertTrue(d.audio.call("playing"))
+        self.assertGreater(np.max(abs(render(d, 40000))), .015)
+        for i, pane in enumerate(d.stage.panes):
+            self.assertTrue(pane.get_mapped())
+            self.assertEqual(pane.song_for(d.backing, None)["builderMic"], i+1)
+        self.assertTrue(d.version_rack.get_mapped())
+        self.assertEqual(d.version_rack.active["dj.eq.low"].get_value(), 100)
+        q.controls["next"].clicked()
+        ready(dark)
+        self.assertTrue(d.audio.call("playing"))
+        self.assertLess(np.max(abs(render(d, 40000)[:, 24000:])), .0001)
+        maps = d.midi_map.maps
+        maps.event(decode("Actual controller", 0xb1, 21, 127), 1)
+        maps.advance(2)
+        self.assertEqual(d.dj.controls["dj.eq.mid"].get_value(), 200)
+        self.assertEqual(d.dj.controls["dj.eq.low"].get_value(), 0)
+        q.controls["previous"].clicked()
+        ready(bright)
+        maps.event(decode("Actual controller", 0xb1, 21, 0), 3)
+        maps.advance(4)
+        self.assertEqual(d.dj.controls["dj.eq.low"].get_value(), 0)
+        self.assertEqual(d.dj.controls["dj.eq.mid"].get_value(), 100)
+        self.assertEqual(d.ceiling.get_value(), -9)
+        self.assertEqual(d.mic_mix.volumes[0].get_value(), 83)
+        d.window.destroy()
+        d = self.desk()
+        ready(bright)
+        self.assertFalse(d.audio.call("playing"))
+        self.assertEqual(d.dj.controls["dj.eq.low"].get_value(), 100)
+        self.assertEqual(d.mic_mix.volumes[0].get_value(), 83)
+        d.playlist.clear()
+        self.assertFalse(d.version_rack.get_visible())
+        self.assertEqual(d.dj.controls["dj.eq.low"].get_value(), 112)
+        self.assertNotIn("dj.eq.low", d.midi_map.maps.room)
+        self.assertEqual(d.session["named_playlists"]["Soundcheck"]["entries"][1]["version"], dark["id"])
+
     @unittest.skipUnless(os.environ.get("KARAOKE_TEST_INSTALLED_PLAYLIST"), "requires installed recordings")
     def test_installed_library(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -269,6 +344,27 @@ class PlaylistDesk(unittest.TestCase):
         a, b, c = ("studio-firework/full", "studio-closing-time/full", "Get Low")
         self.queue_actions(desk, a, b, c)
         q = desk.playlist
+        desk.library.search.set_text("")
+        q.enqueue("Blue Monday")
+        q.rows.set_cursor(Gtk.TreePath.new_from_indices([len(q.entries)-1]))
+        q.title.set_text("Friday set")
+        desk.library.rows.select_row(desk.library.items["Blue Monday"])
+        q.select_row()
+        pump()
+        width = desk.window.get_allocated_width()
+        self.assertLess(desk.mic_mix.get_allocated_width(), width * .2)
+        top = desk.mic_mix.get_parent()
+        self.assertEqual(top.translate_coordinates(desk.window, 0, 0), (0, 0))
+        self.assertEqual(top.get_allocated_width(), width)
+        self.assertGreater(desk.versions.translate_coordinates(top, 0, 0)[0],
+                           q.translate_coordinates(top, 0, 0)[0])
+        for widget in (desk.ceiling, desk.midi_map.toggle, *desk.dj.controls.values(), *desk.mic_mix.volumes):
+            self.assertTrue(widget.get_mapped(), widget.get_name())
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, desk.window.get_allocated_height())
+        desk.window.draw(cairo.Context(surface))
+        output = Path("build/evidence/playlist")
+        output.mkdir(parents=True, exist_ok=True)
+        surface.write_to_png(str(output / "operator.png"))
         for key in (a, c):
             sheet = desk.stage.panes[0].song_for(desk.backing, None)
             self.assertEqual(sheet["id"], key)

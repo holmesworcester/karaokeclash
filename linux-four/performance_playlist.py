@@ -40,7 +40,9 @@ class PerformancePlaylist(Gtk.Box):
         self.scroll.add(self.rows)
 
         title = Gtk.Box(spacing=3)
-        title.pack_start(Gtk.Label(label="Playlist", xalign=0), True, True, 0)
+        self.set_name("performance-playlist")
+        self.title = Gtk.Label(label=desk.session.get("playlist_name", ""), xalign=0)
+        title.pack_start(self.title, True, True, 0)
         self.add_button(title, "save", "Save playlist by name", lambda: self.name_dialog(True), "document-save-symbolic")
         self.add_button(title, "load", "Load named playlist", lambda: self.name_dialog(False), "document-open-symbolic")
         self.pack_start(title, False, False, 0)
@@ -61,8 +63,16 @@ class PerformancePlaylist(Gtk.Box):
         self.after.append("stop", "Stop after song")
         self.after.set_active_id("continue" if desk.session.get("playlist_continue", True) else "stop")
         self.after.connect("changed", self.after_changed)
-        self.pack_start(self.after, False, False, 0)
-        self.rows.get_selection().connect("changed", lambda *_: self.sensitivity())
+        edit.pack_end(self.after, False, False, 0)
+        self.rows.get_selection().connect("changed", lambda *_: self.select_row())
+        self.rows.connect("button-release-event", lambda *_: self.select_row() or False)
+
+    def select_row(self):
+        self.sensitivity()
+        i = self.index(self.selected())
+        if i is not None:
+            item = self.entries[i]
+            self.desk.versions.show_song(item["song"], item)
 
     def add_button(self, box, ident, label, action, icon=None):
         control = (Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
@@ -100,9 +110,13 @@ class PerformancePlaylist(Gtk.Box):
         self.store.clear()
         for item in self.entries:
             current = item["id"] == self.state["current"]
-            song = self.desk.songs.get(item["song"])
+            song = self.desk.songs.get(item["song"]) or self.desk.versions.extra.get(item["song"])
             label = (" · ".join(filter(None, (song["title"], song.get("artist")))) if song
                      else item.get("label", item["song"]) + " (unavailable)")
+            version = item.get("version")
+            if version:
+                take = next((name for ident, name, _ in self.desk.versions.options(item["song"]) if ident == version), "Unavailable version")
+                label += "  ·  " + take
             it = self.store.append([item["id"], "▶" if current else "", label, 700 if current else 400])
             if item["id"] == select:
                 self.rows.get_selection().select_iter(it)
@@ -121,9 +135,10 @@ class PerformancePlaylist(Gtk.Box):
         self.desk.save()
 
     def enqueue(self, key, position=None):
-        if key not in self.desk.songs:
+        song = self.desk.songs.get(key) or self.desk.versions.extra.get(key)
+        if not song:
             return False
-        item = dict(id=uuid4().hex, song=key, label=self.desk.songs[key]["title"], targets={})
+        item = dict(id=uuid4().hex, song=key, label=song["title"], targets={}, version=self.desk.versions.default(key))
         self.entries.insert(len(self.entries) if position is None else position, item)
         self.changed(self.selected() or item["id"])
         return True
@@ -205,6 +220,7 @@ class PerformancePlaylist(Gtk.Box):
         if self.current:
             self.desk.load_playlist_item(None, False)
         self.state.update(entries=[], current=None)
+        self.desk.versions.show_song(self.desk.library.selected_key())
         self.changed()
 
     def activate(self, ident, play):
@@ -223,7 +239,9 @@ class PerformancePlaylist(Gtk.Box):
         i = (0 if direction > 0 else len(self.entries)-1) if i is None else i + direction
         if 0 <= i < len(self.entries):
             if play is None:
-                play = self.desk.resume_playing or bool(self.desk.audio.call("playing"))
+                desk = self.desk
+                play = (desk.version_autoplay if desk.preparing_version == desk.builder_request
+                        else desk.resume_playing or bool(desk.audio.call("playing")))
             self.activate(self.entries[i]["id"], play)
 
     def remember_assignment(self, lane, field, value):
@@ -248,7 +266,7 @@ class PerformancePlaylist(Gtk.Box):
 
     def check_end(self):
         d = self.desk
-        if (self.state["current"] and not self.ended and d.ready and not d.backing["loop"]
+        if (self.state["current"] and not self.ended and d.ready and d.backing and not d.backing["loop"]
                 and not d.loading and not d.pending and not d.audio.call("playing")
                 and round(d.elapsed()*48000) >= round(d.duration*48000)):
             self.ended = True
@@ -258,12 +276,16 @@ class PerformancePlaylist(Gtk.Box):
     def save_named(self, name):
         name = name.strip()
         if name:
+            self.title.set_text(name)
+            self.desk.session["playlist_name"] = name
             self.named[name] = deepcopy(self.state)
             self.changed()
 
     def load_named(self, name):
         if self.current:
             self.desk.load_playlist_item(None, False)
+        self.title.set_text(name)
+        self.desk.session["playlist_name"] = name
         self.state = self.desk.session["playlist"] = deepcopy(self.named[name])
         self.ended = False
         if self.current:

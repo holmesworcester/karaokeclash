@@ -38,6 +38,8 @@ struct Lane {
     RoomReverb room, sideRoom;
     std::atomic<float> roomMix{0};
     std::atomic<float> talSourceLevel{0};
+    std::atomic<float> volume{1};
+    float outputGain = -1; // Adopt the saved fader on the first callback.
     float sourceGain = 0;
     float filtered = 0, sideFiltered = 0;
     void prepare(double rate) {
@@ -79,7 +81,7 @@ struct FourMixer {
     }
     template <class Transform>
     void renderCaptured(float *left, float *right, unsigned n, Transform transform,
-                        unsigned testing = 0, int carrierLane = -1) {
+                        unsigned testing, int carrierLane, Block &backingLeft, Block &backingRight) {
         auto rev = revision.load();
         if (rev != lastRevision) {
             time = sync.load();
@@ -131,6 +133,7 @@ struct FourMixer {
                 l.effect.deselect();
                 l.peak = 0;
                 l.sourceGain = 0;
+                l.outputGain = l.volume.load();
                 continue;
             }
             for (unsigned i = 0; i < n; i++) {
@@ -196,11 +199,11 @@ struct FourMixer {
                 if (preview && tempo > 0) speed = bpm.load()/tempo;
                 l.effect.process(l.signal.data(), n, start, *score, vocode ? voice : 0, speed,
                                  preview, monitor ? rawCarrier.data() : nullptr,
-                                 monitor ? carrierSide.data() : nullptr, side.data());
+                                 monitor ? carrierSide.data() : nullptr, side.data(), beat, j);
                 if (monitor)
                     for (unsigned i = 0; i < n; ++i) {
-                        left[i] += .5f * (rawCarrier[i]-carrierSide[i]);
-                        right[i] += .5f * (rawCarrier[i]+carrierSide[i]);
+                        backingLeft[i] = .5f * (rawCarrier[i]-carrierSide[i]);
+                        backingRight[i] = .5f * (rawCarrier[i]+carrierSide[i]);
                     }
             } else {
                 l.effect.deselect();
@@ -246,9 +249,13 @@ struct FourMixer {
                             beat * division[std::clamp(int(l.knobs[4]), 0, 5)], l.knobs[5] * .01f);
             l.room.process(l.signal.data(), n, l.roomMix.load());
             l.sideRoom.process(side.data(), n, l.roomMix.load());
+            const float target = l.volume.load();
+            if (l.outputGain < 0) l.outputGain = target;
+            const float gainStep = 1.f / (.015 * rate);
             for (unsigned i = 0; i < n; i++) {
-                left[i] += l.signal[i] - side[i];
-                right[i] += l.signal[i] + side[i];
+                l.outputGain += std::clamp(target - l.outputGain, -gainStep, gainStep);
+                left[i] += l.outputGain * (l.signal[i] - side[i]);
+                right[i] += l.outputGain * (l.signal[i] + side[i]);
             }
         }
         time += n / rate;

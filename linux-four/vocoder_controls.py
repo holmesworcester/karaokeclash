@@ -41,6 +41,7 @@ class VocoderControls(Gtk.Box):
 
         self.menu = Gtk.MenuButton(label="Vocoder…")
         self.popover = Gtk.Popover.new(self.menu)
+        self.menu.set_name(f"mic.{lane+1}.vocoder.open")
         self.menu.set_popover(self.popover)
         self.menu.set_no_show_all(True)
         self.inline = Gtk.Box()
@@ -53,6 +54,7 @@ class VocoderControls(Gtk.Box):
         self.preset_label = Gtk.Label(label="Preset")
         header.add(self.preset_label)
         self.preset = Gtk.ComboBoxText()
+        self.preset.set_name(f"mic.{lane+1}.vocoder.preset")
         self.preset.get_accessible().set_name(f"{mic} vocoder preset")
         self.presets = {"Balanced": [param[-1] for param in VOCODER_PARAMS], **VOCODER_PRESETS}
         for name in (*self.presets, "Custom"):
@@ -105,6 +107,7 @@ class VocoderControls(Gtk.Box):
         audio.call("tal_source_level", lane, self.source.get_value())
 
         self.reset = Gtk.Button(label="Reset")
+        self.reset.set_name(f"mic.{lane+1}.vocoder.reset")
         self.reset.get_accessible().set_name(f"{mic} reset vocoder controls")
         self.reset.set_tooltip_text("Restore the Balanced preset and full stereo width")
         self.reset.connect("clicked", self.reset_controls)

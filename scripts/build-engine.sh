@@ -27,7 +27,7 @@ if [[ "$harmony" -nt "$engine" || ! -f "$engine" || "$0" -nt "$engine" || "$runt
     g++ -std=c++17 -O3 -fPIC -shared -Wl,-z,defs -Wl,-Bsymbolic-functions \
         "${flags[@]}" "-I$workers" "-I$repo/native" -I"$sdk" "-DKARAOKE_TAL_PATH=\"$tal\"" \
         "-DKARAOKE_CHORALE_PATH=\"$chorale\"" \
-        "$repo/native/engine.cpp" "$repo/native/ScoredVst.cpp" "$harmony" "$runtime/desk.so" -ldl -ljack -o "$output"
+        "$repo/native/engine.cpp" "$repo/native/DeskMidi.cpp" "$repo/native/ScoredVst.cpp" "$harmony" "$runtime/desk.so" -ldl -ljack -o "$output"
     mv "$output" "$engine"
 fi
 realpath "$engine"

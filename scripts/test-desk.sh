@@ -2,12 +2,13 @@
 set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+if [[ ${1:-} != --playlist-installed ]]; then export KARAOKE_SONG_BUILDER_DB="$work/versions.sqlite3"; fi
 cases=(discover -v -s tests -p 'test*.py')
 if [[ ${1:-} == --source ]]; then
     export KARAOKE_DESK_ASSETS="$work/empty-desk-assets"
     cases=(-v test_midi_catalog test_repeating_parts test_local_midi_model test_starred_arrangements.StarredArrangements.test_full_performance_uses_the_recording_clock_and_separate_practice_words
            test_voice_state test_midi_versions test_held_effects test_audio_routing
-           test_polyphonic_carrier test_screens test_routing test_mic_effects test_vocal_toggle
+           test_polyphonic_carrier test_screens test_routing test_mic_effects test_dj_effects test_vocal_toggle
            test_performance_midi test_catalog_rhythm test_midi_reference test_stem_phrasing test_scored_phrases test_stem_score_review test_import_bass test_song_import
            test_song_loops.SongLoops.test_import_preserves_pickup_and_gate_on_every_repeat
            test_tempo.RoomTempo.test_global_tempo_edit_keeps_a_pending_fractional_handoff_and_pitch
@@ -21,8 +22,11 @@ elif [[ ${1:-} == --playlist || ${1:-} == --playlist-installed ]]; then
     if [[ $1 == --playlist-installed ]]; then
         export KARAOKE_TEST_INSTALLED_PLAYLIST=1
     fi
+elif [[ ${1:-} == --performance-mix ]]; then
+    cases=(-v test_dj_effects test_audio_routing.AudioRouting.test_dj_eq_kills_drums_and_midi_monitor_together
+           test_mic_effects.MicEffects.test_four_faders_and_shared_compression_in_the_rendered_mix)
 elif [[ ${1:-} == --routing ]]; then
-    cases=(-v test_audio_routing test_tempo test_held_effects test_atc_carrier test_vocoder_bass test_voice_state)
+    cases=(-v test_audio_routing test_dj_effects test_tempo test_held_effects test_atc_carrier test_vocoder_bass test_voice_state)
 elif [[ ${1:-} == --import-scope ]]; then
     cases=(-v test_song_import.SongRequests.test_desk_service_stop_leaves_codex_in_its_own_scope)
     export KARAOKE_TEST_IMPORT_SCOPE=1
@@ -42,18 +46,45 @@ if [[ -z ${KARAOKE_RUNTIME:-} ]]; then
     tar -xzf "$work/$archive" -C "$work"
     KARAOKE_RUNTIME="$work/KaraokePlayground-4-linux-x86_64"
 fi
+if [[ ${1:-} == --midi-map ]]; then
+    export KARAOKE_RUNTIME KARAOKE_TEST_MIDI=1
+    export KARAOKE_STATE="$work/session.json" KARAOKE_IMPORTS="$work/songs" KARAOKE_DATA="$work/data"
+    export KARAOKE_DESK_ASSETS="$work/assets" KARAOKE_MIDI_ZONE="$work/midi-zone"
+    export PIPEWIRE_RUNTIME_DIR="$work/pw" PIPEWIRE_REMOTE=pipewire-0 PIPEWIRE_RATE=1/48000 PIPEWIRE_LATENCY=256/48000
+    export KARAOKE_DESK_ENGINE
+    KARAOKE_DESK_ENGINE=$(scripts/build-engine.sh "${KARAOKE_LINUX_BUILD:-$KARAOKE_RUNTIME/build/linux-four}")
+    export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1
+    export PYTHONPATH="$PWD/tests:$PWD/linux-four:$KARAOKE_RUNTIME/linux-four"
+    mkdir -m 700 "$PIPEWIRE_RUNTIME_DIR" "$KARAOKE_IMPORTS"
+    mkdir -p build/evidence
+    pipewire >build/evidence/midi-pipewire.log 2>&1 &
+    server=$!
+    trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; rm -rf "$work"' EXIT
+    for attempt in {1..100}; do
+        [[ -S "$PIPEWIRE_RUNTIME_DIR/$PIPEWIRE_REMOTE" ]] && break
+        sleep .05
+    done
+    [[ -S "$PIPEWIRE_RUNTIME_DIR/$PIPEWIRE_REMOTE" ]]
+    jack=()
+    if command -v pw-jack >/dev/null; then jack=(pw-jack); fi
+    xvfb-run -a -s "-screen 0 1920x1440x24" "${jack[@]}" /usr/bin/python3 -m unittest -v test_desk_midi
+    exit
+fi
 if [[ $# == 0 ]]; then
     export KARAOKE_TTS_MODEL_DIR="${KARAOKE_TTS_MODEL_DIR:-$work/kokoro-v1}"
     scripts/install-speech-model "$KARAOKE_TTS_MODEL_DIR"
 fi
-if [[ ${1:-} != --source && ${1:-} != --playlist ]]; then scripts/desk-data link; fi
-if [[ ${1:-} != --playlist* ]]; then
-    scripts/install-downbeat-model
-    scripts/install-transcript-model
+if [[ ${1:-} != --performance-mix ]]; then
+    if [[ ${1:-} != --source && ${1:-} != --playlist ]]; then scripts/desk-data link; fi
+    if [[ ${1:-} != --playlist* ]]; then
+        scripts/install-downbeat-model
+        scripts/install-key-model
+        scripts/install-transcript-model
+    fi
+    scripts/install-pitch-model
+    scripts/install-tal-vst3
+    scripts/install-chorale-vst3
 fi
-scripts/install-pitch-model
-scripts/install-tal-vst3
-scripts/install-chorale-vst3
 KARAOKE_DESK_ENGINE=$(scripts/build-engine.sh "${KARAOKE_LINUX_BUILD:-$KARAOKE_RUNTIME/build/linux-four}")
 export KARAOKE_STATE="$work/session.json"
 if [[ ${1:-} != --playlist-installed ]]; then export KARAOKE_MIDI_ZONE="$work/midi-zone"; fi

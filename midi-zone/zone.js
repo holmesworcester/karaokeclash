@@ -84,17 +84,15 @@ async function play(){
 }
 function applyVoice(){
   if(!sound)return;
-  const vox=el('sound').value==='vox';
+  const mode=el('sound').value;
   for(const [i,channel] of sound.midiChannels.entries()){
     if(i%16===9)continue;
+    const parts=tracks.filter(p=>p.channel===i);
     channel.setSystemParameter('presetLock',false);
-    if(vox){
+    if(mode==='vox' || (mode==='lead' && parts.some(p=>vocalRole(p.name)==='lead'))){
       sound.programChange(i,54); // GM Synth Voice
       channel.setSystemParameter('presetLock',true);
-    }else{
-      const part=tracks.find(p=>p.channel===i);
-      if(part)sound.programChange(i,part.program??0);
-    }
+    }else if(parts.length)sound.programChange(i,parts[0].program??0);
   }
 }
 function barPosition(t){
@@ -318,6 +316,11 @@ function draw(){
   }
   const phase=barPosition(t), number=cut.firstBar+Math.floor(phase);
   const beat=1+Math.floor((phase-Math.floor(phase))*4);
+  const full=song.cuts.find(c=>c.id==='full');
+  const positionInFull=t+(cut.start||0)-(full?.start||0);
+  const builder=new URLSearchParams({song:song.id,bar:Math.floor(phase),time:positionInFull.toFixed(2)});
+  if(full?.versions.some(v=>v.id===version?.id))builder.set('arrangement',version.id);
+  el('open-builder').href='./builder/?'+builder;
   el('bar').textContent=number<1?'Pickup':'Bar '+number+' · Beat '+beat;
   for(let q=Math.ceil(barPosition(left)*4);q<=Math.floor(barPosition(left+span)*4);q++){
     const xx=Math.round(x(barTime(q/4)))+.5,down=q%4===0;
@@ -668,7 +671,13 @@ el('beat-ambiguous').onchange=()=>{
 };
 el('seek').oninput=e=>userSeek(Number(e.target.value));el('chorus').onclick=()=>userSeek(cut.chorus);
 el('loop').onclick=()=>{if(patternEnd!==null){clearPatternLoop();return;}loop=!loop;loopFrom=now();el('loop').setAttribute('aria-pressed',String(loop));};
+const soundChoice='midi-zone-sound';
+try{
+  const saved=localStorage.getItem(soundChoice);
+  if([...el('sound').options].some(o=>o.value===saved))el('sound').value=saved;
+}catch{}
 el('sound').onchange=()=>{
+  try{localStorage.setItem(soundChoice,el('sound').value);}catch{}
   if(!sequencer||recorded)return;
   const t=now();applyVoice();sequencer.currentTime=t;
 };

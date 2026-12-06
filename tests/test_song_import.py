@@ -210,7 +210,12 @@ class SongRequests(unittest.TestCase):
         self.assertEqual(request["plan"], PLAN)
         self.assertEqual(calls, ["demucs","ctc","dettato"])
         vocals.assert_called_once()
-        full, = import_queue.read(target/"song.json")["cuts"]
+        published = import_queue.read(target/"song.json")
+        self.assertEqual(published["keySource"], "detected")
+        self.assertEqual(published["key"], published["keyDetection"]["key"])
+        self.assertEqual(published["keyDetection"]["sections"],
+                         import_queue.read(job/"analysis.json")["keyDetection"]["sections"])
+        full, = published["cuts"]
         self.assertTrue(full["lyricRegions"])
         self.assertEqual(full["extraction"]["plan"], PLAN)
         self.assertEqual((target/"all-parts.mid").read_bytes(), (target/full["extraction"]["arrangementMidi"]).read_bytes())
@@ -271,8 +276,22 @@ class SongRequests(unittest.TestCase):
         self.meta.pop("gridReview")
         import_queue.save(self.root / "analysis.json", self.meta)
         import_queue.save(self.root / "detected-bars.json", grid)
-        release = publish(self.root, self.root / "backing.wav", self.imports, 4)
-        full = import_queue.read(release / "song.json")["cuts"][0]
+        from song_key import KeyDetector
+        measure = KeyDetector.measure
+        def edit_during_measurement(detector, audio, bars=()):
+            if audio.parent.name == "teaser":
+                edited = import_queue.read(self.root / "analysis.json")
+                edited["key"] = "D Dorian"
+                import_queue.save(self.root / "analysis.json", edited)
+            return measure(detector, audio, bars)
+        with patch.object(KeyDetector, "measure", edit_during_measurement):
+            release = publish(self.root, self.root / "backing.wav", self.imports, 4)
+        published = import_queue.read(release / "song.json")
+        analysis = import_queue.read(self.root / "analysis.json")
+        self.assertEqual(published["key"], analysis["key"])
+        self.assertEqual(analysis["keyDetection"]["disagreesWith"], "D Dorian")
+        self.assertEqual(published["keySource"], "provided")
+        full = published["cuts"][0]
         self.assertEqual(full["downbeats"], grid["downbeats"])
         self.assertEqual(full["extraction"]["fourBeatRuns"],
                          [dict(firstIndex=0, endIndex=4, start=0, end=8)])

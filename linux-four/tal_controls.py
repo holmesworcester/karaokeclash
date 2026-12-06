@@ -22,11 +22,12 @@ OSCILLATORS = {"noisevolume", "pulsevolume", "sawvolume", "suboscvolume", "osctr
 
 
 class TalControls(Gtk.Box):
-    def __init__(self, audio, lane, saved, save):
+    def __init__(self, audio, lane, saved, save, mappings=()):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         self.set_tooltip_text("Edit TAL-Vocoder-2 plug-in parameters")
         self.audio, self.lane, self.saved, self.save = audio, lane, saved, save
         self.params = audio.tal_parameters(lane)
+        self.mappings = mappings
         self.bind_control = None
         self.sliders = {}
         self.midi = {}
@@ -73,6 +74,7 @@ class TalControls(Gtk.Box):
 
         dial = Dial(title, 0, 1, self.value(index), param.initial, "",
                     step=1/param.steps if param.steps else .001, formatter=display)
+        dial.midi_discrete = bool(param.steps)
         dial.set_sensitive(not param.flags & 2)
         dial.connect("value-changed", lambda w: self.store(index, w.get_value()))
         self.sliders[index] = dial
@@ -92,9 +94,11 @@ class TalControls(Gtk.Box):
         self.stack = Gtk.Stack()
         self.stack.set_vhomogeneous(False)
         tabs = Gtk.StackSwitcher(stack=self.stack)
+        tabs.set_name(f"mic.{self.lane+1}.tal.tab")
         tabs.get_accessible().set_name("TAL parameter group")
         header.add(tabs)
         reset = Gtk.Button(label="Reset")
+        reset.set_name(f"mic.{self.lane+1}.tal.reset")
         reset.set_tooltip_text("Reset TAL settings on this pane")
         reset.connect("clicked", self.reset)
         header.pack_end(reset, False, False, 0)
@@ -144,23 +148,42 @@ class TalControls(Gtk.Box):
         channel = Gtk.SpinButton.new_with_range(1, 16, 1)
         number = Gtk.SpinButton.new_with_range(0, 129, 1)
         for row, (name, widget) in enumerate((("Channel", channel), ("Controller", number))):
+            widget.set_name(f"mic.{self.lane+1}.tal.{name.lower()}")
+            widget.midi_discrete = True
             widget.get_accessible().set_name("MIDI " + name.lower())
             grid.attach(Gtk.Label(label=name, xalign=0), 0, row, 1, 1)
             grid.attach(widget, 1, row, 1, 1)
         grid.attach(Gtk.Label(label="Value", xalign=0), 0, 2, 1, 1)
-        def select(*_):
-            old = grid.get_child_at(1, 2)
-            if old:
-                self.sliders.pop(self.midi_index, None)
-                old.destroy()
-            index = self.midi.get((channel.get_value_as_int()-1, number.get_value_as_int()))
-            if index is not None:
-                self.midi_index = index
-                slider = self.scale(index, "MIDI controller value")
+        values = Gtk.Stack()
+        grid.attach(values, 1, 2, 1, 1)
+        blank = Gtk.Label()
+        values.add_named(blank, "empty")
+
+        def mapped(i):
+            return f"mic.{self.lane+1}.tal.{self.params[i].id}" in self.mappings
+
+        def slider_for(i):
+            if i not in self.sliders:
+                slider = self.scale(i, "MIDI controller value")
                 if self.bind_control:
-                    self.bind_control(index, slider)
-                grid.attach(slider, 1, 2, 1, 1)
+                    self.bind_control(i, slider)
+                values.add_named(slider, str(i))
                 slider.show()
+            return self.sliders[i]
+
+        # A hardware binding still owns its parameter when the user edits another CC.
+        for i in self.midi.values():
+            if mapped(i):
+                slider_for(i)
+        self.midi_index = None
+
+        def select(*_):
+            index = self.midi.get((channel.get_value_as_int()-1, number.get_value_as_int()))
+            previous = self.midi_index
+            values.set_visible_child(slider_for(index) if index is not None else blank)
+            self.midi_index = index
+            if previous is not None and previous != index and not mapped(previous):
+                self.sliders.pop(previous).destroy()
         channel.connect("value-changed", select)
         number.connect("value-changed", select)
         select()

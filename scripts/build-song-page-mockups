@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+site=${1:?Pass a private output directory for Blue audio and timed words}
+mkdir -p "$site"
+export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+library=${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}
+/usr/bin/python3 scripts/export-song-page-mockup.py --output "$site" \
+    --db "${MOCKUP_DB:-$library/private/song-builder/versions.sqlite3}" \
+    --zone "${KARAOKE_MIDI_ZONE:-$library/tracks/midi-zone}"
+cp prototypes/song-page/*.html prototypes/song-page/*.css prototypes/song-page/*.js "$site/"
+cp midi-zone/builder/player.js "$site/"

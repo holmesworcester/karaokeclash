@@ -26,16 +26,25 @@ from audio import IDS, PARAMS, VOICES, decode
 from audience import Audience, MIC_NAMES, grid_position, mic_panel, transport_bar
 from playback import catalog, playback_files
 from routing import SongLibrary, SongTarget
+from desk_layout import arrange, skin
+from playlist_versions import VersionPane
+from version_rack import VersionRack
 from performance_playlist import PerformancePlaylist
 from song_import import SongImport
+import song_builder_desk
 from test_mode import TestMode, VOCAL_SOURCES
 from dial import Dial
+from dj_controls import DjControls
+from mic_mix import COMPRESSOR_FIELDS, MicMix
 from tal_controls import TalControls, TITLES
 from vocoder_controls import VocoderControls, VOCODER_PARAMS, VOCODER_HINTS, VOCODER_PRESETS
+from midi_map_ui import MidiMap
 from midi_versions import VERSIONS
 from midi_catalog import current_song
 from pane_presets import PanePresets
-from library import lyric_position, resolve, scale_mask
+from library import lyric_position, position, resolve, scale_mask
+from key_editor import KeyEditor
+from song_key import playback_key
 
 BACKING_MIXES = {"full": "Full", "stripped": "Stripped", "carrier": "MIDI carrier",
                  "stripped_midi": "Stripped + MIDI"}
@@ -49,14 +58,17 @@ STATE = Path(
 )
 
 
-def button(text, action):
+def button(text, action, ident=None):
     b = Gtk.Button(label=text)
+    if ident:
+        b.set_name(ident)
     b.connect("clicked", lambda _: action())
     return b
 
 
-def picker(label, items, select, disabled=lambda _: False):
+def picker(label, items, select, current, disabled=lambda _: False):
     b = Gtk.MenuButton(label=label)
+    b.midi_choices = lambda: ([k for k, _ in items() if not disabled(k)], current(), select)
     pop = Gtk.Popover.new(b)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=7)
     search = Gtk.SearchEntry(placeholder_text="Filter choices")
@@ -102,15 +114,18 @@ def strip(lyrics):
         anchor="natural",
         playback_mode="full",
         midi_version="all",
+        midi_hold=False,
         test_source="auto",
         muted=False,
         voice=0,
         pulse=False,
         delay=False,
         compressor=True,
+        volume=100,
         reverb=0,
         lead=70,
         stereo_width=100,
+        harmony_register=2,
         tal_source_level=0,
         tal_params={},
         vocoder=[default for _, _, _, _, default in VOCODER_PARAMS],
@@ -167,6 +182,7 @@ def settings():
                 s.pop("test_source", None)
             if s.get("midi_version") not in VERSIONS:
                 s["midi_version"] = "all"
+            s["midi_hold"] = s.get("midi_hold") is True
             knobs = s.get("vocoder")
             defaults = [spec[-1] for spec in VOCODER_PARAMS]
             if isinstance(knobs, list) and len(knobs) == 4:
@@ -181,6 +197,10 @@ def settings():
             params = s.get("tal_params")
             s["tal_params"] = {k: v for k, v in params.items() if isinstance(v, (int, float))
                                and 0 <= v <= 1} if isinstance(params, dict) else {}
+            if s.get("harmony_register") not in (-2, -1, 0, 1, 2, 3):
+                s.pop("harmony_register", None)
+            volume = s.get("volume", 100)
+            s["volume"] = max(0, min(200, volume)) if isinstance(volume, (int, float)) and np.isfinite(volume) else 100
             width = s.get("stereo_width", 100)
             s["stereo_width"] = max(0, min(100, width)) if isinstance(width, (int, float)) else 100
             dry = s.get("tal_source_level", 0)
@@ -238,6 +258,9 @@ def update_label(widget, text):
 class Desk:
     def __init__(self):
         self.songs = calibrated_catalog(catalog())
+        self.builder_songs = {}
+        self.builder_request = 0
+        self.preparing_version = None
         self.session = settings()
         self.strips = self.session["strips"]
         self.audio = Audio()
@@ -262,6 +285,7 @@ class Desk:
         self.loop_choices = {}
         self.slot_clocks = {}
         self.native_panes = {}
+        self.tuning = {}
         self.actions = {}
         self.nudges = {}
         self.master_clock = None
@@ -269,7 +293,7 @@ class Desk:
         self.loop_controls = {}
         self.shown_source = (0, None)
         self.backing_slot = None
-        self.resume_at = 0
+        self.seek_on_load = None
         self.resume_playing = False
         self.bar_pairs = {}
         self.hear_modes = []
@@ -278,6 +302,7 @@ class Desk:
         self.mix_controls = {}
         self.midi_controls = []
         self.preset_controls = []
+        self.compressor_controls = []
         self.closed = False
         self.dirty = 0
         self.muted = False
@@ -289,28 +314,33 @@ class Desk:
         self.window = Gtk.Window(title="Karaoke Playground 4")
         display = self.window.get_display()
         work = (display.get_primary_monitor() or display.get_monitor(0)).get_workarea()
-        self.window.set_default_size(min(1750, work.width - 24), min(1320, work.height - 64))
+        self.window.set_default_size(work.width, work.height)
+        self.window.maximize()
+        skin(self.window)
         self.window.connect("destroy", self.close)
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=8)
-        # Preserve the full mic racks at smaller desktop sizes.
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroll.add(outer)
-        self.window.add(scroll)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        self.window.add(outer)
         self.stage = Audience(self)
         header = Gtk.Box(spacing=6)
-        self.play = button("Play", self.play_pause)
+        self.midi_map = MidiMap(self.window, self.session, self.save, self.audio.lib)
+        self.play = button("Play", self.play_pause, "transport.play")
+        self.play.midi_state = lambda: self.resume_playing if self.loading and not self.ready else self.audio.call("playing")
         self.play.set_tooltip_text("Play or pause (Space)")
         self.play.set_name("transport.play")
         self.playlist = PerformancePlaylist(self)
         self.library = SongLibrary(self.playlist.enqueue)
+        self.versions = VersionPane(self)
+        self.library.browse_song = self.versions.show_song
+        self.version_rack = VersionRack(self)
         self.test = TestMode(self)
         self.window.connect("key-press-event", self.transport_key)
         self.stage.connect("key-press-event", self.transport_key)
         self.mute = Gtk.ToggleButton(label="Mute all")
+        self.mute.set_name("master.mute")
         self.mute.set_active(self.session.get("muted", False))
         self.mute.connect("toggled", self.master)
         self.ceiling = Gtk.SpinButton.new_with_range(-24, -1, 1)
+        self.ceiling.set_name("master.ceiling")
         self.ceiling.set_value(self.session["ceiling"])
         self.ceiling.connect("value-changed", self.master)
         self.loop_style = Gtk.CssProvider()
@@ -330,18 +360,28 @@ class Desk:
             self.mute,
             Gtk.Label(label="Ceiling dBFS"),
             self.ceiling,
-            button("Audio I/O", self.devices),
-            button("Audience ↗", self.show_stage),
+            button("Audio I/O", self.devices, "desk.audio_io"),
+            button("Audience ↗", self.show_stage, "desk.audience"),
+            self.midi_map.toggle, self.midi_map.status,
         ]:
             header.pack_start(w, False, False, 0)
-        outer.pack_start(header, False, False, 0)
+        self.dj = DjControls(self.audio, self.session, self.save)
         bar = Gtk.Box(spacing=8)
         self.time = Gtk.Label(label="0:00")
         self.seek = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.01)
+        self.seek.set_name("transport.seek")
+        self.seek.midi_discrete = True
         self.seek.set_draw_value(False)
         self.seek.set_hexpand(True)
         self.seek.connect("value-changed", self.seek_change)
+        self.room_back = button("◀", lambda: self.queue_moves(self.loop_controls, -1), "transport.previous_bar")
+        self.room_forward = button("▶", lambda: self.queue_moves(self.loop_controls, 1), "transport.next_bar")
+        for arrow, hint in ((self.room_back, "Move all panes back one bar"),
+                            (self.room_forward, "Move all panes forward one bar")):
+            arrow.get_accessible().set_name(hint)
+            arrow.set_tooltip_text(hint + " on the launch grid")
         self.tempo = Gtk.SpinButton.new_with_range(20, 999, .1)
+        self.tempo.set_name("transport.bpm")
         self.tempo.set_digits(1)
         self.tempo.get_accessible().set_name("Global BPM")
         self.tempo.set_tooltip_text("Tempo for all songs and panes")
@@ -350,6 +390,7 @@ class Desk:
         self.audio.call("tempo", self.tempo.get_value())
         self.tempo.connect("value-changed", self.tempo_changed)
         self.quant = Gtk.ComboBoxText()
+        self.quant.set_name("transport.quantization")
         self.quant.get_accessible().set_name("Launch quantization")
         for ident, title in [("cycle", "Next loop"), ("8", "8 bars"), ("4", "4 bars"), ("2", "2 bars"),
                              ("1", "1 bar"), (".5", "½ bar"), (".25", "¼ bar"),
@@ -358,57 +399,42 @@ class Desk:
         if not self.quant.set_active_id(self.session.get("quantization", "cycle")):
             self.quant.set_active_id("cycle")
         self.quant.connect("changed", self.quant_changed)
+        self.key_editor_button = button("Edit keys…", self.edit_keys)
+        self.key_editor_button.set_sensitive(False)
         bar.add(self.time)
+        bar.add(self.room_back)
         bar.add(self.seek)
+        bar.add(self.room_forward)
+        bar.add(self.key_editor_button)
         bar.add(Gtk.Label(label="BPM"))
         bar.add(self.tempo)
         bar.add(Gtk.Label(label="Launch on"))
         bar.add(self.quant)
-        outer.pack_start(bar, False, False, 0)
-        grid = Gtk.Grid(
-            column_homogeneous=True,
-            row_homogeneous=False,
-            column_spacing=8,
-            row_spacing=8,
-        )
-        body = Gtk.Box(spacing=8)
-        outer.pack_start(body, True, True, 0)
-        library = Gtk.Box(
-            orientation=Gtk.Orientation.VERTICAL, spacing=8, width_request=215
-        )
-        search = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        search.pack_start(Gtk.Label(label="Song search", xalign=0), False, False, 0)
-        search.pack_start(self.library, True, True, 0)
-        actions = Gtk.Box(spacing=3)
-        for ident, label, action in (("enqueue", "Enqueue", self.playlist.enqueue),
-                                     ("play_next", "Play next", self.playlist.play_next)):
-            self.playlist.add_button(actions, ident, label, lambda fn=action: fn(self.library.selected_key()))
-        self.playlist.add_button(actions, "insert", "Insert before selected row",
-                                 lambda: self.playlist.enqueue(self.library.selected_key(),
-                                                               self.playlist.index(self.playlist.selected())),
-                                 "list-add-symbolic")
-        search.pack_end(actions, False, False, 0)
-        split = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
-        split.pack1(search, True, False)
-        split.pack2(self.playlist, True, False)
-        library.pack_start(split, True, True, 0)
-        library.add(Gtk.Separator())
         self.jobs = SongImport(self)
-        library.pack_start(self.jobs, False, False, 0)
-        body.pack_start(library, False, False, 0)
-        body.pack_start(grid, True, True, 0)
-        for i in range(4):
-            frame = Gtk.Frame()
-            grid.attach(frame, i % 2, i // 2, 1, 1)
-            frame.add(mic_panel(i, self.cell(i)))
+        import_button = Gtk.MenuButton(label="Add song…")
+        import_button.set_name("library.import")
+        pop = Gtk.Popover.new(import_button)
+        pop.add(self.jobs)
+        import_button.set_popover(pop)
+        self.jobs.show_all()
+        header.pack_start(import_button, False, False, 0)
+        arrange(self, outer, header, bar)
+        self.library.rows.connect("row-selected", lambda _, row: self.versions.show_song(row.key)
+                                  if row and hasattr(row, "key") else None)
         self.status = Gtk.Label(xalign=0)
         self.status.set_ellipsize(3)
         outer.pack_start(self.status, False, False, 0)
         self.info = ""
         self.refresh_lists()
         self.refresh_loop_controls()
+        self.device_dialog = self.build_devices()
+        self.midi_map.discover(self.device_dialog)
+        self.midi_map.discover(outer)
+        self.window.connect("focus-in-event", self.refresh_versions)
         self.window.show_all()
         self.configure()
+        self.version_rack.select()
+        self.restore_builder_mix()
         self.master()
         self.apply_mutes()
         self.seek.set_sensitive(False)
@@ -423,6 +449,8 @@ class Desk:
 
     def flush(self):
         self.dirty = 0
+        if hasattr(self, "version_rack"):
+            self.version_rack.capture()
         STATE.parent.mkdir(parents=True, exist_ok=True)
         tmp = STATE.with_name(STATE.name + f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(self.session, ensure_ascii=False))
@@ -433,12 +461,19 @@ class Desk:
         self.loops = backing_loops(self.songs)
         self.audio.zone.bind(self.songs, self.loops)
         self.section_menus = {}
-        self.library.show_catalog(self.songs, self.loops, self.has_midi)
+        visible = {k:v for k,v in self.loops.items() if not self.songs[k].get("builderVersion")}
+        extra = self.versions.catalog(self.audio.zone, visible)
+        self.library.show_catalog(self.songs, visible, self.has_midi, extra)
         self.playlist.refresh()
         groups = {family_key(self.songs[group]): group for group in self.loops}
         self.song_families = {
             key: groups[family_key(song)] for key, song in self.songs.items()
         }
+
+    def refresh_versions(self, *_):
+        if self.versions.update():
+            self.refresh_lists()
+        return False
 
     def has_midi(self, key):
         score = self.audio.backing_ids.get(key, self.songs[key].get("scoreId", key))
@@ -447,6 +482,7 @@ class Desk:
     def source_button(self, slot):
         first = next(iter(self.source_buttons.values()), None)
         control = Gtk.RadioButton.new_with_label_from_widget(first, "♫")
+        control.set_name(f"mic.{slot}.backing_source")
         control.set_mode(False)
         control.set_valign(Gtk.Align.START)
         control.set_tooltip_text("Use this slot for the backing track")
@@ -454,7 +490,11 @@ class Desk:
         style.add_class("backing-note")
         style.add_provider(self.loop_style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         control.get_accessible().set_name("Audio from " + MIC_NAMES[slot - 1])
-        control.connect("toggled", lambda w: self.select_source() if w.get_active() else None)
+        def use_source(widget):
+            if widget.get_active():
+                self.builder_request += 1
+                self.select_source()
+        control.connect("toggled", use_source)
         self.source_buttons[slot] = control
         return control
 
@@ -466,10 +506,21 @@ class Desk:
         return anchor if anchor in self.songs else mic["lyrics"]
 
     def assignment_changed(self, slot):
+        key = self.source_key(slot)
+        current = self.slot_clocks.get(slot)
+        if current and current[0] != key:
+            self.slot_clocks.pop(slot)
+            self.actions.pop(slot, None)
+            self.nudges.pop(slot, None)
         active = next(i for i, w in self.source_buttons.items() if w.get_active())
-        if not self.source_key(active) and self.source_key(slot):
+        if not self.source_key(active) and key:
             self.source_buttons[slot].set_active(True)
         self.select_source()
+        if key and slot != self.shown_source[0]:
+            try:
+                self.slot_clock(slot, key)
+            except (OSError, wave.Error) as error:
+                self.info = str(error)
         self.refresh_loop_controls()
 
     def change_mix(self, widget, slot):
@@ -519,15 +570,16 @@ class Desk:
         box = Gtk.Box(spacing=0)
         box.get_style_context().add_class("linked")
         name = MIC_NAMES[slot - 1]
-        back = button("◀", lambda: self.skip_bar(slot, -1))
+        back = button("◀", lambda: self.skip_bar(slot, -1), f"mic.{slot}.previous_bar")
         select = Gtk.ComboBoxText()
+        select.set_name(f"mic.{slot}.section")
         select.set_id_column(1)
         select.get_cells()[0].set_property("width-chars", 10)
         select.get_cells()[0].set_property("ellipsize", 3)
         select.family = None
         select.handler = select.connect("changed", lambda w: self.choose_loop(slot, w.get_active_id())
                                         if w.get_active_id() else None)
-        forward = button("▶", lambda: self.skip_bar(slot, 1))
+        forward = button("▶", lambda: self.skip_bar(slot, 1), f"mic.{slot}.next_bar")
         for widget, hint in ((back, "Move this pane back one bar on the launch grid"),
                              (select, "Loop section"), (forward, "Move this pane forward one bar on the launch grid")):
             widget.get_accessible().set_name(f"{name} · {hint}")
@@ -594,10 +646,10 @@ class Desk:
                 del self.actions[slot]
 
     def choose_loop(self, slot, choice):
-        self.queue_move(slot, choice, 0)
+        self.queue_moves((slot,), 0, choice)
 
-    def partner_full_clock(self, slot, region, edge):
-        """Join a different singer's Full part at its position on the same recording."""
+    def partner_full_clock(self, slot, region, edge, *, include_same_part=False):
+        """Find another singer's Full pass on the same recording."""
         for other, current in self.slot_clocks.items():
             if other == slot:
                 continue
@@ -605,49 +657,77 @@ class Desk:
             if move and move[3] <= edge + 1e-8:
                 current = move[:3]
             key, choice, clock = current
-            if (choice == "full" and key == self.source_key(other) and clock.region["id"] != region["id"]
+            if (choice == "full" and key == self.source_key(other)
+                    and (include_same_part or clock.region["id"] != region["id"])
                     and clock.region["track"] == region["track"]
                     and clock.region["start"] == region["start"] and clock.region["end"] == region["end"]):
                 return clock
         return None
 
-    def skip_bar(self, slot, bars):
-        key = self.source_key(slot)
-        if key:
-            self.queue_move(slot, self.loop_choice(slot, key), bars)
+    def slot_clock(self, slot, key):
+        """Give a newly assigned pane its own position on the room's bar grid."""
+        current = self.slot_clocks.get(slot)
+        if current and current[0] == key:
+            return current
+        choice = self.loop_choice(slot, key)
+        region = self.slot_region(slot, choice)
+        origin = grid_position(region, region["start"])
+        if choice == "full":
+            partner = self.partner_full_clock(slot, region, self.conductor_bar(), include_same_part=True)
+            if partner:
+                origin = partner.origin
+        current = (key, choice, ClipClock(region, origin))
+        self.slot_clocks[slot] = current
+        return current
 
-    def queue_move(self, slot, choice, bars):
-        key = self.source_key(slot)
-        if not key:
-            return
+    def skip_bar(self, slot, bars):
+        self.queue_moves((slot,), bars)
+
+    def queue_moves(self, slots, bars, loop=None):
+        self.builder_request += 1
         self.sync_launch()
         self.apply_slot_actions()
-        try:
-            region = self.slot_region(slot, choice)
-        except (OSError, wave.Error) as error:
-            self.info = str(error)
-            return
-        selected = slot == self.shown_source[0]
-        now = self.conductor_bar()
+        moves = {}
+        for slot in slots:
+            key = self.source_key(slot)
+            if not key:
+                continue
+            choice = loop or self.loop_choice(slot, key)
+            try:
+                current = self.slot_clock(slot, key)
+                region = current[2].region if current[1] == choice else self.slot_region(slot, choice)
+                moves[slot] = (choice, region)
+            except (OSError, wave.Error) as error:
+                self.info = str(error)
+                return
+        selected = self.shown_source[0]
+        if selected in moves:
+            self.cancel_launch()
         running = self.ready and self.audio.call("playing")
+        now = self.conductor_bar()
         edge = now
         if running:
             elapsed = self.scheduling_time()
             edge = self.master_clock.bar(self.master_clock.next_edge(elapsed, self.quant.get_active_id()))
+            # Further taps can edit a move already queued for the upcoming edge.
+            for slot in moves:
+                queued = self.actions.get(slot)
+                if queued and now < queued[3] < edge:
+                    edge = queued[3]
+        for slot, (choice, region) in moves.items():
+            self.plan_slot_move(slot, choice, region, bars, edge, running)
+        if selected in moves:
+            self.select_source()
+        self.refresh_loop_controls()
+
+    def plan_slot_move(self, slot, choice, region, bars, edge, running):
+        current = self.slot_clocks[slot]
+        key = current[0]
+        selected = slot == self.shown_source[0]
         old = self.actions.get(slot)
-        current = self.slot_clocks.get(slot)
         if selected and not bars and self.selected_mix and self.selected_mix[:2] == (self.song_families[key], choice):
             current = (key, choice, self.master_clock)
-        if not current or current[0] != key:
-            default = self.loop_choice(slot, key)
-            initial = self.slot_region(slot, default)
-            origin = grid_position(initial, initial["start"]) if not self.ready else 0
-            if default == "full" and (partner := self.partner_full_clock(slot, initial, now)):
-                origin = partner.origin
-            current = (key, default, ClipClock(initial, origin))
-        if old and old[0] == key and old[3] > now:
-            edge = old[3]
-        self.slot_clocks[slot] = current
+            self.slot_clocks[slot] = current
         base = old if old and old[:2] == (key, choice) else current
         origin = base[2].origin if base[:2] == (key, choice) else launch_origin(choice, edge)
         if choice == "full" and not bars and (partner := self.partner_full_clock(slot, region, edge)):
@@ -658,23 +738,19 @@ class Desk:
             self.nudges[slot] = (self.nudges.get(slot, 0) if old else 0) + bars
         else:
             self.nudges.pop(slot, None)
-        if selected:
-            self.cancel_launch()
         if current[:2] == (key, choice) and abs(current[2].origin - clock.origin) < 1e-8:
             self.actions.pop(slot, None)
         else:
             self.actions[slot] = (key, choice, clock, edge)
-        if selected:
-            self.select_source()
-        elif not running:
+        if not selected and not running:
             self.slot_clocks[slot] = (key, choice, clock)
             self.actions.pop(slot, None)
-        self.refresh_loop_controls()
 
     def pane_transport(self, index):
         """Use the pane's own loop while another source supplies the audio."""
         slot = index + 1
-        if slot == self.playing_slot or not self.ready:
+        if not self.ready or (slot == self.playing_slot and
+                              (not self.pending or self.pending["slot"] == slot)):
             return self.backing, self.elapsed(), self.pending
         key = self.source_key(slot)
         current = self.slot_clocks.get(slot)
@@ -707,6 +783,9 @@ class Desk:
 
     def refresh_loop_controls(self):
         self.update_pane_audio()
+        can_skip = self.ready and any(self.source_key(slot) for slot in self.loop_controls)
+        self.room_back.set_sensitive(can_skip)
+        self.room_forward.set_sensitive(can_skip)
         queued = self.pending["target"] if self.pending else self.request
         for slot, (select, back, forward) in self.loop_controls.items():
             key = self.source_key(slot)
@@ -749,6 +828,7 @@ class Desk:
             self.sync_launch()
         self.pending = None
         self.request = None
+        self.seek_on_load = None
         self.info = ""
 
     def select_source(self):
@@ -799,8 +879,44 @@ class Desk:
         else:
             self.loading = self.pool.submit(decode, path, 2)
 
+    def restore_builder_mix(self):
+        baseline = self.session.pop("builder_previous_mix", None)
+        if baseline:
+            for rack, values in zip(self.preset_controls, baseline["lanes"]):
+                for name, value in values.items():
+                    rack.set_control(name, value)
+            self.tempo.set_value(baseline["tempo"])
+            self.source_buttons[baseline["slot"]].set_active(True)
+
+    def load_built_version(self, version, *, playlist=False, play=False):
+        self.builder_request += 1
+        token = self.builder_request
+        self.preparing_version = token
+        self.version_autoplay = play
+        self.info = "Preparing built song"
+        task = self.pool.submit(song_builder_desk.prepare_version, song_builder_desk.database_path(), version)
+        def finished():
+            if self.closed or token != self.builder_request:
+                return False
+            try:
+                songs = task.result()
+                self.version_rack.select()
+                self.restore_builder_mix()
+                controls = ("pulse.enabled", "delay.enabled", "reverb", "voice", "midi_version", "mix")
+                self.session["builder_previous_mix"] = dict(
+                    lanes=[{key: rack.bindings[key][2]() for key in controls} for rack in self.preset_controls[:3]],
+                    tempo=self.tempo.get_value(), slot=next(i for i,w in self.source_buttons.items() if w.get_active()))
+                song_builder_desk.activate(self, songs, playlist=playlist, play=self.version_autoplay)
+                self.version_rack.select(version, next(iter(songs.values()))["performanceControls"])
+            except Exception as exc:
+                self.info = "Built song unavailable · " + str(exc)
+            self.preparing_version = None
+            return False
+        task.add_done_callback(lambda _: GLib.idle_add(finished))
+
     def reload_songs(self):
         self.songs = calibrated_catalog(catalog())
+        self.songs.update(self.builder_songs)
         self.audio.import_scores(self.songs)
         self.refresh_lists()
         self.configure()
@@ -839,10 +955,11 @@ class Desk:
             change(field, key)
             return True
 
-        presets = PanePresets(self.session["presets"], self.save, MIC_NAMES[i])
+        presets = PanePresets(self.session["presets"], self.save, MIC_NAMES[i], f"mic.{i+1}")
         self.preset_controls.append(presets)
         presets.bind("voice", "Voice", None, lambda: s["voice"], lambda v: self.voice(i, v) if v != s["voice"] else None)
         midi = Gtk.ComboBoxText()
+        midi.set_name(f"mic.{i+1}.midi_version")
         midi.get_accessible().set_name(MIC_NAMES[i] + " MIDI arrangement")
         midi.set_tooltip_text("Choose the arrangement for the MIDI monitor and scored voices on this pane")
         midi.append("all", VERSIONS["all"])
@@ -856,33 +973,46 @@ class Desk:
         midi.handler = midi.connect("changed", choose_version)
         presets.bind("midi_version", "MIDI arrangement", None, lambda: s["midi_version"],
                      lambda v: change("midi_version", v))
+        hold = Gtk.CheckButton(label="Hold notes")
+        hold.get_accessible().set_name(MIC_NAMES[i] + " MIDI hold notes")
+        hold.set_tooltip_text("Sustain the MIDI carrier until the next note or chord.")
+        hold.set_active(s["midi_hold"])
+        hold.connect("toggled", lambda w: change("midi_hold", w.get_active()))
+        presets.bind("midi_hold", "MIDI hold notes", None, hold.get_active, hold.set_active)
 
         targets = Gtk.Box(spacing=4)
         anchor = SongTarget("Hear", self.library, lambda key: assign("anchor", key))
         lyrics = SongTarget("See", self.library, lambda key: assign("lyrics", key))
-        targets.pack_start(anchor, True, True, 0)
-        targets.pack_start(lyrics, True, True, 0)
+        anchor.set_name(f"mic.{i+1}.anchor_song")
+        lyrics.set_name(f"mic.{i+1}.lyric_song")
         targets.add(self.loop_control(i + 1))
         targets.pack_end(self.source_button(i + 1), False, False, 0)
         box.pack_start(targets, False, False, 0)
         pairs = [(None, "Unbind panes")] + [
             (j, f"Alternate with {MIC_NAMES[j]}") for j in range(4) if j != i
         ]
-        pairing = picker("Alternate bars", lambda: pairs, lambda j: self.pair_panes(i, j))
+        pairing = picker("Alternate bars", lambda: pairs, lambda j: self.pair_panes(i, j),
+                         lambda: next((j for j in range(4) if j != i and i in self.bar_pairs
+                                       and self.bar_pairs[i] is self.bar_pairs.get(j)), None))
         self.pair_controls.append(pairing)
         modes = [("natural", "Natural voice"), ("autotune", "Autotune")]
         modes.extend((f"mic:{j}", f"Follow {MIC_NAMES[j]}") for j in range(4) if j != i)
         mode = picker("Hear mode", lambda: modes, lambda v: change("anchor", v),
-                      lambda v: v.startswith("mic:") and resolve(self.strips, int(v[4:]), i) is None)
+                      lambda: s["anchor"], lambda v: v.startswith("mic:") and resolve(self.strips, int(v[4:]), i) is None)
 
         self.hear_modes.append(mode)
 
         controls = Gtk.Box(spacing=5)
         effects = picker(
-            "", lambda: [(v, VOICE_OPTIONS[v]) for v in (0, *SCORE_VOICES, *range(2, len(VOICES)))], lambda v: self.voice(i, v)
-        )
-        live = button("Live", lambda: self.monitor(i))
-        hear = button("Hear", lambda: self.audition(i))
+            "", lambda: [(v, VOICE_OPTIONS[v]) for v in (0, *SCORE_VOICES, *range(2, len(VOICES)))], lambda v: self.voice(i, v),
+            lambda: s["voice"])
+        mode.set_name(f"mic.{i+1}.hear_mode")
+        pairing.set_name(f"mic.{i+1}.alternate_bars")
+        effects.set_name(f"mic.{i+1}.voice")
+        live = button("Live", lambda: self.monitor(i), f"mic.{i+1}.live")
+        live.midi_state = lambda: self.live[i]
+        hear = button("Hear", lambda: self.audition(i), f"mic.{i+1}.hear")
+        hear.midi_state = lambda: self.audio.call("hearing", i)
         meter = Gtk.LevelBar(min_value=0, max_value=1)
         meter.set_mode(Gtk.LevelBarMode.DISCRETE)
         meter.set_max_value(10)
@@ -943,8 +1073,13 @@ class Desk:
             " dB",
             " dB",
         )
+        compression = {}
+        self.compressor_controls.append(compression)
         for group, (effect, tab, parameters) in enumerate(names):
             toggle = Gtk.CheckButton(label=tab)
+            if effect == "compressor":
+                compression["enabled"] = toggle
+                toggle.set_name(f"mic.{i + 1}.compressor.enabled")
             toggle.set_active(s[effect])
             toggle.connect("toggled", lambda b, k=effect: change(k, b.get_active()))
             presets.bind(effect + ".enabled", "Enabled", effect, toggle.get_active, toggle.set_active,
@@ -955,6 +1090,11 @@ class Desk:
                 value = Dial(
                     f"{MIC_NAMES[i]} {name}", lo, hi, s["values"][j], default, units[j]
                 )
+
+                if effect == "compressor":
+                    key = COMPRESSOR_FIELDS[j - 8][0]
+                    compression[key] = value
+                    value.set_name(f"mic.{i + 1}.compressor.{key}")
 
                 def adjusted(w, n=j):
                     s["values"][n] = w.get_value()
@@ -993,7 +1133,8 @@ class Desk:
         playback.add(self.test.buttons[i])
         playback.add(self.test.sources[i])
         playback.add(mix)
-        tal = TalControls(self.audio, i, self.strips[i]["tal_params"], self.save)
+        mappings = self.session.get("midi_mappings", {})
+        tal = TalControls(self.audio, i, self.strips[i]["tal_params"], self.save, mappings)
         def tal_binding(index, widget=None):
             param = tal.params[index]
             title = param.name.decode()
@@ -1011,6 +1152,7 @@ class Desk:
         arrangement = Gtk.Box(spacing=6)
         arrangement.add(Gtk.Label(label="MIDI"))
         arrangement.add(midi)
+        arrangement.add(hold)
         arrangement.add(vocoder.monitor_glide)
         arrangement.pack_end(presets, False, False, 0)
         rack.pack_start(arrangement, False, False, 0)
@@ -1022,10 +1164,14 @@ class Desk:
             if name.startswith("MIDI CC "):
                 continue
             tal_binding(index)
+        if any(k.startswith(f"mic.{i+1}.tal.") for k in mappings):
+            tal.build()
+        presets.open()
         self.cells.append((lyrics, anchor, effects, live, hear, meter, status))
         return box
 
     def set_song_assignment(self, lane, field, value):
+        self.builder_request += 1
         self.strips[lane][field] = value
         if hasattr(self, "playlist"):
             self.playlist.remember_assignment(lane, field, value)
@@ -1033,7 +1179,11 @@ class Desk:
     def load_playlist_item(self, item, play):
         # A playlist change starts a new performance from its downbeat. Discard
         # outstanding section launches and decodes on the outgoing song clock.
+        self.builder_request += 1
+        self.preparing_version = None
         self.audio.call("transport", 0, False)
+        self.version_rack.select()
+        self.restore_builder_mix()
         self.cancel_launch()
         self.ready = self.resume_playing = self.test.start_when_ready = False
         self.playing_slot = self.selected_mix = self.backing = self.master_clock = None
@@ -1044,8 +1194,13 @@ class Desk:
         self.loop_choices.clear()
         self.actions.clear()
         self.nudges.clear()
+        if item and item.get("version"):
+            self.load_built_version(item["version"], playlist=True, play=play)
+            return
         key = item["song"] if item and item["song"] in self.songs else None
-        targets = item["targets"] if key else {}
+        targets = item.get("targets", {}) if key else {}
+        if key:
+            self.version_rack.select("original:" + key)
         modes = self.session.get("playlist_hear_modes", {})
         for i, mic in enumerate(self.strips):
             saved = targets.get(str(i), {})
@@ -1069,10 +1224,63 @@ class Desk:
             self.info = "Unavailable · " + item["label"]
         self.refresh_loop_controls()
 
+    def edit_keys(self):
+        clip = self.backing
+        if not self.ready or not clip or clip.get("id") not in self.songs:
+            return
+        song = self.songs[clip["id"]]
+        audio = song["carrierBacking"]
+        playhead = clip["start"] + position(clip, self.elapsed())
+        try:
+            duration_ms = round(self.wave_duration(audio) * 1000)
+            if duration_ms < 1:
+                return
+            dialog = KeyEditor(self.window, song, duration_ms, round(playhead * 1000))
+        except (OSError, ValueError, wave.Error) as exc:
+            self.info = str(exc)
+            return
+        try:
+            while dialog.run() == Gtk.ResponseType.OK:
+                try:
+                    edits = dialog.apply()
+                except (ValueError, OSError) as exc:
+                    dialog.message.set_text(str(exc))
+                    continue
+                song["keyChanges"][:] = edits
+                for entry in self.songs.values():
+                    if entry.get("keyChangeBacking", entry.get("carrierBacking")) == dialog.audio:
+                        entry["keyChanges"][:] = edits
+                break
+        finally:
+            dialog.destroy()
+
+    def tuning_key(self, lane):
+        source = resolve(self.strips, lane)
+        if source["anchor"] != "autotune":
+            return None
+        song = self.songs.get(source["lyrics"], {})
+        if self.ready and song:
+            leader = next(i for i, strip in enumerate(self.strips) if strip is source)
+            clip, elapsed, _ = self.pane_transport(leader)
+            if clip and family_key(clip) == family_key(song):
+                return playback_key(self.songs.get(clip.get("id"), clip), clip["start"] + position(clip, elapsed))
+            if clip:
+                return playback_key(song, lyric_position(song, clip, elapsed))
+        return playback_key(song)
+
     def pitch_mask(self, lane):
         source = resolve(self.strips, lane)
-        key = self.songs.get(source["lyrics"], {}).get("key")
-        return scale_mask(key) if source["anchor"] == "autotune" else 0
+        return scale_mask(self.tuning_key(lane)) if source["anchor"] == "autotune" else 0
+
+    def configure_pitch(self, lane, carrier, key):
+        strip = self.strips[lane]
+        tuned = resolve(self.strips, lane)["anchor"] == "autotune"
+        mask = scale_mask(key) if tuned else 0
+        flags = (int(strip["pulse"]) | int(strip["delay"]) << 1 |
+                 int(strip["compressor"]) << 2 | int(strip["midi_hold"]) << 3)
+        self.audio.call("config", lane, strip["voice"], carrier.encode(), mask, flags,
+                        (C.c_float * 14)(*strip["values"]))
+        self.tuning[lane] = (carrier, key)
 
     def show_midi_choices(self, lane, carrier, leader):
         if self.ready and carrier in self.songs:
@@ -1121,19 +1329,10 @@ class Desk:
             leader = next(index for index, strip in enumerate(self.strips) if strip is source)
             self.show_midi_choices(i, carrier, leader)
             self.audio.call("carrier_clock", i, leader, carrier_song.get("bpm", 0))
-            mask = self.pitch_mask(i)
-            flags = int(s["pulse"]) | int(s["delay"]) << 1 | int(s["compressor"]) << 2
+            key = self.tuning_key(i)
             self.audio.call("lead_level", i, s["lead"])
             self.audio.call("reverb", i, s["reverb"] / 100)
-            self.audio.call(
-                "config",
-                i,
-                s["voice"],
-                loaded_id.encode(),
-                mask,
-                flags,
-                (C.c_float * 14)(*s["values"]),
-            )
+            self.configure_pitch(i, loaded_id, key)
             lyrics, anc, fx, *_ = self.cells[i]
             pair = self.bar_pairs.get(i)
             song = self.songs.get(pair["lyrics"]) if pair else self.songs.get(s["lyrics"])
@@ -1144,7 +1343,7 @@ class Desk:
             if selected.startswith("mic:"):
                 title = f"Follow {MIC_NAMES[int(selected[4:])]}"
             elif selected == "autotune":
-                title = "Autotune · " + (self.songs.get(source["lyrics"], {}).get("key") or "Chromatic")
+                title = "Autotune · " + (key if key and key != "Unknown" else "Chromatic")
             elif selected == "natural":
                 title = None
             else:
@@ -1199,6 +1398,7 @@ class Desk:
             return
         target, self.request = self.request, None
         task, self.loading = self.loading, None
+        seek, self.seek_on_load = self.seek_on_load, None
         family, choice, mode = target
         item = self.loops[family][choice]
         song = self.songs[item.source]
@@ -1218,10 +1418,12 @@ class Desk:
             move = self.actions.get(slot)
             now = self.conductor_bar()
             edge = now if self.ready else grid_position(region, region["start"])
-            if playing and self.ready and (not same_loop or move or slot != self.playing_slot):
+            if playing and self.ready and seek is None and (not same_loop or move or slot != self.playing_slot):
                 future = self.scheduling_time()
                 at = self.master_clock.next_edge(future, self.quant.get_active_id())
-                if move and self.master_clock.seconds(move[3]) >= future:
+                # All panes already have this musical boundary. The period
+                # guard is needed when choosing a new edge, only once per tap.
+                if move and self.master_clock.seconds(move[3]) > pos:
                     at = self.master_clock.seconds(move[3])
                 boundary = round(at * 48000)
                 edge = self.master_clock.bar(at)
@@ -1246,6 +1448,8 @@ class Desk:
                 outgoing = boundary / 48000 if boundary >= 0 else self.elapsed()
                 region["turn_offset"] = transport_bar(self.backing, outgoing) - transport_bar(region, pos)
             clock = ClipClock(region, edge - ClipClock(region).bar(pos))
+            if seek is not None:
+                pos = min(seek, length)
             self.audio.call("stage_lane", slot - 1)
             self.audio.call("stage_backing_enabled", self.backing_slot is not None)
             self.audio.call("stage_backing_mix", mode != "carrier", mode in MIDI_MIXES)
@@ -1296,6 +1500,7 @@ class Desk:
             self.audio.open()
             if not self.ports_known:
                 self.autoroute()
+                self.refresh_devices()
             return True
         except RuntimeError as error:
             self.info = str(error)
@@ -1346,8 +1551,52 @@ class Desk:
     def devices(self):
         if not self.open_audio():
             return
-        d = Gtk.Dialog(title="Audio I/O · 48 kHz", transient_for=self.window)
-        d.add_button("Close", Gtk.ResponseType.CLOSE)
+        self.refresh_devices()
+        self.device_dialog.show_all()
+        self.device_dialog.present()
+
+    def refresh_devices(self):
+        for i in range(len(self.device_choices)):
+            self.refresh_route(i)
+
+    def refresh_route(self, i):
+        if not self.ports_known:
+            return self.open_audio()
+        choices = self.device_choices[i]
+        ports = self.audio.ports(i < 4)
+        preferred = self.session["routes"][i]
+        missing = preferred if preferred and preferred not in ports else None
+        signature = (ports, missing)
+        with choices.handler_block(choices.route_handler):
+            if choices.route_signature != signature:
+                choices.remove_all()
+                choices.append("auto", "Automatic")
+                choices.append("", "Disconnected")
+                for name in ports:
+                    choices.append(name, name)
+                if missing:
+                    choices.append("missing", f"{missing} (unavailable)")
+                choices.route_signature = signature
+            # Auto is a policy. A manual route displays the actual connected port,
+            # including a fallback when a saved interface briefly disappears.
+            active = self.routes[i]
+            selected = "auto" if preferred == "" else active if active in ports else "missing" if missing else ""
+            if choices.get_active_id() != selected:
+                choices.set_active_id(selected)
+        return True
+
+    def route_changed(self, choices, i):
+        self.choose_route(i, choices.get_active_id())
+        self.refresh_route(i)
+
+    def build_devices(self):
+        d = Gtk.Dialog(title="Audio I/O · 48 kHz", transient_for=self.window, destroy_with_parent=True)
+        close = d.add_button("Close", Gtk.ResponseType.CLOSE)
+        close.set_name("audio.close")
+        d.connect("response", lambda w, *_: w.hide())
+        d.connect("delete-event", lambda w, *_: w.hide() or True)
+        d.connect("key-press-event", self.transport_key)
+        self.device_choices = []
         area = d.get_content_area()
         area.set_border_width(10)
         for i in range(6):
@@ -1358,21 +1607,17 @@ class Desk:
                 )
             )
             choices = Gtk.ComboBoxText()
-            choices.append("auto", "Automatic")
-            choices.append("", "Disconnected")
-            for p in self.audio.ports(i < 4):
-                choices.append(p, p)
-            preferred = self.session["routes"][i]
-            choices.set_active_id("auto" if preferred == "" else preferred or "")
-            if preferred and preferred != self.routes[i]:
-                choices.append("missing", f"{preferred} (unavailable)")
-                choices.set_active_id("missing")
-            choices.connect(
-                "changed", lambda w, j=i: self.choose_route(j, w.get_active_id())
-            )
+            choices.set_name(f"audio.route.{i+1}")
+            choices.route_signature = None
+            choices.midi_prepare = lambda j=i: self.refresh_route(j)
+            choices.midi_choices = lambda w=choices: ([row[1] for row in w.get_model() if row[1] != "missing"],
+                                                       w.get_active_id(), w.set_active_id)
+            choices.route_handler = choices.connect("changed", self.route_changed, i)
+            self.device_choices.append(choices)
             row.add(choices)
             area.add(row)
         buffer = Gtk.ComboBoxText()
+        buffer.set_name("audio.character_buffer")
         buffer.append("2", "40 ms · fast")
         buffer.append("4", "80 ms · stable")
         buffer.set_active_id(str(self.session.get("gpu_hops", 4)))
@@ -1387,11 +1632,20 @@ class Desk:
         buffer.connect("changed", latency)
         area.add(Gtk.Label(label="Character monitor buffer · Homer totals 45 ms fast / 90 ms stable", xalign=0))
         area.add(buffer)
-        d.show_all()
-        d.run()
-        d.destroy()
+        return d
 
     def transport_key(self, window, event):
+        if window is self.window and event.keyval == Gdk.KEY_F11:
+            if window.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
+                window.unfullscreen()
+            else:
+                window.fullscreen()
+            return True
+        if (event.keyval in (Gdk.KEY_m, Gdk.KEY_M) and
+                event.state & Gtk.accelerator_get_default_mod_mask() == Gdk.ModifierType.CONTROL_MASK):
+            toggle = self.midi_map.toggle
+            toggle.set_active(not toggle.get_active())
+            return True
         if (event.keyval != Gdk.KEY_space or isinstance(window.get_focus(), Gtk.Editable)
                 or event.state & Gtk.accelerator_get_default_mod_mask()):
             return False
@@ -1399,6 +1653,10 @@ class Desk:
         return True
 
     def play_pause(self):
+        if self.preparing_version is not None and self.preparing_version == self.builder_request:
+            self.version_autoplay = not self.version_autoplay
+            return
+        self.builder_request += 1
         self.test.start_when_ready = False
         if self.playlist.entries and not self.playlist.current and not self.audio.call("playing"):
             self.playlist.activate(self.playlist.entries[0]["id"], True)
@@ -1429,11 +1687,28 @@ class Desk:
         self.audio.call("transport", 0, on)
 
     def seek_change(self, w):
-        if self.ready and not self.updating:
-            self.playlist.ended = False
+        if not self.ready or self.updating:
+            return
+        self.builder_request += 1
+        self.sync_launch()
+        self.actions.clear()
+        pos = w.get_value()
+        self.playlist.ended = False
+        if self.shown_source == (self.playing_slot, self.active_assignment) and (self.pending or self.loading):
+            # Scrubbing the current pane supersedes its queued loop or bar move.
             self.cancel_launch()
-            self.actions.clear()
-            self.audio.call("transport", 1, round(w.get_value() * 48000))
+        if self.loading:
+            # Keep decoding the selected pane. Silence the outgoing backing
+            # until the new recording can start at the last requested sample.
+            self.seek_on_load = pos
+            self.audio.call("backing_enabled", False)
+        else:
+            if self.pending:
+                region = self.pending["region"]
+                pos = min(pos, region["end"] - region["start"])
+            self.audio.call("transport", 1, round(pos * 48000))
+            self.sync_launch()
+        self.refresh_loop_controls()
 
     def sync_character_workers(self, requests):
         waiting = "GPU in use · direct vocal"
@@ -1531,6 +1806,12 @@ class Desk:
             return False
         self.sync_launch()
         self.apply_slot_actions()
+        for lane, (carrier, previous) in self.tuning.items():
+            key = self.tuning_key(lane)
+            if key != previous:
+                self.configure_pitch(lane, carrier, key)
+                if self.strips[lane]["anchor"] == "autotune":
+                    self.cells[lane][1].show_assignment("Autotune · " + (key if key and key != "Unknown" else "Chromatic"))
         if self.loading and self.loading.done():
             self.install()
         self.playlist.check_end()
@@ -1548,10 +1829,13 @@ class Desk:
         pos = self.elapsed()
         if self.duration and self.backing["loop"]:
             pos %= self.duration
+        if self.seek_on_load is not None:
+            pos = self.seek_on_load
         self.seek.set_value(pos)
         self.updating = False
         update_label(self.time, f"{int(pos) // 60}:{int(pos) % 60:02}")
         self.seek.set_sensitive(self.ready)
+        self.key_editor_button.set_sensitive(bool(self.ready and self.backing.get("id") in self.songs))
         playing = self.resume_playing if self.loading and not self.ready else self.audio.call("playing")
         update_label(self.play, "Pause" if playing else "Play")
         for i, (_, _, _, live, hear, meter, label) in enumerate(self.cells):
@@ -1610,6 +1894,7 @@ class Desk:
         if self.closed:
             return
         self.closed = True
+        self.midi_map.close()
         self.test.close()
         self.jobs.close()
         for i in range(4):

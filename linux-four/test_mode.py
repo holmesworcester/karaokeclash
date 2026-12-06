@@ -27,6 +27,7 @@ class TestMode:
         self.sources = []
         for lane in range(4):
             button = Gtk.ToggleButton(label="Test vocal")
+            button.set_name(f"mic.{lane+1}.test_vocal")
             button.set_tooltip_text("Play this pane’s assigned vocal through its mic effects")
             button.set_sensitive(False)
             button.connect("toggled", self.toggle, lane)
@@ -34,6 +35,7 @@ class TestMode:
             source = Gtk.ComboBoxText()
             for key, label in VOCAL_SOURCES.items():
                 source.append(key, label)
+            source.set_name(f"mic.{lane+1}.test_source")
             source.set_active_id(desk.strips[lane]["test_source"])
             source.get_accessible().set_name(f"{MIC_NAMES[lane]} test vocal source")
             source.set_tooltip_text("Choose the extracted recording or computer-sung lyrics. Auto prefers the recording.")

@@ -80,6 +80,7 @@ class VoiceState(unittest.TestCase):
 
     def test_clear_and_hold_expose_the_live_controls_on_the_selected_pane(self):
         d = self.desk
+        d.effect_tabs.set_current_page(1)
         choose(d.cells[1][2], 1)
         panel = d.vocoder_panels[1]
         self.assertIs(panel.get_toplevel(), d.window)
@@ -127,6 +128,7 @@ class VoiceState(unittest.TestCase):
         self.assertEqual(panel.labels[0].get_text(), "Dry / Wet")
         self.assertFalse(d.tal_panels[1].get_mapped())
         self.assertEqual(panel.controls[0].get_value(), 82)
+        d.effect_tabs.set_current_page(0)
         choose(d.cells[0][2], CHORD_TUNE)
         harmony = d.vocoder_panels[0]
         harmony.menu.get_popover().popup()
@@ -141,6 +143,7 @@ class VoiceState(unittest.TestCase):
         restored = self.open_desk()
         self.assertEqual([cell[2].get_label() for cell in restored.cells],
                          ["Chord Tune (Chorale VST3)", "Vocoder Hold", "TAL Vocoder", "Chord Tune (Tunelet)"])
+        restored.effect_tabs.set_current_page(1)
         panel = restored.vocoder_panels[1]
         self.assertTrue(panel.controls[0].get_mapped())
         self.assertEqual(panel.preset.get_active_id(), "Custom")

@@ -33,6 +33,8 @@ def main():
         manifest, = imports.glob("*/song.json")
         data = json.loads(manifest.read_text())
         full, = data["cuts"]
+        assert data["keySource"] == "detected" and data["key"] == data["keyDetection"]["key"]
+        assert data["keyDetection"]["sections"][0]["startMs"] == 0
         assert data["loopScheme"] == "song-sections-v1"
         assert data["importRequest"]["mode"] == "scripted"
         extraction = full["extraction"]

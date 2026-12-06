@@ -2,7 +2,7 @@
 
 The current Linux app has one shared song library, four microphone strips, five selectable audio sources and a separate 2×2 singer display. This checkout supplies the operator and audience interfaces and the native loop transport.
 
-GitHub carries the desk source and karaoke preparation skill. The runtime and recording-specific data are provisioned separately. On a prepared machine, `scripts/desk-data store` saves the local charts, model and reference fixtures into the user's desk data directory. On a new checkout, run `scripts/desk-data link /path/to/desk-assets` (or set `KARAOKE_DESK_ASSETS`) to use that library. The installer fetches the pinned Basic Pitch model when needed. The source-only CI task builds the native desk and exercises the controls with synthetic recordings. The provisioned Framework runs the full library suite, using the same Mise tasks as a workstation.
+GitHub carries the desk source and karaoke preparation skill. The runtime and recording-specific data are provisioned separately. On a prepared machine, `scripts/desk-data store` saves the local charts, model and reference fixtures into the user's desk data directory. On a new checkout, run `scripts/desk-data link /path/to/desk-assets` (or set `KARAOKE_DESK_ASSETS`) to use that library. The installer fetches the pinned Basic Pitch model when needed. The source-only CI task builds the native desk and exercises the controls with synthetic recordings. The provisioned Framework runs the full library suite, including a four-mic Chord Tune callback budget check, using the same Mise tasks as a workstation. With PipeWire, `pw-cli`, the installed Get Low vocal and the Doin’ It Right backing score, `mise run test-desk` also opens a private 48 kHz JACK graph and measures the bass in the live Chorale return. The scheduled and manually dispatched installed-library job retains the measured pitches if the progression check fails.
 
 ## Install and open
 
@@ -29,20 +29,28 @@ On one display the operator desk opens first. Choose **Audience** to open the si
 
 **Play** starts the first song or resumes the current one. The arrow beside the current row stays with that occurrence when you reorder, even if a song appears twice. Double-click or press Enter on a playlist row to play it. Previous and Next change songs, staying paused if the desk is paused. Drag rows or use the up/down buttons or Alt+Up/Down to reorder. Delete removes the selected row. Removing the current song cues its neighbor paused. Clear empties the list. Full songs continue to the next row by default and stop at the end of the list. Choose **Stop after song** to pause between singers. Selecting a practice section keeps looping it until you return to Full or change songs.
 
-Each playlist row starts with the full song on all four panes. Hear sets the vocal anchor and its MIDI, See sets the audience lyrics, and the selected ♫ pane supplies the backing. Mic effects, MIDI arrangement choices and Follow settings carry across songs. Drag a result onto a mic or video icon, or select the result and click its target, to override that assignment for the current row. Each occurrence remembers its own overrides. The desk reopens with the queue and current row restored, paused. The playlist’s Save and Load buttons store named sets. You can also use the mic and video targets with an empty playlist.
+The window opens maximized. Search on the left, select a playlist row in the center, and choose its Song Builder take on the right. Each occurrence remembers its own version. Selecting a result or changing a queued version is silent. The four color strips beside the versions control mic volumes. Below the transport, the colored tabs open the full mic effects racks. F11 toggles fullscreen.
+
+Original recordings supply all four song targets. A built take loads its lead-and-drums bed, its three programmed vocal/MIDI parts and the lead lyric sheet on the fourth display. The desk restores the playlist paused after a restart. Save and Open store and recall named sets.
+
+In MIDI Zone's Song Builder, open **Performance knobs & MIDI**. Add knobs in performance order, set their starting values, and optionally learn a hardware key, CC, or pitch bend. Manual entry works on browsers without Web MIDI. Save the version. When that take plays, its knobs appear together above the effects racks and its controller assignments become active. Saved assignments use channel and message across devices. The desk's MIDI Map can learn a port-specific binding. Authored knobs start at their saved values each time. Other supported effects remember live edits per version on this desk. Mic volume, mute, output ceiling, routing and transport bindings stay with the room.
 
 The playlist checks run under Xvfb with xdotool, the Linux desk build dependencies and FFmpeg. `mise run test-desk-playlist` drives the gesture and transport checks with generated stereo recordings. `mise run test-installed-playlist` also uses the provisioned runtime, recording library and MIDI Zone index on the Framework. It checks all four audience panes and compares captured mixer samples with the matching recorded backing.
 
 Each mic exposes all
 dials for pulse, delay, compression, reverb and the level of a scored vocal lead.
 
+The four mic faders set each singer’s level after their effects. At 100% a mic is at unity; at 0% its return and effect tails are silent. The shared compressor changes the same parameter on all four independent compressors. A dial reads **Mixed** when existing settings differ. The stereo output limiter still uses **Ceiling dBFS**. Fader IDs are `mic.1.volume` through `mic.4.volume` (0…200). Linked compressor IDs use `mic.all.compressor.` followed by `enabled`, `threshold`, `ratio`, `attack`, `release`, `max_lift` or `room_floor`.
+
+**Backing DJ** shapes the recorded backing, drums and MIDI accompaniment during playback. Turn **Filter** left for low-pass, right for high-pass, or double-click to return to open. **Low**, **Mid** and **High** each range from Kill through 0 dB to +6 dB. Each dial ramps over 25 ms. Live singers, vocal effects and the rehearsal guide have their own signal path. For hardware mapping, the GTK control IDs are `dj.filter` (−100…100) and `dj.eq.low`, `dj.eq.mid`, `dj.eq.high` (0…200, unity at 100).
+
 Each mic has one voice selection. **Vocoder Clear** plays the assigned notes and rests on the desk’s own synthesizer.
 With playback stopped, **Live** and **Hear** preview a newly selected score from its first note. Pressing **Play** puts the effect back on the song clock. For **Sweet Dreams**, the carrier follows the right-hand synth arpeggio from the recording’s MIDI, including the instrumental breaks.
 **Homer Simpson** and the other characters apply character conversion. **Technologic Vanilla**
 applies its pitch shift. **Vocoder Hold** sustains the carrier until the next note or chord.
-**Chord Tune (Chorale VST3)** uses the free Linux x86-64 Chorale 1.3.0 plug-in to sing up to four simultaneous notes from the score. The desk sends MIDI notes, sets the plug-in fully wet and uses its 2,048-sample Studio mode (about 43 ms at 48 kHz) for low voices. **Harmony…** sets the level, register and stereo width. Install the bundle on an existing desk with `scripts/install-chorale-vst3` and reopen the desk. [Chorale release](https://github.com/rithulkamesh/chorale/releases/tag/v1.3.0)
+**Chord Tune (Chorale VST3)** uses the free Linux x86-64 Chorale 1.2.0 plug-in to sing up to four simultaneous notes from the score. The desk sends MIDI notes, sets the plug-in fully wet and uses its 2,048-sample Studio mode (about 43 ms at 48 kHz) for low voices. Version 1.2.0 tracks low sung notes that dropped out in 1.3.0. The launcher requests 256 frames (5.3 ms) per audio callback to accommodate four harmonized mics at once. Set `KARAOKE_PERIOD` to override the request. **Harmony…** sets the level, register and stereo width. Install the bundle on an existing desk with `scripts/install-chorale-vst3` and reopen the desk. [Chorale release](https://github.com/rithulkamesh/chorale/releases/tag/v1.2.0)
 
-**Chord Tune (Tunelet)** keeps the original harmony engine, including its glide control. Previous Chord Tune selections reopen on Tunelet. Both engines follow the live mic, **Hear**, and **Test vocal**, with the unshifted lead muted. TAL has its own vocoder entry.
+**Chord Tune (Tunelet)** keeps the original harmony engine, including its glide control. Previous Chord Tune selections reopen on Tunelet. Both engines follow the live mic, **Hear**, and **Test vocal**, with the unshifted lead muted. **Harmony… → Vocal MIDI** defaults to **Score harmony**. It places the written parts in a fixed vocal register for the arrangement, retaining up to four voices as the singer changes pitch. On irregular syllables or large downward shifts, Chorale analyzes short aligned cycles of the mic waveform. Clear vowels within its comfortable shift range reach the plug-in directly. The desk smooths each returned harmony voice over successive periods of its MIDI pitch, letting new note attacks and the original unvoiced consonants through. **Near singer** selects the nearest scored pitch class to the sung note and can add a quieter second voice. **Speech range** moves instrumental notes by octaves into C3–B4 and merges duplicates. **Score pitch** sings in the written octaves. TAL has its own vocoder entry.
 
 **TAL Vocoder** runs the live mic, **Hear** sample or **Test vocal** through TAL‑Vocoder‑2 3.0.4 VST3. The mic shapes the sound and the scored chord drives the plug-in’s sidechain. On each TAL pane, **Source vocal** adds the selected vocal directly to the mix. It defaults to 0%. **Wet level** sets the level of the vocoded voice and scored bass together. The source stays audible at its chosen level during score gaps and when the plug-in is unavailable. Building the Linux desk requires rustc and patch for the pinned Tunelet v0.2.0 source. The Linux installer provisions the vendor’s x64 plug-in. Existing installations can run `scripts/install-tal-vst3` and reopen the desk. [TAL‑Vocoder‑2](https://tal-software.com/products/tal-vocoder)
 
@@ -80,7 +88,7 @@ singer’s next entrance. It clears on the pickup.
 
 Choose **Alternate bars** on the mic that should sing first, then select its partner.
 Both audience panes use the first mic’s lyric selection, falling back to its partner’s
-selection or the backing. Assign lyrics to either pane to change the shared song or cut.
+selection or the backing. Playing a playlist row updates the shared song.
 **Sing** marks the current singer. **Next bar** cues the partner. The microphones stay
 live with separate inputs, voice effects and levels. Choose **Unbind panes** from either
 strip to return to individual lyric selections.
@@ -115,6 +123,18 @@ scripts/install-speech-model "${KARAOKE_DATA:-${XDG_DATA_HOME:-$HOME/.local/shar
 
 Reopen the desk, choose **Computer** on a song with timed lyrics, and enable **Test vocal**. Playback works offline. For a custom model location, pass that directory to the installer and set `KARAOKE_TTS_MODEL_DIR` to the same directory when launching. Installations without the neural voice use the built-in Flite fallback.
 
+### Map a hardware MIDI controller
+
+Click **MIDI Map** or press **Ctrl+M**. Click a highlighted dial, fader, button or selector, then move the hardware control. The desk shows its device, channel and message on hover and in the mapping bar. The selector in the bar also reaches hidden or disabled controls. Leave Map Mode to play. Mappings are saved in the desk session and reconnect by JACK source port name. For an on-screen keyboard example, see the [MIDI key walkthrough](linux-four/midi-guide/README.md).
+
+Knobs, faders and the mod wheel default to absolute CC. For an endless encoder choose its relative format (two’s complement, binary offset or sign/magnitude). Pitch bend uses the full 14-bit range. **Min %** and **Max %** set the endpoints within the desk control’s range. Swap them to reverse direction. Notes default to **Toggle**. Choose **Momentary** for a control that should return on key release. Action buttons such as “next bar” fire once per press. To replace a binding, select the control and move the new source. **Clear** removes just the selected binding.
+
+MIDI uses the same JACK library as the audio engine, including ALSA controllers exposed by PipeWire’s MIDI bridge. The status shows the connected input count and the most recent time from the JACK MIDI callback to desk dispatch. Continuous controls ramp over 24 ms. The audio graph adds its own buffering.
+
+New GTK ranges, buttons and selectors join the mapper through their stable dotted widget name, for example `fader.set_name("mic.1.volume")`. The mapper discovers named controls at startup and when panels appear. Hardware, mouse and presets all use the same widget setters.
+
+Run `mise run test-desk-midi` with the Linux desk build prerequisites, PipeWire, Xvfb, xauth and xdotool. The task builds the transport, starts a private 48 kHz graph, sends notes, CCs and pitch bend from virtual controllers, and captures a tone sweep and a recorded vocal at two MIDI levels from the desk return. Measurements, WAVs and the PipeWire log go in `build/evidence/midi-*`. The Linux desk PR workflow runs the same task.
+
 ## Song requests
 
 **Add song** runs the **Karaoke Playground 4 scripted Add Song pass** by default. The same command is `karaoke-playground-4 --add-song "/path/to/Artist - Title.flac"`. Each new request uses the single current recipe, `dettato-stem-vocals-v1`. It measures Beat This on the full recording, uses available edition-matched stems or separates six HT-Demucs parts, aligns the edition's words and measures releases, runs Dettato once on the whole mix, and supplements the voices with Basic Pitch on vocal stems. The desk plays identified song sections on that recording. Full song occupies one selection in the same menu. The scripted pass uses local inference and automated checks throughout. To request targeted LLM attention, enable **Custom preparation with Codex** in Import options or pass `--mode custom --notes "…"`.
@@ -141,6 +161,8 @@ The recording and its source-clock lyrics stay on the same timeline across secti
 
 ## Verify the desk
 
+Run `mise run test-performance-mix` for the DJ and mic controls. It builds the native engine and measures the GTK desk’s offline stereo render under Xvfb. Use the Linux build dependencies above plus Mise, Xvfb and xauth. Set `KARAOKE_DJ_TEST_RECORDING` to a full-band backing with music at 30–34 seconds to measure its bass and treble attenuation. The scheduled and manual Framework run uses the installed runtime and song library. Failure artifacts contain the test log and measurements.
+
 For routing, tempo and voice changes, run `mise run test-routing`. It uses the installed runtime when available, builds the native engine if needed, and checks the rendered stereo output, catalog loop grids and per-mic controls with short fixtures. The Linux desk pre-commit hook runs this focused suite. To enable it in a fresh checkout with no existing pre-commit hook, run `ln -sr .githooks/pre-commit "$(git rev-parse --git-path hooks/pre-commit)"`. The full desk suite includes these checks on every push and pull request.
 
 On Linux with the app and neural voice dependencies above, python3-scipy, python3-mido, Mise, curl, Xvfb and xauth, run `mise run test-desk`. It fetches the pinned runtime and speech model and exercises the GTK operator desk, singer display and native playback. Set `KARAOKE_RUNTIME` to test against an installed runtime. Set `KARAOKE_DRUM_MODEL` to the local HT-Demucs FT drums ONNX model when importing new songs.
@@ -154,7 +176,7 @@ Run `mise run test-homer-identity` on the same Framework runner to check charact
 
 The private MIDI Zone uses the desk’s song library, editions and cuts. Select a song and a section, then use the arrangement buttons to switch at the current playback time. Each part can be soloed. **Comparison sessions** filters to recordings with experimental extractions, a time-aligned reference recording, a chorus jump and method comparisons. The browser plays the MIDI files directly with a bundled General MIDI soundfont.
 
-For phrase audition, matching rules, the saved JSON fields, and the export and refresh commands, see the [MIDI Zone pattern matching guide](midi-zone/patterns/guide.html). The pattern export publishes that same guide beside the saved results.
+Under **Repeated patterns**, the player opens **With lead vocals · longest first** whenever the arrangement has a matching phrase. Choose **Accompaniment only · longest first** to hear instrumental phrases. Both views sort saved matches by the length of one phrase in bars. The [MIDI Zone pattern matching guide](midi-zone/patterns/guide.html) covers the filters, phrase playback, matching rules, and export commands.
 
 Build into a private web root with Node.js, npm, the desk’s Python dependencies and the TimGM6mb soundfont installed. Chrome and Python mido are required for the browser test. The player needs HTTPS or localhost for AudioWorklet. Serve the generated directory and its assets together.
 
@@ -217,7 +239,11 @@ Under the private experiments directory, put the result in `by-edition/<id>/dett
 
 For a published score, express each note as `[start_bar, end_bar, pitch, velocity]` in fractional, zero-based bars. Supply the recording's `downbeats` in seconds and its ordered `sections` as `[recording_first_bar, recording_end_bar_exclusive, score_first_bar]`. Run `linux-four/scored_phrases.py arrangement.json notes.json` with the analysis Python. A pickup can start before bar zero. Use `--voice isolated-vocal.wav --performed measured-notes.json` to fit a solo, retain repeated syllables and follow longer performed releases. Map each edition independently. Compare later returns of the hook with the recording. Inspect unusually long MIDI notes against the next audible chord change, especially when an arranger leaves keys held until the end of a track. Check where the chart ends before mapping a coda. Add named reference links as `sources` entries with `title` and `url` in the private review.
 
-MIDI Zone opens in **Synth Vox**. **Written instruments** plays the programs from the selected MIDI. Both use the same notes, stereo pan and playhead. The piano roll marks the recording's downbeats and the quarter-note beats between them. It uses the desk grid unless the review session supplies a measured `recording-bars.json` for that exact backing and cut. This lets an edited cue begin before the audible downbeat. A section can start with a pickup or partway through a bar.
+Use **Approve beat** above the player to save the current cut’s bar grid. Approved cuts leave the **Beat ambiguous** filter. **Undo beat approval** restores the previous review state. Approvals are shared across browsers and apply only while the cut timing, bar numbers, and bar boundaries match.
+
+The private site proxies its `beat-approvals/` path to the loopback service `linux-four/beat_approvals.py SITE DATABASE --origin HTTPS_ORIGIN` (port 8767 by default). Keep the SQLite database outside the public site so approvals survive library exports. On the desk host, the user service is `karaoke-beat-approvals.service`.
+
+MIDI Zone opens in **Written instruments**, which plays the programs from the selected MIDI. **Synth Vox on lead vocals** voices the sung melody parts as GM Synth Voice and keeps the backing on its written programs, so the line you are practising stands out. **Synth Vox on every part** voices all pitched parts that way. Each choice uses the same notes, stereo pan and playhead, switches during playback, and is remembered in the browser. The piano roll marks the recording's downbeats and the quarter-note beats between them. It uses the desk grid unless the review session supplies a measured `recording-bars.json` for that exact backing and cut. This lets an edited cue begin before the audible downbeat. A section can start with a pickup or partway through a bar.
 
 When a line sounds chopped up, compare the release and the next attack on its isolated stem. For a bending synth bass, `stem_phrasing.py STEM OUTPUT --bent-bass` uses Praat to find the settled pitch. For a repeated vowel, `--syllables` checks the amplitude between syllables. For guitar or synth figures, `--downbeats GRID.json` checks short attacks against nearby repetitions on the measured grid. Audition the resulting part against the recording before making it the default. A by-edition session can retain its earlier cut versions in `cut-history.json` with the corresponding MIDI in `archive/<asset>.mid`.
 
@@ -264,3 +290,88 @@ Run `mise run test-downbeats` for the generated tempo-changing groove and `mise 
 Run `mise run audit-downbeats` on a provisioned library to analyze each imported Full backing (or its longest available cut). Per-edition JSON in `build/evidence/downbeats` includes predicted beat and bar times, beat counts per bar, agreement with any stored downbeats, and `matchingRuns`. Each run begins at `firstIndex` and ends at the boundary `endIndex` in the model downbeat array. For an eight-bar match, select a run at least eight bars long in each song. Check musical phrasing at both entry points. Catalog agreement is a cross-check whose value depends on the existing grid. To audition the measurements, run `python3 linux-four/downbeat_review.py "$KARAOKE_IMPORTS" build/evidence/downbeats "$PRIVATE_WEB/midi-zone/downbeats"`.
 
 Model and benchmark sources are [Beat This!](https://github.com/CPJKU/beat_this), the [small0 ONNX network](https://huggingface.co/openmirlab/beat-this-onnx), the [log-mel frontend](https://huggingface.co/tuneperfect/beat-this-onnx), and the [GTZAN beat annotations](https://github.com/TempoBeatDownbeat/gtzan_tempo_beat).
+
+### Musical keys for Autotune and harmonies
+
+Add Song measures the complete recording on CPU and writes the recording-level `key` to both the job's `analysis.json` and the published `song.json`. `keySource` is `provided` or `detected`. A saved key keeps its spelling and supplies a fallback when the detector has no key for a passage. The library row's tooltip shows a conflicting estimate. A separately rendered practice cut has its own `keyDetection` on its audio clock. The Full recording clock includes any intro skipped by the transport.
+
+```json
+{
+  "key": "E major",
+  "keySource": "detected",
+  "keyChanges": [{"startMs": 192000, "endMs": 192623, "key": "E major"}],
+  "keyDetection": {
+    "method": "madmom-key-2018/8s-v2",
+    "key": "E major",
+    "confidence": 0.81,
+    "sections": [
+      {"startMs": 0, "endMs": 192000, "key": "E major", "confidence": 0.93},
+      {"startMs": 192000, "endMs": 260240, "key": "Ab major", "confidence": 0.95}
+    ]
+  }
+}
+```
+
+The example shows a resolved catalog entry. In the desk, choose **Edit keys…** beside the transport, select a passage or start at the playhead, adjust the start and end in seconds, choose a key, and save. **Use automatic key** removes corrections in the selected time range. **Chromatic** explicitly disables scale restriction for that passage.
+
+Corrections live in `backing.key-changes.json` beside the exact backing, as `{"audioStamp": [size, mtime_ns], "keyChanges": [...]}`. The catalog loads them into the track’s `keyChanges`. Loops and vocal parts sharing that backing, including hard-linked aliases, share edits. The resolved catalog field `keyChangeBacking` identifies the backing path that owns the sidecar. Separately rendered cuts have their own audio clock and corrections. Redetection can replace estimates independently. The desk applies a correction first, then the detected section, then a saved recording key if the section has no tonal estimate. Outside a measured interval the global estimate is the detection fallback. Call `song_key.playback_key(song, seconds)` for a point or `song_key.key_timeline(song, duration_ms)` for the resolved intervals including their source.
+
+Intervals include the start and exclude the end. Use the backing position in milliseconds after applying cuts, seeks, tempo changes and loop wraps. Automatic keys use ASCII flats and `major` or `minor`. Silence or insufficient model support yields `Unknown`. The desk uses chromatic tuning when no saved key is available. Autotune follows the active section on the lane’s playback clock. Existing modal keys are supported as provided values. `keyDetection.disagreesWith` gives the saved value when it differs or requires manual interpretation. Confidence is the selected class's pooled model score on a 0–1 scale. A value of 0.8 does not establish 80% empirical accuracy.
+
+The detector scores eight-second blocks with the 2018 madmom key CNN, pools log probabilities by audible duration for the recording key, and penalizes switches to retain sustained tonal sections. Boundaries are approximate. When a supplied bar grid places a downbeat within two seconds of a transition, the estimate snaps to it. On the Tony Moran mix of “My Heart Will Go On,” an offline stereo render through the native desk changed from E major to A-flat major at 192.000 s. The arrangement changes at 192.623 s. The Linux installer provisions the checksum-pinned OpenMIRLab ONNX conversion and spectral filters. The CPJKU/OFAI model and conversion use CC BY-NC-SA 4.0. [Model, credits and license](https://huggingface.co/openmirlab/madmom-onnx/tree/9073d159d6ff8973566ec528e7ec80614d8bf0a9)
+
+#### Detector comparison
+
+The selection set used 13 original playlist editions with independent TheoryTab transcriptions and 90 labeled GTZAN clips. GTZAN used the first ten available labeled clips in filename order for each of nine genres, with the existing pinned GTZAN audio mirror. These are selection-set results, with no guarantee of independence from model training. The CNN led on the larger public sample. Essentia BGate and beat-wise chords each found one additional exact key on the smaller playlist set. Sixty-second CNN pooling scored 53/90 and 9/13, so the pipeline uses eight seconds for both estimates.
+
+| Detector | GTZAN exact | Playlist exact | Playlist relative / parallel / fifth / other |
+|---|---:|---:|---:|
+| madmom CNN, eight-second pooling | 54/90 (60%) | 9/13 (69%) | 2 / 1 / 1 / 0 |
+| Essentia BGate | 51/90 (57%) | 10/13 (77%) | 2 / 0 / 1 / 0 |
+| Essentia EDMA | 48/90 (53%) | 9/13 (69%) | 2 / 0 / 1 / 1 |
+| Essentia Temperley | 38/90 (42%) | 9/13 (69%) | 2 / 0 / 1 / 1 |
+| Dettato MIDI note profile | — | 8/13 (62%) | 3 / 0 / 2 / 0 |
+| Triads inferred on measured beats from that MIDI | — | 10/13 (77%) | 3 / 0 / 0 / 0 |
+
+After selection, all four audio methods and a duration-weighted profile of the desk’s existing chord events identified 6/6 additional original-edition backings. These six songs all have major reference keys. Use the benchmark script’s optional `--desk-songs` argument to include them. The 90 public evaluation IDs are pinned in `tests/song-key-gtzan.txt`.
+
+On GTZAN the selected CNN had 6 relative, 9 parallel, 6 fifth and 14 other errors, plus one abstention. “Fifth” counts either direction with the same mode. Enharmonic spellings match. The MIDI comparisons require a transcription. Reference song names, key labels and TheoryTab page slugs are in `tests/song-key-references.tsv`. The benchmark script writes per-track predictions and all confusion counts. [GTZAN key labels](https://github.com/hendriks73/directional_cnns/blob/095b6f524f666005adb138c4e336cf6da1f046e5/annotations/gtzan_key.tsv) · [GTZAN audio](https://huggingface.co/datasets/storylinez/gtzan-music-genre-dataset/tree/ddc37600cb4de661f1b6ba707dfcca45f56af6ee)
+
+For a provisioned desk use `mise run test-song-keys` for the deterministic rendered cadence and hand-key tests. `mise run test-installed-song-key` renders the Tony Moran edition without opening an audio device. The GTK editor check uses Xvfb, xauth and GTK 3. The installed render needs those tools, the Framework runtime, its prepared playback WAV and native build prerequisites. CI runs the first task on pull requests and the installed task on schedule or manual dispatch. The installed check saves its measured transition to `build/evidence/native-song-key.json`.
+
+For a private library backfill, run the following from the checkout. The runtime supplies desk worker modules. The optional `--follow` pass polls for finished playlist jobs, skips locked jobs and exits after the entire manifest is attached. It can resume from existing results. Each ready playlist master has a measurement in `private/playlist-keys/<recording-folder>.json` before its other extractions are published. Completed batch jobs retain their old automatic MIDI estimate in `previousMidiKey`. Legacy desk backings keep a source-stamped `backing.key.json` alongside the audio.
+
+```sh
+scripts/install-key-model
+runtime=$(cat ~/.config/karaokeclash/runtime)
+OPENBLAS_NUM_THREADS=1 PYTHONPATH="linux-four:$runtime/linux-four" chrt --idle 0 ionice -c3 \
+  /usr/bin/python3 linux-four/backfill_song_keys.py "${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}/private" --desk --playlist --follow
+```
+
+### Compose a song for three mics
+
+Open **Songs**, search for a recording and select its title. Choosing **Most fun** sorts this library by your ratings and stars. Each recording has one song page with its player, arrangement timeline, original parts and lyrics. The song opens with a saved take when one exists. With a new song, you can audition generated same-song options or choose **Start blank**. The library also reads completed playlist extractions from the data directory while the extraction queue runs. A recording needs timed lyrics, sung MIDI and at least one pitched backing part to produce automatic options.
+
+The player’s **Auto match** picker searches the library when a song opens. Filter the ranked vocal recordings by title or artist and select one to try a complete three-mic arrangement. Only **Save as version** adds it to the desk’s saved takes. Open **Match vocals from another song** to compare another recording's vocal with a specific backing instrument. Automatic uses the most persistent rhythmic part. To follow an arpeggio, select its instrument under **Match rhythm of** and compare either the whole lead or four bars from the selected timeline position. The search compares vocal MIDI and timed word entrances at half, normal and double speed against attacks on the lead recording's bar grid. Short syllables on repeated sixteenths and a held tone over slow chords can each score well. The score is for the best section of each donor. A full-song search gives more weight to a rhythm demonstrated across several sung bars than to a short fragment repeated by the renderer. **Match sections across the song** divides the backing among the three mics, then chooses a source phrase and playback rate for each repeated pattern or new passage. The parts extend through the final bar. **Loop best-fitting section** repeats a single section for the length of the lead. **Follow source sections in order** uses the same recording, vocal line and rate and cycles through its sung sections. Each opens as an editable arrangement. Listen to the arrangement and save the one you want to use. Automatic matches require at least 125 milliseconds between successive sung attacks on each mic, including at repeats and changes of section. That equals sixteenth notes at 120 BPM. Completed playlist recordings join the candidate pool automatically.
+
+Press **Play** on the song to hear the full mix. The player mirrors the desk, with Mic 1 and Mic 2 above Mic 3 and Lead. Each pane highlights its singer’s current word against the same playback clock. A mic counts down rests of a bar or longer until its next direct vocal entrance. The neighboring timeline labels each chunk with the section and source title and follows the playing bar. Under **Original recording**, solo four bars of any available part, play from any verse or chorus, or read the complete timed lyric sheet. Select a saved take to hear it and see its lyrics. The address opens that exact song and take.
+
+Pick a mic and an original-song bar, search the words, then select a lyric section, its vocal line and the instrument parts to cover. **Preview lyrics** plays the selected MIDI and highlights the recording's word sheet. **Hear recorded words** plays the available vocal guide, which can combine multiple singers. Press **Place at bar** to insert the chunk. It extends to the next chunk on that mic or the end of the song. Drag its edges to adjust the boundary. Listen to a loop, the full mix or a mic solo. The mix uses the recording's drum and vocal stems wherever available.
+
+Gated notes require a sung note and a backing pitch at the same time. Gapless holds the carrier through rests. Half and double speed change the placement of syllables against the original bar grid. Glide carries forward on its mic until a later bar changes it. Sustain and beat-synced delay can extend a phrase, with a decay amount and a bar to reset echoes.
+
+The initial matcher draws its three mic lanes from the lead recording. Musical variation, lyric variety and lyric relationship can be adjusted independently. Coverage counts the written note attacks reproduced at the corresponding pitch and time. Select **Save as version** to create an immutable named take. Open a take, edit it, and save again to create another. The final checkbox marks the particular take for performance.
+
+Start the web service on the machine hosting the private library:
+
+```sh
+/usr/bin/python3 linux-four/song_builder.py --zone "$KARAOKE_DATA/tracks/midi-zone" --port 8769
+```
+
+The standalone editor is served at the root of this loopback service. For integration with a private MIDI Zone deployment, mount the service at its adjacent `builder/` route, with that prefix removed by the proxy, and pass `--origin` with the externally visible scheme, host and port. The browser never opens the database file directly. The default store is `$KARAOKE_DATA/private/song-builder/versions.sqlite3`; set `KARAOKE_SONG_BUILDER_DB` to use another location on the host. Each save retains the exact section timing, MIDI, stems and soundfont in this database. Identical assets are stored once. For a consistent backup while the service is running, use SQLite's backup command. The sibling `.media` and `.mixes` directories hold disposable playback caches.
+
+Run `mise run test-song-builder` with system Python (3.11 or later), mido, NumPy, SciPy, libfluidsynth3, TimGM6mb, FFmpeg, Node/npm and Chrome. Set `CHROME_BIN` if Chrome is installed elsewhere. The task generates a tempo-changing fixture and stems, starts an isolated SQLite service, and runs the waveform, arrangement, persistence and browser checks. The provisioned `mise run test-song-builder-library` task uses the private MIDI Zone and its desk stems for Blue, Sweet Dreams, Closing Time, Stand by Me (orchestral) and Bellissima. The library benchmark measures six backing passages. For every ranked donor it checks the 125 ms singer limit on the measured bar clock. On densely played passages it compares the ten highest-ranked suggestions’ word and vocal attacks with the best playable results in the whole ranked pool. The audit tries half, normal and double time at five offsets for the winning and named vocal sections. Its report shows the fastest playable rate and the best word coverage with and without the pace limit. It retains the earlier Technologic and Get Low rank goals as historical results. Both goals are currently unmet. The suite renders a solo-mic audition for each of those two vocals on every passage. Add `--audio` to `tests/song_builder_rhythm_library.py` to render the gated Vox and comparison takes to the evidence directory. CI runs the deterministic suite on pull requests and checks the provisioned library weekly and on manual dispatch. The library task also runs `mise run test-song-builder-playback`. It seeds two complete arrangements per example song in a temporary database, opens each in Chromium, switches takes, and checks the mixed audio and all four lyric clocks. To seed a desk’s shared database, run `/usr/bin/python3 scripts/seed-song-builder-examples.py --zone /path/to/midi-zone --db /path/to/versions.sqlite3 --song all --manifest /path/to/examples.json`. Repeating the command reuses identical takes. Failure metrics are written under `build/evidence/song-builder`.
+
+Choose the saved take beside its playlist row on the desk. Opening the recording uses the same immutable version ID, singer parts, lead lyrics and performance knob assignments that Song Builder saved.
+
+Run `mise run test-song-builder-desk` for the isolated operator test. It builds the native mixer, opens the GTK picker under Xvfb and drives the mic callback with timed test input. It needs the Linux x86-64 runtime, C++ and Rust build tools, JACK headers, GTK 3 with Python GI and Cairo, Xvfb and xauth. It can fetch the pinned runtime for CI. The installed-library job also sends a recorded *Closing Time* vocal through the same native callback and verifies that the vocoded output is distinct from the source recording.

@@ -72,7 +72,8 @@ class MicControls(unittest.TestCase):
                               ("tipsy/full", ["Tipsy (Club Mix)", "J-Kwon"])):
             row = library.items[key]
             labels = [w.get_text() for w in descendants(row) if isinstance(w, Gtk.Label)]
-            self.assertEqual(labels, expected + ["Backing only"])
+            self.assertEqual(labels, expected)
+            self.assertEqual(row.get_accessible().get_description(), "Backing only")
             self.assertEqual(row.get_accessible().get_name(), " · ".join(expected))
         self.assertIn(albums, library.items["work/full"].get_tooltip_text())
         library.search.set_text("under construction")
@@ -151,7 +152,7 @@ class MicControls(unittest.TestCase):
             self.assertEqual(mic["anchor"], "natural")
             self.assertEqual(mic["reverb"], 37)
 
-    def test_drop_click_and_exposed_dials(self):
+    def test_mic_racks_expose_effects_and_leave_song_assignment_to_the_playlist(self):
         desk = Desk.__new__(Desk)
         desk.library = SongLibrary()
         desk.library.refill([("café", "Café", "Chorus", "Test")])
@@ -170,6 +171,7 @@ class MicControls(unittest.TestCase):
         desk.session = {"presets": {}}
         desk.midi_controls = []
         desk.preset_controls = []
+        desk.compressor_controls = []
         from test_mode import TestMode
         desk.test = TestMode(desk)
         desk.audio = Mock()
@@ -183,23 +185,7 @@ class MicControls(unittest.TestCase):
             pane = desk.cell(index)
             window.add(pane)
             window.show_all()
-            hear, see = [w for w in descendants(pane) if isinstance(w, SongTarget)]
-            for target, icon in [(hear, "audio-input-microphone-symbolic"), (see, "camera-video-symbolic")]:
-                image, caption = target.get_child().get_children()
-                self.assertEqual(image.get_icon_name()[0], icon)
-                self.assertEqual(caption.get_text(), "Drag here")
-                self.assertIn(target.role, target.get_accessible().get_name())
-            data = Mock()
-            data.get_data.return_value = "café".encode()
-            context = Mock()
-            with patch.object(Gtk, "drag_finish") as finish:
-                hear.drop(hear, context, 0, 0, data, 0, 123)
-                finish.assert_called_once_with(context, True, False, 123)
-            self.assertEqual(desk.strips[index]["anchor"], "café")
-            self.assertIsNone(desk.strips[index]["lyrics"])
-            desk.library.rows.select_row(desk.library.items["café"])
-            see.clicked()
-            self.assertEqual(desk.strips[index]["lyrics"], "café")
+            self.assertFalse(any(isinstance(w, SongTarget) for w in descendants(pane)))
             dials = [w for w in descendants(pane) if isinstance(w, Dial)]
             self.assertEqual(len(dials), 16)
             lead = next(w for w in dials if "vocal lead" in w.get_accessible().get_name())
