@@ -146,7 +146,9 @@ class BuilderVoice {
     ScoredVst tal{VstKind::Tal};
     int saw=-1, pulse=-1, chorus=-1, release=-1, esser=-1;
     ClearChord::Oscillator solo{};
-    float soloPitch=-1, slide=0;
+    float soloPitch=-1, talkBoxSlide=0;
+    ClearVoice::Filter horn;
+    float hornB=0, hornA1=0, hornA2=0;
     const BuilderScore::Frame *held=nullptr;
 
     struct Tone {
@@ -158,7 +160,7 @@ class BuilderVoice {
     } midTone, sideTone;
     float bassGain=0, airGain=0, lowCoef=0, highCoef=0;
     void select(const BuilderFx *chunk) {
-        fx=chunk; syllable.reset(); presence.reset(); written=0; held=nullptr; soloPitch=-1;
+        fx=chunk; syllable.reset(); presence.reset(); horn={}; written=0; held=nullptr; soloPitch=-1;
         if (!fx) return;
         const auto &sound=fx->sound;
         bassGain=std::pow(10.f,sound.bassDb/20)-1;
@@ -190,7 +192,10 @@ public:
     void prepare(double hz) {
         lowCoef=1-std::exp(-6.2831853f*700/hz);
         highCoef=1-std::exp(-6.2831853f*2200/hz);
-        rate=hz; slide=1-std::exp(-1/(.034*hz));
+        // Broad driver resonance ahead of the mic output, shared by all mouth shapes.
+        const double angle=6.2831853*1050/hz, alpha=std::sin(angle)/(2*.95);
+        hornB=alpha/(1+alpha); hornA1=-2*std::cos(angle)/(1+alpha); hornA2=(1-alpha)/(1+alpha);
+        rate=hz; talkBoxSlide=1-std::exp(-1/(.016*hz));
         capacity=size_t(48*hz)+2;
         delay.reset(new float[capacity]);
         voice.prepare(hz); chord.prepare(hz); syllable.prepare(hz); presence.prepare(hz); source=nullptr;
@@ -246,21 +251,32 @@ public:
                     f=held;
                 }
                 float sum=0, top=-1;
+                const BuilderNote *lead=nullptr;
                 std::bitset<128> keys;
                 if (fx && f) {
                     for (auto idx:f->notes) {
                         const auto &note=score.notes[idx];
                         const float glide=note.glide>0 ? std::clamp((at-note.start)/note.glide,0.,1.) : 1;
                         const float pitch=note.from+(note.key-note.from)*glide;
-                        top=std::max(top,pitch); keys.set(note.key);
+                        if (pitch>top) { top=pitch; lead=&note; }
+                        keys.set(note.key);
                         sum+=chord.builderTone(osc[note.slot],pitch,sound.brightness,sound.unison)*note.level;
                     }
                     sum*=.65f/std::sqrt(float(std::max(size_t(1),f->notes.size())));
                 }
-                if (top>=0 && (engine==BuilderEngine::TalkBox || engine==BuilderEngine::Fixed)) {
-                    if (soloPitch<0) soloPitch=top;
-                    soloPitch+=slide*(top-soloPitch);
-                    sum=.65f*chord.builderTone(solo,engine==BuilderEngine::Fixed ? 49.32f : soloPitch,sound.brightness);
+                if (engine==BuilderEngine::TalkBox) {
+                    if (lead) {
+                        // Let a written bend reach its destination on time. A fresh
+                        // mouth attack starts at pitch; adjacent keys connect smoothly.
+                        if (soloPitch<0 || lead->glide>0) soloPitch=top;
+                        else soloPitch+=talkBoxSlide*(top-soloPitch);
+                        const double age=(at-lead->start)/std::max(speed,.01);
+                        const double held=std::max(0.,age-.28);
+                        const float vibrato=.35f*std::min(1.,held/.44)*std::sin(6.2831853*4.9*held);
+                        sum=.65f*chord.soloSaw(solo,soloPitch+vibrato);
+                    } else soloPitch=-1;
+                } else if (top>=0 && engine==BuilderEngine::Fixed) {
+                    sum=.65f*chord.builderTone(solo,49.32f,sound.brightness);
                 }
                 carrier[i]=sum; sounding[i]=top>=0;
                 if (monitor) monitor[i]=sum;
@@ -287,6 +303,7 @@ public:
                         side[i]=sideTone.apply(side[i],bassGain,airGain,lowCoef,highCoef);
                     }
                     if (engine==BuilderEngine::ArticulatedHold) wet[i]=presence.process(wet[i],signal[i]);
+                    if (engine==BuilderEngine::TalkBox) wet[i]+=horn.run(wet[i],hornB,hornA1,hornA2);
                     if (!sounding[i]) { wet[i]=0; side[i]=0; }
                     if (fx && fx->beats>0 && fx->decay>0 && time+i*step<fx->reset) {
                         auto back=size_t(std::clamp(std::round(fx->beats*beatSeconds*rate),1.,double(capacity-1)));

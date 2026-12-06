@@ -1,7 +1,7 @@
 import unittest
 
 import numpy as np
-from scipy.signal import butter, coherence, sosfilt, welch
+from scipy.signal import butter, coherence, find_peaks, sosfilt, sosfiltfilt, welch
 from song_voice_presets import SOUNDS, effective_sound, validate_sounds
 from song_voice_render import RATE, render_voice
 
@@ -65,7 +65,7 @@ class SongSounds(unittest.TestCase):
         from unittest.mock import patch
 
         from scipy.io.wavfile import write
-        from song_voice_review import review
+        from song_voice_review import decode, review
 
         t = np.arange(int(2.5 * RATE)) / RATE
         voice = np.sin(2 * np.pi * 200 * t + 2 * np.sin(2 * np.pi * 4 * t))
@@ -99,6 +99,26 @@ class SongSounds(unittest.TestCase):
             self.assertEqual(measurements["micSource"], row["micSource"])
             self.assertNotEqual((root / clips[0]).read_bytes(), (root / clips[1]).read_bytes())
 
+            stereo = np.stack([np.tile(voice, 2), np.tile(voice * .45, 2)], axis=1)
+            write(root / "album.wav", RATE, (stereo * 5000).astype(np.int16))
+            row.update(
+                context={"audio": "album.wav", "cueSeconds": 2.8, "caption": "After the chorus",
+                         "sourceUrl": "https://example.org/song?t=18"},
+                previousRender="take.wav",
+            )
+            manifest.write_text(json.dumps({key: row}))
+            with patch("song_voice_review.SOUNDS", {key: SOUNDS[key]}):
+                review(manifest, root)
+            section = (root / "index.html").read_text().split(f'<section id="{key}">')[1]
+            self.assertLess(section.index("Original in the song"), section.index("Solo focus"))
+            self.assertIn('data-cue="2.8"', section)
+            self.assertIn("After the chorus", section)
+            self.assertIn(row["context"]["sourceUrl"], section)
+            self.assertIn(f'src="{key}-previous.mp3"', section)
+            context = decode(root / f"{key}-context.mp3", channels=2)
+            self.assertEqual(context.shape, (5 * RATE, 2))
+            self.assertGreater(np.std(context[:, 0]), 1.8 * np.std(context[:, 1]))
+
             # A pitch-shifted synthetic reference has a different register from
             # its input. An opt-in match tolerance should reject that mismatch.
             row["maxPresenceErrorDb"] = 0.5
@@ -129,6 +149,29 @@ class SongSounds(unittest.TestCase):
             ("love-lockdown", "hide-and-seek"),
         ]:
             self.assertGreater(np.linalg.norm(spectra[a] - spectra[b]), 0.04, (a, b))
+
+    def test_talk_box_bends_to_the_top_note_and_adds_vibrato_only_on_the_hold(self):
+        t = np.arange(2 * RATE) / RATE
+        # A voiced mic with energy near the first two formants. Its fundamental
+        # is independent of the simultaneous A4 and D3 on the keyboard.
+        dry = sum(a * np.sin(2 * np.pi * 171 * n * t) for n, a in [(1, .10), (3, .08), (8, .04)])
+        notes = [(0, 1.7, 50), (0, .25, 65), (.25, 1.7, 69, 65, .12, 1)]
+        wet = render_voice(dry, notes, [(0, 2, "fragments-of-time")]).mean(axis=1)
+        baseband = wet * np.exp(-2j * np.pi * 440 * t)
+        low = sosfiltfilt(butter(4, 35, fs=RATE, output="sos"), baseband)
+        hz = 440 + np.gradient(np.unwrap(np.angle(low))) * RATE / (2 * np.pi)
+        cents = 1200 * np.log2(np.maximum(hz, 1) / 440)
+        early = cents[(t > .40) & (t < .51)]
+        self.assertLess(np.percentile(abs(early), 95), 5)
+        sustain = (t > 1.02) & (t < 1.65)
+        held = cents[sustain]
+        self.assertGreater(np.mean(abs(low[sustain])), .001)
+        self.assertGreater(np.percentile(held, 95), 30)
+        self.assertLess(np.percentile(held, 5), -30)
+        peaks, _ = find_peaks(held, prominence=25, distance=.14 * RATE)
+        self.assertGreaterEqual(len(peaks), 2)
+        self.assertAlmostEqual(RATE / np.diff(peaks).mean(), 4.9, delta=.3)
+        self.assertLess(np.max(abs(wet[t > 1.75])), 1e-5)
 
     def test_chant_preserves_articulation_over_the_held_chord(self):
         t = np.arange(3 * RATE) / RATE

@@ -12,11 +12,12 @@ from song_voice_presets import SOUNDS, SOURCES
 from song_voice_render import RATE, render_voice
 
 
-def decode(path):
+def decode(path, channels=1):
     raw = subprocess.check_output(
-        ["ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-"]
+        ["ffmpeg", "-v", "error", "-i", str(path), "-ac", str(channels), "-ar", str(RATE), "-f", "f32le", "-"]
     )
-    return np.frombuffer(raw, "<f4")
+    pcm = np.frombuffer(raw, "<f4")
+    return pcm if channels == 1 else pcm.reshape(-1, channels)
 
 
 def describe(pcm):
@@ -117,7 +118,7 @@ def encode(path, pcm):
 
 
 def player(file, label):
-    return f'<label>{escape(label)}<audio controls preload="none" src="{file}"></audio></label>'
+    return f'<label>{escape(label)}<audio id="{file.removesuffix(".mp3")}" controls preload="none" src="{file}"></audio></label>'
 
 
 def review(manifest, out):
@@ -149,6 +150,27 @@ def review(manifest, out):
             label: encode(out / f"{key}-{label}.mp3", clip)
             for label, clip in [("reference", ref), ("desk", wet), ("mic", dry)]
         }
+        context_html = ""
+        if context := row.get("context"):
+            clip = decode(manifest.parent / context["audio"], channels=2)
+            cue = float(context["cueSeconds"])
+            if not 0 <= cue < len(clip) / RATE:
+                raise ValueError(f"{key}: solo cue outside the context recording")
+            levels["context"] = encode(out / f"{key}-context.mp3", clip)
+            context_html = (
+                f"<p>{escape(context['caption'])}</p>"
+                + player(key + "-context.mp3", "Original in the song · stereo")
+                + f'<button type="button" aria-controls="{key}-context" data-cue="{cue}">Play from the solo</button>'
+            )
+            if context.get("sourceUrl"):
+                context_html += f' <a href="{escape(context["sourceUrl"])}">Full song at this passage</a>'
+        previous_html = ""
+        if "previousRender" in row:
+            previous = decode(manifest.parent / row["previousRender"], channels=2)
+            if len(previous) != len(dry):
+                raise ValueError(f"{key}: previous render must cover the same phrase")
+            levels["previous"] = encode(out / f"{key}-previous.mp3", previous)
+            previous_html = player(key + "-previous.mp3", "Previous preset · same mic and notes")
         results[key] = {
             "reference": a,
             "desk": b,
@@ -157,7 +179,7 @@ def review(manifest, out):
             "referencePassage": row["passage"],
             "mic": row["mic"],
             "notes": row["notes"],
-            **{k: row[k] for k in ("micSource", "micCredit", "micSourceUrl") if k in row},
+            **{k: row[k] for k in ("micSource", "micCredit", "micSourceUrl", "context", "previousRender") if k in row},
         }
         if max(levels.values()) - min(levels.values()) > 1:
             raise ValueError(f"{key}: review levels differ by more than 1 LU ({levels})")
@@ -182,10 +204,13 @@ def review(manifest, out):
             mic_credit += f' <a href="{escape(row["micSourceUrl"])}">Source recording</a>'
         sections.append(
             f'<section id="{key}"><h2>{escape(sound.label)}</h2><p>{escape(sound.source)} · {escape(sound.engine)}.{credit}</p>'
+            + context_html
+            + (player(key + "-reference.mp3", "Solo focus · estimated from the mix") if context_html else "")
             + mic_source
             + player(key + "-mic.mp3", "Dry singer")
             + player(key + "-desk.mp3", "Same take through the preset")
-            + player(key + "-reference.mp3", "Artist reference")
+            + previous_html
+            + ("" if context_html else player(key + "-reference.mp3", "Artist reference"))
             + f"<details><summary>Sources and measurements</summary><p>{escape(row['passage'])}</p>"
             + (f"<p>{mic_credit}</p>" if mic_credit else "")
             + f"<table><tr><th></th><th>Reference</th><th>Desk</th></tr>{table}</table><p>Mean spectrum difference {error:.1f} dB.</p></details></section>"
@@ -195,15 +220,16 @@ def review(manifest, out):
         """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Song voice presets · listening room</title><style>body{max-width:44rem;margin:2rem auto;padding:0 1rem;background:#f6f2e9;color:#24251f;font:17px/1.5 system-ui}
 h1,h2{line-height:1.2}section{border-top:1px solid #918e84;padding:1rem 0}audio{display:block;width:100%;margin:.15rem 0 .6rem}
-summary{cursor:pointer}table{width:100%;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:.25rem}a{color:#005744}</style>
-<h1>Song voice presets</h1><p>Play the dry singer, then the same take through the desk. The third clip is the artist recording. All three are matched in loudness.</p>
+button{font:inherit;padding:.3rem .6rem;cursor:pointer}summary{cursor:pointer}table{width:100%;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:.25rem}a{color:#005744}</style>
+<h1>Song voice presets</h1><p>Compare the dry mic, the same take through the desk and the artist recording. Clips are matched in loudness.</p>
 <details><summary>How to read the measurements</summary><p>Speech-band balance compares energy from 800 Hz–3.2 kHz with 100–500 Hz on active frames. Sibilance is the upper tenth of active frames by 4–9 kHz energy share.
 Spectral peak width is the median half-prominence width of broad peaks on a sixth-octave grid. It measures audible spectral definition.
 The number of hardware filters cannot be recovered from a recording. Attack and release are median 20–80% syllable edges, in 5 ms frames.
 A dash means there was no measurable peak or edge. The spectrum difference averages peak-normalized band levels above a −45 dB floor.</p>
 <a href="measurements.json">Full measurements</a></details>"""
         + "".join(sections)
-        + """<script>document.addEventListener('play',e=>{if(e.target.tagName==='AUDIO')for(const a of document.querySelectorAll('audio'))if(a!==e.target)a.pause()},true)</script></html>"""
+        + """<script>document.addEventListener('play',e=>{if(e.target.tagName==='AUDIO')for(const a of document.querySelectorAll('audio'))if(a!==e.target)a.pause()},true)
+document.addEventListener('click',e=>{if(e.target.matches('button[data-cue]')){const a=document.getElementById(e.target.getAttribute('aria-controls'));a.currentTime=Number(e.target.dataset.cue);a.play().catch(()=>{})}})</script></html>"""
     )
     return results
 

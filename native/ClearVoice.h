@@ -239,6 +239,13 @@ public:
         int k=int(pitch);
         return (step[k]+(step[std::min(127,k+1)]-step[k])*(pitch-k))*pitchRatio;
     }
+    float soloSaw(Oscillator &osc,float pitch) {
+        const float dt=incrementAt(std::clamp(pitch,0.f,127.f));
+        const float sample=saw(osc.phase,dt);
+        osc.phase+=dt;
+        if (osc.phase>=1) osc.phase-=1;
+        return sample;
+    }
     float builderTone(Oscillator &osc,float pitch,float brightness=.75f,float unison=0) {
         return wave(osc, incrementAt(pitch), brightness, unison);
     }
