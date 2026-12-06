@@ -83,33 +83,52 @@ struct BuilderScore {
     }
 };
 
-// Parallel speech band for the Daft Punk chant. Keep the pitched chord in the
-// low register and recover the singer's vowel changes and consonant attacks.
-class ChantPresence {
+// Per-mic filters for the recorded voice and the consonants mixed over the synth.
+class SpeechShaping {
     struct Biquad {
-        float b0=0, b1=0, a1=0, a2=0, z1=0, z2=0;
+        float b0=0, b1=0, b2=0, a1=0, a2=0, z1=0, z2=0;
         void prepare(double rate,double hz,bool highpass) {
             const double k=std::tan(3.141592653589793*hz/rate);
             const double norm=1/(1+std::sqrt(2.)*k+k*k);
             b0=(highpass?1:k*k)*norm;
-            b1=(highpass?-2:2)*b0;
+            b1=(highpass?-2:2)*b0; b2=b0;
             a1=2*(k*k-1)*norm;
             a2=(1-std::sqrt(2.)*k+k*k)*norm;
+        }
+        void bandpass(double rate,float hz,float q) {
+            const double angle=6.283185307*hz/rate, alpha=std::sin(angle)/(2*q);
+            b0=alpha/(1+alpha); b1=0; b2=-b0;
+            a1=-2*std::cos(angle)/(1+alpha); a2=(1-alpha)/(1+alpha);
         }
         float process(float x) {
             const float y=b0*x+z1;
             z1=b1*x-a1*y+z2;
-            z2=b0*x-a2*y;
+            z2=b2*x-a2*y;
             return y;
         }
-    } highpass, lowpass, articulation, detailLowpass, speechHigh, speechLow, sibilants;
+    } highpass, lowpass, articulation, detailLowpass, sibilants;
+    Biquad air1, air2, vowelBody, vowelUpper, vowelSense;
+    float vowelPower=0, upperPower=0;
+    float airFullPower=0, airNoisePower=0;
+    Biquad robotLow, micHigh, micLowpass, combHigh, combLow, hissHigh, hissLow;
+    std::vector<float> comb;
+    unsigned combWrite=0;
+    float speechPeriod=0, speechPower=0, powerStep=0;
     float micLow=0, detector=0, micPole=0, gainAttack=0, gainRelease=0;
 public:
     void prepare(double rate) {
         micPole=1-std::exp(-6.2831853f*1800/rate);
         gainAttack=1-std::exp(-1/(.003*rate)); gainRelease=1-std::exp(-1/(.016*rate));
         sibilants.prepare(rate,3900,true);
-        speechHigh.prepare(rate,630,true); speechLow.prepare(rate,6100,false);
+        vowelBody.bandpass(rate,395,1); vowelUpper.bandpass(rate,840,1.55); vowelSense.bandpass(rate,840,1.9);
+        air1.prepare(rate,5100,true); air2.prepare(rate,5100,true);
+        robotLow.prepare(rate,420,false);
+        micHigh.prepare(rate,95,true); micLowpass.prepare(rate,7900,false);
+        combHigh.prepare(rate,500,true); combLow.prepare(rate,5200,false);
+        hissHigh.prepare(rate,3300,true); hissLow.prepare(rate,7200,false);
+        speechPeriod=rate/(440*std::exp2((33.71-69)/12.0));
+        comb.resize(size_t(std::ceil(2*speechPeriod))+2);
+        powerStep=1-std::exp(-1/(.02083*rate));
         highpass.prepare(rate,800,true);
         lowpass.prepare(rate,2900,false);
         // Keep the singer's articulation in the 1.7–2.8 kHz region without
@@ -120,7 +139,9 @@ public:
     void reset() {
         micLow=detector=0;
         sibilants.z1=sibilants.z2=0;
-        speechHigh.z1=speechHigh.z2=speechLow.z1=speechLow.z2=0;
+        airFullPower=airNoisePower=vowelPower=upperPower=0;
+        for (auto *f:{&air1,&air2,&vowelBody,&vowelUpper,&vowelSense,&robotLow,&micHigh,&micLowpass,&combHigh,&combLow,&hissHigh,&hissLow}) f->z1=f->z2=0;
+        combWrite=0; speechPower=0; std::fill(comb.begin(),comb.end(),0.f);
         highpass.z1=highpass.z2=lowpass.z1=lowpass.z2=0;
         articulation.z1=articulation.z2=detailLowpass.z1=detailLowpass.z2=0;
     }
@@ -133,7 +154,53 @@ public:
         return 2.f*tilted*std::sqrt(gain*std::sqrt(gain));
     }
     float breath(float mic) { return sibilants.process(mic); }
-    float diction(float mic) { return speechLow.process(speechHigh.process(mic)); }
+    float smoothVowel(float mic) {
+        const float body=vowelBody.process(mic), upper=vowelUpper.process(mic);
+        const float resonant=vowelSense.process(upper);
+        vowelPower+=powerStep*(body*body-vowelPower);
+        upperPower+=powerStep*(resonant*resonant-upperPower);
+        const float ratio=std::sqrt(upperPower/(vowelPower+.0000001f));
+        const float bright=std::clamp((ratio-.23f)/.5f,0.f,1.f);
+        const float hollow=std::clamp((.32f-ratio)/.16f,0.f,1.f);
+        // Soften a strong second harmonic. On nearly sinusoidal vowels a
+        // bounded third harmonic keeps each shifted voice audible above its root.
+        const float third=body*std::clamp(body*body/(vowelPower+.00007f)-1.5f,-2.f,2.f);
+        return mic-.42f*bright*upper+.48f*hollow*third;
+    }
+    float harmonyAir(float mic) {
+        const float high=air2.process(air1.process(mic));
+        airFullPower+=powerStep*(mic*mic-airFullPower);
+        airNoisePower+=powerStep*(high*high-airNoisePower);
+        const float fraction=std::sqrt(airNoisePower/(.000001f+airFullPower));
+        const float unvoiced=std::clamp((fraction-.20f)/.40f,0.f,1.f);
+        return .34f*breath(mic)+(.49f+1.65f*unvoiced)*high;
+    }
+    float levelSpeech(float mic) {
+        const float x=micLowpass.process(micHigh.process(mic));
+        speechPower+=powerStep*(x*x-speechPower);
+        return x*std::min(2.f,std::pow(.065f/std::sqrt(std::max(.000081f,speechPower)),.6f));
+    }
+    float robotSpeech(float mic,float vocoded) {
+        // Delayed copies one carrier period apart reinforce the fixed-pitch harmonics.
+        // The short, separately filtered sibilants keep the leading consonants distinct.
+        const float body=combLow.process(combHigh.process(mic));
+        comb[combWrite]=body;
+        const auto past=[&](float offset) {
+            const unsigned n=unsigned(offset);
+            const unsigned a=(combWrite+comb.size()-n)%comb.size();
+            const unsigned b=a ? a-1 : comb.size()-1;
+            return comb[a]+(offset-n)*(comb[b]-comb[a]);
+        };
+        const float hiss=hissLow.process(hissHigh.process(mic));
+        airFullPower+=powerStep*(mic*mic-airFullPower);
+        airNoisePower+=powerStep*(hiss*hiss-airNoisePower);
+        const float hissFraction=std::sqrt(airNoisePower/(.000001f+airFullPower));
+        const float second=.70f*std::clamp((.30f-hissFraction)/.22f,0.f,1.f);
+        const float shaped=body+.80f*past(speechPeriod)+second*past(2*speechPeriod);
+        combWrite=(combWrite+1)%comb.size();
+        const float words=1.70f*shaped/std::sqrt(1.64f+second*second)+.56f*hiss;
+        return .115f*vocoded+.085f*robotLow.process(vocoded)+.45f*words;
+    }
     float speechDetail(float mic) { return detailLowpass.process(articulation.process(mic)); }
     float process(float vocoded,float mic) {
         return vocoded+lowpass.process(highpass.process(1.7f*vocoded+1.1f*mic));
@@ -142,7 +209,7 @@ public:
 
 class BuilderVoice {
     ClearVoice voice;
-    ChantPresence presence;
+    SpeechShaping presence;
     ClearChord chord;
     SyllableLoop syllable;
     std::unique_ptr<float[]> delay;
@@ -252,7 +319,7 @@ public:
         lowCoef=1-std::exp(-6.2831853f*700/hz);
         highCoef=1-std::exp(-6.2831853f*2200/hz);
         // Body resonance on the harmonized vocal.
-        const double bodyAngle=6.2831853*390/hz, bodyAlpha=std::sin(bodyAngle)/(2*.92);
+        const double bodyAngle=6.2831853*390/hz, bodyAlpha=std::sin(bodyAngle)/(2*2.1);
         bodyB=bodyAlpha/(1+bodyAlpha); bodyA1=-2*std::cos(bodyAngle)/(1+bodyAlpha);
         bodyA2=(1-bodyAlpha)/(1+bodyAlpha);
         // Driver response shared by the talk box mouth shapes.
@@ -344,7 +411,7 @@ public:
                     } else soloPitch=-1;
                 } else if (engine==BuilderEngine::Fixed) {
                     // The German voice has harmonics spaced by 57.3 Hz.
-                    sum=.65f*chord.builderTone(solo,33.71f,sound.brightness);
+                    sum=.65f*chord.speechCarrier(solo,33.71f);
                 }
                 carrier[i]=sum; sounding[i]=top>=0 || engine==BuilderEngine::Fixed;
                 if (monitor) monitor[i]=sum;
@@ -360,6 +427,7 @@ public:
                 } else if (engine==BuilderEngine::Tal) tal.notes(keys,i-begin);
                 else if (engine!=BuilderEngine::Tunelet && engine!=BuilderEngine::Chorale) {
                     if (chant) signal[i]=presence.levelChant(signal[i]);
+                    if (engine==BuilderEngine::Fixed) signal[i]=presence.levelSpeech(signal[i]);
                     const float detail=std::clamp(sound.consonants+(clarity-.5f),0.f,1.f);
                     wet[i]=voice.process(signal[i],sum,true,1.f,detail);
                     if (shaped[i])
@@ -370,6 +438,8 @@ public:
                 if (engine==BuilderEngine::Tal) {
                     tal.render(signal+begin,carrier.data()+begin,wet.data()+begin,end-begin,side+begin);
                 } else if (engine==BuilderEngine::Tunelet || engine==BuilderEngine::Chorale) {
+                    if (engine==BuilderEngine::Chorale)
+                        for (unsigned i=begin;i<end;++i) signal[i]=presence.smoothVowel(signal[i]);
                     std::copy(signal+begin,signal+end,wet.begin()+begin);
                     harmonize(wet.data()+begin,side+begin,end-begin,first,engine,changed);
                 }
@@ -385,7 +455,7 @@ public:
                     if (engine==BuilderEngine::Hold && shaped[i])
                         wet[i]=.36f*wet[i]+.9f*harmonics[i]+1.05f*presence.speechDetail(signal[i]);
                     if (engine==BuilderEngine::Fixed)
-                        wet[i]=.45f*wet[i]+1.8f*presence.diction(signal[i]);
+                        wet[i]=presence.robotSpeech(signal[i],wet[i]);
                     if (engine==BuilderEngine::TalkBox) {
                         const float vowel=wet[i]+2.1f*horn.run(wet[i],hornB,hornA1,hornA2);
                         mouthLow+=mouthPole*(vowel-mouthLow);
@@ -395,11 +465,12 @@ public:
                     if (engine==BuilderEngine::Chorale) {
                         // Keep the chord in tune and bring the singer’s consonants into the center.
                         const float lead=.72f*wet[i]+.36f*presence.speechDetail(signal[i]);
-                        wet[i]=.28f*(lead+1.85f*harmonyBody.run(lead,bodyB,bodyA1,bodyA2));
-                        side[i]=.22f*(side[i]+1.85f*harmonySide.run(side[i],bodyB,bodyA1,bodyA2));
+                        wet[i]=.105f*(lead+7.f*harmonyBody.run(lead,bodyB,bodyA1,bodyA2));
+                        side[i]=.084f*(side[i]+7.f*harmonySide.run(side[i],bodyB,bodyA1,bodyA2));
                     }
-                    if ((engine==BuilderEngine::Tal || engine==BuilderEngine::Chorale) && sound.through>0)
+                    if (engine==BuilderEngine::Tal && sound.through>0)
                         wet[i]+=sound.through*presence.breath(signal[i]);
+                    if (engine==BuilderEngine::Chorale) wet[i]+=sound.through*presence.harmonyAir(signal[i]);
                     if (!sounding[i]) { wet[i]=0; side[i]=0; }
                     if (fx && fx->beats>0 && fx->decay>0 && time+i*step<fx->reset) {
                         auto back=size_t(std::clamp(std::round(fx->beats*beatSeconds*rate),1.,double(capacity-1)));

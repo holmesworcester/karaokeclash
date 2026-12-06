@@ -77,7 +77,7 @@ public:
                 [&](float *mid,float *side,unsigned count,double at,BuilderEngine engine,bool changed) {
                     bool vst=engine==BuilderEngine::Chorale;
                     if (changed) harmony.reset(vst);
-                    harmony.render(mid,side,count,score,at,speed/rate,vst ? 2 : 4,0,1,0,vst,changed);
+                    harmony.render(mid,side,count,score,at,speed/rate,vst ? 2 : 4,0,1,0,vst,changed,.32f);
                 });
             lastScore=&score; lastMode=mode;
             return;

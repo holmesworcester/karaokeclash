@@ -246,6 +246,16 @@ public:
         if (osc.phase>=1) osc.phase-=1;
         return sample;
     }
+    float speechCarrier(Oscillator &osc,float pitch) {
+        const float dt=incrementAt(pitch), ramp=saw(osc.phase,dt);
+        float shifted=osc.phase+.006f;
+        if (shifted>=1) shifted-=1;
+        // The short pulse excites the consonant bands even at a bass fundamental.
+        const float sample=.42f*ramp+1.2f*(ramp-saw(shifted,dt));
+        osc.phase+=dt;
+        if (osc.phase>=1) osc.phase-=1;
+        return sample;
+    }
     float builderTone(Oscillator &osc,float pitch,float brightness=.75f,float unison=0) {
         return wave(osc, incrementAt(pitch), brightness, unison);
     }

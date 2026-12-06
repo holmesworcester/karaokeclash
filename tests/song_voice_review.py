@@ -111,7 +111,7 @@ def write_pcm24(path, pcm):
         out.writeframes(samples.view("u1").reshape(-1, 4)[:, :3].tobytes())
 
 
-def encode(path, pcm, *, master=False):
+def encode(path, pcm):
     if pcm.ndim == 1:
         pcm = pcm[:, None]
     raw = pcm.astype("<f4").tobytes()
@@ -137,27 +137,9 @@ def encode(path, pcm, *, master=False):
     ).stderr.decode()
     loudness = float(json.JSONDecoder().raw_decode(report[report.rfind("{") :])[0]["input_i"])
     gain = min(10 ** ((-27 - loudness) / 20), 0.95 / np.max(abs(pcm)))
-    if master:
-        write_pcm24(path.with_suffix(".wav"), pcm * gain)
-    subprocess.run(
-        ff
-        + [
-            "-y",
-            "-loglevel",
-            "error",
-            "-af",
-            f"volume={gain}",
-            "-codec:a",
-            "libmp3lame",
-            "-q:a",
-            "2",
-            str(path),
-        ],
-        input=raw,
-        check=True,
-    )
+    write_pcm24(path, pcm * gain)
     check = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-i", str(path.with_suffix(".wav") if master else path),
+        ["ffmpeg", "-hide_banner", "-i", str(path),
          "-af", "loudnorm=print_format=json", "-f", "null", "-"],
         check=True,
         capture_output=True,
@@ -165,18 +147,64 @@ def encode(path, pcm, *, master=False):
     return float(json.JSONDecoder().raw_decode(check[check.rfind("{") :])[0]["input_i"])
 
 
-def encode_pair(path, first, second):
-    # These takes are already level matched. Preserve their level and shared timing.
-    pair = np.concatenate((first, np.zeros((RATE // 3, first.shape[1]), dtype="f4"), second))
-    subprocess.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "f32le", "-ar", str(RATE),
-         "-ac", str(first.shape[1]), "-i", "pipe:", "-codec:a", "libmp3lame", "-b:a", "320k", str(path)],
-        input=pair.astype("<f4", copy=False).tobytes(), check=True,
-    )
+def listening_checks(clips, row):
+    """Compare level relationships at the same words on the shared 48 kHz clock."""
+    readings = []
+    for check in row.get("balanceChecks", []):
+        def level(pcm, window, band):
+            if band:
+                sos = signal.butter(3, band, fs=RATE, btype="bandpass", output="sos")
+            else:
+                # BS.1770 K-weighting at 48 kHz for short word-to-word comparisons.
+                sos = [[1.53512486, -2.69169619, 1.19839281, 1, -1.69065929, .73248077],
+                       [1, -2, 1, 1, -1.99004745, .99007225]]
+            lo, hi = np.rint(np.array(window) * RATE).astype(int)
+            if not 0 <= lo < hi <= len(pcm):
+                raise ValueError("Listening window is outside the exported WAV")
+            segment = signal.sosfilt(sos, pcm)[lo:hi]
+            return 10 * np.log10(max(1e-15, np.mean(segment ** 2)))
+        window = check["window"]
+        values = [level(pcm, window, check.get("bandHz"))
+                  - level(pcm, check.get("relativeWindow", window), check.get("relativeBandHz"))
+                  for pcm in clips]
+        readings.append((check, values, "dB"))
+    if check := row.get("modulationCheck"):
+        lo, hi = np.rint(np.asarray(check["window"]) * RATE).astype(int)
+        values = []
+        for pcm in clips:
+            band = signal.sosfilt(signal.butter(3, [1000, 4000], fs=RATE, btype="bandpass", output="sos"),
+                                  pcm[lo:hi])
+            hop = RATE // 200
+            envelope = np.sqrt(np.mean(band[:len(band)//hop*hop].reshape(-1, hop)**2, axis=1))
+            hz, power = signal.welch(envelope, 200, nperseg=64)
+            fast = power[(hz >= 18) & (hz <= 75)].sum() * (hz[1]-hz[0])
+            values.append(100 * np.sqrt(fast) / max(1e-12, envelope.mean()))
+        readings.append((check, values, "%"))
+    if check := row.get("fixedPitchCheck"):
+        values = []
+        for pcm in clips:
+            hz, power = signal.welch(pcm, RATE, nperseg=8192, nfft=32768)
+            mid = (hz >= 400) & (hz <= 2200)
+            partial = hz / check["frequencyHz"]
+            locked = abs(partial - np.rint(partial)) < .14
+            values.append(100 * power[mid & locked].sum() / max(1e-15, power[mid].sum()))
+        readings.append((check, values, "%"))
+    result = []
+    for check, (a, b), unit in readings:
+        if abs(b - a) > check["tolerance"]:
+            raise ValueError(f"{check['label']}: reference {a:.1f}, desk {b:.1f} {unit}")
+        result.append(dict(label=check["label"], reference=round(float(a), 1), desk=round(float(b), 1), unit=unit))
+    return result
 
 
 def player(file, label):
-    return f'<label>{escape(label)}<audio id="{file.removesuffix(".mp3")}" controls preload="none" src="{file}"></audio></label>'
+    name = escape(file, quote=True)
+    title = escape(label, quote=True)
+    download = (f'<a href="{name}" download aria-label="Download {title} WAV">Download WAV</a>'
+                if file.endswith(".wav") else "")
+    return (f'<div class="take"><strong>{title}</strong>'
+            f'<audio id="{escape(Path(file).stem)}" aria-label="{title}" controls preload="none" src="{name}"></audio>'
+            f'{download}</div>')
 
 
 def finish_phrase(pcm, cutoff):
@@ -295,37 +323,37 @@ def review(manifest, out, *, require_matched=False, assets=None):
         if phrase and audition_end is not None:
             stereo_ref = finish_phrase(stereo_ref, len(ref))
         levels = {
-            label: encode(out / f"{key}-{label}.mp3", clip, master=True)
+            label: encode(out / f"{key}-{label}.wav", clip)
             for label, clip in [("reference", stereo_ref), ("desk", wet), ("mic", dry)]
         }
         context_html = ""
-        focus_html = ""
+        original_label = "Original"
         if context := row.get("context"):
             clip = decode(assets / context["audio"], channels=2)
             cue = float(context["cueSeconds"])
             if not 0 <= cue < len(clip) / RATE:
                 raise ValueError(f"{key}: solo cue outside the context recording")
             cue_label = escape(context.get("cueLabel", "Play from the solo"))
-            focus_html = player(key + "-reference.wav", context.get("focusLabel", "Solo focus · estimated from the mix"))
-            levels["context"] = encode(out / f"{key}-context.mp3", clip)
+            original_label = "Original · " + context.get("focusLabel", "Solo focus · estimated from the mix")
+            levels["context"] = encode(out / f"{key}-context.wav", clip)
             context_html = (
                 f"<p>{escape(context['caption'])}</p>"
-                + player(key + "-context.mp3", "Original in the song · stereo")
+                + player(key + "-context.wav", "Original in the song · stereo")
                 + f'<button type="button" aria-controls="{key}-context" data-cue="{cue}">{cue_label}</button>'
             )
             if context.get("sourceUrl"):
                 context_html += f' <a href="{escape(context["sourceUrl"])}">Full song at this passage</a>'
         stock_html = ""
         if stock is not None:
-            levels["stock"] = encode(out / f"{key}-stock.mp3", stock, master=True)
+            levels["stock"] = encode(out / f"{key}-stock.wav", stock)
             stock_html = player(key + "-stock.wav", "Same voice and notes with the standard preset carrier")
         previous_html = ""
         if "previousRender" in row:
             previous = decode(assets / row["previousRender"], channels=2)
             if len(previous) != len(dry):
                 raise ValueError(f"{key}: previous render must cover the same phrase")
-            levels["previous"] = encode(out / f"{key}-previous.mp3", previous)
-            previous_html = player(key + "-previous.mp3", row.get("previousLabel", "Previous preset · same mic and notes"))
+            levels["previous"] = encode(out / f"{key}-previous.wav", previous)
+            previous_html = player(key + "-previous.wav", row.get("previousLabel", "Previous preset · same mic and notes"))
         results[key] = {
             "reference": a,
             "desk": b,
@@ -342,27 +370,23 @@ def review(manifest, out, *, require_matched=False, assets=None):
             clips = [decode(out / f"{key}-{label}.wav", channels=2) for label in ("reference", "desk")]
             if len(clips[0]) != len(clips[1]):
                 raise ValueError("Listening files have different lengths")
-            measured = measure_phrase(*(clip.mean(axis=1) for clip in clips), phrase)
+            mono = [clip.mean(axis=1) for clip in clips]
+            measured = measure_phrase(*mono, phrase)
+            measured["balance"] = listening_checks(mono, row)
             results[key]["matchedPhrase"] = measured
-            write_pcm24(out / f"{key}-switch.wav", np.column_stack(clips))
-            encode_pair(out / f"{key}-pair.mp3", *clips)
-            matched_html = (
-                f'<div data-comparison="{key}-switch.wav" aria-label="Switch performance" hidden>'
-                f'<button id="{key}-switch-original" type="button" aria-pressed="false">Original</button> '
-                f'<button id="{key}-switch-desk" type="button" aria-pressed="false">Desk</button>'
-                '<audio controls hidden preload="none"></audio><span role="status"></span></div>'
-                + player(key + "-pair.mp3", "Original, then desk")
-            )
-            matched_html += f"<p>{escape(phrase['listeningCue'])}</p>"
-            summary = "Hear each desk part and check the pitches" if stems else "Measured pitches"
+            matched_html = f"<p>{escape(phrase['listeningCue'])}</p>"
+            summary = "Hear each desk part and check the pitches" if stems else "Measured pitches and levels"
             matched_html += f"<details><summary>{summary}</summary>"
             for name, label, stem in stems:
-                encode(out / f"{key}-{name}.mp3", stem)
-                matched_html += player(f"{key}-{name}.mp3", label)
-            matched_html += "<table><tr><th>Sounding note</th><th>Original</th><th>Desk</th></tr>"
+                encode(out / f"{key}-{name}.wav", stem)
+                matched_html += player(f"{key}-{name}.wav", label)
+            matched_html += "<table><tr><th>Measured feature</th><th>Original</th><th>Desk</th></tr>"
             for item in measured["pitches"]:
                 matched_html += (f"<tr><th>{escape(item['label'])}</th><td>{item['referenceHz']:.1f} Hz</td>"
                                  f"<td>{item['deskHz']:.1f} Hz</td></tr>")
+            for check in measured["balance"]:
+                matched_html += (f"<tr><th>{escape(check['label'])}</th><td>{check['reference']:.1f} {check['unit']}</td>"
+                                 f"<td>{check['desk']:.1f} {check['unit']}</td></tr>")
             matched_html += "</table>"
             if row.get("performanceScore", {}).get("fittedCarrier"):
                 from song_voice_regenerate import compare_waveforms
@@ -403,15 +427,16 @@ def review(manifest, out, *, require_matched=False, assets=None):
             mic_credit += f' <a href="{escape(row["micSourceUrl"])}">Source recording</a>'
         sections.append(
             f'<section id="{key}"><h2>{escape(sound.label)}</h2><p>{escape(sound.source)} · {escape(sound.engine)}.{credit}</p>'
-            + matched_html
+            + '<div class="comparison"><div class="takes">'
+            + player(key + "-reference.wav", original_label)
+            + player(key + "-desk.wav", "Desk · fitted carrier" if stock is not None else "Desk")
+            + '</div><button type="button" data-switch hidden>Switch at current time</button></div>'
             + context_html
-            + focus_html
             + mic_source
-            + player(key + "-mic.wav", "Dry voice · WAV")
-            + player(key + "-desk.wav", "Desk with carrier fitted to this excerpt · WAV" if stock is not None else "Same take through the preset · WAV")
+            + player(key + "-mic.wav", "Dry voice")
             + stock_html
             + previous_html
-            + ("" if context_html else player(key + "-reference.wav", "Artist reference · WAV"))
+            + matched_html
             + f"<details><summary>Sources and measurements</summary><p>{escape(row['passage'])}</p>"
             + (f"<p>{mic_credit}</p>" if mic_credit else "")
             + f"<table><tr><th></th><th>Reference</th><th>Desk</th></tr>{table}</table><p>Mean spectrum difference {error:.1f} dB.</p></details></section>"
@@ -421,18 +446,18 @@ def review(manifest, out, *, require_matched=False, assets=None):
     (out / "index.html").write_text(
         """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Song voice presets · listening room</title><style>body{max-width:44rem;margin:2rem auto;padding:0 1rem;background:#f6f2e9;color:#24251f;font:17px/1.5 system-ui}
-h1,h2{line-height:1.2}section{border-top:1px solid #918e84;padding:1rem 0}audio[hidden]{display:none}button[aria-pressed="true"]{background:#185943;color:white}audio{display:block;width:100%;margin:.15rem 0 .6rem}
+h1,h2{line-height:1.2}section{border-top:1px solid #918e84;padding:1rem 0}.takes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));gap:.5rem 1rem}.take{min-width:0;margin:.6rem 0}audio{display:block;width:100%;margin:.15rem 0 .6rem}
 button{font:inherit;padding:.3rem .6rem;cursor:pointer}summary{cursor:pointer}table{width:100%;text-align:left;font-variant-numeric:tabular-nums}td,th{padding:.25rem}a{color:#005744}</style>
-<h1>Song voice presets</h1><p>Choose Original or Desk to switch at the same instant in the phrase. The switch plays the stereo renders in 24-bit, 48 kHz PCM. The player underneath plays both versions in sequence.</p>
+<h1>Song voice presets</h1><p>Original and Desk each have their own 24-bit, 48 kHz WAV. Play or download either take.</p>
 <details><summary>How to read the measurements</summary><p>Speech-band balance compares energy from 800 Hz–3.2 kHz with 100–500 Hz on active frames. Sibilance is the upper tenth of active frames by 4–9 kHz energy share.
 Spectral peak width is the median half-prominence width of broad peaks on a sixth-octave grid. It measures audible spectral definition.
+For the held “seek,” fast level variation measures 18–75 Hz fluctuations in the 1–4 kHz vowel band as a percentage of its mean level.
 The number of hardware filters cannot be recovered from a recording. Attack and release are median 20–80% syllable edges, in 5 ms frames.
 A dash means there was no measurable peak or edge. The spectrum difference averages peak-normalized band levels above a −45 dB floor.</p>
 <a href="measurements.json">Full measurements</a></details>"""
         + '<label>Choose an example <select id="voice-example"><option value="">Select…</option>'
         + choices + '</select></label>' + "".join(sections)
-        + """<script>document.addEventListener('play',e=>{if(e.target.tagName==='AUDIO')for(const a of document.querySelectorAll('audio'))if(a!==e.target)a.pause()},true)
-document.addEventListener('click',e=>{if(e.target.matches('button[data-cue]')){const a=document.getElementById(e.target.getAttribute('aria-controls'));a.currentTime=Number(e.target.dataset.cue);a.play().catch(()=>{})}})</script><script src="compare.js"></script></html>"""
+        + '<script src="compare.js"></script></html>'
     )
     return results
 

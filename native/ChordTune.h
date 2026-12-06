@@ -21,7 +21,10 @@ class ChordTune {
     size_t leadIndex=0, bassIndex=0;
 
     VocalPitch pitchTracker;
-    int previousMode=-1;
+    int previousMode=-1, sungKey=-1;
+    float supportStep=0;
+    std::array<float,128> voiceMix{};
+
     std::array<int,4> previousVocalKeys{-1,-1,-1,-1};
 
     // Keep two distinct scored tones. The nearest carries the lyric, while a
@@ -71,19 +74,22 @@ class ChordTune {
         return n && time<n->end ? n->pitch : -1;
     }
 public:
-    void prepare(double hz) { pitchTracker.prepare(hz); dsp.reset(score_harmony_new(unsigned(hz))); }
+    void prepare(double hz) {
+        pitchTracker.prepare(hz); dsp.reset(score_harmony_new(unsigned(hz)));
+        supportStep=1.f/(.040f*hz);
+    }
     void prepareChorale(unsigned rate) { chorale.prepare(rate); }
     bool choraleReady() const { return chorale.ready(); }
     void reset(bool vst) {
         if (vst) chorale.reset();
         else if (dsp) score_harmony_reset(dsp.get());
-        previousMode=-1;
+        previousMode=sungKey=-1; voiceMix.fill(1.f);
         assigned.fill(-1);
         leadIndex=bassIndex=0;
     }
 
     void render(float *mic, float *side, unsigned frames, const Score &score, double time,
-                double step, int registerMode, float lead, float width, float glideMs, bool vst, bool jumped) {
+                double step, int registerMode, float lead, float width, float glideMs, bool vst, bool jumped, float supportGain=1.f) {
         const bool scoreHarmony=registerMode==2;
         const bool nearSinger=registerMode==3;
         const bool soloTune=registerMode==4;
@@ -152,6 +158,18 @@ public:
             std::array<int,4> next{-1,-1,-1,-1};
             float levels[4][2]{};
             float scale=.85f/std::sqrt(float(std::max(1u,used)));
+            if (vst && used && supportGain<1.f) {
+                if (singer>=0) sungKey=singer;
+                const auto main=std::min_element(keys.begin(),keys.begin()+used,[&](int a,int b) {
+                    return std::abs(a-sungKey)<std::abs(b-sungKey);
+                });
+                for (unsigned i=0;i<used;++i) {
+                    const float target=sungKey<0 || keys[i]==*main ? 1.f : supportGain;
+                    auto &mix=voiceMix[keys[i]];
+                    mix+=std::min(1.f,count*supportStep)*(target-mix);
+                    gains[i]*=mix;
+                }
+            }
             // Keep tied notes on the same Tunelet reader when another part moves.
             if (vst) {
                 chorale.render(mic+pos,side+pos,count,keys,gains,pans,used,

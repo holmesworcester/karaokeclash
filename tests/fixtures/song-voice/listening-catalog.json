@@ -58,9 +58,51 @@
         "label": "Anna Dellaria with stories"
       }
     ],
-    "previousRender": "v8-hide-and-seek.mp3",
-    "previousLabel": "Earlier desk example · previous mic and preset",
-    "maxSibilanceErrorDb": 4
+    "previousRender": "v9-hide-and-seek.wav",
+    "previousLabel": "Previous desk render",
+    "maxSibilanceErrorDb": 4,
+    "balanceChecks": [
+      {
+        "label": "E4 harmony relative to the A4 lead on “hide”",
+        "window": [
+          0.7,
+          1.55
+        ],
+        "bandHz": [
+          321,
+          338
+        ],
+        "relativeBandHz": [
+          432,
+          449
+        ],
+        "tolerance": 4
+      },
+      {
+        "label": "Upper harmonics relative to the body of “hide”",
+        "window": [
+          0.7,
+          1.55
+        ],
+        "bandHz": [
+          2100,
+          3500
+        ],
+        "relativeBandHz": [
+          300,
+          540
+        ],
+        "tolerance": 5
+      }
+    ],
+    "modulationCheck": {
+      "label": "Fast level variation on sustained “seek”",
+      "window": [
+        4.7,
+        5.43
+      ],
+      "tolerance": 3
+    }
   },
   "doin-it-right": {
     "matchedPhrase": "doin-it-right-korg.json",
@@ -116,9 +158,9 @@
     "matchedPhrase": "o-judge.json",
     "passage": "Big Science, 14.70–19.35 seconds. The vocal estimate includes the low chord on the words, its high tail and the separate ha.",
     "micSource": "A recorded “Oh” and “judge,” a sustained sung vowel and a separately recorded “ha” play the two mic parts.",
-    "micCredit": "The spoken words come from Grendelkhan. VocalSet singer F1 supplies the sustained vowel. The takes were trimmed, retimed and mixed onto the written notes.",
+    "micCredit": "The spoken words come from Grendelkhan. VocalSet singer F1 supplies the sustained vowel. The takes were trimmed, retimed and mixed onto the written notes. The recorded “judge” vowel was shifted later and a short high-frequency consonant from the same word was mixed into its onset.",
     "maxPresenceErrorDb": 2.5,
-    "recordedMic": "recorded-judge.wav",
+    "recordedMic": "recorded-judge-balanced.wav",
     "credits": [
       {
         "label": "oh · Grendelkhan (CC0)",
@@ -138,9 +180,35 @@
       }
     ],
     "recordedPulse": "recorded-judge-pulse.wav",
-    "previousRender": "v8-o-superman.mp3",
-    "previousLabel": "Earlier desk example · previous mic and preset",
-    "maxSibilanceErrorDb": 4
+    "previousRender": "v9-o-superman.wav",
+    "previousLabel": "Previous desk render",
+    "maxSibilanceErrorDb": 4,
+    "balanceChecks": [
+      {
+        "label": "“Judge” relative to “O”",
+        "window": [
+          0.98,
+          1.34
+        ],
+        "relativeWindow": [
+          0.64,
+          0.95
+        ],
+        "tolerance": 2
+      },
+      {
+        "label": "First 100 ms of “judge” relative to “O”",
+        "window": [
+          0.98,
+          1.08
+        ],
+        "relativeWindow": [
+          0.64,
+          0.95
+        ],
+        "tolerance": 2.5
+      }
+    ]
   },
   "voice-of-energy": {
     "reference": "energy-ref.wav",
@@ -152,8 +220,8 @@
     "micSource": "Native German speakers supply the six words, edited onto the recorded entrances.",
     "passage": "The opening German line at 10.15–14.45 seconds on the 2009 remaster. The underlying drone remains audible.",
     "alignSamples": -624,
-    "recordedMic": "recorded-energy.wav",
-    "micCredit": "Recorded pronunciations, trimmed and time-stretched. Sources are 44.1 or 48 kHz, including four Vorbis recordings. The German excerpts are adapted under their linked licenses.",
+    "recordedMic": "recorded-energy-diction.wav",
+    "micCredit": "Recorded pronunciations, trimmed and time-stretched. Sources are 44.1 or 48 kHz, including four Vorbis recordings. The German excerpts are adapted under their linked licenses. The start of “spricht” has a 1.4 kHz high-pass signal mixed into the recorded take to restore its leading consonants.",
     "credits": [
       {
         "label": "hier · Sebastian Wallroth (CC0)",
@@ -180,17 +248,22 @@
         "url": "https://commons.wikimedia.org/wiki/File:De-Energie.ogg"
       }
     ],
-    "previousRender": "v8-voice-of-energy.mp3",
-    "previousLabel": "Earlier desk example · previous mic and preset",
-    "maxSibilanceErrorDb": 4
+    "previousRender": "v9-voice-of-energy.wav",
+    "previousLabel": "Previous desk render",
+    "maxSibilanceErrorDb": 4,
+    "fixedPitchCheck": {
+      "label": "Speech-band energy at the fixed-pitch harmonics (400–2,200 Hz)",
+      "frequencyHz": 57.33,
+      "tolerance": 8
+    }
   },
   "vp330-strings": {
     "reference": "o-judge-complete.flac",
     "matchedPhrase": "o-judge.json",
     "passage": "Big Science, 14.70–19.35 seconds. The vocal estimate includes the low chord on the words, its high tail and the separate ha.",
     "micSource": "A recorded “Oh” and “judge,” a sustained sung vowel and a separately recorded “ha” play the two mic parts.",
-    "micCredit": "The spoken words come from Grendelkhan. VocalSet singer F1 supplies the sustained vowel. The takes were trimmed, retimed and mixed onto the written notes.",
-    "recordedMic": "recorded-judge.wav",
+    "micCredit": "The spoken words come from Grendelkhan. VocalSet singer F1 supplies the sustained vowel. The takes were trimmed, retimed and mixed onto the written notes. The recorded “judge” vowel was shifted later and a short high-frequency consonant from the same word was mixed into its onset.",
+    "recordedMic": "recorded-judge-balanced.wav",
     "credits": [
       {
         "label": "oh · Grendelkhan (CC0)",
@@ -210,9 +283,35 @@
       }
     ],
     "recordedPulse": "recorded-judge-pulse.wav",
-    "previousRender": "v8-vp330-strings.mp3",
-    "previousLabel": "Earlier desk example · previous mic and preset",
-    "maxSibilanceErrorDb": 4
+    "previousRender": "v9-vp330-strings.wav",
+    "previousLabel": "Previous desk render",
+    "maxSibilanceErrorDb": 4,
+    "balanceChecks": [
+      {
+        "label": "“Judge” relative to “O”",
+        "window": [
+          0.98,
+          1.34
+        ],
+        "relativeWindow": [
+          0.64,
+          0.95
+        ],
+        "tolerance": 2
+      },
+      {
+        "label": "First 100 ms of “judge” relative to “O”",
+        "window": [
+          0.98,
+          1.08
+        ],
+        "relativeWindow": [
+          0.64,
+          0.95
+        ],
+        "tolerance": 2.5
+      }
+    ]
   },
   "vc10": {
     "matchedPhrase": "doin-it-right-korg.json",
@@ -246,8 +345,8 @@
     "micSource": "Native German speakers supply the six words, edited onto the recorded entrances.",
     "passage": "The opening German line at 10.15–14.45 seconds on the 2009 remaster. The underlying drone remains audible.",
     "alignSamples": -624,
-    "recordedMic": "recorded-energy.wav",
-    "micCredit": "Recorded pronunciations, trimmed and time-stretched. Sources are 44.1 or 48 kHz, including four Vorbis recordings. The German excerpts are adapted under their linked licenses.",
+    "recordedMic": "recorded-energy-diction.wav",
+    "micCredit": "Recorded pronunciations, trimmed and time-stretched. Sources are 44.1 or 48 kHz, including four Vorbis recordings. The German excerpts are adapted under their linked licenses. The start of “spricht” has a 1.4 kHz high-pass signal mixed into the recorded take to restore its leading consonants.",
     "credits": [
       {
         "label": "hier · Sebastian Wallroth (CC0)",
@@ -374,7 +473,25 @@
         "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-ha.wav"
       }
     ],
-    "previousRender": "v8-o-superman-ha.mp3",
-    "previousLabel": "Earlier desk example · previous mic and preset"
+    "previousRender": "v9-o-superman-ha.wav",
+    "previousLabel": "Previous desk render",
+    "balanceChecks": [
+      {
+        "label": "4–8.5 kHz relative to the body of the pulse",
+        "window": [
+          0.1,
+          4.65
+        ],
+        "bandHz": [
+          4000,
+          8500
+        ],
+        "relativeBandHz": [
+          140,
+          1000
+        ],
+        "tolerance": 4
+      }
+    ]
   }
 }

@@ -99,8 +99,9 @@ class SyllableLoop {
         const float upper=(release ? .30f : 1.f)*std::min(rms,2*std::sqrt(residualPower/bins));
         for (unsigned i=0;i<bins;++i) {
             const float angle=6.2831853f*i/bins-fundamentalPhase;
-            shaped[i]+=residualGain*cycle[i]+upper*(.12f*std::cos(6*angle)
-                      +.055f*std::cos(12*angle)+.064f*std::cos(13*angle)+.037f*std::cos(14*angle));
+            shaped[i]+=residualGain*cycle[i]+upper*(.142f*std::cos(6*angle)
+                      +.065f*std::cos(12*angle)+.078f*std::cos(13*angle)+.041f*std::cos(14*angle)
+                      +.036f*std::cos(18*angle)+.023f*std::cos(21*angle));
         }
         shaped[bins]=shaped[0];
         const float offset=bins*(1+fundamentalPhase/6.2831853f);

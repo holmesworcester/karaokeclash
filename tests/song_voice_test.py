@@ -58,7 +58,7 @@ class SongSounds(unittest.TestCase):
                     self.assertGreater(np.std(pcm), 5)
                 self.assertGreater(np.std(samples[0] - samples[1]), 5)
 
-    def test_review_plays_dry_take_and_render_together_with_recording_credit(self):
+    def test_review_offers_individual_wavs_with_recording_credit(self):
         import json
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -92,9 +92,11 @@ class SongSounds(unittest.TestCase):
                 review(manifest, root)
             page = (root / "index.html").read_text()
             section = page.split(f'<section id="{key}">')[1]
-            clips = [f"{key}-{label}.wav" for label in ("mic", "desk", "reference")]
+            clips = [f"{key}-{label}.wav" for label in ("reference", "desk", "mic")]
             positions = [section.index(f'src="{name}"') for name in clips]
             self.assertEqual(positions, sorted(positions))
+            for name in clips:
+                self.assertEqual(section.count(f'href="{name}" download'), 1)
             self.assertLess(positions[-1], section.index("<details>"))
             self.assertIn("Singer &lt;one&gt;", section)
             self.assertIn("Recorded by A &amp; B", section)
@@ -114,12 +116,12 @@ class SongSounds(unittest.TestCase):
             with patch("song_voice_review.SOUNDS", {key: SOUNDS[key]}):
                 review(manifest, root)
             section = (root / "index.html").read_text().split(f'<section id="{key}">')[1]
-            self.assertLess(section.index("Original in the song"), section.index("Solo focus"))
+            self.assertLess(section.index("Solo focus"), section.index("Original in the song"))
             self.assertIn('data-cue="2.8"', section)
             self.assertIn("After the chorus", section)
             self.assertIn(row["context"]["sourceUrl"], section)
-            self.assertIn(f'src="{key}-previous.mp3"', section)
-            context = decode(root / f"{key}-context.mp3", channels=2)
+            self.assertIn(f'src="{key}-previous.wav"', section)
+            context = decode(root / f"{key}-context.wav", channels=2)
             self.assertEqual(context.shape, (5 * RATE, 2))
             self.assertGreater(np.std(context[:, 0]), 1.8 * np.std(context[:, 1]))
 
@@ -231,15 +233,14 @@ class SongSounds(unittest.TestCase):
                 self.assertEqual(len(result[key]["matchedPhrase"]["pitches"]), 15)
                 first = decode(folder / f"{key}-reference.wav", channels=2).mean(axis=1)
                 desk[key] = decode(folder / f"{key}-desk.wav", channels=2).mean(axis=1)
-                pair = decode(folder / f"{key}-pair.mp3")
-                switch = decode(folder / f"{key}-switch.wav", channels=4)
-                self.assertEqual(switch.shape, (len(first), 4))
-                for stereo, label in zip((switch[:, :2], switch[:, 2:]), ("reference", "desk")):
-                    np.testing.assert_allclose(stereo, decode(folder / f"{key}-{label}.wav", channels=2), atol=2e-7)
-                self.assertEqual(len(first), round(5.065 * RATE))
-                self.assertEqual(len(pair), 2 * len(first) + RATE // 3)
-                self.assertGreater(np.corrcoef(pair[:len(first)], first)[0, 1], .99)
-                self.assertGreater(np.corrcoef(pair[-len(first):], desk[key])[0, 1], .99)
+                import wave
+                for label in ("reference", "desk"):
+                    with wave.open(str(folder / f"{key}-{label}.wav")) as wav:
+                        self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate()), (2, 3, RATE))
+                        self.assertEqual(wav.getnframes(), round(5.065 * RATE))
+                self.assertFalse((folder / f"{key}-pair.mp3").exists())
+                self.assertFalse((folder / f"{key}-switch.wav").exists())
+                self.assertGreater(np.corrcoef(first, reference[:len(first)])[0, 1], .99)
             self.assertLess(np.corrcoef(*desk.values())[0, 1], .98)
             # The old two-chord example misses the opening bass and the upper voice changes.
             shared["notes"] = [[0, 2.7, n] for n in (44, 54, 58)] + [[2.7, seconds, n] for n in (44, 54, 59)]
@@ -293,6 +294,36 @@ class SongSounds(unittest.TestCase):
             # The native mic fader is at -6 dB. Flat samples here indicate an
             # earlier full-scale clamp even when a delivery file is normalized.
             self.assertLess(np.max(abs(wet)), 10**(-6/20)-.001, preset)
+
+    def test_fixed_voice_follows_the_carrier_as_the_speaker_changes_pitch(self):
+        t = np.arange(3 * RATE) / RATE
+        phase = 2*np.pi*np.cumsum(np.where(t < 1.5, 165, 212))/RATE
+        mic = sum(.20/i * np.sin(i*phase) for i in range(1, 18))
+        wet = render_voice(mic, [], [(0, 3, "voice-of-energy")]).mean(axis=1)
+        for lo, hi in ((.65, 1.4), (2.1, 2.87)):
+            window = (t >= lo) & (t < hi)
+            def carrier_share(pcm):
+                hz, energy = welch(pcm[window], RATE, nperseg=8192, nfft=32768)
+                band = (hz >= 400) & (hz <= 2200)
+                harmonic = hz / 57.33
+                locked = abs(harmonic - np.rint(harmonic)) < .14
+                return energy[locked & band].sum() / energy[band].sum()
+            self.assertGreater(carrier_share(wet), .50)
+            self.assertGreater(carrier_share(wet), carrier_share(mic) + .28)
+
+    def test_harmonizer_keeps_the_sung_note_above_a_held_four_note_chord(self):
+        t = np.arange(3 * RATE) / RATE
+        phase = 2*np.pi*np.cumsum(np.where(t < 1.5, 440, 329.6276))/RATE
+        mic = .16*np.sin(phase) + .055*np.sin(2*phase)
+        notes = [(0, 3, note) for note in (59, 61, 64, 69)]
+        wet = render_voice(mic, notes, [(0, 3, "hide-and-seek")]).mean(axis=1)
+        for lo, hi, lead, supporting in ((.65, 1.4, 440, 329.6276), (2.1, 2.87, 329.6276, 440)):
+            window = (t >= lo) & (t < hi)
+            samples = wet[window] * np.hanning(window.sum())
+            def amplitude(hz):
+                return abs(np.mean(samples * np.exp(-2j*np.pi*hz*t[window])))
+            balance = 20*np.log10(amplitude(lead) / amplitude(supporting))
+            self.assertTrue(7 < balance < 22, balance)
 
     def test_fixed_vocoder_carries_speech_without_keyboard_notes(self):
         t = np.arange(2 * RATE) / RATE

@@ -1,4 +1,3 @@
-// One four-channel file carries two stereo auditions on the same media sample clock.
 (() => {
   const jump = document.querySelector('#voice-example');
   if (jump) {
@@ -7,49 +6,34 @@
     window.addEventListener('hashchange', select);
     select();
   }
-  const Audio = window.AudioContext || window.webkitAudioContext;
-  if (!Audio) return;
-  let context;
-  let latestPlay = 0;
-  for (const group of document.querySelectorAll('[data-comparison]')) {
-    const audio = group.querySelector('audio');
-    const buttons = [...group.querySelectorAll('button')];
-    let gains;
-    group.hidden = false;
-    for (const [index, button] of buttons.entries()) {
-      button.addEventListener('click', async () => {
-        const request = ++latestPlay;
-        try {
-          context ||= new Audio();
-          if (!gains) {
-            const source = context.createMediaElementSource(audio);
-            const channels = context.createChannelSplitter(4);
-            source.connect(channels);
-            gains = buttons.map((_, i) => {
-              const gain = context.createGain();
-              gain.gain.value = 0;
-              const stereo = context.createChannelMerger(2);
-              channels.connect(stereo, 2 * i, 0);
-              channels.connect(stereo, 2 * i + 1, 1);
-              stereo.connect(gain);
-              gain.connect(context.destination);
-              return gain;
-            });
-            audio.src = group.dataset.comparison;
-          }
-          for (const [i, gain] of gains.entries()) {
-            gain.gain.cancelScheduledValues(context.currentTime);
-            gain.gain.setTargetAtTime(i === index ? 1 : 0, context.currentTime, 0.003);
-            buttons[i].setAttribute('aria-pressed', String(i === index));
-          }
-          audio.hidden = false;
-          await context.resume();
-          if (request === latestPlay && audio.paused) await audio.play();
-        } catch {
-          audio.pause();
-          group.querySelector('[role=status]').textContent = 'Use the original-then-desk player below.';
-        }
-      });
+  document.addEventListener('play', e => {
+    if (e.target.tagName === 'AUDIO') {
+      for (const audio of document.querySelectorAll('audio')) if (audio !== e.target) audio.pause();
     }
+  }, true);
+  for (const group of document.querySelectorAll('.comparison')) {
+    const takes = [...group.querySelectorAll('audio')];
+    const button = group.querySelector('[data-switch]');
+    const playing = () => takes.find(audio => !audio.paused && !audio.ended);
+    for (const take of takes) {
+      for (const event of ['play', 'pause', 'ended']) {
+        take.addEventListener(event, () => { button.hidden = !playing(); });
+      }
+    }
+    button.addEventListener('click', () => {
+      const source = playing();
+      if (!source) return;
+      const target = takes.find(take => take !== source);
+      source.pause();
+      target.currentTime = source.currentTime;
+      target.play().catch(() => { button.hidden = true; });
+    });
+  }
+  for (const button of document.querySelectorAll('button[data-cue]')) {
+    button.addEventListener('click', () => {
+      const audio = document.getElementById(button.getAttribute('aria-controls'));
+      audio.currentTime = Number(button.dataset.cue);
+      audio.play().catch(() => {});
+    });
   }
 })();

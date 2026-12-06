@@ -218,8 +218,8 @@ def chant_controls(dest, key, row, root, stages, reference):
     dry, timed, equalized = stages
     controls = {}
 
-    def player(suffix, label, pcm):
-        pcm16(dest / f"{key}-{suffix}.wav", pcm, 0.82 / max(np.max(abs(pcm)), 1e-8))
+    def player(suffix, label, pcm, gain=None):
+        pcm16(dest / f"{key}-{suffix}.wav", pcm, gain if gain is not None else 0.82 / max(np.max(abs(pcm)), 1e-8))
         return f'<label>{escape(label)}<audio controls preload="none" src="{key}-{suffix}.wav"></audio></label>'
 
     detail = player("unprocessed", "AI speaker at natural speed", dry)
@@ -263,9 +263,9 @@ def chant_controls(dest, key, row, root, stages, reference):
         f"and its EQ came from the first occurrence. Correlation on that word was "
         f"<b>{correlation:.2f}</b>.</p>"
     )
-    validation += player(
-        "reserved", "Reserved word · record, then desk", np.concatenate((r, np.zeros(RATE // 3), y))
-    )
+    gain = .82 / max(np.max(abs(r)), np.max(abs(y)), 1e-8)
+    validation += player("reserved-reference", "Reserved word · Original", r, gain)
+    validation += player("reserved-desk", "Reserved word · Desk", y, gain)
     return controls, validation + detail
 
 
@@ -331,17 +331,14 @@ def review(manifest, model, dest):
                 f'src="{escape(name, quote=True)}"></audio></label>'
             )
         level = 0.82 / max(np.max(abs(reference)), np.max(abs(aligned)), 1e-8)
-        pcm16(dest / f"{key}-reference.wav", reference, level)
-        pcm16(dest / f"{key}-desk.wav", aligned, level)
-        pcm16(dest / f"{key}-dry.wav", mic, 0.82 / max(np.max(abs(mic)), 1e-8))
         cutoff = min(len(reference), round(row.get("auditionEnd", seconds) * RATE))
-        slices = [wave[:cutoff].copy() for wave in (reference, aligned)]
-        if cutoff < len(reference):
-            ramp = min(RATE // 60, cutoff)
-            for clip in slices:
+        for name, wave, gain in (("reference", reference, level), ("desk", aligned, level),
+                                 ("dry", mic, .82 / max(np.max(abs(mic)), 1e-8))):
+            clip = wave[:cutoff].copy()
+            if cutoff < len(wave):
+                ramp = min(RATE // 60, cutoff)
                 clip[-ramp:] *= np.linspace(1, 0, ramp)
-        pair = np.concatenate((slices[0], np.zeros(RATE // 3), slices[1]))
-        pcm16(dest / f"{key}-pair.wav", pair, level)
+            pcm16(dest / f"{key}-{name}.wav", clip, gain)
         when = waveform_picture(dest / f"{key}-wave.png", reference, aligned, score["scoreStartSeconds"])
         extra += (
             f'<figure><img src="{key}-wave.png" alt="Record waveform above desk waveform">'
@@ -350,10 +347,9 @@ def review(manifest, model, dest):
         players = "".join(
             f'<label>{title}<audio controls preload="none" src="{key}-{suffix}.wav"></audio></label>'
             for suffix, title in [
-                ("pair", "Record, then desk"),
+                ("reference", "Original"),
+                ("desk", "Desk"),
                 ("dry", "Timed and EQ’d AI voice into the desk" if stages else "AI voice before the effect"),
-                ("reference", "Record alone"),
-                ("desk", "Desk alone"),
             ]
         )
         sections.append(
@@ -369,7 +365,7 @@ def review(manifest, model, dest):
 <style>body{background:#faf9f5;color:#202827;font:17px/1.45 system-ui;margin:1.2rem auto;padding:0 1rem;max-width:40rem}
 section{border-top:1px solid #999;padding:0 0 1rem}label{display:block;margin:.7rem 0}audio{display:block;width:100%}
 figure{margin:1em 0}img{width:100%;height:auto}figcaption{font-size:.9em}h2{margin-bottom:0}a{color:#00565c}</style><h1>Voice reconstruction</h1>
-<p>Each pair plays the record first, then the desk. One positive gain and one fixed delay are set on the
+<p>One positive gain and one fixed delay are set on the
 opening and kept for the remaining samples. A correlation of 1 means the waveform shapes line up perfectly.
 Higher residual SNR and lower spectrogram error are better. Audio is lossless mono.</p>"""
         + "".join(sections)
