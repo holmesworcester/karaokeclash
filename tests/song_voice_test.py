@@ -158,6 +158,64 @@ class SongSounds(unittest.TestCase):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 measure_phrase(reference, bad, checks)
 
+    def test_korg_listening_pairs_follow_the_shared_chant_score(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from scipy.io.wavfile import write
+        from song_voice_review import decode, review
+
+        seconds = 5.4
+        t = np.arange(round(RATE * seconds)) / RATE
+        dry = (0.2 * np.sin(2 * np.pi * 129 * t) + 0.05 * np.random.default_rng(7).normal(size=t.size))
+        dry *= 0.45 + 0.55 * np.sin(2 * np.pi * 2 * t) ** 2
+        boundaries = [0, 0.506, 1.011, 1.517, 2.022, 2.697, 3.202, 3.708, 4.213, 4.719, seconds]
+        bass = [32, 32, 32, 32, 34, 35, 35, 35, 35, 37]
+        top = [58, 59, 58, 59, 61, 61, 63, 61, 63, 65]
+        reference = np.zeros_like(t)
+        notes = []
+        for i, (lo, hi) in enumerate(zip(boundaries, boundaries[1:])):
+            window = (t >= lo) & (t < hi)
+            for midi in (bass[i], 54, top[i]):
+                notes.append([lo, hi, midi])
+                phase = 2 * np.pi * (440 * 2 ** ((midi - 69) / 12)) * t[window]
+                reference[window] += 0.12 * np.sin(phase) + 0.025 * np.sin(2 * phase)
+        presets = {k: SOUNDS[k] for k in ("vc10", "microkorg")}
+        with TemporaryDirectory() as temp, patch("song_voice_review.SOUNDS", presets), patch(
+            "song_voice_regenerate.SpeechMic"
+        ) as speech:
+            folder = Path(temp)
+            speech.return_value.perform.return_value = dry.astype("f4")
+            write(folder / "reference.wav", RATE, reference.astype("f4"))
+            shared = {"seconds": seconds, "bpm": 89, "notes": notes, "auditionEnd": 5.065}
+            score = folder / "score.json"
+            score.write_text(json.dumps({"chant": shared}))
+            row = {"reference": "reference.wav", "matchedPhrase": "doin-it-right-korg.json",
+                   "performanceScore": {"manifest": score.name, "key": "chant"}, "speechModel": "test",
+                   "passage": "Opening chant"}
+            manifest = folder / "manifest.json"
+            manifest.write_text(json.dumps(dict.fromkeys(presets, row)))
+            result = review(manifest, folder)
+            desk = {}
+            for key in presets:
+                self.assertEqual(result[key]["notes"], notes)
+                self.assertEqual(len(result[key]["matchedPhrase"]["pitches"]), 15)
+                first = decode(folder / f"{key}-reference.mp3")
+                desk[key] = decode(folder / f"{key}-desk.mp3")
+                pair = decode(folder / f"{key}-pair.mp3")
+                self.assertEqual(len(first), round(5.065 * RATE))
+                self.assertEqual(len(pair), 2 * len(first) + RATE // 3)
+                self.assertGreater(np.corrcoef(pair[:len(first)], first)[0, 1], .99)
+                self.assertGreater(np.corrcoef(pair[-len(first):], desk[key])[0, 1], .99)
+            self.assertLess(np.corrcoef(*desk.values())[0, 1], .98)
+            # The old two-chord example misses the opening bass and the upper voice changes.
+            shared["notes"] = [[0, 2.7, n] for n in (44, 54, 58)] + [[2.7, seconds, n] for n in (44, 54, 59)]
+            score.write_text(json.dumps({"chant": shared}))
+            with self.assertRaisesRegex(ValueError, "G♯1|B3"):
+                review(manifest, folder)
+
     def test_every_patch_renders_and_changes_the_mic(self):
         t = np.arange(RATE) / RATE
         dry = 0.15 * np.sin(2 * np.pi * 197 * t) + 0.06 * np.sin(2 * np.pi * 591 * t)

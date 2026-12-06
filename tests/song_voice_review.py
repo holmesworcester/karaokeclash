@@ -143,6 +143,13 @@ def player(file, label):
     return f'<label>{escape(label)}<audio id="{file.removesuffix(".mp3")}" controls preload="none" src="{file}"></audio></label>'
 
 
+def finish_phrase(pcm, cutoff):
+    clip = pcm[:cutoff].copy()
+    ramp = np.linspace(1, 0, min(cutoff, RATE // 60), dtype="f4")
+    clip[-len(ramp):] *= ramp[:, None] if clip.ndim == 2 else ramp
+    return clip
+
+
 def review(manifest, out):
     data = json.loads(manifest.read_text())
     out.mkdir(parents=True, exist_ok=True)
@@ -158,15 +165,35 @@ def review(manifest, out):
             from song_voice_regenerate import SpeechMic
 
             phrase = json.loads((Path(__file__).parent / "fixtures/song-voice" / phrase).read_text())
-            notes = phrase["notes"]
             voice = SpeechMic(manifest.parent / row["speechModel"])
-            dry, wet, lead, pulse = render_phrase(voice, phrase, key)
+            stems = []
+            audition_end = None
+            if performance := row.get("performanceScore"):
+                scores = json.loads((manifest.parent / performance["manifest"]).read_text())
+                score = scores[performance["key"]]
+                notes = score["notes"]
+                dry = voice.perform(score)
+                seconds = score["seconds"]
+                audition_end = score.get("auditionEnd")
+                wet = render_voice(dry, notes, [(0, seconds, key)], bpm=score["bpm"],
+                                   tempo_changes=score.get("tempoChanges", []))
+            else:
+                notes = phrase["notes"]
+                seconds = phrase["seconds"]
+                dry, wet, lead, pulse = render_phrase(voice, phrase, key)
+                stems = [("lead", "Vocoded lead alone", lead), ("pulse", "Middle-C ha loop alone", pulse)]
         else:
             notes = row["notes"]
             dry = decode(manifest.parent / row["mic"])
         ref = decode(manifest.parent / row["reference"])
-        if phrase and not len(wet) == len(ref) == len(dry) == round(phrase["seconds"] * RATE):
+        if phrase and not len(wet) == len(ref) == len(dry) == round(seconds * RATE):
             raise ValueError("Matched audio must cover the same excerpt")
+        if phrase and audition_end is not None:
+            cutoff = round(audition_end * RATE)
+            if not 0 < cutoff <= len(dry):
+                raise ValueError("Audition end must fall inside the matched performance")
+            # Finish on the last complete word. All clips use the same clock and fade.
+            dry, wet, ref = (finish_phrase(pcm, cutoff) for pcm in (dry, wet, ref))
         duration = min(len(dry), len(ref)) / RATE
         dry, ref = dry[: round(duration * RATE)], ref[: round(duration * RATE)]
         if duration < 2:
@@ -239,13 +266,13 @@ def review(manifest, out):
             results[key]["matchedPhrase"] = measured
             pair = np.concatenate((clips[0], np.zeros(RATE // 3), clips[1]))
             encode(out / f"{key}-pair.mp3", pair)
-            for label, stem in [("lead", lead), ("pulse", pulse)]:
-                encode(out / f"{key}-{label}.mp3", stem)
             matched_html = player(key + "-pair.mp3", "Original, then desk · same words and notes")
             matched_html += f"<p>{escape(phrase['listeningCue'])}</p>"
-            matched_html += "<details><summary>Hear each desk part and check the pitches</summary>"
-            matched_html += player(key + "-lead.mp3", "Vocoded lead alone")
-            matched_html += player(key + "-pulse.mp3", "Middle-C ha loop alone")
+            summary = "Hear each desk part and check the pitches" if stems else "Measured pitches"
+            matched_html += f"<details><summary>{summary}</summary>"
+            for name, label, stem in stems:
+                encode(out / f"{key}-{name}.mp3", stem)
+                matched_html += player(f"{key}-{name}.mp3", label)
             matched_html += "<table><tr><th>Sounding note</th><th>Original</th><th>Desk</th></tr>"
             for item in measured["pitches"]:
                 matched_html += (f"<tr><th>{escape(item['label'])}</th><td>{item['referenceHz']:.1f} Hz</td>"

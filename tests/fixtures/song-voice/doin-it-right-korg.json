@@ -1,0 +1,21 @@
+{
+  "listeningCue": "Hear the two opening notes alternate, then the upper line climbs. Both clips end on the second “dancing”.",
+  "pitchChecks": [
+    {"label": "0.00 s · G♯1 bass", "window": [0.05, 0.486], "midi": 32, "cents": 30, "floorDb": -34},
+    {"label": "0.00 s · F♯3", "window": [0.05, 0.486], "midi": 54, "cents": 30, "floorDb": -34},
+    {"label": "0.00 s · A♯3", "window": [0.05, 0.486], "midi": 58, "cents": 30, "floorDb": -34},
+    {"label": "0.51 s · B3", "window": [0.556, 0.991], "midi": 59, "cents": 30, "floorDb": -34},
+    {"label": "1.01 s · A♯3", "window": [1.061, 1.497], "midi": 58, "cents": 30, "floorDb": -34},
+    {"label": "1.52 s · B3", "window": [1.567, 2.002], "midi": 59, "cents": 30, "floorDb": -34},
+    {"label": "2.02 s · A♯1 bass", "window": [2.072, 2.677], "midi": 34, "cents": 30, "floorDb": -34},
+    {"label": "2.02 s · C♯4", "window": [2.072, 2.677], "midi": 61, "cents": 30, "floorDb": -34},
+    {"label": "2.70 s · B1 bass", "window": [2.747, 3.182], "midi": 35, "cents": 30, "floorDb": -34},
+    {"label": "2.70 s · C♯4", "window": [2.747, 3.182], "midi": 61, "cents": 30, "floorDb": -34},
+    {"label": "3.20 s · D♯4", "window": [3.252, 3.688], "midi": 63, "cents": 30, "floorDb": -34},
+    {"label": "3.71 s · C♯4", "window": [3.758, 4.193], "midi": 61, "cents": 30, "floorDb": -34},
+    {"label": "4.21 s · D♯4", "window": [4.263, 4.699], "midi": 63, "cents": 30, "floorDb": -34},
+    {"label": "4.72 s · C♯2 bass (second harmonic)", "window": [4.769, 5.045], "midi": 49, "cents": 30, "floorDb": -34},
+    {"label": "4.72 s · F4", "window": [4.769, 5.045], "midi": 65, "cents": 30, "floorDb": -34}
+  ],
+  "attackChecks": []
+}
