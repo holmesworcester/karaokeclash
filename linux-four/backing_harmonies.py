@@ -274,7 +274,7 @@ def recording_lines(extraction, folder, seconds):
     leads, activity = {}, {}
     for part in parts.values():
         lead = part.get("follows")
-        if part.get("role") != "lead-harmony" or lead not in parts:
+        if part.get("role") != "lead-harmony" or part.get("separateLyrics") is True or lead not in parts:
             continue
         if lead not in leads:
             leads[lead] = part_notes(parts[lead], folder, seconds)

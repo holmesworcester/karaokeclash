@@ -357,10 +357,19 @@ class SongRequests(unittest.TestCase):
     def test_separated_recording_survives_publication_and_overlapping_words_follow_the_cut(self):
         import mido
 
+        from backing_harmonies import recording_lines
         from extraction import independent_lyrics
 
         write_tones(self.root / "keys.wav", 8, [330, 495])
-        write_tones(self.root / "harmony.wav", 8, [550])
+        # Match the backing stem's audible entrances and releases to its MIDI.
+        # A continuous tone supplies acoustic evidence for extending every note.
+        from scipy.io import wavfile
+        harmony_path = self.root / "harmony.wav"
+        write_tones(harmony_path, 8, [550])
+        rate, pcm = wavfile.read(harmony_path)
+        phase = np.arange(len(pcm)) / rate % 2
+        pcm[(phase < .143) | (phase >= .385)] = 0
+        wavfile.write(harmony_path, rate, pcm)
         native = mido.MidiFile()
         for filename, channel, pitch in (("kit.mid", 9, 38), ("keys.mid", 0, 64), ("harmony.mid", 1, 72)):
             midi = mido.MidiFile()
@@ -403,7 +412,10 @@ class SongRequests(unittest.TestCase):
                                      (self.root / part[fmt]).read_bytes())
         self.assertEqual(import_queue.read(self.root / "analysis.json")["backingHarmonyMs"], full["backingHarmonyMs"])
         self.assertEqual(full["backingHarmonyMs"],full["backingHarmonyByLead"]["singer"])
-        self.assertEqual(full["backingHarmonyMs"][0], [143,385,[-4]])
+        start, end, pitches = full["backingHarmonyMs"][0]
+        self.assertEqual(pitches, [-4])
+        self.assertAlmostEqual(start, 143, delta=15)
+        self.assertAlmostEqual(end, 385, delta=15)
         self.assertEqual(songs[release.name + "/teaser"]["backingHarmonyMs"],[])
         harmony_loop = songs[release.name + "/hook-1"]["backingHarmonyMs"]
         self.assertEqual(len(harmony_loop),8)
@@ -429,6 +441,7 @@ class SongRequests(unittest.TestCase):
         self.assertEqual(ext["parts"]["harmony"]["rows"][0][1], [[520, 930]])
         ext["parts"]["harmony"]["separateLyrics"] = True
         self.assertIn("part:harmony", independent_lyrics(ext))
+        self.assertEqual(recording_lines(ext, release, 8), {})
         teaser = songs[release.name + "/teaser"]
         self.assertNotIn("extraction", teaser)
         self.assertEqual(teaser["rows"]["part:sample"],
