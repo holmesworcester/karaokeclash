@@ -5,7 +5,7 @@ from functools import lru_cache
 from audio import DATA
 import library
 from song_key import published_keys
-from prepare_backing_harmonies import current_chart
+from prepare_backing_harmonies import current_chart, recorded_guide_chart
 from library import catalog as runtime_catalog
 
 # These alternate lyric parts share their parent arrangement and clock.
@@ -55,5 +55,10 @@ def catalog():
                 line = json.loads(score.read_bytes())
                 if current_chart(line, song, songs.get(line.get("backingId")), backing):
                     song["backingHarmonyMs"] = line["backingHarmonyMs"]
+        if backing and not song.get("cuts") and "backingHarmonyMs" not in song:
+            chart = recorded_guide_chart(DATA/"private/linux-four/playback"/song["id"], song["id"],
+                                         song.get("guide"), backing, song.get("rows", {}).get("lead", []))
+            if chart:
+                song["backingHarmonyMs"] = chart
         song["carrierBacking"] = backing
     return songs

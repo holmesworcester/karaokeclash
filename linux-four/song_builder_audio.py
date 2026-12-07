@@ -203,6 +203,11 @@ def _find_stems(root, key, cut):
             record = dict(record, keyDetection=observed)
     stems = {role: str(next(p for p in paths if p.is_file())) for role, paths in candidates.items()
              if any(p.is_file() for p in paths)}
+    if not imported and "guide" in stems:
+        from prepare_backing_harmonies import recorded_guide_chart
+        chart = recorded_guide_chart(desk/"playback"/key, key, stems["guide"], backing)
+        if chart:
+            record = dict(record, backingHarmonyMs=chart)
     return stems, vocal_score(record, cut.get("start", 0), cut["seconds"])
 
 

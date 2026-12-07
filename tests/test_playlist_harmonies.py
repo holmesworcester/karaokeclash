@@ -137,6 +137,98 @@ class PlaylistHarmonies(unittest.TestCase):
             result = transcribe(Path("guide.flac"), "whisper", "model", "es")
         self.assertEqual(result["words"], [[100, 290, "dime"], [300, 780, "ahora"]])
 
+    def test_catalog_preparation_publishes_a_chart_and_rejects_a_different_cut(self):
+        from prepare_backing_harmonies import (
+            prepare_catalog_guide,
+            recorded_guide_chart,
+        )
+
+        rate = 24000
+        t = np.arange(3 * rate) / rate
+
+        def vowel(midi):
+            phase = 2 * np.pi * 440 * 2 ** ((midi - 69) / 12) * t
+            return (0.24 * np.sin(phase) + 0.06 * np.sin(2 * phase)).astype("f4")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            guide, bed = folder / "guide.wav", folder / "backing.wav"
+            first, second = vowel(60), vowel(64)
+            wavfile.write(guide, rate, first + second)
+            wavfile.write(bed, rate, vowel(48))
+            rows = [[["stay", "here"], [[400, 900], [900, 1600]]]]
+            song = dict(id="Studio", guide=guide, rows={"lead": rows})
+
+            def split(_guide, dest):
+                wavfile.write(dest / "lead.wav", rate, first)
+                wavfile.write(dest / "backing-vocals.wav", rate, second)
+
+            with (
+                patch(
+                    "dettato_voices.hear_voices",
+                    return_value=[[0, 3000, 60, 90], [0, 3000, 64, 86]],
+                ),
+                patch.object(harmony, "separate_guide", side_effect=split),
+                patch.object(
+                    harmony.harmony_word_alignment, "tools", return_value=True
+                ),
+                patch.object(
+                    harmony.harmony_word_alignment,
+                    "corroborate",
+                    return_value=[[400, 1600]],
+                ),
+            ):
+                result = prepare_catalog_guide(song, bed, folder, "en")
+            line = recorded_guide_chart(folder, "Studio", guide, bed, rows)
+            self.assertEqual(line, result["backingHarmonyMs"])
+            self.assertGreater(sum(b - a for a, b, notes in line if 4 in notes), 1000)
+            wavfile.write(bed, rate, vowel(48)[:rate])
+            with self.assertRaisesRegex(ValueError, "different playback clocks"):
+                prepare_catalog_guide(song, bed, folder, "en")
+            self.assertEqual(
+                recorded_guide_chart(folder, "Studio", guide, bed, rows), []
+            )
+
+    def test_base_desk_and_builder_use_only_the_matching_recorded_guide(self):
+        from prepare_backing_harmonies import lyric_stamp, recorded_guide_chart
+        from song_key import audio_stamp
+        from song_builder_audio import _find_stems
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "private/linux-four/playback/Artist take"
+            folder.mkdir(parents=True)
+            bed, guide = folder / "backing.wav", folder / "guide.wav"
+            for path in (bed, guide):
+                wavfile.write(path, 16000, np.zeros(32000, dtype="i2"))
+            rows = [[["one", "two"], [[100, 400], [400, 770]]]]
+            line = [[100, 770, [4]]]
+            save(
+                folder / "recorded-vocal-harmony.json",
+                dict(
+                    id="Artist take",
+                    lyricStamp=lyric_stamp(rows),
+                    bedStamp=audio_stamp(bed),
+                    guideStamp=audio_stamp(guide),
+                    backingHarmonyMs=line,
+                ),
+            )
+            self.assertEqual(
+                recorded_guide_chart(folder, "Artist take", guide, bed, rows), line
+            )
+            _, score = _find_stems(root, "Artist take", dict(start=0.25, seconds=0.4))
+            self.assertEqual(score["backingHarmonyMs"], [[0, 400, [4]]])
+            self.assertEqual(
+                recorded_guide_chart(folder, "Artist take", guide, bed, []), []
+            )
+            wavfile.write(guide, 16000, np.zeros(48000, dtype="i2"))
+            self.assertEqual(
+                _find_stems(root, "Artist take", dict(start=0, seconds=2))[1][
+                    "backingHarmonyMs"
+                ],
+                [],
+            )
+
     def test_duet_words_are_reserved_for_the_assigned_singer(self):
         lead = [[["sing", "now"], [[50, 270], [270, 520]]]]
         answer = [[["I", "will"], [[250, 400], [400, 480]]]]
