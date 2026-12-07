@@ -23,7 +23,10 @@ if [[ ${1:-} == --library ]]; then
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     export KARAOKE_STATE="$work/state.json" KARAOKE_SONG_BUILDER_DB="$work/rehearsal.sqlite3"
-    xvfb-run -a /usr/bin/python3 tests/song_builder_real_performance.py
+    cp midi-zone/{package.json,package-lock.json} "$work/"
+    npm ci --prefix "$work" --no-audit --no-fund
+    export NODE_PATH="$work/node_modules"
+    xvfb-run -a /usr/bin/python3 tests/song_builder_real_performance.py --wav build/evidence/song-builder/closing-time.wav
     mise run test-song-builder-playback
     mise run test-song-page-mockups
     exit

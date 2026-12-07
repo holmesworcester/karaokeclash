@@ -61,7 +61,7 @@ def drag(start, end):
     pointer("mouseup", 1)
 
 
-def tap(widget, serial):
+def tap(widget, serial, held=0):
     # Xvfb has no touchscreen. Feed paired GDK touch events through GTK's
     # normal event dispatcher; each contact has its own opaque sequence token.
     window = widget.get_window()
@@ -79,7 +79,7 @@ def tap(widget, serial):
         event.set_source_device(device)
         ctypes.c_void_p.from_address(hash(event) + offset).value = serial
         Gtk.main_do_event(event)
-        pump(.01)
+        pump(held if kind == Gdk.EventType.TOUCH_BEGIN and held else .01)
 
 
 class PlaylistDesk(unittest.TestCase):
@@ -111,6 +111,34 @@ class PlaylistDesk(unittest.TestCase):
                     expected = base + (255 - base) * .48 if filled else base * .55
                     np.testing.assert_allclose(actual, expected, atol=1)
 
+    def test_default_knobs_fit_under_playlist_as_window_resizes(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
+        self.enterContext(patch("desk.catalog", return_value={}))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        self.windows = self.enterContext(ExitStack())
+        desk = self.desk()
+        desk.window.unmaximize()
+        for width, height in ((1280, 1024), (1024, 768)):
+            with self.subTest(width=width, height=height):
+                desk.window.resize(width, height)
+                pump(.2)
+                self.assertEqual(desk.window.get_size(), (width, height))
+                browser = desk.mic_mix.get_parent()
+                self.assertLess(browser.get_allocated_height(), height * .39)
+                faces = desk.version_rack.visible_dials
+                for prefix in ("mic.4.", "mic.backing."):
+                    row = [w for key, w in faces.items() if key.startswith(prefix)]
+                    points = [w.translate_coordinates(desk.window, 0, 0) for w in row]
+                    self.assertEqual(len(row), 7)
+                    self.assertEqual(len({y for _,y in points}), 1)
+                    for (x,y), dial in zip(points, row):
+                        self.assertGreaterEqual(y, browser.translate_coordinates(desk.window, 0, 0)[1]
+                                                + browser.get_allocated_height())
+                        self.assertLessEqual(y + dial.get_allocated_height(), height)
+                        self.assertLessEqual(x + dial.get_allocated_width(), width)
+                    self.assertEqual(sorted(set(x for x,_ in points)), [x for x,_ in points])
+
     def desk(self):
         desk = Desk()
         self.windows.callback(desk.window.destroy)
@@ -137,6 +165,10 @@ class PlaylistDesk(unittest.TestCase):
 
     def queue_actions(self, desk, a, b, c):
         q = desk.playlist
+        for key in ("enqueue", "play_next", "insert", "up", "down", "remove", "clear", "save", "load"):
+            control = q.controls[key]
+            self.assertIs(desk.midi_map.maps.controls["playlist." + key].w, control)
+            self.assertFalse(control.get_mapped(), key)
         names = [desk.songs[key]["title"] for key in (a, b, c)]
         first = self.result(desk, a, names[0])
         tap(first, 1001)
@@ -168,14 +200,22 @@ class PlaylistDesk(unittest.TestCase):
         self.assertEqual(self.order(desk), [c, a, b])
         self.assertEqual(q.current["id"], first_id)
         third = self.result(desk, c, names[2])
-        pointer("mousemove", *point(third, 12, 12), "click", 1)
-        q.controls["play_next"].clicked()
+        tap(third, 1003, held=.9)
+        self.assertTrue(q.controls["play_next"].get_mapped(), "Long press opens result actions")
+        self.assertFalse(q.controls["save"].get_mapped())
+        pointer("mousemove", *point(q.controls["play_next"], 12, 12), "click", 1)
         self.assertEqual(self.order(desk), [c, a, c, b])
         self.assertEqual(q.current["id"], first_id)
         self.assertEqual(desk.active_assignment, a)
         self.assertTrue(desk.audio.call("playing"))
 
     def named_dialog(self, desk, name, save):
+        q = desk.playlist
+        pointer("mousemove", *point(q.menu, 12, 12), "click", 1)
+        self.assertTrue(q.controls["save"].get_mapped())
+        self.assertTrue(q.after.get_mapped())
+        self.assertFalse(q.controls["play_next"].get_mapped())
+
         def choose():
             dlg = next(w for w in Gtk.Window.list_toplevels() if isinstance(w, Gtk.Dialog) and w.get_visible())
             names = dlg.get_content_area().get_children()[0]
@@ -281,9 +321,15 @@ class PlaylistDesk(unittest.TestCase):
                 pointer("key", "Delete")
                 self.assertEqual(self.order(restored)[-1], "Bravo")
                 rq.rows.set_cursor(Gtk.TreePath.new_from_indices([1]))
-                restored.playlist.controls["remove"].clicked()
+                rq.rows.grab_focus()
+                pointer("key", "shift+F10")
+                self.assertTrue(rq.controls["remove"].get_mapped())
+                self.assertFalse(rq.controls["clear"].get_mapped())
+                pointer("mousemove", *point(rq.controls["remove"], 12, 12), "click", 1)
                 self.assertEqual(self.order(restored), ["Charlie", "Charlie", "Bravo"])
-                restored.playlist.controls["clear"].clicked()
+                pointer("mousemove", *point(rq.menu, 12, 12), "click", 1)
+                self.assertTrue(rq.controls["clear"].get_mapped())
+                pointer("mousemove", *point(rq.controls["clear"], 12, 12), "click", 1)
                 self.assertEqual(self.order(restored), [])
                 self.assertFalse(restored.ready)
                 restored.window.destroy()
@@ -333,7 +379,20 @@ class PlaylistDesk(unittest.TestCase):
             self.assertTrue(pane.get_mapped())
             self.assertEqual(pane.song_for(d.backing, None)["builderMic"], i+1)
         self.assertTrue(d.version_rack.get_mapped())
+        self.assertEqual(list(d.version_rack.visible_dials), ["dj.eq.low"])
         self.assertEqual(d.version_rack.active["dj.eq.low"].get_value(), 100)
+        # Touching a displayed face arms its persistent target in this
+        # version, even though the advanced control lives in a second window.
+        d.window.present()
+        d.window.get_window().raise_()
+        d.midi_map.toggle.set_active(True)
+        pump()
+        face = d.version_rack.visible_dials["dj.eq.low"]
+        pointer("mousemove", *point(face, face.get_allocated_width() // 2, 22), "click", 1)
+        self.assertEqual(d.midi_map.maps.armed, "dj.eq.low")
+        d.midi_map.maps.event(decode("Actual controller", 0xb1, 21, 64), 0)
+        self.assertEqual(d.session["version_midi"][bright["id"]]["dj.eq.low"]["source"][0], "Actual controller")
+        d.midi_map.toggle.set_active(False)
         q.controls["next"].clicked()
         ready(dark)
         self.assertTrue(d.audio.call("playing"))
@@ -358,7 +417,8 @@ class PlaylistDesk(unittest.TestCase):
         self.assertEqual(d.dj.controls["dj.eq.low"].get_value(), 100)
         self.assertEqual(d.mic_mix.volumes[0].get_value(), 83)
         d.playlist.clear()
-        self.assertFalse(d.version_rack.get_visible())
+        self.assertTrue(d.version_rack.get_mapped())
+        self.assertIn("mic.backing.reverb", d.version_rack.visible_dials)
         self.assertEqual(d.dj.controls["dj.eq.low"].get_value(), 112)
         self.assertNotIn("dj.eq.low", d.midi_map.maps.room)
         self.assertEqual(d.session["named_playlists"]["Soundcheck"]["entries"][1]["version"], dark["id"])
@@ -382,11 +442,17 @@ class PlaylistDesk(unittest.TestCase):
         width = desk.window.get_allocated_width()
         self.assertLess(desk.mic_mix.get_allocated_width(), width * .2)
         top = desk.mic_mix.get_parent()
-        self.assertEqual(top.translate_coordinates(desk.window, 0, 0), (0, 0))
+        x, y = top.translate_coordinates(desk.window, 0, 0)
+        self.assertEqual(x, 0)
+        self.assertGreater(y, 0)
+        self.assertLess(y, 70, "only the transport sits above the browser")
         self.assertEqual(top.get_allocated_width(), width)
         self.assertGreater(desk.versions.translate_coordinates(top, 0, 0)[0],
                            q.translate_coordinates(top, 0, 0)[0])
-        for widget in (desk.ceiling, desk.midi_map.toggle, *desk.dj.controls.values(), *desk.mic_mix.volumes):
+        self.assertFalse(desk.mic_setup.get_visible())
+        self.assertLess(desk.seek.translate_coordinates(desk.window, 0, 0)[1], y)
+        self.assertGreater(desk.ceiling.translate_coordinates(desk.window, 0, 0)[1], y + top.get_allocated_height())
+        for widget in (desk.ceiling, desk.midi_map.toggle, *desk.version_rack.visible_dials.values(), *desk.mic_mix.volumes):
             self.assertTrue(widget.get_mapped(), widget.get_name())
         surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, desk.window.get_allocated_height())
         desk.window.draw(cairo.Context(surface))

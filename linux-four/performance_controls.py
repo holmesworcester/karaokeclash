@@ -11,6 +11,8 @@ COMP = (("threshold", "Threshold dB", -36, -8, -20), ("ratio", "Ratio", 1, 16, 6
         ("max_lift", "Max lift dB", 0, 18, 15), ("room_floor", "Room floor dB", -65, -25, -48))
 for key, label, low, high, default in COMP:
     CONTROLS["mic.all.compressor." + key] = (label, low, high, default)
+    CONTROLS["mic.backing.compressor." + key] = ("Backing mics · " + label, low, high, default)
+CONTROLS["mic.backing.reverb"] = ("Backing mics · Reverb", 0, 65, 0)
 for lane in range(1, 5):
     for key, label, low, high, default in COMP:
         CONTROLS[f"mic.{lane}.compressor.{key}"] = (f"Mic {lane} · {label}", low, high, default)

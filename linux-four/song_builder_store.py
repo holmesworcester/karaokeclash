@@ -19,9 +19,12 @@ def database_path():
 
 
 class VersionStore:
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
+        self.read_only = read_only
         self.path = Path(path)
         self._restore_lock = threading.Lock()
+        if read_only:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
             db.executescript("""
@@ -48,7 +51,10 @@ class VersionStore:
             """)
 
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=15)
+        if self.read_only:
+            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.15)
+        else:
+            db = sqlite3.connect(self.path, timeout=15)
         db.execute("PRAGMA foreign_keys=ON")
         db.row_factory = sqlite3.Row
         return db
@@ -135,6 +141,23 @@ class VersionStore:
                     item["example"] = json.loads(raw)
                 result.append(item)
             return result
+
+    def performance_catalog(self, installed):
+        """Read one committed library view without extracting any archived audio."""
+        by_song, missing = {}, {}
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            rows = db.execute("SELECT song,id,name,final FROM versions ORDER BY final DESC,created DESC,id")
+            for song, version, name, final in rows:
+                by_song.setdefault(song, []).append((version, name, bool(final)))
+            for song in by_song.keys() - installed:
+                # Use the preferred playable take's own lead snapshot, never another take's donor.
+                version = by_song[song][0][0]
+                row = db.execute("""SELECT data FROM sources JOIN snapshots USING(hash)
+                                    WHERE version=? AND song=?""", (version, song)).fetchone()
+                if row:
+                    missing[song] = json.loads(zlib.decompress(row[0]))
+        return by_song, missing
 
     def read(self, version):
         with closing(self.connect()) as db:

@@ -298,6 +298,7 @@ class AudioRouting(unittest.TestCase):
         song["rows"] = {"lead": [(["Ready"], [[0, 1000]])]}
         d.cells[1][0].assign("red")
         lead, other = d.test.sources[:2]
+        d.midi_map.maps.controls["desk.mic_setup"].w.clicked()
         self.assertTrue(lead.get_mapped())
         self.assertEqual(other.get_active_id(), "auto")
 

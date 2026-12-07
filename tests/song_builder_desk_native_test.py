@@ -1,6 +1,8 @@
 """Open a saved web version through the GTK desk and render three physical mic inputs offline."""
 import ctypes as C
+import os
 from pathlib import Path
+import tempfile
 import threading
 import time
 import unittest
@@ -48,6 +50,9 @@ def database():
 
 class BuiltDesk(unittest.TestCase):
     def setUp(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, KARAOKE_SONG_BUILDER_DB=str(work / "builder.sqlite3")))
+        self.enterContext(patch("desk.STATE", work / "state.json"))
         self.store,self.version=database()
         with patch('desk.catalog',return_value={}), patch.object(DeskAudio,'resources'):
             self.desk=Desk()
@@ -58,16 +63,20 @@ class BuiltDesk(unittest.TestCase):
         self.assertIn("fixture", self.desk.library.items)
         q.enqueue("fixture")
         self.desk.versions.show_song("fixture", q.entries[-1])
+        self.wait_for(lambda: any(row[0] == self.version["id"] for row in self.desk.versions.store))
         it = next(row.iter for row in self.desk.versions.store if row[0] == self.version["id"])
         self.desk.versions.rows.get_selection().select_iter(it)
         q.activate(q.entries[-1]["id"], False)
+        self.wait_for(lambda: self.desk.ready)
+
+    def wait_for(self, condition):
         end=time.monotonic()+10
         ctx=GLib.MainContext.default()
-        while not self.desk.ready and time.monotonic()<end:
+        while not condition() and time.monotonic()<end:
             while ctx.pending():
                 ctx.iteration(False)
             time.sleep(.015)
-        self.assertTrue(self.desk.ready,self.desk.info)
+        self.assertTrue(condition(),self.desk.info)
 
     def render(self,lane,enabled,seconds=2):
         d=self.desk
@@ -122,8 +131,39 @@ class BuiltDesk(unittest.TestCase):
             else:
                 self.assertLess(energy(.54,.62),.0002)
         # New saves are visible in the picker without changing the loaded version.
-        self.store.save(dict(self.version,name='New revision'),self.store.sources(self.version['id']))
+        latest = self.store.save(dict(self.version,name='New revision'),self.store.sources(self.version['id']))
+        d.library.search.set_text("New revision")
+        self.wait_for(lambda: d.library.items["fixture"].get_child_visible() and
+                      any(row[0] == latest["id"] for row in d.versions.store))
+        self.assertEqual(d.versions.title.get_text(), "Library master")
+        self.assertEqual(d.playlist.current["version"], self.version["id"])
         self.assertEqual([s['lyrics'] for s in d.strips[:3]],keys)
+
+    def test_trio_plays_the_builder_lead_sheets_and_only_the_remaining_backing_part(self):
+        sources = self.store.sources(self.version["id"])
+        lead = sources["fixture"]
+        word = dict(text="Main",start=.1,end=.8,mic=0,line=0)
+        lead["leadWords"] = [word]
+        lead["otherLeads"] = [dict(words=[dict(word, text=name)]) for name in ("Answer", "Together")]
+        timeline = [dict(startMs=0, endMs=2000, key="D major"),
+                    dict(startMs=2000, endMs=4000, key="G minor")]
+        self.version = self.store.save(dict(self.version, leadLayout="trio", keyTimeline=timeline), sources)
+        self.choose()
+        d = self.desk
+        d.show_stage()
+        for lane, text in [(1,"Together"), (2,"Answer"), (3,"Main")]:
+            track = d.stage.panes[lane].song_for(d.backing, None)
+            self.assertEqual(track["rows"]["lead"][0][0], [text])
+            self.assertEqual(track["builderNotes"], [])
+            self.assertEqual(d.strips[lane]["voice"], 0)
+        track = d.stage.panes[0].song_for(d.backing, None)
+        self.assertTrue(track["builderNotes"])
+        self.assertEqual(track["keyChanges"], timeline)
+        d.audio.call("backing_enabled", False)
+        backing = self.render(0, True)
+        lead_audio = self.render(3, True)
+        self.assertGreater(np.max(abs(lead_audio[:1920])), .02)
+        self.assertLess(np.max(abs(backing[:1920])), .001)
 
     def test_dry_monitor_and_true_unison_pitch(self):
         self.choose()

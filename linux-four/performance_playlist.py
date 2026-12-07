@@ -2,22 +2,22 @@
 from copy import deepcopy
 from uuid import uuid4
 
-from gi.repository import Gdk, Gtk, Pango
+from gi.repository import Gdk, GLib, Gtk, Pango
 
-from routing import SONG
+from routing import SONG, context_key, touch_context
 
 ENTRY = Gtk.TargetEntry.new("application/x-karaoke-playlist-entry", Gtk.TargetFlags.SAME_APP, 1)
 
 
 class PerformancePlaylist(Gtk.Box):
     def __init__(self, desk):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         self.desk = desk
         self.state = desk.session.setdefault("playlist", {"entries": [], "current": None})
         self.named = desk.session.setdefault("named_playlists", {})
         self.ended = False
         self.controls = {}
-        self.store = Gtk.ListStore(str, str, str, int)
+        self.store = Gtk.ListStore(str, str, str, int, str, str, str)
         self.rows = Gtk.TreeView(model=self.store, headers_visible=False, enable_search=False)
         self.rows.set_name("playlist.rows")
         self.rows.get_accessible().set_name("Playlist")
@@ -27,6 +27,12 @@ class PerformancePlaylist(Gtk.Box):
         column = Gtk.TreeViewColumn("Song", name, text=2, weight=3)
         column.set_expand(True)
         self.rows.append_column(column)
+        detail = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END, scale=.9)
+        column = Gtk.TreeViewColumn("Artist or version", detail, text=4)
+        column.set_expand(True)
+        self.rows.append_column(column)
+        self.rows.append_column(Gtk.TreeViewColumn("Duration", Gtk.CellRendererText(scale=.9), text=5))
+        self.rows.set_tooltip_column(6)
         self.rows.connect("row-activated", lambda view, path, col: self.activate(self.store[path][0], True))
         self.rows.connect("key-press-event", self.key_press)
         self.rows.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [ENTRY], Gdk.DragAction.MOVE)
@@ -39,23 +45,35 @@ class PerformancePlaylist(Gtk.Box):
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.add(self.rows)
 
-        title = Gtk.Box(spacing=3)
         self.set_name("performance-playlist")
-        self.title = Gtk.Label(label=desk.session.get("playlist_name", ""), xalign=0)
+        self.menu = Gtk.MenuButton()
+        self.menu.set_name("playlist.menu")
+        self.menu.get_accessible().set_name("Playlist menu")
+        title = Gtk.Box(spacing=4)
+        self.title = Gtk.Label(label=desk.session.get("playlist_name") or "Untitled", xalign=0,
+                               ellipsize=Pango.EllipsizeMode.END)
         title.pack_start(self.title, True, True, 0)
-        self.add_button(title, "save", "Save playlist by name", lambda: self.name_dialog(True), "document-save-symbolic")
-        self.add_button(title, "load", "Load named playlist", lambda: self.name_dialog(False), "document-open-symbolic")
-        self.pack_start(title, False, False, 0)
-        self.pack_start(self.scroll, True, True, 0)
-        edit = Gtk.Box(spacing=2)
-        for ident, label, func, icon in (
-            ("up", "Move up", lambda: self.move(-1), "go-up-symbolic"),
-            ("down", "Move down", lambda: self.move(1), "go-down-symbolic"),
-            ("remove", "Remove selected song", self.remove, "list-remove-symbolic"),
-            ("clear", "Clear playlist", self.clear, "edit-clear-all-symbolic"),
+        title.pack_end(Gtk.Label(label="⋯"), False, False, 2)
+        self.menu.add(title)
+        self.popover = Gtk.Popover.new(self.menu)
+        self.menu.set_popover(self.popover)
+        self.pages = Gtk.Stack(homogeneous=False)
+        self.popover.add(self.pages)
+        self.actions = {}
+        for scope in ("playlist", "row", "result"):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin=3)
+            self.pages.add_named(box, scope)
+            self.actions[scope] = box
+        for scope, ident, label, func in (
+            ("playlist", "save", "Save playlist…", lambda: self.name_dialog(True)),
+            ("playlist", "load", "Open playlist…", lambda: self.name_dialog(False)),
+            ("playlist", "clear", "Clear playlist", self.clear),
+            ("row", "play_selected", "Play", lambda: self.activate(self.selected(), True)),
+            ("row", "up", "Move up", lambda: self.move(-1)),
+            ("row", "down", "Move down", lambda: self.move(1)),
+            ("row", "remove", "Remove", self.remove),
         ):
-            self.add_button(edit, ident, label, func, icon)
-        self.pack_start(edit, False, False, 0)
+            self.add_action(scope, ident, label, func)
         self.after = Gtk.ComboBoxText()
         self.after.set_name("playlist.after_song")
         self.after.get_accessible().set_name("At end of song")
@@ -63,9 +81,75 @@ class PerformancePlaylist(Gtk.Box):
         self.after.append("stop", "Stop after song")
         self.after.set_active_id("continue" if desk.session.get("playlist_continue", True) else "stop")
         self.after.connect("changed", self.after_changed)
-        edit.pack_end(self.after, False, False, 0)
+        self.actions["playlist"].pack_end(self.after, False, False, 0)
+        self.pages.show_all()
+        self.popover.connect("closed", self.reset_menu)
+        self.pack_start(self.menu, False, False, 0)
+        self.pack_start(self.scroll, True, True, 0)
+        self.rows.connect("button-press-event", self.row_press)
+        self.rows.connect("popup-menu", lambda *_: self.selected_menu())
+        self.hold = touch_context(self.rows, self.row_menu)
         self.rows.get_selection().connect("changed", lambda *_: self.select_row())
         self.rows.connect("button-release-event", lambda *_: self.select_row() or False)
+
+    def add_action(self, scope, ident, label, action):
+        def invoke():
+            self.menu.set_active(False)
+            action()
+        control = self.add_button(self.actions[scope], ident, label, invoke)
+        control.get_child().set_xalign(0)
+
+    def bind_library(self, library):
+        for ident, label, action in (
+            ("enqueue", "Add to playlist", self.enqueue),
+            ("play_next", "Play next", self.play_next),
+            ("insert", "Insert before selected row", lambda key: self.enqueue(key, self.index(self.selected()))),
+        ):
+            self.add_action("result", ident, label, lambda fn=action: fn(library.selected_key()))
+        library.open_actions = lambda widget, x, y: self.open_menu("result", widget, x, y)
+        self.actions["result"].show_all()
+
+    def reset_menu(self, *_):
+        self.pages.set_visible_child_name("playlist")
+        rect = Gdk.Rectangle()
+        rect.width = self.menu.get_allocated_width()
+        rect.height = self.menu.get_allocated_height()
+        self.popover.set_pointing_to(rect)
+
+    def open_menu(self, scope, widget, x, y):
+        # Anchor the same MIDI-mappable actions at the invocation point. The
+        # popover belongs to the header even if a catalog refresh replaces a row.
+        point = widget.translate_coordinates(self.menu, int(x), int(y))
+        if point is None:
+            return False
+        rect = Gdk.Rectangle()
+        rect.x, rect.y = point
+        rect.width = rect.height = 1
+        self.popover.set_pointing_to(rect)
+        self.pages.set_visible_child_name(scope)
+        self.menu.set_active(True)
+        return True
+
+    def row_menu(self, x, y):
+        bx, by = self.rows.convert_widget_to_bin_window_coords(int(x), int(y))
+        hit = self.rows.get_path_at_pos(bx, by)
+        if not hit:
+            return False
+        self.rows.set_cursor(hit[0])
+        return self.open_menu("row", self.rows, x, y)
+
+    def row_press(self, widget, event):
+        if event.button != Gdk.BUTTON_SECONDARY:
+            return False
+        return self.row_menu(*widget.convert_bin_window_to_widget_coords(int(event.x), int(event.y)))
+
+    def selected_menu(self):
+        model, it = self.rows.get_selection().get_selected()
+        if not it:
+            return False
+        rect = self.rows.get_background_area(model.get_path(it), self.rows.get_column(0))
+        return self.open_menu("row", self.rows, *self.rows.convert_bin_window_to_widget_coords(
+            rect.x, rect.y + rect.height // 2))
 
     def select_row(self):
         self.sensitivity()
@@ -111,13 +195,17 @@ class PerformancePlaylist(Gtk.Box):
         for item in self.entries:
             current = item["id"] == self.state["current"]
             song = self.desk.songs.get(item["song"]) or self.desk.versions.extra.get(item["song"])
-            label = (" · ".join(filter(None, (song["title"], song.get("artist")))) if song
-                     else item.get("label", item["song"]) + " (unavailable)")
+            title = song["title"] if song else item.get("label", item["song"]) + " (unavailable)"
+            artist = song.get("artist", "") if song else ""
+            detail = artist
+            seconds = max(0, round((song.get("end") or 0) - (song.get("start") or 0))) if song else 0
+            duration = f"{seconds // 60}:{seconds % 60:02}" if seconds else ""
             version = item.get("version")
             if version:
-                take = next((name for ident, name, _ in self.desk.versions.options(item["song"]) if ident == version), "Unavailable version")
-                label += "  ·  " + take
-            it = self.store.append([item["id"], "▶" if current else "", label, 700 if current else 400])
+                detail = next((name for ident, name, _ in self.desk.versions.options(item["song"]) if ident == version), "Unavailable version")
+            tooltip = " · ".join(dict.fromkeys(filter(None, (title, artist, detail, duration))))
+            it = self.store.append([item["id"], "▶" if current else "", title, 700 if current else 400,
+                                    detail, duration, GLib.markup_escape_text(tooltip)])
             if item["id"] == select:
                 self.rows.get_selection().select_iter(it)
         self.sensitivity()
@@ -129,6 +217,8 @@ class PerformancePlaylist(Gtk.Box):
                               ("remove", i is not None), ("clear", bool(self.entries)),
                               ("load", bool(self.named))):
             self.controls[name].set_sensitive(enabled)
+        if "insert" in self.controls:
+            self.controls["insert"].set_sensitive(i is not None)
 
     def changed(self, select=None):
         self.refresh(select)
@@ -163,6 +253,8 @@ class PerformancePlaylist(Gtk.Box):
             self.rows.scroll_to_cell(Gtk.TreePath.new_from_indices([i + step]))
 
     def key_press(self, _, event):
+        if context_key(event):
+            return self.selected_menu()
         if event.keyval == Gdk.KEY_Delete:
             self.remove()
         elif event.state & Gdk.ModifierType.MOD1_MASK and event.keyval in (Gdk.KEY_Up, Gdk.KEY_Down):
@@ -296,15 +388,18 @@ class PerformancePlaylist(Gtk.Box):
     def name_dialog(self, save):
         title = "Save playlist" if save else "Load playlist"
         dlg = Gtk.Dialog(title=title, transient_for=self.desk.window, modal=True)
-        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL).set_name("playlist.dialog.cancel")
         accept = dlg.add_button("Save" if save else "Load", Gtk.ResponseType.OK)
+        accept.set_name("playlist.dialog.save" if save else "playlist.dialog.load")
         dlg.set_default_response(Gtk.ResponseType.OK)
         names = Gtk.ComboBoxText.new_with_entry() if save else Gtk.ComboBoxText()
+        names.set_name("playlist.dialog.name")
         names.get_accessible().set_name("Playlist name")
         for name in sorted(self.named, key=str.casefold):
             names.append_text(name)
         if save:
             entry = names.get_child()
+            entry.set_name("playlist.dialog.edit_name")
             entry.set_placeholder_text("Playlist name")
             entry.set_activates_default(True)
             def check_name(*_):

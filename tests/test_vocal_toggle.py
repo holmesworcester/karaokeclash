@@ -13,7 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import Hop, PARAMS
-from desk import Desk
+from desk import Desk, Gtk
 from desk_audio import DeskAudio, FP
 
 
@@ -67,8 +67,15 @@ class VocalToggle(unittest.TestCase):
                     self.assertEqual(desk.test.messages, ["Test vocal" if a else "" for a in desk.test.active])
                 ready()
                 self.assertTrue(desk.audio.call("playing"))
+                desk.midi_map.maps.controls["desk.mic_setup"].w.clicked()
                 for i in range(1, 5):
+                    desk.rack_picker.set_active(i-1)
                     b = desk.source_buttons[i]
+                    deadline = time.monotonic() + 1
+                    while b.get_allocated_width() <= 1 and time.monotonic() < deadline:
+                        while Gtk.events_pending():
+                            Gtk.main_iteration_do(False)
+                        time.sleep(.005)
                     self.assertFalse(b.get_mode())
                     self.assertEqual(b.get_label(), "♫")
                     self.assertTrue(b.get_style_context().has_class("backing-note"))

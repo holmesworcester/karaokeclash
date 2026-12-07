@@ -223,6 +223,7 @@ class MicControls(unittest.TestCase):
                             "Red": "rgb(182,92,73)", "Blue": "rgb(71,123,163)",
                             "Green": "rgb(79,133,100)", "Gold": "rgb(173,125,48)",
                         }[name])
+                desk.midi_map.maps.controls["desk.mic_setup"].w.clicked()
                 menu = desk.pair_controls[0].get_popover()
                 menu.popup()
                 rows = next(w for w in descendants(menu) if isinstance(w, Gtk.ListBox))
@@ -235,7 +236,7 @@ class MicControls(unittest.TestCase):
                 with patch.object(desk, "assignment_changed"):
                     desk.cells[2][0].assign("verse")
                 self.assertEqual(desk.bar_pairs[0]["lyrics"], "verse")
-                room = next(w for w in descendants(desk.window) if isinstance(w, Dial)
+                room = next(w for w in descendants(desk.mic_setup) if isinstance(w, Dial)
                             and w.get_accessible().get_name() == "Green room reverb")
                 room.set_value(40)
                 audio.return_value.call.assert_any_call("reverb", 2, .4)

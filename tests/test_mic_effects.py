@@ -53,7 +53,7 @@ class MicEffects(unittest.TestCase):
                 np.testing.assert_allclose(fading[1000:], (expected - .25*signals[1])[1000:], atol=1.e-7)
                 mix.volumes[1].set_value(25)
                 desk.compressor_controls[2]["threshold"].set_value(-32)
-                self.assertEqual(mix.compression["threshold"].formatter(0), "Mixed")
+                self.assertEqual(mix.compression["threshold"].value_text(0), "Mixed")
                 mix.compression["enabled"].set_active(True)
                 mix.compression["threshold"].set_value(-36)
                 self.assertTrue(all(s["compressor"] and s["values"][8] == -36 for s in desk.strips))
@@ -72,6 +72,89 @@ class MicEffects(unittest.TestCase):
                 self.assertEqual([s["volume"] for s in settings()["strips"]], [0, 25, 100, 150])
             finally:
                 desk.window.destroy()
+
+    def test_version_backing_knob_changes_three_rendered_mics_and_recalls_mixed_room(self):
+        from desk_midi import decode
+        from performance_controls import validate_controls
+        from version_rack import DEFAULT_ROWS
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("desk.STATE", Path(tmp) / "session"))
+        self.enterContext(patch("desk.catalog", return_value={}))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        desk = Desk()
+        self.addCleanup(desk.window.destroy)
+        mix, rack = desk.mic_mix, desk.version_rack
+        threshold = "mic.backing.compressor.threshold"
+        lead = "mic.4.compressor.threshold"
+        defaults = [key for _, keys in DEFAULT_ROWS for key in keys]
+        self.assertEqual(list(rack.visible_dials), defaults)
+        for key, dial in rack.visible_dials.items():
+            self.assertEqual(dial.get_name(), key)
+            target = desk.midi_map.maps.controls[key]
+            self.assertIs(target.face, dial)
+            self.assertIs(target.w.get_adjustment(), dial.get_adjustment())
+        for lane in range(4):
+            desk.audio.call("live", lane, 1)
+        mix.compression["enabled"].set_active(True)
+        mix.compression["max_lift"].set_value(0)
+        mix.compression["threshold"].set_value(-8)
+        pitches = np.array([134, 326, 562, 874])
+        frames = 48000
+        waves = (.05 * np.sin(2*np.pi*pitches[:, None]*np.arange(frames)/frames)).astype("f4")
+        inputs = (FP * 4)(*(lane.ctypes.data_as(FP) for lane in waves))
+
+        def amplitudes():
+            left, right = np.zeros((2, frames), "f4")
+            desk.audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), frames)
+            return np.abs(np.fft.rfft(left[frames//2:]))[pitches//2]
+
+        # Let each independent compressor settle at the starting level.
+        amplitudes()
+        baseline = amplitudes()
+        # The first backing mic already has the authored value. The other
+        # two must still follow it, without disturbing the fourth mic.
+        desk.compressor_controls[0]["threshold"].set_value(-36)
+        self.assertEqual(rack.visible_dials[threshold].value_text(-36), "Mixed")
+        assignment = dict(source=["*", 1, "cc", 21], mode="absolute", min=0., max=1.)
+        rows = [dict(id=threshold, value=-36, mapping=assignment), dict(id="dj.filter", value=0)]
+        validate_controls(rows)
+        rack.select("backing-compression", rows)
+        self.assertEqual(list(rack.visible_dials), [threshold, "dj.filter"])
+        self.assertEqual([s["values"][8] for s in desk.strips], [-36, -36, -36, -8])
+        amplitudes()
+        wet = amplitudes() / baseline
+        self.assertTrue(np.all(wet[:3] < .7), wet)
+        self.assertAlmostEqual(wet[3], 1., delta=.015)
+        maps = desk.midi_map.maps
+        maps.event(decode("Live controller", 0xb0, 21, 127), 1)
+        maps.advance(2)
+        self.assertEqual([s["values"][8] for s in desk.strips], [-8]*4)
+        rack.select("original:other")
+        self.assertEqual(list(rack.visible_dials), defaults)
+        self.assertEqual([s["values"][8] for s in desk.strips], [-36, -8, -8, -8])
+        rack.visible_dials[threshold].set_value(-36)
+        self.assertEqual([s["values"][8] for s in desk.strips], [-36, -36, -36, -8])
+        rack.visible_dials[lead].set_value(-24)
+        self.assertEqual([s["values"][8] for s in desk.strips], [-36, -36, -36, -24])
+        rack.select()
+        self.assertEqual([s["values"][8] for s in desk.strips], [-36, -8, -8, -8])
+        rack.select("original:other")
+        self.assertEqual([s["values"][8] for s in desk.strips], [-36, -36, -36, -24])
+        rack.select("backing-compression", rows)
+        self.assertEqual([s["values"][8] for s in desk.strips], [-36, -36, -36, -8])
+        # Switching from three backing mics to two still writes the second
+        # mic when the first already holds the authored value. The duet lead
+        # on mic 3 retains its independent room threshold.
+        rack.select("duet", rows, backing_mics=(1, 2))
+        self.assertEqual([s["values"][8] for s in desk.strips], [-36, -36, -8, -8])
+        self.assertFalse(rack.visible_dials[threshold].mixed)
+        # In a trio version only mic 1 is a backing singer. The same
+        # authored control and its CC must leave both extra leads alone.
+        rack.select("trio", rows, backing_mics=(1,))
+        maps.event(decode("Live controller", 0xb0, 21, 127), 3)
+        maps.advance(4)
+        rack.visible_dials[threshold].set_value(-22)
+        self.assertEqual([s["values"][8] for s in desk.strips], [-22, -8, -8, -8])
 
     def test_carrier_assignment_and_character_rehearsal(self):
         with tempfile.TemporaryDirectory() as tmp:

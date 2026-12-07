@@ -10,11 +10,17 @@ from desk_midi import Mappings, MidiInput, MODES, source_label
 class WidgetControl:
     def __init__(self, widget):
         self.w = w = widget
+        self.face = None
         self.range = isinstance(w, (Gtk.Range, Gtk.SpinButton))
         self.action = (isinstance(w, Gtk.Button) and not isinstance(w, Gtk.ToggleButton)
                        and not hasattr(w, "midi_state"))
         self.smooth = self.range and not getattr(w, "midi_discrete", False)
         self.prepare = getattr(w, "midi_prepare", None)
+
+    def redraw(self):
+        self.w.queue_draw()
+        if self.face is not None:
+            self.face.queue_draw()
 
     def available(self):
         return self.w.is_sensitive() and (self.prepare is None or self.prepare())
@@ -105,6 +111,7 @@ class MidiMap:
         self.latency = None
         self.closed = False
         self.toggle = Gtk.ToggleButton(label="MIDI Map")
+        self.toggle.set_name("desk.midi_map")
         self.toggle.set_tooltip_text("Map hardware controls (Ctrl+M)")
         self.toggle.connect("toggled", self.toggle_mode)
         self.bar = Gtk.Box(spacing=6)
@@ -146,7 +153,7 @@ class MidiMap:
         self.select(None)
         self.bar.set_visible(self.maps.learning)
         for control in self.maps.controls.values():
-            control.w.queue_draw()
+            control.redraw()
         self.start()
 
     def select(self, key):
@@ -154,7 +161,7 @@ class MidiMap:
         self.selected = self.maps.armed = key
         for k in (old, key):
             if k in self.maps.controls:
-                self.maps.controls[k].w.queue_draw()
+                self.maps.controls[k].redraw()
         self.editing = True
         self.targets.set_active_id(key or "")
         self.editing = False
@@ -210,9 +217,12 @@ class MidiMap:
 
     def mapped(self, widget):
         key = widget.get_name()
-        if isinstance(widget, (Gtk.MenuButton, Gtk.Stack)) and widget.get_toplevel() == self.window:
+        top = widget.get_toplevel()
+        if top != self.window and not (isinstance(top, Gtk.Window) and top.get_transient_for() == self.window):
+            return True
+        if isinstance(widget, (Gtk.MenuButton, Gtk.Stack)):
             self.discover(widget)
-        elif "." in key and widget.get_toplevel() == self.window:
+        elif "." in key:
             self.register(widget)
         return True
 
@@ -226,6 +236,16 @@ class MidiMap:
 
     def register(self, w):
         key = w.get_name()
+        if hasattr(w, "midi_origin"):
+            control = self.maps.controls.get(key)
+            if control and control.w == w.midi_origin and control.face != w:
+                control.face = w
+                self.attach_face(w, key)
+                def destroy(face):
+                    if control.face == face:
+                        control.face = None
+                w.connect("destroy", destroy)
+            return
         if not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+", key):
             return
         if key in self.maps.controls and self.maps.controls[key].w == w:
@@ -238,10 +258,14 @@ class MidiMap:
         if key.startswith("mic."):
             title = "Mic " + key.split(".")[1] + " · " + title
         self.target_label(key, title)
+        self.attach_face(w, key)
+        w.connect("destroy", self.forget, key)
+
+    def attach_face(self, w, key):
         gesture = Gtk.GestureMultiPress.new(w)
         gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         def press(g, n, x, y):
-            if self.maps.learning:
+            if self.maps.learning and w != self.toggle:
                 event = g.get_last_event(g.get_current_sequence())
                 target = Gtk.get_event_widget(event) if event else w
                 while target and target != w:
@@ -257,11 +281,10 @@ class MidiMap:
                 elif isinstance(w, Gtk.Expander):
                     w.set_expanded(True)
         gesture.connect("pressed", press)
-        control.gesture = gesture
+        w.midi_gesture = gesture
         w.connect_after("draw", self.draw, key)
         w.set_has_tooltip(True)
         w.connect("query-tooltip", self.tooltip, key)
-        w.connect("destroy", self.forget, key)
 
     def forget(self, w, key):
         if self.closed or key not in self.maps.controls or self.maps.controls[key].w != w:
@@ -329,7 +352,7 @@ class MidiMap:
             if bound:
                 self.show_options()
                 if bound in self.maps.controls:
-                    self.maps.controls[bound].w.queue_draw()
+                    self.maps.controls[bound].redraw()
             self.latency = (self.input.lib.desk_midi_now()-received)/1000
         if now >= self.next_label:
             count = len(self.input.sources)

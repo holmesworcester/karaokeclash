@@ -5,17 +5,21 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gtk, Gdk, Atk
+from gi.repository import Gtk, Gdk, Atk, GObject, PangoCairo
 
 
 class Dial(Gtk.Scale):
-    def __init__(self, name, lo, hi, value, default, unit, *, step=1, formatter=None):
+    mixed = GObject.Property(type=bool, default=False)
+
+    def __init__(self, name, lo, hi, value, default, unit, *, step=1, formatter=None, performance=False):
         adjustment = Gtk.Adjustment(
             value=value, lower=lo, upper=hi, step_increment=step, page_increment=min(hi-lo, 5*step)
         )
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adjustment)
         self.set_draw_value(False)
-        self.set_size_request(49, 46)
+        self.performance = performance
+        self.set_size_request(*((66, 74) if performance else (49, 46)))
+        self.linked_write = None
         self.set_can_focus(True)
         self.default, self.unit, self.origin = default, unit, None
         self.formatter = formatter
@@ -32,6 +36,24 @@ class Dial(Gtk.Scale):
             | Gdk.EventMask.BUTTON_RELEASE_MASK
         )
         self.connect("value-changed", lambda _: self.queue_draw())
+        self.connect("notify::mixed", lambda *_: self.queue_draw())
+
+    def set_value(self, value):
+        # A group can be mixed even if its first member already has this value.
+        if self.mixed and self.linked_write is not None and self.get_value() == value:
+            self.linked_write(value)
+        else:
+            Gtk.Range.set_value(self, value)
+
+    def value_text(self, value):
+        if self.mixed:
+            return "Mixed"
+        if self.formatter:
+            return self.formatter(value)
+        if self.unit == "beat":
+            return ["1/32", "1/16", "1/8", "1/8.", "1/4", "1/2"][round(value)]
+        return f"{value:.{self.get_digits()}f}{self.unit}"
+
 
     def do_button_press_event(self, event):
         if event.button != 1:
@@ -64,38 +86,40 @@ class Dial(Gtk.Scale):
 
     def do_draw(self, ctx):
         w = self.get_allocated_width()
-        x, y = w / 2, 17
+        radius = min(24, max(12, (w - 8) / 2)) if self.performance else 12
+        x, y = w / 2, radius + 5
         value = self.get_value()
         bounds = self.get_adjustment()
         ratio = (value - bounds.get_lower()) / (bounds.get_upper() - bounds.get_lower())
         start, extent = 0.75 * math.pi, 1.5 * math.pi
         ctx.set_line_width(3)
         ctx.set_line_cap(1)
-        ctx.set_source_rgb(0.76, 0.77, 0.75)
-        ctx.arc(x, y, 12, start, start + extent)
-        ctx.stroke()
         color = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        if self.performance and color.red > .6:
+            ctx.set_source_rgb(.15, .16, .16)
+            ctx.arc(x, y, radius - 3, 0, 2 * math.pi)
+            ctx.fill()
+            ctx.set_source_rgb(.13, .14, .14)
+        else:
+            ctx.set_source_rgb(.76, .77, .75)
+        ctx.arc(x, y, radius, start, start + extent)
+        ctx.stroke()
         if color.red > .6:
             ctx.set_source_rgb(.55, .78, .77)
         else:
             ctx.set_source_rgb(.19, .36, .36)
-        ctx.arc(x, y, 12, start, start + extent * ratio)
+        ctx.arc(x, y, radius, start, start + extent * ratio)
         ctx.stroke()
         a = start + extent * ratio
-        ctx.move_to(x + 4 * math.cos(a), y + 4 * math.sin(a))
-        ctx.line_to(x + 9 * math.cos(a), y + 9 * math.sin(a))
+        if self.performance:
+            ctx.set_source_rgb(color.red, color.green, color.blue)
+            ctx.set_line_width(2)
+        ctx.move_to(x + radius * .35 * math.cos(a), y + radius * .35 * math.sin(a))
+        ctx.line_to(x + radius * .76 * math.cos(a), y + radius * .76 * math.sin(a))
         ctx.stroke()
-        txt = (
-            ["1/32", "1/16", "1/8", "1/8.", "1/4", "1/2"][round(value)]
-            if self.unit == "beat"
-            else f"{value:.0f}{self.unit}"
-        )
-        layout = self.create_pango_layout(self.formatter(value) if self.formatter else txt)
-        sx, sy = layout.get_pixel_size()
-        from gi.repository import PangoCairo
-
-        ctx.move_to((w - sx) / 2, 30)
-        color = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
+        layout = self.create_pango_layout(self.value_text(value))
+        text_width, _ = layout.get_pixel_size()
+        ctx.move_to((w - text_width) / 2, y + radius + 1)
         ctx.set_source_rgb(color.red, color.green, color.blue)
         PangoCairo.show_layout(ctx, layout)
         if self.has_visible_focus():

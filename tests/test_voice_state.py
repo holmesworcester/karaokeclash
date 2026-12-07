@@ -49,6 +49,10 @@ class VoiceState(unittest.TestCase):
     def open_desk(self):
         desk = Desk()
         self.addCleanup(desk.window.destroy)
+        self.assertFalse(desk.mic_setup.get_visible())
+        desk.settings_menu.set_active(True)
+        desk.midi_map.maps.controls["desk.mic_setup"].w.clicked()
+        self.assertTrue(desk.mic_setup.get_mapped())
         return desk
 
     def assert_voices(self, desk, voices):
@@ -80,10 +84,10 @@ class VoiceState(unittest.TestCase):
 
     def test_clear_and_hold_expose_the_live_controls_on_the_selected_pane(self):
         d = self.desk
-        d.effect_tabs.set_current_page(1)
+        d.rack_picker.set_active(1)
         choose(d.cells[1][2], 1)
         panel = d.vocoder_panels[1]
-        self.assertIs(panel.get_toplevel(), d.window)
+        self.assertIs(panel.get_toplevel(), d.mic_setup)
         self.assertTrue(panel.preset.get_mapped())
         self.assertTrue(panel.reset.get_mapped())
         self.assertTrue(panel.width.get_mapped())
@@ -128,7 +132,7 @@ class VoiceState(unittest.TestCase):
         self.assertEqual(panel.labels[0].get_text(), "Dry / Wet")
         self.assertFalse(d.tal_panels[1].get_mapped())
         self.assertEqual(panel.controls[0].get_value(), 82)
-        d.effect_tabs.set_current_page(0)
+        d.rack_picker.set_active(0)
         choose(d.cells[0][2], CHORD_TUNE)
         harmony = d.vocoder_panels[0]
         harmony.menu.get_popover().popup()
@@ -143,7 +147,7 @@ class VoiceState(unittest.TestCase):
         restored = self.open_desk()
         self.assertEqual([cell[2].get_label() for cell in restored.cells],
                          ["Chord Tune (Chorale VST3)", "Vocoder Hold", "TAL Vocoder", "Chord Tune (Tunelet)"])
-        restored.effect_tabs.set_current_page(1)
+        restored.rack_picker.set_active(1)
         panel = restored.vocoder_panels[1]
         self.assertTrue(panel.controls[0].get_mapped())
         self.assertEqual(panel.preset.get_active_id(), "Custom")

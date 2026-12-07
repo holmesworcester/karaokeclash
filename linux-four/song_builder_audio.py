@@ -233,7 +233,7 @@ def _project(source, song, part, section, pairs):
     rate = float(part.get('rate', 1))
     if not math.isfinite(rate) or rate <= 0:
         raise ValueError('Phrase speed must be positive')
-    origin = part['startBar'] + float(part.get('offsetBeats', 0))/4
+    origin = part.get('phraseStartBar', part['startBar']) + float(part.get('offsetBeats', 0))/4
     repeats = part.get('repeat', False)
     stride = max(1, section['endBar'] - section['startBar']) / rate
     target_end = min(song['seconds'], dest_bars[part['endBar']])
@@ -349,9 +349,16 @@ def _echoes(events, delay, bars, edge, lo, hi):
             index += 1
 
 
+def lead_lanes(layout):
+    return {"shared": (0,), "duet": (0,3), "trio": (0,3,2)}[layout]
+
+
 def _arranged_parts(song, sources, draft, lo, hi, solo=None):
     bars = song['bars']
+    reserved = lead_lanes(draft.get('leadLayout', 'shared'))
     for part in draft['parts']:
+        if part['mic'] in reserved:
+            continue
         if not 0 <= part['startBar'] < part['endBar'] < len(bars):
             raise ValueError('Part lies outside this recording')
         if solo is not None and solo != part['mic']:

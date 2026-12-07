@@ -4,6 +4,7 @@ from gi.repository import Gtk
 from audio import PARAMS
 from audience import MIC_COLORS, MIC_NAMES, mic_panel
 from dial import Dial
+from performance_controls import CONTROLS
 
 
 COMPRESSOR_FIELDS = (
@@ -64,49 +65,88 @@ class MicMix(Gtk.Box):
 
         self.shared = grid = Gtk.Grid(column_spacing=5, row_spacing=1, column_homogeneous=True)
         self.compression = {}
-        self.syncing = False
         enable = Gtk.CheckButton(label="Compress all mics")
         grid.attach(enable, 0, 0, 6, 1)
-        self.link("enabled", enable, desk.compressor_controls, "toggled")
+        enable.set_name("mic.all.compressor.enabled")
+        self.compression["enabled"] = enable
+        link_mics(enable, [strip["enabled"] for strip in desk.compressor_controls])
+
+        # These dials are the persistent MIDI targets. The performance bank displays
+        # a face on the same adjustment for each control the version calls for.
+        reverb = [rack.bindings["reverb"][2].__self__ for rack in desk.preset_controls[:3]]
+        self.backing = {}
+        self.backing_mics = (1, 2, 3)
+        self.backing_refresh = []
         for pos, (key, unit) in enumerate(COMPRESSOR_FIELDS):
             label, lo, hi, neutral = PARAMS[8 + pos]
             dial = Dial("All mics compressor " + label, lo, hi, neutral, neutral, unit)
+            dial.set_name("mic.all.compressor." + key)
             grid.attach(Gtk.Label(label=label), pos, 1, 1, 1)
             grid.attach(dial, pos, 2, 1, 1)
-            self.link(key, dial, desk.compressor_controls, "value-changed")
+            widgets = [strip[key] for strip in desk.compressor_controls]
+            self.compression[key] = dial
+            link_mics(dial, widgets)
+            self.add_backing("compressor." + key, widgets[:3], unit, pos + 1)
+        self.add_backing("reverb", reverb, "%", 0)
         grid.show_all()
 
-    def link(self, key, shared, strips, signal):
-        widgets = [strip[key] for strip in strips]
-        enabled = key == "enabled"
-        read = (lambda w: w.get_active()) if enabled else (lambda w: w.get_value())
-        write = (lambda w, v: w.set_active(v)) if enabled else (lambda w, v: w.set_value(v))
+    def add_backing(self, key, widgets, unit, column):
+        ident = "mic.backing." + key
+        title, lo, hi, neutral = CONTROLS[ident]
+        dial = Dial(title, lo, hi, neutral, neutral, unit)
+        dial.set_name(ident)
+        dial.set_no_show_all(True)
+        self.shared.attach(dial, column, 3, 1, 1)
+        self.backing[key] = dial
+        def members():
+            return [widgets[mic-1] for mic in self.backing_mics]
+        self.backing_refresh.append(link_mics(dial, widgets, members))
 
-        def refresh(*_):
-            if self.syncing:
-                return
-            values = [read(w) for w in widgets]
-            mixed = any(v != values[0] for v in values)
-            with shared.handler_block(handler):
-                write(shared, values[0])
-            if enabled:
-                shared.set_inconsistent(mixed)
-            else:
-                shared.formatter = (lambda _: "Mixed") if mixed else None
-                shared.queue_draw()
-
-        def apply(widget):
-            self.syncing = True
-            try:
-                for target in widgets:
-                    write(target, read(widget))
-            finally:
-                self.syncing = False
+    def set_backing_mics(self, mics):
+        if mics == self.backing_mics:
+            return
+        self.backing_mics = mics
+        for refresh in self.backing_refresh:
             refresh()
 
-        shared.set_name("mic.all.compressor." + key)
-        self.compression[key] = shared
-        handler = shared.connect(signal, apply)
-        for w in widgets:
-            w.connect(signal, refresh)
+
+def link_mics(shared, widgets, members=None):
+    toggle = isinstance(shared, Gtk.ToggleButton)
+    read = Gtk.ToggleButton.get_active if toggle else Gtk.Range.get_value
+    write = Gtk.ToggleButton.set_active if toggle else Gtk.Range.set_value
+    signal = "toggled" if toggle else "value-changed"
+    updating = False
+
+    def refresh(*_):
+        if updating:
+            return
+        targets = members() if members else widgets
+        shared.set_sensitive(bool(targets))
+        if not targets:
+            return
+        first, *others = [read(w) for w in targets]
+        with shared.handler_block(handler):
+            write(shared, first)
+        mixed = any(v != first for v in others)
+        if toggle:
+            shared.set_inconsistent(mixed)
+        else:
+            shared.mixed = mixed
+
+    def apply(value):
+        nonlocal updating
+        updating = True
+        try:
+            for target in (members() if members else widgets):
+                write(target, value)
+        finally:
+            updating = False
         refresh()
+
+    handler = shared.connect(signal, lambda w: apply(read(w)))
+    if not toggle:
+        shared.linked_write = apply
+    for target in widgets:
+        target.connect(signal, refresh)
+    refresh()
+    return refresh

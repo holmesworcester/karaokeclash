@@ -24,7 +24,8 @@ elif [[ ${1:-} == --playlist || ${1:-} == --playlist-installed ]]; then
     fi
 elif [[ ${1:-} == --performance-mix ]]; then
     cases=(-v test_dj_effects test_audio_routing.AudioRouting.test_dj_eq_kills_drums_and_midi_monitor_together
-           test_mic_effects.MicEffects.test_four_faders_and_shared_compression_in_the_rendered_mix)
+           test_mic_effects.MicEffects.test_four_faders_and_shared_compression_in_the_rendered_mix
+           test_mic_effects.MicEffects.test_version_backing_knob_changes_three_rendered_mics_and_recalls_mixed_room)
 elif [[ ${1:-} == --routing ]]; then
     cases=(-v test_audio_routing test_dj_effects test_tempo test_held_effects test_atc_carrier test_vocoder_bass test_voice_state)
 elif [[ ${1:-} == --import-scope ]]; then

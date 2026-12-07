@@ -18,14 +18,37 @@ _EDITION = r"(?:original(?: studio)?(?: album)?|studio(?: album)?|album) (?:vers
 _EDITION_SUFFIX = re.compile(rf"(?:\s*\({_EDITION}\)|\s*\[{_EDITION}\]|\s+[-–—]\s+{_EDITION})\s*$", re.I)
 
 
+def context_key(event):
+    return event.keyval == Gdk.KEY_Menu or (
+        event.keyval == Gdk.KEY_F10 and event.state & Gdk.ModifierType.SHIFT_MASK)
+
+
+def touch_context(widget, open_menu):
+    gesture = Gtk.GestureLongPress.new(widget)
+    # GTK starts a touch drag after its own hold delay. Open row actions first;
+    # a moving finger still cancels the hold and drags normally.
+    gesture.set_property("delay-factor", .7)
+    gesture.set_touch_only(True)
+    gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+    def held(gesture, x, y):
+        if open_menu(x, y):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+
+    gesture.connect("pressed", held)
+    return gesture
+
+
 class SongLibrary(Playlist):
     def __init__(self, enqueue=None):
         super().__init__("Song library", "Search songs, artists or lyrics", lambda key: None)
         self.enqueue = enqueue
+        self.open_actions = None
         self.search.set_name("library.search")
         self.rows.set_name("library.song")
         self.rows.set_activate_on_single_click(False)
         self.rows.connect("key-press-event", self.result_key)
+        self.rows.connect("popup-menu", lambda *_: self.selected_menu())
         self.search.connect("activate", self.search_activate)
 
         self.browse_song = None
@@ -34,7 +57,15 @@ class SongLibrary(Playlist):
     def selected_key(self):
         return getattr(self.rows.get_selected_row(), "key", None)
 
+    def selected_menu(self):
+        row = self.items.get(self.selected_key())
+        if row and row.get_child_visible() and self.open_actions:
+            return self.open_actions(row, row.get_allocated_width() // 2, row.get_allocated_height() // 2)
+        return False
+
     def result_key(self, _, event):
+        if context_key(event):
+            return self.selected_menu()
         if self.enqueue and event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             return self.enqueue(self.selected_key())
         return False
@@ -106,7 +137,7 @@ class SongLibrary(Playlist):
             self.request_rows[job] = row
             row.show_all()
 
-    def show_catalog(self, songs, loops, midi_available=None, extra=None):
+    def show_catalog(self, songs, loops, midi_available=None, extra=None, versions=None):
         entries = []
         for key in loops:
             song = songs[key]
@@ -142,6 +173,9 @@ class SongLibrary(Playlist):
             row = self.items[key]
             row.terms += " " + searchable(song.get("words", ""))
             self.features(row, *song["available"])
+        if versions:
+            for key, row in self.items.items():
+                row.terms += " " + searchable(" ".join(name for _, name, _ in versions(key)))
         self.rows.invalidate_filter()
 
     @staticmethod
@@ -176,7 +210,18 @@ class SongLibrary(Playlist):
             source.add(content)
             row.add(source)
             source.show_all()
-            source.connect("button-press-event", lambda _, event, r=row: self.rows.select_row(r) or False)
+            def context(x, y, r=row, widget=source):
+                self.rows.select_row(r)
+                return bool(self.open_actions and self.open_actions(widget, x, y))
+
+            def press(_, event, r=row, show=context):
+                if event.button == Gdk.BUTTON_SECONDARY:
+                    return show(event.x, event.y)
+                self.rows.select_row(r)
+                return False
+
+            source.connect("button-press-event", press)
+            source.hold = touch_context(source, context)
             if self.enqueue:
                 # Browsing a result is silent, including when it is already selected.
                 gesture = Gtk.GestureMultiPress.new(source)

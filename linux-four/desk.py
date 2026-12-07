@@ -35,7 +35,7 @@ import song_builder_desk
 from test_mode import TestMode, VOCAL_SOURCES
 from dial import Dial
 from dj_controls import DjControls
-from mic_mix import COMPRESSOR_FIELDS, MicMix
+from mic_mix import COMPRESSOR_FIELDS
 from tal_controls import TalControls, TITLES
 from vocoder_controls import VocoderControls, VOCODER_PARAMS, VOCODER_HINTS, VOCODER_PRESETS
 from midi_map_ui import MidiMap
@@ -323,7 +323,11 @@ class Desk:
         self.stage = Audience(self)
         header = Gtk.Box(spacing=6)
         self.midi_map = MidiMap(self.window, self.session, self.save, self.audio.lib)
-        self.play = button("Play", self.play_pause, "transport.play")
+        self.play = Gtk.Button()
+        self.play_icon = Gtk.Image.new_from_icon_name("media-playback-start-symbolic", Gtk.IconSize.BUTTON)
+        self.play.set_image(self.play_icon)
+        self.play.get_accessible().set_name("Play")
+        self.play.connect("clicked", lambda _: self.play_pause())
         self.play.midi_state = lambda: self.resume_playing if self.loading and not self.ready else self.audio.call("playing")
         self.play.set_tooltip_text("Play or pause (Space)")
         self.play.set_name("transport.play")
@@ -339,7 +343,7 @@ class Desk:
         self.mute.set_name("master.mute")
         self.mute.set_active(self.session.get("muted", False))
         self.mute.connect("toggled", self.master)
-        self.ceiling = Gtk.SpinButton.new_with_range(-24, -1, 1)
+        self.ceiling = Dial("Output ceiling", -24, -1, -6, -6, " dBFS", performance=True)
         self.ceiling.set_name("master.ceiling")
         self.ceiling.set_value(self.session["ceiling"])
         self.ceiling.connect("value-changed", self.master)
@@ -356,17 +360,7 @@ class Desk:
         header.pack_start(self.play, False, False, 0)
         self.playlist.add_button(header, "next", "Next song", lambda: self.playlist.step(1),
                                  "media-skip-forward-symbolic")
-        for w in [
-            self.mute,
-            Gtk.Label(label="Ceiling dBFS"),
-            self.ceiling,
-            button("Audio I/O", self.devices, "desk.audio_io"),
-            button("Audience ↗", self.show_stage, "desk.audience"),
-            self.midi_map.toggle, self.midi_map.status,
-        ]:
-            header.pack_start(w, False, False, 0)
         self.dj = DjControls(self.audio, self.session, self.save)
-        bar = Gtk.Box(spacing=8)
         self.time = Gtk.Label(label="0:00")
         self.seek = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.01)
         self.seek.set_name("transport.seek")
@@ -380,7 +374,9 @@ class Desk:
                             (self.room_forward, "Move all panes forward one bar")):
             arrow.get_accessible().set_name(hint)
             arrow.set_tooltip_text(hint + " on the launch grid")
-        self.tempo = Gtk.SpinButton.new_with_range(20, 999, .1)
+        self.tempo = Dial("Global tempo", 20, 999, 126, 126, " BPM", step=.1, performance=True,
+                          formatter=lambda bpm: f"{bpm:.1f}".removesuffix(".0") + " BPM")
+        self.tempo.set_size_request(84, 74)
         self.tempo.set_name("transport.bpm")
         self.tempo.set_digits(1)
         self.tempo.get_accessible().set_name("Global BPM")
@@ -399,38 +395,26 @@ class Desk:
         if not self.quant.set_active_id(self.session.get("quantization", "cycle")):
             self.quant.set_active_id("cycle")
         self.quant.connect("changed", self.quant_changed)
-        self.key_editor_button = button("Edit keys…", self.edit_keys)
+        self.key_editor_button = button("Edit song keys…", self.edit_keys, "desk.edit_keys")
         self.key_editor_button.set_sensitive(False)
-        bar.add(self.time)
-        bar.add(self.room_back)
-        bar.add(self.seek)
-        bar.add(self.room_forward)
-        bar.add(self.key_editor_button)
-        bar.add(Gtk.Label(label="BPM"))
-        bar.add(self.tempo)
-        bar.add(Gtk.Label(label="Launch on"))
-        bar.add(self.quant)
         self.jobs = SongImport(self)
-        import_button = Gtk.MenuButton(label="Add song…")
+        import_button = Gtk.Expander(label="Add song…")
         import_button.set_name("library.import")
-        pop = Gtk.Popover.new(import_button)
-        pop.add(self.jobs)
-        import_button.set_popover(pop)
-        self.jobs.show_all()
-        header.pack_start(import_button, False, False, 0)
-        arrange(self, outer, header, bar)
+        import_button.add(self.jobs)
+        self.status = Gtk.Label(xalign=0)
+        arrange(self, outer, header, import_button)
         self.library.rows.connect("row-selected", lambda _, row: self.versions.show_song(row.key)
                                   if row and hasattr(row, "key") else None)
-        self.status = Gtk.Label(xalign=0)
-        self.status.set_ellipsize(3)
-        outer.pack_start(self.status, False, False, 0)
+        self.notice = Gtk.Label(xalign=0, ellipsize=3)
+        self.notice.set_no_show_all(True)
+        outer.pack_start(self.notice, False, False, 0)
         self.info = ""
         self.refresh_lists()
         self.refresh_loop_controls()
         self.device_dialog = self.build_devices()
         self.midi_map.discover(self.device_dialog)
         self.midi_map.discover(outer)
-        self.window.connect("focus-in-event", self.refresh_versions)
+        GLib.timeout_add_seconds(1, self.refresh_versions)
         self.window.show_all()
         self.configure()
         self.version_rack.select()
@@ -461,19 +445,28 @@ class Desk:
         self.loops = backing_loops(self.songs)
         self.audio.zone.bind(self.songs, self.loops)
         self.section_menus = {}
-        visible = {k:v for k,v in self.loops.items() if not self.songs[k].get("builderVersion")}
-        extra = self.versions.catalog(self.audio.zone, visible)
-        self.library.show_catalog(self.songs, visible, self.has_midi, extra)
-        self.playlist.refresh()
+        self.browser_songs = {k:v for k,v in self.loops.items() if not self.songs[k].get("builderVersion")}
+        self.versions.catalog(self.audio.zone, self.browser_songs)
+        self.refresh_song_browser()
         groups = {family_key(self.songs[group]): group for group in self.loops}
         self.song_families = {
             key: groups[family_key(song)] for key, song in self.songs.items()
         }
 
-    def refresh_versions(self, *_):
+    def refresh_song_browser(self):
+        song, item = self.versions.song, self.versions.entry
+        self.library.show_catalog(self.songs, self.browser_songs, self.has_midi, self.versions.extra,
+                                  self.versions.options)
+        self.playlist.refresh()
+        if song and song in self.library.items:
+            self.versions.show_song(song, item)
+
+    def refresh_versions(self):
+        if self.closed:
+            return False
         if self.versions.update():
-            self.refresh_lists()
-        return False
+            self.refresh_song_browser()
+        return True
 
     def has_midi(self, key):
         score = self.audio.backing_ids.get(key, self.songs[key].get("scoreId", key))
@@ -904,10 +897,13 @@ class Desk:
                 self.restore_builder_mix()
                 controls = ("pulse.enabled", "delay.enabled", "reverb", "voice", "midi_version", "mix")
                 self.session["builder_previous_mix"] = dict(
-                    lanes=[{key: rack.bindings[key][2]() for key in controls} for rack in self.preset_controls[:3]],
+                    lanes=[{key: rack.bindings[key][2]() for key in controls} for rack in self.preset_controls],
                     tempo=self.tempo.get_value(), slot=next(i for i,w in self.source_buttons.items() if w.get_active()))
                 song_builder_desk.activate(self, songs, playlist=playlist, play=self.version_autoplay)
-                self.version_rack.select(version, next(iter(songs.values()))["performanceControls"])
+                take = next(iter(songs.values()))
+                backing_mics = tuple(s["builderMic"] for s in songs.values() if not s["builderLead"])
+                self.version_rack.select(version, take["performanceControls"], title=take["builderVersionName"],
+                                         backing_mics=backing_mics)
             except Exception as exc:
                 self.info = "Built song unavailable · " + str(exc)
             self.preparing_version = None
@@ -1229,6 +1225,8 @@ class Desk:
         if not self.ready or not clip or clip.get("id") not in self.songs:
             return
         song = self.songs[clip["id"]]
+        if song.get("builderVersion") or not song.get("carrierBacking"):
+            return
         audio = song["carrierBacking"]
         playhead = clip["start"] + position(clip, self.elapsed())
         try:
@@ -1833,11 +1831,18 @@ class Desk:
             pos = self.seek_on_load
         self.seek.set_value(pos)
         self.updating = False
-        update_label(self.time, f"{int(pos) // 60}:{int(pos) % 60:02}")
+        duration = max(0, int(self.duration))
+        update_label(self.time, f"{int(pos) // 60}:{int(pos) % 60:02} / {duration // 60}:{duration % 60:02}")
         self.seek.set_sensitive(self.ready)
-        self.key_editor_button.set_sensitive(bool(self.ready and self.backing.get("id") in self.songs))
+        song = self.songs.get((self.backing or {}).get("id"), {})
+        self.key_editor_button.set_sensitive(bool(self.ready and song.get("carrierBacking") and not song.get("builderVersion")))
         playing = self.resume_playing if self.loading and not self.ready else self.audio.call("playing")
-        update_label(self.play, "Pause" if playing else "Play")
+        action = "Pause" if playing else "Play"
+        if self.play.get_accessible().get_name() != action:
+            self.play.get_accessible().set_name(action)
+            self.play.set_tooltip_text(action + " (Space)")
+            self.play_icon.set_from_icon_name("media-playback-pause-symbolic" if playing else
+                                             "media-playback-start-symbolic", Gtk.IconSize.BUTTON)
         for i, (_, _, _, live, hear, meter, label) in enumerate(self.cells):
             if self.ready and self.carrier_names[i] in self.songs:
                 source = resolve(self.strips, i)
@@ -1885,6 +1890,13 @@ class Desk:
                         name = assigned["label"]
                 current += f" · {BACKING_MIXES[mode]} · {name or 'No carrier score for this assignment'}"
         update_label(self.status, "    ".join(v for v in [current, self.info, route] if v))
+        item = self.playlist.current
+        recording = (self.songs.get(item["song"]) or self.versions.extra.get(item["song"], {})) if item else song
+        update_label(self.now, recording.get("title", item.get("label", "") if item else ""))
+        # Keep song and route diagnostics in setup. Actionable errors stay visible on stage.
+        notice = self.info or (route if "disconnected" in route or "Choose an output" in route else "")
+        update_label(self.notice, notice)
+        self.notice.set_visible(bool(notice))
         if self.stage.get_visible():
             for pane in self.stage.panes:
                 pane.queue_draw()
@@ -1905,6 +1917,7 @@ class Desk:
         self.pool.shutdown(wait=True, cancel_futures=True)
         self.audio.close()
         self.stage.destroy()
+        self.mic_setup.destroy()
         if Gtk.main_level():
             Gtk.main_quit()
 
