@@ -712,7 +712,9 @@ class Handler(BaseHTTPRequestHandler):
                 allowed = {p["id"] for p in target["parts"]}
                 if not isinstance(selected, list) or not selected or any(type(i) is not str or i not in allowed for i in selected):
                     raise ValueError("Select instruments assigned to this mic")
-                instrument = (tuple(selected), pace)
+                # Instrument order on the timeline can differ from the carrier
+                # group's order. The same audible group shares its prepared rank.
+                instrument = (ids if set(selected) == set(ids) else tuple(sorted(set(selected))), pace)
             if route == "api/rhythm-candidates":
                 prefer = data.get("preferChants", True)
                 if type(prefer) is not bool:

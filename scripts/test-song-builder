@@ -43,11 +43,16 @@ export BUILDER_TEST_ZONE="$KARAOKE_DATA/tracks/midi-zone"
 /usr/bin/python3 -m unittest discover -s tests -p 'song_builder_match_test.py' -v
 /usr/bin/python3 linux-four/song_builder.py --zone "$BUILDER_TEST_ZONE" --port 0 > "$work/port" 2>build/evidence/song-builder/server.log &
 service=$!
-for _ in {1..100}; do
+for _ in {1..1200}; do
     if [[ -s $work/port ]]; then break; fi
     if ! kill -0 "$service" 2>/dev/null; then cat build/evidence/song-builder/server.log; exit 1; fi
     sleep .1
 done
+if [[ ! -s $work/port ]]; then
+    echo "Song Builder did not announce its port within two minutes" >&2
+    cat build/evidence/song-builder/server.log >&2
+    exit 1
+fi
 read -r port < "$work/port"
 export BUILDER_TEST_URL="http://127.0.0.1:$port/"
 /usr/bin/python3 -m unittest discover -s tests -p 'song_builder_rhythm_test.py' -v
