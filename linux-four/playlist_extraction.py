@@ -312,9 +312,18 @@ def prepare(job, row, item):
     save(job / "analysis.json", data)
     playlist_check(job)
     recover_harmonies(job, locked=True)
-    save(job / "complete.json", dict(lyrics=timing["method"], wordCount=sum(len(r[0]) for r in rows),
-                                     beats=len(beats), downbeats=len(bars), parts=len(read(job/"analysis.json")["extraction"]["parts"]),
-                                     elapsedSeconds=round(time.monotonic() - started)))
+    aligned = read(job / "analysis.json")
+    summary = dict(
+        lyrics=timing["method"],
+        wordCount=sum(len(words) for words, _ in aligned["rows"]),
+        beats=len(beats),
+        downbeats=len(bars),
+        parts=len(aligned["extraction"]["parts"]),
+        elapsedSeconds=round(time.monotonic() - started),
+    )
+    if clock := aligned.get("publishedLyrics", {}).get("publishedAlignment"):
+        summary["publishedAlignment"] = clock
+    save(job / "complete.json", summary)
     log(f"{row}: verified in {job.name}")
 
 
@@ -345,6 +354,7 @@ def align_published_edition(row, ident):
             save(job/"published-clock.json", dict(**evidence, rows=rows, source=f"LRCLIB {ident}",
                  recordingSha256=source["sha256"], ctc=read(dest/"ctc.json"), releases=read(dest/"releases.json")))
         playlist_check(job)
+        recover_harmonies(job, locked=True)
 
 
 @lru_cache(maxsize=1024)

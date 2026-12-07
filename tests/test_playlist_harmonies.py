@@ -313,6 +313,11 @@ class PlaylistHarmonies(unittest.TestCase):
 
                 def published(folder):
                     save(folder / "published-form.json", {"checked": True})
+                    metadata = read(folder / "analysis.json")
+                    metadata["publishedLyrics"] = {
+                        "publishedAlignment": {"source": "timed sheet"}
+                    }
+                    save(folder / "analysis.json", metadata)
 
                 stack.enter_context(
                     patch.object(worker, "playlist_check", side_effect=published)
@@ -337,6 +342,10 @@ class PlaylistHarmonies(unittest.TestCase):
                 self.assertEqual((a["key"], a["keySource"]), ("Db minor", "detected"))
                 self.assertEqual(
                     a["extraction"]["parts"]["vocals"]["audio"], "guide.wv"
+                )
+                self.assertEqual(
+                    read(job / "complete.json")["publishedAlignment"],
+                    {"source": "timed sheet"},
                 )
                 self.assertTrue(worker.verified(row, item))
                 self.assertTrue((job / "vocals.mid").is_file())
