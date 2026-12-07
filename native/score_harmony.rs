@@ -139,9 +139,9 @@ pub unsafe extern "C" fn score_harmony_reset(h: &mut Harmony) {
 }
 
 #[no_mangle]
-pub extern "C" fn score_backing_intervals(h: &mut Harmony, intervals: &[i32;4], mask: u32, retune_ms: f32) {
+pub extern "C" fn score_backing_intervals(h: &mut Harmony, intervals: &[i32;4], mask: u32, retune_ms: f32, tune_lead: bool) {
     h.backing_gate = Some(intervals.iter().any(|&n| n != 128));
-    h.dsp.set_backing_intervals(*intervals, mask, retune_ms);
+    h.dsp.set_backing_intervals(*intervals, mask, retune_ms, tune_lead);
 }
 
 #[no_mangle]

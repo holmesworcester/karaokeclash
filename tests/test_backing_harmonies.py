@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import FP, PARAMS
 from clip_clock import ClipClock
 from desk_audio import DeskAudio
-from library import scale_mask
+from song_key import vocal_scale_mask
 
 RATE = 48000
 
@@ -39,7 +39,7 @@ def mic_render(
         audio.call("launch_at", -1, 0)
         audio.call("transport", 0, 1)
         audio.call("live", lane, 1)
-        mask = scale_mask(key)
+        mask = vocal_scale_mask(key)
         values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
         audio.call("config", lane, 0, b"", mask if tune else 0, 0, values)
         audio.call("live_vocals", lane, ms, harmonize, mask)
@@ -52,7 +52,7 @@ def mic_render(
             if b <= a:
                 continue
             if a:
-                mask = scale_mask(key_change[1])
+                mask = vocal_scale_mask(key_change[1])
                 audio.call("config", lane, 0, b"", mask if tune else 0, 0, values)
                 audio.call("live_vocals", lane, ms, harmonize, mask)
             inputs[lane] = mic[a:].ctypes.data_as(FP)
@@ -244,6 +244,36 @@ class LiveHarmonies(unittest.TestCase):
             self.assertAlmostEqual(crossings[ms][1] - snap, ms, delta=5)
         print("Retune 10%, 50%, 90% crossing times (ms) from a live key change", crossings)
 
+    def test_authored_short_key_drives_both_mic_and_harmony(self):
+        self.assertEqual(vocal_scale_mask("B♭"), vocal_scale_mask("Bb major"))
+        self.assertEqual(vocal_scale_mask("F#m"), vocal_scale_mask("F# minor"))
+        self.assertEqual(vocal_scale_mask("A-flat major"), vocal_scale_mask("Ab major"))
+        self.assertEqual(vocal_scale_mask("Unknown"), 4095)
+        self.assertNotEqual(vocal_scale_mask("G Mixolydian (+ B♭)"), 4095)
+        source = vowel(np.full(RATE, 60.26))
+        line = [[0, 1000, [7]]]
+        short = mic_render(source, line, key="B", key_fields={"key": "B", "keySource": "provided"})
+        explicit = mic_render(source, line, key="B major", key_fields={"key": "B major", "keySource": "provided"})
+        np.testing.assert_allclose(short, explicit, atol=1e-6)
+        lead = mic_render(source, line, key="B", harmonize=False)
+        chromatic = mic_render(source, line, key="Unknown", harmonize=False)
+        self.assertAlmostEqual(pitch(lead[RATE//2:]), 61, delta=.24)
+        self.assertAlmostEqual(pitch(chromatic[RATE//2:]), 60, delta=.24)
+        self.assertAlmostEqual(pitch((short-lead)[RATE//2:]), 68, delta=.35)
+
+    def test_authored_modulation_uses_only_measurements_of_the_written_keys(self):
+        from song_key import key_timeline, vocal_key_source
+        sections = [dict(startMs=i * 500, endMs=(i + 1) * 500, key=key, confidence=.8)
+                    for i, key in enumerate(["C minor", "G major", "Ab major", "E major"])]
+        fields = dict(key="G → A♭", keySource="provided", keyDetection=dict(sections=sections))
+        resolved = key_timeline(vocal_key_source(fields), 2000)
+        self.assertEqual([(x["startMs"], x["endMs"], x["key"], x["source"]) for x in resolved],
+                         [(0, 1000, "G", "provided"), (1000, 2000, "A♭", "provided")])
+        source = vowel(np.full(RATE * 2, 65.1))
+        lead = mic_render(source, [], key_fields=fields, harmonize=False)
+        self.assertAlmostEqual(pitch(lead[22000:40000]), 66, delta=.24)
+        self.assertAlmostEqual(pitch(lead[65000:85000]), 65, delta=.24)
+
     def test_detected_sections_tune_the_mic_and_harmony_and_an_authored_key_wins(self):
         mic = vowel(np.full(RATE * 2, 61.35))
         chart = [[0, 2000, [5]]]
@@ -251,7 +281,7 @@ class LiveHarmonies(unittest.TestCase):
             dict(startMs=0, endMs=1000, key="D major"),
             dict(startMs=1000, endMs=2000, key="C major"),
         ]
-        for source, lead_end, harmony_end in (("detected", 62, 65), ("provided", 61, 66)):
+        for source, lead_end, harmony_end in (("detected", 62, 67), ("provided", 61, 66)):
             fields = dict(key="D major", keySource=source, keyDetection=dict(sections=sections))
             tuned = mic_render(mic, chart, key_fields=fields, harmonize=False)
             harmony = mic_render(mic, chart, key_fields=fields) - tuned

@@ -14,7 +14,8 @@ from scipy.special import softmax
 
 MODELS = Path(__file__).resolve().parents[1] / "build/key-model"
 METHOD = "madmom-key-2018/8s-v2"
-NAMES = "A Bb B C Db D Eb E F Gb G Ab".split()
+ROOTS_BY_PITCH = "C Db D Eb E F Gb G Ab A Bb B".split()
+NAMES = ROOTS_BY_PITCH[9:] + ROOTS_BY_PITCH[:9]  # Detector classes start at A.
 LABELS = [f"{root} {mode}" for mode in ("major", "minor") for root in NAMES]
 RATE = 44100
 WINDOW = 8
@@ -62,6 +63,16 @@ def key_id(key):
         return pitch, "minor" if mode in ("minor", "m") else "major"
 
 
+def vocal_scale_mask(key):
+    """Accept the same authored key spellings in live tuning as in key detection."""
+    from library import scale_mask
+    parsed = key_id(key)
+    if parsed:
+        pitch, mode = parsed
+        key = f"{ROOTS_BY_PITCH[pitch]} {mode}"
+    return scale_mask(key)
+
+
 def apply_detection(record, detection):
     """Retain an authored value, including one entered after our previous run."""
     old = record.get("key")
@@ -101,7 +112,7 @@ def _key_at(song, seconds):
     if seconds is not None:
         for change in song.get("keyChanges", ()):
             if change["startMs"]/1000 <= seconds < change["endMs"]/1000:
-                return change["key"], "edited"
+                return change["key"], change.get("source", "edited")
         for section in observation.get("sections", ()):
             if section["startMs"]/1000 <= seconds < section["endMs"]/1000:
                 detected = section["key"]
@@ -119,7 +130,31 @@ def playback_key(song, seconds=None):
 
 def vocal_key_source(song):
     if song.get("key") and song.get("keySource") == "provided":
-        return dict(song, keyDetection={})
+        authored = dict(song, keyDetection={})
+        # An authored modulation names the allowed keys. Measurements can time
+        # those changes, while unrelated detector guesses leave the last key in place.
+        label = song["key"]
+        pieces = re.split(r"\s*(?:→|->|,)\s*", label)
+        names = [re.sub(r"\s*\([^()]*\)\s*$", "", part).strip() for part in pieces]
+        classes = [key_id(name) for name in names]
+        if len(names) < 2 or None in classes:
+            return authored
+        authored["key"] = names[0]
+        ordered = "→" in label or "->" in label
+        position = 0
+        changes = list(song.get("keyChanges", ()))
+        for section in song.get("keyDetection", {}).get("sections", ()):
+            detected = key_id(section["key"])
+            if ordered:
+                if position + 1 < len(classes) and detected == classes[position + 1]:
+                    position += 1
+            elif detected in classes:
+                position = classes.index(detected)
+            if position:
+                changes.append(dict(startMs=section["startMs"], endMs=section["endMs"],
+                                    key=names[position], source="provided"))
+        authored["keyChanges"] = changes
+        return authored
     if song.get("key") and song.get("keySource") == "detected" and not song.get("keyDetection"):
         return dict(song, keyDetection={"key": song["key"]})
     return song

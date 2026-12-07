@@ -43,9 +43,9 @@ from midi_map_ui import MidiMap
 from midi_versions import VERSIONS
 from midi_catalog import current_song
 from pane_presets import PanePresets
-from library import lyric_position, position, resolve, scale_mask
+from library import lyric_position, position, resolve
 from key_editor import KeyEditor
-from song_key import playback_key, vocal_key_source
+from song_key import playback_key, vocal_key_source, vocal_scale_mask
 
 BACKING_MIXES = {"full": "Full", "stripped": "Stripped", "carrier": "MIDI carrier",
                  "stripped_midi": "Stripped + MIDI"}
@@ -1306,11 +1306,11 @@ class Desk:
         return playback_key(vocal_key_source(song))
 
     def pitch_mask(self, lane):
-        return scale_mask(self.tuning_key(lane)) if self.strips[lane]["vocal_mode"] != "off" else 0
+        return vocal_scale_mask(self.tuning_key(lane)) if self.strips[lane]["vocal_mode"] != "off" else 0
 
     def configure_pitch(self, lane, carrier, key):
         strip = self.strips[lane]
-        scale = scale_mask(key)
+        scale = vocal_scale_mask(key)
         mask = scale if strip["vocal_mode"] != "off" else 0
         self.audio.call("live_vocals", lane, strip["retune_ms"], strip["vocal_mode"] == "autoharmony", scale)
         flags = (int(strip["pulse"]) | int(strip["delay"]) << 1 |

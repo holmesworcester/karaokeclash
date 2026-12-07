@@ -15,8 +15,7 @@ from midi_catalog import current_song, exempt
 from carrier import prepare_score
 from midi_versions import VERSIONS, arrangements
 from vocoder_bass import PARTS
-from library import scale_mask
-from song_key import key_timeline, vocal_key_source
+from song_key import key_timeline, vocal_key_source, vocal_scale_mask
 from audio import Audio, BUILD, DATA, MEDIA, ROOT, D, F, FP, Hop, I, IDS, L, P, S, SP, U, decode
 
 
@@ -473,7 +472,8 @@ class DeskAudio(Audio):
             return None, None, 0, None, None, 0, None, 0
         r = clock.region
         a, b = r.get("vocal_window", (r["start"], r["end"]))
-        root = scale_mask(r["key"]) if r.get("key") else 0
+        tuning = vocal_key_source(r)
+        root = vocal_scale_mask(tuning["key"]) if tuning.get("key") else 0
         spec = (D * 10)(r["start"], r["end"], r["bpm"], r.get("beat_zero", 0),
                        clock.origin, a, b, lyric_track == r["track"], r.get("album_bar_offset", 0), root)
         bars = r.get("downbeats", [])
@@ -486,8 +486,8 @@ class DeskAudio(Audio):
             if lo < hi:
                 rows.extend((lo, hi, *intervals[:4], *([128] * max(0,4-len(intervals)))))
         sections = []
-        if r.get("keyChanges") or r.get("keySource") == "detected":
-            for section in key_timeline(vocal_key_source(r), round(b * 1000)):
-                sections.extend((section["startMs"], section["endMs"], scale_mask(section["key"])))
+        if tuning.get("keyChanges") or tuning.get("keySource") == "detected":
+            for section in key_timeline(tuning, round(b * 1000)):
+                sections.extend((section["startMs"], section["endMs"], vocal_scale_mask(section["key"])))
         return (spec, (D * len(bars))(*bars), len(bars), r.get("backingScoreId", "").encode(),
                 (I * len(rows))(*rows), len(rows)//6, (I * len(sections))(*sections), len(sections)//3)
