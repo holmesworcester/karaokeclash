@@ -89,6 +89,19 @@ def shared_words(lead_rows, backing_rows, *, aligned=True):
     return split_notes(result, conflicts)[1]
 
 
+def merge_spans(spans, gap=0):
+    result = []
+    for a, b in sorted(spans):
+        a, b = int(a), int(b)
+        if a >= b:
+            continue
+        if result and a <= result[-1][1] + gap:
+            result[-1][1] = max(b, result[-1][1])
+        else:
+            result.append([a, b])
+    return result
+
+
 def split_notes(notes, spans):
     """Return disjoint note fragments inside and outside the owned phrases."""
     inside, outside = [], []

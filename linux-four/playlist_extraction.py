@@ -4,6 +4,7 @@ import concurrent.futures
 import fcntl
 import hashlib
 import json
+from functools import lru_cache
 from pathlib import Path
 import re
 import shutil
@@ -17,16 +18,19 @@ import urllib.error
 import numpy as np
 
 from audio import DATA
+from dettato_voices import hear_voices
 from downbeats import BeatTracker
 from extraction import check_midi, check_rows
 from import_job import duration
 from import_queue import read, save
 from lyric_sections import section_sheet
 from published_lyrics import playlist_check
+from performance_midi import write_parts
+from playlist_harmonies import current as harmony_current, recover as recover_harmonies
 from labeled_lyrics import artist_key, get, title_key
 from published_clock import corroboration
-from scripted_song import (HERE, KIT, PLAN, estimated_key, lyrics, model_command,
-                           split_dettato, vocal_scores, voice_edition)
+from scripted_song import HERE, KIT, PLAN, lyrics, model_command, split_dettato, voice_edition
+from song_key import METHOD, KeyDetector, apply_detection, cached_measurement, migrate_midi_key
 import transcript_audit
 from transcript_audit import digest, recognizer
 
@@ -189,7 +193,7 @@ def time_words(job, guide, row, item, master, seconds):
     return rows, evidence_data
 
 
-def extract_notes(job, master, guide, seconds, bpm, language):
+def extract_notes(job, master, guide, seconds, bpm):
     native = job / "dettato-raw.mid"
     if not native.exists():
         stage(job, "Dettato whole-recording MIDI")
@@ -207,14 +211,21 @@ def extract_notes(job, master, guide, seconds, bpm, language):
         role = {"drums": "percussion", "backing": "accompaniment"}.get(stem, "instrument")
         part = parts.setdefault(ident, dict(label=stem.title(), role=role))
         part.update(audio=stem + ".wv", audioSource="HT-Demucs six-source separation")
-    # Basic Pitch's configured entry point expects guide.wav. A resumed job can
-    # recreate that path exactly from the float archive if it still needs it.
-    if not (job / "guide.wav").exists() and not (job / "vocals-notes.json").exists():
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", guide, "-c:a", "pcm_f32le",
-                        job / "guide.wav"], check=True)
-    ext["lyricPart"], voices = vocal_scores(job, None, parts, seconds, bpm, language,
-                                          lambda msg: stage(job, msg))
-    parts[ext["lyricPart"]]["audio"] = "guide.wv"
+    # Keep the polyphonic guide available as the original MIDI arrangement lane.
+    # Both WavPack archives and fresh WAVs can go directly through Basic Pitch.
+    cache = job / "vocals-notes.json"
+    if not cache.exists():
+        save(cache, hear_voices(guide, 0, seconds))
+    events = [[max(a, 0), min(b, round(seconds*1000)), pitch, velocity]
+              for a, b, pitch, velocity in read(cache) if max(a, 0) < min(b, round(seconds*1000))]
+    ext["lyricPart"] = "vocals"
+    parts["vocals"] = dict(label="vocals", role="mixed-vocals", audio="guide.wv",
+                           source="Vocal stem / Basic Pitch")
+    voices = {}
+    if events:
+        write_parts(job/"vocals.mid", "vocals", [("vocals", 52, 64, events)], seconds, bpm)
+        parts["vocals"]["midi"] = "vocals.mid"
+        voices["vocals"] = events
     arrangement = job / "all-parts.mid"
     voice_edition(native, arrangement, 0, seconds, voices, whole=True)
     ext.update(plan=PLAN, arrangementMidi=arrangement.name)
@@ -258,8 +269,9 @@ def attempt(row, item):
         fcntl.flock(lease, fcntl.LOCK_EX)
         if not (job / "complete.json").is_file():
             prepare(job, row, item)
-        else:
-            playlist_check(job)
+            return
+        playlist_check(job)
+    recover_harmonies(job)
 
 
 def prepare(job, row, item):
@@ -286,8 +298,7 @@ def prepare(job, row, item):
     bars = grid["downbeats"]
     bpm = float(60 / np.median(np.diff(beats))) if len(beats) > 1 else 120.0
     try:
-        language = read(job / "lyric-timing.json")["language"] if "lyrics" not in errors else ""
-        ext = extract_notes(job, master, guide, seconds, bpm, language)
+        ext = extract_notes(job, master, guide, seconds, bpm)
     except Exception as error:
         errors["midi"] = str(error)
         traceback.print_exc()
@@ -297,12 +308,24 @@ def prepare(job, row, item):
         raise ValueError(str(errors))
     artist, _, title = row.partition(" - ")
     ext.update(beats=beats, beatSource=grid["beatSource"], detectedGrid=grid)
-    save(job / "analysis.json", dict(title=title, artist=artist, bpm=bpm, downbeats=bars, rows=rows,
-                                      key=estimated_key(job / ext["rawMidi"]), lyricTiming=timing,
-                                      extraction=ext))
+    data = read(job / "analysis.json") if (job / "analysis.json").exists() else {}
+    data.update(title=title, artist=artist, bpm=bpm, downbeats=bars, rows=rows,
+                lyricTiming=timing, extraction=ext)
+    key_cache = ROOT.parent / "playlist-keys" / (job.name + ".json")
+    key_cache.parent.mkdir(exist_ok=True)
+    master_hash = read(job/"source.json")["sha256"]
+    detection = read(key_cache) if key_cache.is_file() else {}
+    if detection.get("audioSha256") != master_hash or detection.get("method") != METHOD:
+        detection = cached_measurement(master, key_cache, KeyDetector())
+        detection["audioSha256"] = master_hash
+        save(key_cache, detection)
+    migrate_midi_key(data, job, ext["rawMidi"], batch=True)
+    apply_detection(data, detection)
+    save(job / "analysis.json", data)
     playlist_check(job)
+    recover_harmonies(job, locked=True)
     save(job / "complete.json", dict(lyrics=timing["method"], wordCount=sum(len(r[0]) for r in rows),
-                                     beats=len(beats), downbeats=len(bars), parts=len(ext["parts"]),
+                                     beats=len(beats), downbeats=len(bars), parts=len(read(job/"analysis.json")["extraction"]["parts"]),
                                      elapsedSeconds=round(time.monotonic() - started)))
     log(f"{row}: verified in {job.name}")
 
@@ -336,10 +359,20 @@ def align_published_edition(row, ident):
         playlist_check(job)
 
 
+@lru_cache(maxsize=1024)
+def verified_chart(job, stamps):
+    return harmony_current(job, read(job/"analysis.json"))
+
+
 def verified(row, item):
     job = output(row, item)
-    return (job / "complete.json").is_file() and (job / "published-form.json").is_file()
-
+    try:
+        stamps = tuple((job/name).stat().st_mtime_ns for name in (
+            "complete.json", "published-form.json", "analysis.json", "source.json",
+            "stems-verified.json", "vocals-notes.json"))
+    except FileNotFoundError:
+        return False
+    return verified_chart(job, stamps)
 
 def failed_attempt(row, item, error):
     path = output(row, item) / "error.json"

@@ -1,0 +1,285 @@
+"""Recording-clock harmony recovery, archive retries and publication to Song Builder."""
+
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from scipy.io import wavfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
+import playlist_harmonies as harmony
+from harmony_word_alignment import word_pairs
+from import_queue import read, save
+from song_builder_audio import vocal_score
+
+
+class PlaylistHarmonies(unittest.TestCase):
+    def test_real_audio_pitch_changes_only_within_shared_words(self):
+        rate = 24000
+        t = np.arange(rate * 3) / rate
+
+        def write(path, notes):
+            hz = 440 * 2 ** ((np.asarray(notes) - 69) / 12)
+            phase = 2 * np.pi * np.cumsum(hz) / rate
+            wavfile.write(
+                path,
+                rate,
+                (
+                    0.23 * np.sin(phase)
+                    + 0.07 * np.sin(2 * phase)
+                    + 0.03 * np.sin(3 * phase)
+                ).astype("f4"),
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            lead, back = folder / "lead.wav", folder / "backing.wav"
+            write(lead, np.full(len(t), 60))
+            write(back, np.where(t < 1.5, 64, 67))
+            guide = [[0, 3000, 60, 90], [0, 1500, 64, 82], [1500, 3000, 67, 83]]
+            line = harmony.pitch_chart(lead, back, 3, [[420, 2400]], guide)
+            for lo, hi, pitch in ((600, 1400, 4), (1600, 2300, 7)):
+                sounding = sum(
+                    max(0, min(b, hi) - max(a, lo))
+                    for a, b, keys in line
+                    if pitch in keys
+                )
+                self.assertGreater(sounding, (hi - lo) * 0.90)
+            self.assertTrue(all(420 <= a < b <= 2400 for a, b, _ in line))
+            from test_backing_harmonies import RATE, mic_render, pitch, vowel
+
+            mic = vowel(np.full(RATE * 3, 60.08))
+            harmony_only = mic_render(mic, line) - mic_render(
+                mic, line, harmonize=False
+            )
+            for a, b, key in ((0.65, 1.3, 64), (1.7, 2.26, 67)):
+                self.assertAlmostEqual(
+                    pitch(harmony_only[int(a * RATE) : int(b * RATE)]), key, delta=0.35
+                )
+            self.assertLess(np.max(np.abs(harmony_only[round(2.65 * RATE) :])), 0.001)
+
+            self.assertEqual(
+                harmony.pitch_chart(
+                    lead,
+                    lead,
+                    3,
+                    [[420, 2400]],
+                    [[0, 3000, 60, 90], [0, 3000, 72, 86], [0, 3000, 79, 82]],
+                ),
+                [],
+            )
+
+    def test_two_fundamentals_are_not_their_virtual_bass_note(self):
+        from harmony_pitch_evidence import pitched_backing
+
+        rate = 24000
+        t = np.arange(rate * 2) / rate
+
+        def note(k):
+            return 0.2 * np.sin(2 * np.pi * 440 * 2 ** ((k - 69) / 12) * t)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            lead, back = folder / "lead.wav", folder / "back.wav"
+            wavfile.write(lead, rate, note(64).astype("f4"))
+            wavfile.write(back, rate, (note(60) + note(67)).astype("f4"))
+            guide = [[0, 2000, k, 80] for k in (48, 60, 64, 67)]
+            detected = pitched_backing(lead, back, 0, 2000, guide)
+            self.assertEqual({k for a, b, k, v in detected if b - a > 1500}, {60, 67})
+
+    def test_independent_lyric_evidence_rejects_response_and_ignores_instrumental_noise(
+        self,
+    ):
+        labels = {
+            k: i
+            for i, k in enumerate(
+                ["<pad>", "|", "S", "I", "N", "G", "L", "O", "W", "Y", "E", "A", "H"]
+            )
+        }
+        rows = [[["sing", "low"], [[800, 1150], [1150, 1500]]]]
+
+        def observation(text, offset):
+            em = np.full((180, len(labels)), -11.0, dtype="f4")
+            em[:, 0] = 0
+            for i, ch in enumerate(text):
+                at = 40 + i * 4 + offset
+                em[at, 0], em[at, labels[ch]] = -11.0, 0.0
+            return em
+
+        lead = observation("SING|LOW", 0)
+        spans = word_pairs(
+            rows, lead, observation("SING|LOW", 1), labels, [[700, 1550]]
+        )
+        self.assertEqual(len(spans), 1)
+        self.assertGreater(spans[0][1] - spans[0][0], 500)
+        for other in (observation("YEAH|YEAH", 0), observation("SING|LOW", 27)):
+            self.assertEqual(word_pairs(rows, lead, other, labels, [[700, 1550]]), [])
+        self.assertEqual(
+            harmony.candidate_spans([[0, 400, 62, 87], [12, 490, 63, 90]]), []
+        )
+
+    def test_duet_words_are_reserved_for_the_assigned_singer(self):
+        lead = [[["sing", "now"], [[50, 270], [270, 520]]]]
+        answer = [[["I", "will"], [[250, 400], [400, 480]]]]
+        data = dict(
+            rows={"lead": lead, "part:guest": answer},
+            extraction=dict(
+                lyricPart="vocals",
+                parts={
+                    "guest": dict(role="lead-vocal", rows=answer),
+                    "recorded-lead-harmony": dict(
+                        role="lead-harmony", phraseSpansMs=[[50, 520]]
+                    ),
+                },
+            ),
+        )
+        self.assertEqual(harmony.lead_rows(data), lead)
+        reserved = harmony.independent_passages(data)
+        self.assertEqual(reserved, [[250, 480]])
+        self.assertEqual(
+            harmony.split_notes([[50, 520]], reserved)[1], [[50, 250], [480, 520]]
+        )
+
+    def test_playlist_worker_completes_archived_recording_with_key_and_harmony_status(
+        self,
+    ):
+        from contextlib import ExitStack
+        import playlist_extraction as worker
+        from performance_midi import write_parts
+        from transcript_audit import digest
+        from song_key import METHOD
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            queue = root / "playlist-extraction"
+            master = root / "song.wav"
+            wavfile.write(master, 16000, np.zeros(32000, dtype="i2"))
+            item = {"file": "song.wav", "source_id": "take", "status": "ready"}
+            row = "Band - Song"
+            with ExitStack() as stack:
+                for name, value in (("ROOT", queue), ("DOWNLOADS", root)):
+                    stack.enter_context(patch.object(worker, name, value))
+                job = worker.output(row, item)
+                job.mkdir(parents=True)
+                # A retry has all seven archived stems, word observations, and raw MIDI.
+                for stem in worker.STEMS:
+                    (job / (stem + ".wv")).touch()
+                save(job / "source.json", {"sha256": digest(master), "seconds": 2})
+                save(job / "stems-verified.json", {"guide": "abc"})
+                save(job / "rows.json", [])
+                save(
+                    job / "lyric-timing.json",
+                    {"method": "Instrumental edition", "language": "en"},
+                )
+                save(
+                    job / "detected-bars.json",
+                    dict(beats=[0, 0.5, 1, 1.5], downbeats=[0], beatSource="fixture"),
+                )
+                write_parts(
+                    job / "dettato-raw.mid",
+                    "Song",
+                    [("piano", 0, 64, [[0, 500, 60, 84]])],
+                    2,
+                    120,
+                )
+                save(
+                    job / "vocals-notes.json", [[100, 900, 60, 80], [100, 900, 64, 78]]
+                )
+                keys = root / "playlist-keys"
+                keys.mkdir()
+                save(
+                    keys / (job.name + ".json"),
+                    dict(
+                        method=METHOD,
+                        key="Db minor",
+                        confidence=0.9,
+                        sections=[
+                            dict(startMs=0, endMs=2000, key="Db minor", confidence=0.9)
+                        ],
+                        audioSha256=digest(master),
+                    ),
+                )
+
+                def published(folder):
+                    save(folder / "published-form.json", {"checked": True})
+
+                stack.enter_context(
+                    patch.object(worker, "playlist_check", side_effect=published)
+                )
+                stack.enter_context(
+                    patch.object(
+                        worker,
+                        "model_command",
+                        side_effect=AssertionError("Already extracted"),
+                    )
+                )
+                stack.enter_context(
+                    patch.object(
+                        worker,
+                        "KeyDetector",
+                        side_effect=AssertionError("Existing key"),
+                    )
+                )
+                worker.attempt(row, item)
+                a = read(job / "analysis.json")
+                self.assertEqual(a["harmonyExtraction"]["status"], "instrumental")
+                self.assertEqual((a["key"], a["keySource"]), ("Db minor", "detected"))
+                self.assertEqual(
+                    a["extraction"]["parts"]["vocals"]["audio"], "guide.wv"
+                )
+                self.assertTrue(worker.verified(row, item))
+                self.assertTrue((job / "vocals.mid").is_file())
+                self.assertTrue((job / "all-parts.mid").is_file())
+
+    def test_archive_resume_preserves_key_and_lyrics_and_invalidates_changed_inputs(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp)
+            data = dict(
+                rows=[[["sing", "low"], [[0, 400], [400, 800]]]],
+                extraction={"lyricPart": "vocals"},
+                key="D minor",
+                keySource="provided",
+                lyricTiming={"method": "test"},
+            )
+            save(job / "analysis.json", data)
+            save(job / "source.json", dict(sha256="master", seconds=2))
+            save(job / "stems-verified.json", dict(guide="decoded"))
+            save(job / "vocals-notes.json", [[0, 800, 60, 88], [0, 800, 64, 78]])
+            chart = [[50, 710, [4]]]
+            evidence = dict(input=harmony.input_stamp(job, data), status="detected")
+
+            def measured(*args):
+                latest = read(job / "analysis.json")
+                latest["key"] = "C major"
+                latest["publishedLyrics"] = {"checked": True}
+                save(job / "analysis.json", latest)
+                return evidence, chart
+
+            with patch.object(harmony, "analyze", side_effect=measured) as analyze:
+                self.assertEqual(harmony.recover(job), "detected")
+                self.assertEqual(harmony.recover(job), "detected")
+                analyze.assert_called_once()
+            updated = read(job / "analysis.json")
+            self.assertEqual(updated["key"], "C major")
+            self.assertTrue(updated["publishedLyrics"]["checked"])
+            self.assertEqual(updated["backingHarmonyByLead"]["vocals"], chart)
+            self.assertEqual(
+                vocal_score(updated, 0.2, 0.4)["backingHarmonyMs"], [[0, 400, [4]]]
+            )
+            updated["rows"] = []
+            with self.assertRaisesRegex(ValueError, "changed"):
+                harmony.publish(job, updated, evidence, [])
+            self.assertEqual(read(job / "analysis.json")["backingHarmonyMs"], chart)
+            updated["lyricTiming"]["method"] = "Instrumental edition"
+            save(job / "analysis.json", updated)
+            self.assertEqual(harmony.recover(job), "instrumental")
+            self.assertEqual(read(job / "analysis.json")["backingHarmonyMs"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

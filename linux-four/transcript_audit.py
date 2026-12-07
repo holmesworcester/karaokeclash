@@ -90,10 +90,10 @@ def digest(path):
         return h.hexdigest()
 
 
-def recognizer(cache):
+def recognizer(cache, language=None):
     cli = os.environ.get("KARAOKE_WHISPER_CLI", str(TOOLS / "whisper-cli"))
     model = Path(os.environ.get("KARAOKE_WHISPER_MODEL", TOOLS / "ggml-small-q5_1.bin"))
-    language = os.environ.get("KARAOKE_TRANSCRIPT_LANGUAGE", "auto")
+    language = language or os.environ.get("KARAOKE_TRANSCRIPT_LANGUAGE", "auto")
     if not model.is_file():
         raise FileNotFoundError("Install local transcript recognition with scripts/install-transcript-model")
     model_hash = digest(model)
