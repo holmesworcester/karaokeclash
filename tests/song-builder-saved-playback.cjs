@@ -397,7 +397,7 @@ async function checkBlueWorkspace(page, entry, version) {
     );
     assert.ok(unfiltered > 10, 'Automatic matches should include more than a short hand-selected list');
     const controls = await page.evaluate(() =>
-      ['version', 'match', 'match-filter', 'match-count'].map((id) => {
+      ['version', 'match', 'match-count'].map((id) => {
         const el = document.getElementById(id);
         return { id, visible: !!el?.getClientRects().length, inPerformance: !!el?.closest('.performance') };
       }),
@@ -406,25 +406,7 @@ async function checkBlueWorkspace(page, entry, version) {
       controls.every((el) => el.visible && el.inPerformance),
       JSON.stringify(controls),
     );
-    await page.type('#match-filter', 'technologic');
-    await page.waitForFunction(
-      (v) => {
-        const donors = Array.from(document.querySelector('#match').options).filter((o) =>
-          o.value.startsWith('donor:'),
-        );
-        return (
-          donors.some((o) => o.value === v) &&
-          donors.every((o) => o.textContent.toLowerCase().includes('technologic'))
-        );
-      },
-      {},
-      value,
-    );
-    const filtered = await page.$$eval(
-      '#match option',
-      (opts) => opts.filter((o) => o.value.startsWith('donor:')).length,
-    );
-    assert.ok(filtered > 0 && filtered < unfiltered);
+    assert.equal(await page.$('#match-filter'), null);
     const selectedResponse = page.waitForResponse(
       (r) =>
         new URL(r.url()).pathname.endsWith('/api/rhythm-draft') && r.request().postData()?.includes(donor),
@@ -501,7 +483,7 @@ async function checkBlueWorkspace(page, entry, version) {
     assert.deepEqual(await request(page, versionsRoute), before);
     assert.deepEqual(await request(page, 'versions/' + version.id), stored);
     assert.deepEqual(saveRequests, [], 'Choosing and listening must never save a version');
-    return { layout, suggestedDonor: donor, unfiltered, filtered, donorRms, borrowedWord: word.text };
+    return { layout, suggestedDonor: donor, availableDonors: unfiltered, donorRms, borrowedWord: word.text };
   } finally {
     page.off('request', recordWrites);
   }
@@ -510,11 +492,12 @@ async function checkBlueWorkspace(page, entry, version) {
 async function verifyRecordingReview(page, lead) {
   assert.equal(await page.$('#song-search'), null, 'The lead library search belongs outside the song');
   assert.ok(await page.$('#back-songs'));
+  await page.click('details:has(#original-parts) > summary');
   const parts = await page.$$eval('#original-parts li', (rows) => rows.map((row) => row.innerText));
   const stems = Object.values(lead.stemStatus).filter(Boolean).length;
   const scored = [...lead.parts, ...lead.voices, ...(lead.percussion || [])];
   assert.equal(parts.length, scored.length + stems);
-  for (const p of scored) assert.ok(parts.some((label) => label.includes(p.label)));
+  for (const p of scored) assert.ok(parts.some((label) => label.includes(p.label)), p.label);
   assert.deepEqual(
     await page.$$eval('#original-sections li', (rows) => rows.map((r) => r.dataset.section)),
     [...lead.sections].sort((a, b) => a.start - b.start).map((s) => s.id),
@@ -524,7 +507,6 @@ async function verifyRecordingReview(page, lead) {
     lead.leadWords.map((word) => word.text).join(' '),
   );
   const instrument = lead.parts.find((p) => p.notes.length);
-  await page.$eval('#original-parts', e=>e.closest('details').open=true);
   const solo = await page.$(
     '#original-parts li[data-kind="instrument"][data-part="' + instrument.id + '"] button',
   );

@@ -40,7 +40,7 @@ export function prepareWorkspace(report) {
       panes.style.setProperty(key, saved[key] + (key.endsWith('height') ? 'px' : '%'));
   function resize(index) {
     const mobile = narrow.matches;
-    const panels = [stage, picks, arrange];
+    const panels = mobile ? [stage, arrange, picks] : [stage, picks, arrange];
     const a = panels[index].getBoundingClientRect(),
       b = panels[index + 1].getBoundingClientRect();
     const total = mobile ? a.height + b.height : a.width + b.width;
@@ -52,8 +52,9 @@ export function prepareWorkspace(report) {
     return (delta) => {
       const first = clamp((mobile ? a.height : a.width) + delta, min, total - min);
       if (mobile) {
-        set(sizes[2 + index], first, 'px');
-        set(sizes[3 + index], total - first, 'px');
+        const heights = ['--stage-height', '--arrange-height', '--list-height'];
+        set(heights[index], first, 'px');
+        set(heights[index + 1], total - first, 'px');
       } else {
         const w = panes.clientWidth;
         set(sizes[index], (100 * first) / w, '%');

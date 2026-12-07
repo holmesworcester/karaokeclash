@@ -41,6 +41,11 @@ class DonorRhythm(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertEqual(bool(donor_profile(donor)["phrases"]), accepted)
 
+        isolated = make_song("three isolated downbeats", [0], bars=3)
+        for word in isolated["sections"][0]["words"]:
+            word[0] = "know"
+        self.assertEqual(donor_profile(isolated)["phrases"], [])
+
     def test_sixteenths_choose_articulated_double_time_over_long_vowels(self):
         # Straight sixteenths here remain at or below the 120-BPM limit.
         grid = [sum([2., 2.3, 2.1, 2.15][i % 4] for i in range(n)) for n in range(68)]

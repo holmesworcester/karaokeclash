@@ -43,14 +43,18 @@ def is_phrase(words):
     Identical words are valid when the singer actually sings both.
     """
     first = previous = None
+    first_word = ""
     release = 0.
     for start, end, text in sorted(words):
-        if end <= start or not any(c.isalnum() for c in text):
+        word = "".join(c for c in text.casefold() if c.isalnum())
+        if end <= start or not word:
             continue
         if first is None or start - release > 1:
-            first = previous = start
-        elif start != previous and end - first >= .25 - 2 / BAR:
-            return True
+            first, previous, first_word = start, start, word
+        elif start > previous and end - first >= .25 - 2 / BAR:
+            # A succession of isolated one-word bars still has no short hook.
+            if word != first_word or start - previous < 1 - 1 / BAR:
+                return True
         previous = start
         release = max(release, end)
     return False

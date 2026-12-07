@@ -19,7 +19,7 @@ import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
 import song_builder_audio as audio
-from song_builder_prepare import Prepared, digest, note_patterns
+from song_builder_prepare import PATTERN_REVISION, Prepared, digest, note_patterns
 from song_builder_match import donor_draft, suggest
 from song_builder_rhythm import donor_profile, rank_donors
 from song_builder_lyrics import annotate_sections
@@ -230,7 +230,7 @@ class Builder:
         prefs = {k:preferences.get(k,v) for k,v in defaults.items()}
         if "optionCount" in preferences:
             prefs["optionCount"] = preferences["optionCount"]
-        scope = digest([song["arrangement"],prefs])
+        scope = json.dumps([song["arrangement"], prefs], sort_keys=True, separators=(",", ":"))
         stamp = digest([song["revision"],[s.get("review") for s in song["sections"]]])
         rows = self.prepared.read("same-song",song["id"],scope,stamp)
         if rows is None:
@@ -298,7 +298,7 @@ class Builder:
     def _read_song(self, song, arrangement, stamp, minute):
         if song.startswith(PREFIX):
             result = self.finished.load(song, arrangement)
-            token = digest(result["revision"])
+            token = digest(result["revision"], revision=PATTERN_REVISION)
             patterns = self.prepared.read("patterns",song,result["arrangement"],token)
             if patterns is None:
                 patterns = note_patterns(result)

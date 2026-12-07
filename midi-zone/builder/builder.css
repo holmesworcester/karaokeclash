@@ -1128,10 +1128,29 @@ body:has(#song-detail:not([hidden])) :is(main, .mast) {
   }
 }
 @media (max-width: 859px) {
-  .player-arrangement {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
+  .performance {
+    display: flex;
+    flex-direction: column;
   }
+  .player-arrangement { display: contents; }
+  .stage-column { order: 1; }
+  .song-seek { order: 2; }
+  .transport { order: 3; }
+  .stage-column + .divider { order: 4; }
+  .arrangement-view {
+    order: 5;
+    display: flex;
+    flex-direction: column;
+  }
+  .arrangement-view > * { flex: none; }
+  .timeline-head { order: 1; }
+  #timeline { order: 2; }
+  #piano-roll { order: 3; }
+  #target-tracks { order: 4; }
+  .timeline-foot { order: 5; }
+  .picker-column + .divider { order: 6; }
+  .picker-column { order: 7; }
+  #audio { order: 8; }
   .stage-column {
     aspect-ratio: auto;
     height: var(--stage-height, min(90vw, 410px));

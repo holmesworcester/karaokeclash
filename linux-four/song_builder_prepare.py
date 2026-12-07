@@ -10,13 +10,14 @@ import zlib
 
 from song_builder_audio import render_preview
 
-# Bump when the eligibility rules, decoded score, or preview renderer changes.
-REVISION = "musical-phrases-3"
+# A ranking change should not re-encode an identical mix or re-index its MIDI.
+MATCH_REVISION = "musical-phrases-4"
+MIX_REVISION = PATTERN_REVISION = "musical-phrases-3"
 
 
-def digest(value):
+def digest(value, revision=MATCH_REVISION):
     return sha256(
-        json.dumps([REVISION, value], sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        json.dumps([revision, value], sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     ).hexdigest()
 
 
@@ -54,7 +55,8 @@ class Prepared:
                 draft.get("parts", []),
                 draft.get("glideByBar", {}),
                 draft.get("leadLayout", "shared"),
-            ]
+            ],
+            revision=MIX_REVISION,
         )
         return self.folder / (token + ".mp3")
 

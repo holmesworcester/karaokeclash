@@ -424,6 +424,31 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual([call.args[0] for call in profiles.call_args_list],[changed])
             self.assertEqual(len({r["id"] for r in updated}),len(updated))
 
+    def test_worker_finishes_before_a_verified_transcript_repair(self):
+        import fcntl
+        import runpy
+        audit = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts"/"audit-lyric-markers"))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source_hash = "568e9a626ec75c5b81abc02fe67b5a3792bdb7710fbc23eb4e57772cbe8f47e9"
+            rows = [[["audio"],[[100,400]]],[["no","audio"],[[177000,179430],[179430,181000]]]]
+            for name, data in (("rows",rows),("analysis",{"rows":rows,"lyricTiming":{"method":"Whisper"}}),
+                               ("source",{"sha256":source_hash})):
+                (folder/(name+".json")).write_text(json.dumps(data))
+            repair = audit["repair"]
+            repair(folder)
+            self.assertEqual(json.loads((folder/"rows.json").read_bytes()),rows)
+            (folder/"complete.json").write_text('{"wordCount":3}')
+            with (folder/".lease").open("a") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                repair(folder)
+                self.assertEqual(json.loads((folder/"rows.json").read_bytes()),rows)
+            repair(folder)
+            repair(folder)
+            self.assertEqual(json.loads((folder/"rows.json").read_bytes()),rows[:1])
+            self.assertEqual(json.loads((folder/"analysis.json").read_bytes())["rows"],rows[:1])
+            self.assertEqual(json.loads((folder/"complete.json").read_bytes())["wordCount"],1)
+
     def test_complete_section_search_and_word_line_grouping(self):
         from song_builder import Builder
         from song_builder_playlist import phrase_rows
