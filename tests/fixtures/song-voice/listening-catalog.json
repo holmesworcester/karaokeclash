@@ -158,7 +158,7 @@
     "matchedPhrase": "o-judge.json",
     "passage": "Big Science, 14.70–19.35 seconds. The vocal estimate includes the low chord on the words, its high tail and the separate ha.",
     "micSource": "A recorded “Oh” and “judge,” a sustained sung vowel and a separately recorded “ha” play the two mic parts.",
-    "micCredit": "The spoken words come from Grendelkhan. VocalSet singer F1 supplies the sustained vowel. The takes were trimmed, retimed and mixed onto the written notes. The recorded “judge” vowel was shifted later and a short high-frequency consonant from the same word was mixed into its onset.",
+    "micCredit": "The spoken words come from Grendelkhan. VocalSet singer F1 supplies the sustained vowel. The takes were trimmed, retimed and mixed onto the written notes. The recorded “judge” vowel was shifted later and a short high-frequency consonant from the same word was mixed into its onset. The sung comparison also matches the dip in the voiced consonant and the length of the opening vowel before feeding this mic into the live preset.",
     "maxPresenceErrorDb": 2.5,
     "recordedMic": "recorded-judge-balanced.wav",
     "credits": [
@@ -180,8 +180,8 @@
       }
     ],
     "recordedPulse": "recorded-judge-pulse.wav",
-    "previousRender": "v9-o-superman.wav",
-    "previousLabel": "Previous desk render",
+    "previousRender": "per-mic-v1-o-superman.wav",
+    "previousLabel": "Previously heard O Judge",
     "maxSibilanceErrorDb": 4,
     "balanceChecks": [
       {
@@ -207,6 +207,66 @@
           0.95
         ],
         "tolerance": 2.5
+      },
+      {
+        "label": "Chord ring relative to the voiced onset of judge",
+        "window": [
+          0.98,
+          1.08
+        ],
+        "bandHz": [
+          950,
+          1500
+        ],
+        "relativeBandHz": [
+          175,
+          225
+        ],
+        "tolerance": 5
+      },
+      {
+        "label": "Consonant edge relative to the voiced onset of judge",
+        "window": [
+          0.98,
+          1.08
+        ],
+        "bandHz": [
+          2300,
+          3500
+        ],
+        "relativeBandHz": [
+          175,
+          225
+        ],
+        "tolerance": 4
+      },
+      {
+        "label": "Held A-flat relative to the ha pulse",
+        "window": [
+          1.68,
+          3.25
+        ],
+        "bandHz": [
+          395,
+          440
+        ],
+        "relativeBandHz": [
+          245,
+          275
+        ],
+        "tolerance": 4
+      }
+    ],
+    "extraPitchChecks": [
+      {
+        "label": "Voiced onset of judge",
+        "window": [
+          0.98,
+          1.069
+        ],
+        "midi": 55,
+        "floorDb": -24,
+        "cents": 78
       }
     ]
   },

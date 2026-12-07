@@ -238,6 +238,8 @@ def review(manifest, out, *, require_matched=False, assets=None):
             from song_voice_regenerate import SpeechMic
 
             phrase = json.loads((recipes / phrase).read_text())
+            if row.get("extraPitchChecks"):
+                phrase["pitchChecks"] = [*phrase["pitchChecks"], *row["extraPitchChecks"]]
             if require_matched and not (phrase["pitchChecks"] and phrase["attackChecks"]):
                 raise ValueError(f"{key}: missing pitch or timing checks")
             voice = None if row.get("recordedMic") else SpeechMic(assets / row["speechModel"])

@@ -24,13 +24,14 @@ class Sound:
     saw: float = 0.8
     pulse: float = 0.3
     chorus: float = 0
+    vocal_ensemble: bool = False
 
     def parameters(self):
         # The native BuilderEngine enum uses this order.
         engines = ("Clear", "Hold", "Talk box", "Fixed", "TAL", "Tunelet", "Chorale",
-                   "Syllable loop", "Articulated Hold")
+                   "Syllable loop", "Articulated Hold", "TAL vocal ensemble")
         return [
-            engines.index(self.engine),
+            engines.index("TAL vocal ensemble" if self.vocal_ensemble else self.engine),
             self.bands,
             self.low,
             self.high,
@@ -96,15 +97,16 @@ SOUNDS = {
     ),
     "o-superman": Sound(
         "Laurie Anderson · O Superman",
-        "Roland VP-330 chords. The O Judge sound is still approximate.",
+        "Roland VP-330 chord voice. Sing the lead here and use a second mic for the ha loop.",
         "TAL",
-        release=130,
+        release=25,
         bass_db=1,
-        air_db=9,
-        consonants=0.58,
-        saw=0.82,
-        pulse=0.18,
-        chorus=0.7,
+        air_db=1,
+        consonants=.4,
+        saw=.86,
+        pulse=.12,
+        chorus=.22,
+        vocal_ensemble=True,
     ),
     "o-superman-ha": Sound(
         "Laurie Anderson · O Superman (ha pulse)",

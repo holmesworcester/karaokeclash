@@ -560,7 +560,7 @@ void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int 
     const Score *score=e->carrier(anchor);
     if (namedVoice(voice)) {
         const auto engine=e->mix.voicePresets[firstVoicePreset-voice].engine;
-        if (engine==BuilderEngine::Tal || engine==BuilderEngine::Chorale)
+        if (usesTal(engine) || engine==BuilderEngine::Chorale)
             l.effect.prepareBuilderPlugin(engine==BuilderEngine::Chorale);
     }
     if (score && score->builder && voice==1) {

@@ -283,6 +283,24 @@ class SongSounds(unittest.TestCase):
             self.assertGreater(quiet, .003)
             self.assertTrue(2 < 20*np.log10(loud/quiet) < 7, preset)
 
+    def test_anderson_voiced_consonant_keeps_the_sung_dip_under_the_scored_chord(self):
+        t = np.arange(RATE) / RATE
+        source = np.where(t < .5, 192., 199.)
+        phase = 2*np.pi*np.cumsum(source)/RATE
+        mic = .14*np.sin(phase) + .03*np.sin(2*phase) + .005*np.sin(2*np.pi*2850*t)
+        keys = [(0, 1, key) for key in [51, 56, 60]]
+        part = [(0, 1, "o-superman")]
+        saved = render_voice(mic, keys, part).mean(axis=1)
+        live = render_voice(mic, keys, part, live_preset="o-superman").mean(axis=1)
+        np.testing.assert_allclose(live, saved, atol=1e-5)
+        for lo, expected in [(.13, 192.), (.64, 199.)]:
+            sample = live[int(lo*RATE):int((lo+.26)*RATE)]
+            hz, spectrum = welch(sample, RATE, nperseg=len(sample), nfft=65536)
+            band = (hz>180) & (hz<218)
+            self.assertAlmostEqual(hz[band][np.argmax(spectrum[band])], expected, delta=2.5)
+            # The singer and the scored C4 remain audible on the same mic.
+            self.assertGreater(spectrum[(hz>254)&(hz<268)].sum(), spectrum[band].sum()*.001)
+
     def test_ensemble_chords_leave_room_for_loud_vowels(self):
         t = np.arange(2 * RATE) / RATE
         mic = sum(g * np.sin(2*np.pi*178*h*t) for h, g in [(1,.24),(2,.20),(4,.17),(10,.12)])

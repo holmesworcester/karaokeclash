@@ -20,7 +20,8 @@ struct BuilderNote {
     double frequency=0;
     std::array<CarrierTimbre,3> timbres{};
 };
-enum class BuilderEngine { Clear, Hold, TalkBox, Fixed, Tal, Tunelet, Chorale, SyllableLoop, ArticulatedHold };
+enum class BuilderEngine { Clear, Hold, TalkBox, Fixed, Tal, Tunelet, Chorale, SyllableLoop, ArticulatedHold, VocalEnsemble };
+inline bool usesTal(BuilderEngine e) { return e==BuilderEngine::Tal || e==BuilderEngine::VocalEnsemble; }
 struct BuilderSound {
     BuilderEngine engine=BuilderEngine::Clear;
     unsigned bands=24;
@@ -53,7 +54,7 @@ struct BuilderScore {
     bool needsTal=false, needsChorale=false, shapedCarrier=false;
     void compile() {
         for (const auto &fx:effects) {
-            needsTal|=fx.sound.engine==BuilderEngine::Tal;
+            needsTal|=usesTal(fx.sound.engine);
             needsChorale|=fx.sound.engine==BuilderEngine::Chorale;
         }
         struct Edge { double at; unsigned note; bool on; };
@@ -108,34 +109,65 @@ struct BuilderScore {
     }
 };
 
+struct VoiceBiquad {
+    float b0=0, b1=0, b2=0, a1=0, a2=0, z1=0, z2=0;
+    void prepare(double rate,double hz,bool highpass) {
+        const double k=std::tan(3.141592653589793*hz/rate);
+        const double norm=1/(1+std::sqrt(2.)*k+k*k);
+        b0=(highpass?1:k*k)*norm;
+        b1=(highpass?-2:2)*b0; b2=b0;
+        a1=2*(k*k-1)*norm;
+        a2=(1-std::sqrt(2.)*k+k*k)*norm;
+    }
+    void bandpass(double rate,float hz,float q) {
+        const double angle=6.283185307*hz/rate, alpha=std::sin(angle)/(2*q);
+        b0=alpha/(1+alpha); b1=0; b2=-b0;
+        a1=-2*std::cos(angle)/(1+alpha); a2=(1-alpha)/(1+alpha);
+    }
+    float process(float x) {
+        const float y=b0*x+z1;
+        z1=b1*x-a1*y+z2;
+        z2=b2*x-a2*y;
+        return y;
+    }
+};
+
+// The VP-style word sound has a pitched singer underneath its chord.
+// A low-pass modulator keeps the consonant from opening every upper carrier band.
+struct VocalEnsemble {
+    VoiceBiquad modulator, body, body2, consonant, lowMid, vowel, upperVowel, presence, soloBody;
+    float soloBlend=0, blendStep=0;
+    void prepare(double hz) {
+        blendStep=1-std::exp(-1/(.008*hz));
+        modulator.prepare(hz,1800,false);
+        body.prepare(hz,275,false); body2.prepare(hz,275,false);
+        consonant.bandpass(hz,2980,1.15);
+        presence.bandpass(hz,1020,1.5); soloBody.bandpass(hz,425,1.8);
+        lowMid.bandpass(hz,520,2.2); vowel.bandpass(hz,635,2.9); upperVowel.bandpass(hz,840,2.2);
+    }
+    void reset() {
+        soloBlend=0;
+        for (auto filter:{&modulator,&body,&body2,&consonant,&lowMid,&vowel,&upperVowel,&presence,&soloBody})
+            filter->z1=filter->z2=0;
+    }
+    float articulation(float mic,float solo) {
+        return 1.51f*body2.process(body.process(mic))+.93f*consonant.process(mic)
+               -1.45f*solo*soloBody.process(mic);
+    }
+    float mix(float chord,float mouth,float solo) {
+        const float words=.19f*(1.41f*chord+3.f*vowel.process(chord)+3.f*upperVowel.process(chord)
+                     +.45f*lowMid.process(chord)+mouth);
+        return words+2.1f*(1-solo)*presence.process(words);
+    }
+};
+
 // Per-mic filters for the recorded voice and the consonants mixed over the synth.
 class SpeechShaping {
-    struct Biquad {
-        float b0=0, b1=0, b2=0, a1=0, a2=0, z1=0, z2=0;
-        void prepare(double rate,double hz,bool highpass) {
-            const double k=std::tan(3.141592653589793*hz/rate);
-            const double norm=1/(1+std::sqrt(2.)*k+k*k);
-            b0=(highpass?1:k*k)*norm;
-            b1=(highpass?-2:2)*b0; b2=b0;
-            a1=2*(k*k-1)*norm;
-            a2=(1-std::sqrt(2.)*k+k*k)*norm;
-        }
-        void bandpass(double rate,float hz,float q) {
-            const double angle=6.283185307*hz/rate, alpha=std::sin(angle)/(2*q);
-            b0=alpha/(1+alpha); b1=0; b2=-b0;
-            a1=-2*std::cos(angle)/(1+alpha); a2=(1-alpha)/(1+alpha);
-        }
-        float process(float x) {
-            const float y=b0*x+z1;
-            z1=b1*x-a1*y+z2;
-            z2=b2*x-a2*y;
-            return y;
-        }
-    } highpass, lowpass, articulation, detailLowpass, sibilants;
-    Biquad air1, air2, vowelBody, vowelUpper, vowelSense;
+    VoiceBiquad highpass, lowpass, articulation, detailLowpass, sibilants;
+    VoiceBiquad air1, air2, vowelBody, vowelUpper, vowelSense;
     float vowelPower=0, upperPower=0;
     float airFullPower=0, airNoisePower=0;
-    Biquad robotLow, micHigh, micLowpass, combHigh, combLow, hissHigh, hissLow;
+    VoiceBiquad robotLow, micHigh, micLowpass, combHigh, combLow, hissHigh, hissLow;
     std::vector<float> comb;
     unsigned combWrite=0;
     float speechPeriod=0, speechPower=0, powerStep=0;
@@ -235,6 +267,7 @@ public:
 class BuilderVoice {
     ClearVoice voice;
     SpeechShaping presence;
+    VocalEnsemble ensemble;
     ClearChord chord;
     SyllableLoop syllable;
     std::unique_ptr<float[]> delay;
@@ -311,7 +344,7 @@ class BuilderVoice {
 
     float bassGain=0, airGain=0, lowCoef=0, highCoef=0;
     void select(const BuilderFx *chunk,const BuilderSound *patch) {
-        fx=chunk; syllable.reset(); presence.reset(); horn={}; harmonyBody={}; harmonySide={}; mouthLow=mouthLow2=0; written=0; held=nullptr; soloPitch=-1;
+        fx=chunk; syllable.reset(); presence.reset(); ensemble.reset(); horn={}; harmonyBody={}; harmonySide={}; mouthLow=mouthLow2=0; written=0; held=nullptr; soloPitch=-1;
         if (!fx) return;
         const auto &sound=patch ? *patch : fx->sound;
         bassGain=std::pow(10.f,sound.bassDb/20)-1;
@@ -322,7 +355,7 @@ class BuilderVoice {
         voice.attack=1-std::exp(-1000/(sound.attack*rate));
         const double ms=fx->sustain>0 ? 1000*fx->sustain : sound.release;
         voice.release=1-std::exp(-1000/(ms*rate));
-        if (sound.engine==BuilderEngine::Tal) {
+        if (usesTal(sound.engine)) {
             tal.setParameter(saw,sound.saw); tal.setParameter(pulse,sound.pulse);
             tal.setParameter(chorus,sound.chorus); tal.setParameter(esser,sound.consonants);
             tal.setParameter(release,std::clamp(float(ms/500),0.f,1.f));
@@ -357,7 +390,7 @@ public:
         rate=hz; talkBoxSlide=1-std::exp(-1/(.016*hz));
         capacity=size_t(48*hz)+2;
         delay.reset(new float[capacity]);
-        voice.prepare(hz); chord.prepare(hz); syllable.prepare(hz); presence.prepare(hz); source=nullptr;
+        voice.prepare(hz); chord.prepare(hz); syllable.prepare(hz); presence.prepare(hz); ensemble.prepare(hz); source=nullptr;
     }
     void reset() { source=nullptr; }
     template<class Harmony>
@@ -380,7 +413,7 @@ public:
                                     [](double t,const auto &f){return t<f.at;});
         auto effect=std::upper_bound(score.effects.begin(),score.effects.end(),time,
                                      [](double t,const auto &f){return t<f.start;});
-        std::array<float,ScoredVst::blockSize> carrier{}, wet{}, harmonics{};
+        std::array<float,ScoredVst::blockSize> carrier{}, wet{}, harmonics{}, mouth{}, ensembleSolo{};
         std::array<bool,ScoredVst::blockSize> sounding{}, shaped{};
         for (unsigned begin=0;begin<n;) {
             const double first=time+begin*step;
@@ -453,7 +486,18 @@ public:
                 if (engine==BuilderEngine::SyllableLoop) {
                     wet[i]=syllable.process(signal[i],beatSeconds);
                     sounding[i]=true;
-                } else if (engine==BuilderEngine::Tal) tal.notes(keys,i-begin);
+                } else if (usesTal(engine)) {
+                    if (engine==BuilderEngine::VocalEnsemble) {
+                        // TAL sounds one octave below MIDI. Fold the top octave
+                        // back into its playable range when transposing the chord.
+                        keys = (keys << 12) | ((keys >> 116) << 116);
+                        ensemble.soloBlend+=ensemble.blendStep*(float(keys.count()==1)-ensemble.soloBlend);
+                        ensembleSolo[i]=ensemble.soloBlend;
+                        mouth[i]=ensemble.articulation(signal[i],ensembleSolo[i]);
+                        signal[i]=ensemble.modulator.process(signal[i]);
+                    }
+                    tal.notes(keys,i-begin);
+                }
                 else if (engine!=BuilderEngine::Tunelet && engine!=BuilderEngine::Chorale) {
                     if (chant) signal[i]=presence.levelChant(signal[i]);
                     if (engine==BuilderEngine::Fixed) signal[i]=presence.levelSpeech(signal[i]);
@@ -464,7 +508,7 @@ public:
                 }
             }
             if (!monitorOnly) {
-                if (engine==BuilderEngine::Tal) {
+                if (usesTal(engine)) {
                     tal.render(signal+begin,carrier.data()+begin,wet.data()+begin,end-begin,side+begin);
                 } else if (engine==BuilderEngine::Tunelet || engine==BuilderEngine::Chorale) {
                     if (engine==BuilderEngine::Chorale)
@@ -476,6 +520,10 @@ public:
                     if (fx && (bassGain!=0 || airGain!=0)) {
                         wet[i]=midTone.apply(wet[i],bassGain,airGain,lowCoef,highCoef);
                         side[i]=sideTone.apply(side[i],bassGain,airGain,lowCoef,highCoef);
+                    }
+                    if (engine==BuilderEngine::VocalEnsemble) {
+                        wet[i]=ensemble.mix(wet[i],mouth[i],ensembleSolo[i]);
+                        side[i]*=.135f;
                     }
                     if (engine==BuilderEngine::ArticulatedHold) {
                         wet[i]=presence.process(wet[i],signal[i]);

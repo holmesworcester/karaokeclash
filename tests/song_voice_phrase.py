@@ -3,7 +3,7 @@
 import numpy as np
 from scipy import signal
 
-from song_voice_alignment import speech_eq, speech_stages
+from song_voice_alignment import align_speech, speech_eq, speech_stages
 from song_voice_render import RATE, render_voice
 
 
@@ -20,20 +20,34 @@ def render_phrase(voice, recipe, preset, *, takes=None):
         dry, pulse_mic = takes
         if len(dry) != len(t) or len(pulse_mic) != len(t):
             raise ValueError("The lead and pulse need the complete song clock")
-    # TAL's oscillator mix has an audible lower octave. The score is in sounding pitch.
-    keys = [(a, b, key + recipe["carrierTranspose"]) for a, b, key in recipe["notes"]]
-    shaped = speech_eq(dry, RATE, recipe["micEq"])
-    lead = render_voice(shaped, keys, [(0, seconds, preset)])
-    lead = np.stack([speech_eq(channel, RATE, recipe["leadEq"]) for channel in lead.T], axis=1)
-    times, gains = np.asarray(recipe["leadLevel"]).T
-    lead *= np.interp(t, times, gains)[:, None]
+    sung = recipe.get("sungLead") if preset == "o-superman" else None
+    if sung:
+        from song_voice_regenerate import sing_pitch
+
+        dry = align_speech(sing_pitch(dry, sung["pitchHz"]), RATE, sung["timeMap"])
+        # Perform the dip and the voiced consonant in the independent microphone.
+        # The live patch sees only the resulting samples and its written MIDI notes.
+        low = signal.sosfiltfilt(signal.butter(4, 268, fs=RATE, output="sos"), dry)
+        high = signal.sosfiltfilt(signal.butter(3, 2190, btype="highpass", fs=RATE, output="sos"), dry)
+        controls = np.asarray(sung["micBandsDb"])
+        dry = sum(band * 10**(np.interp(t, controls[:,0], db)/20)
+                  for band, db in zip((low, dry-low-high, high), controls[:,1:].T)).astype("f4")
+        lead = render_voice(dry, recipe["notes"], [(0, seconds, preset)], live_preset=preset)
+    else:
+        # The classic TAL keyboard patch uses the plug-in's original MIDI register.
+        keys = [(a, b, key + recipe["carrierTranspose"]) for a, b, key in recipe["notes"]]
+        shaped = speech_eq(dry, RATE, recipe["micEq"])
+        lead = render_voice(shaped, keys, [(0, seconds, preset)])
+        lead = np.stack([speech_eq(channel, RATE, recipe["leadEq"]) for channel in lead.T], axis=1)
+        times, gains = np.asarray(recipe["leadLevel"]).T
+        lead *= np.interp(t, times, gains)[:, None]
 
     loop = recipe["pulse"]
     pulse = render_voice(pulse_mic, [], [(0, seconds, loop["preset"])], bpm=loop["bpm"])
     offset = round(loop["offset"] * RATE)
     if not 0 <= offset < len(pulse):
         raise ValueError("Pulse offset outside phrase")
-    pulse = np.pad(pulse, ((offset, 0), (0, 0)))[: len(dry)] * loop["gain"]
+    pulse = np.pad(pulse, ((offset, 0), (0, 0)))[: len(dry)] * (sung["pulseGain"] if sung else loop["gain"])
     return dry, lead + pulse, lead, pulse
 
 
