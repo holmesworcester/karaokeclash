@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from urllib.error import URLError
 from urllib.parse import urlencode, unquote, urlsplit
 from urllib.request import Request, urlopen
 
@@ -17,6 +18,7 @@ from dettato_voices import hear_voices, voice_edition
 from import_queue import CURRENT_PLAN as PLAN, read, save
 from lyric_sections import recording_regions, section_sheet
 from performance_midi import write_parts
+from published_lyrics import apply_published_form, check_job
 from recording import local_path
 from split_dettato import split_dettato
 from song_key import KEY_FIELDS, KeyDetector, apply_detection, cached_measurement, estimated_key, migrate_midi_key
@@ -43,7 +45,7 @@ def master_for(source):
     return None
 
 
-def lyrics(job, recording, source, seconds):
+def lyrics(job, recording, source, seconds, *, allow_recognition=False):
     probe = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format_tags=title,artist",
                                      "-of", "json", recording])
     tags = {k.lower(): v for k, v in json.loads(probe).get("format", {}).get("tags", {}).items()}
@@ -71,15 +73,23 @@ def lyrics(job, recording, source, seconds):
         return tags.get("ti", title), tags.get("ar", artist) or "Unknown artist", tags.get("la", ""), "edition LRC"
     params = dict(track_name=title, artist_name=artist) if artist else dict(q=title)
     url = "https://lrclib.net/api/search?" + urlencode(params)
-    with urlopen(Request(url, headers={"User-Agent": "KaraokePlayground4/1"}), timeout=20) as response:
-        candidates = json.load(response)
-    matches = [c for c in candidates if c.get("syncedLyrics") and abs(c["duration"]-seconds) <= 3
+    try:
+        with urlopen(Request(url, headers={"User-Agent": "KaraokePlayground4/1"}), timeout=20) as response:
+            candidates = json.load(response)
+    except (URLError, TimeoutError):
+        if allow_recognition:
+            return title, artist, "", "Independent vocal recognition"
+        raise
+    matches = [c for c in candidates if c.get("syncedLyrics") and isinstance(c.get("duration"), (int, float))
+               and abs(c["duration"]-seconds) <= 3
                and (not artist or key(c["artistName"]) == key(artist))
                and key(title) in {key(c["trackName"]), key(c["artistName"]+" "+c["trackName"]),
                                   key(c["trackName"]+" "+c["artistName"])}]
     # Several album listings can share exactly the same synced sheet.
     variants = {(key(c["artistName"]), key(c["trackName"]), c["syncedLyrics"].strip()) for c in matches}
     if len(variants) != 1:
+        if allow_recognition:
+            return title, artist, "", "Independent vocal recognition"
         raise ValueError("No unique edition-matched synced lyrics. Supply a matching .lrc beside the recording.")
     chosen = matches[0]
     lrc.write_text(chosen["syncedLyrics"])
@@ -262,7 +272,7 @@ def analyze_song(job, recording, request, seconds, stage):
         raise ValueError("This worker cannot resume the saved extraction plan")
     info_file = job / "lyric-edition.json"
     if not info_file.exists():
-        save(info_file, lyrics(job, recording, request["source"], seconds))
+        save(info_file, lyrics(job, recording, request["source"], seconds, allow_recognition=True))
     title, artist, language, lyric_source = read(info_file)
     stems = ("guide", "backing", "drums", "bass", "guitar", "piano", "other")
     original = local_path(request["source"])
@@ -284,20 +294,34 @@ def analyze_song(job, recording, request, seconds, stage):
     vocal_inputs = prepare_vocal_inputs(job, original, stage)
     timing_vocal = job / vocal_inputs[0][2]
     from transcript_audit import recognizer
-    clean_sheet, labels = section_sheet((job/"reference.lrc").read_text(encoding="utf-8-sig"))
-    (job/"sung-words.lrc").write_text(clean_sheet)
+    labels = []
+    edition = lyric_source != "Independent vocal recognition"
     stage("Recognizing the vocal guide independently of the lyrics")
     observe, _, _ = recognizer(job / "transcript-observations")
-    language = language or observe(job / "guide.wav")["language"]
+    observation = observe(timing_vocal)
+    language = language or observation["language"]
+    if edition:
+        clean_sheet, labels = section_sheet((job/"reference.lrc").read_text(encoding="utf-8-sig"))
+        (job/"sung-words.lrc").write_text(clean_sheet)
     if not (job / "rows.json").exists():
-        stage("Force-aligning the lyrics and measuring sung releases")
-        with tempfile.TemporaryDirectory(dir=job) as tmp:
-            dest = Path(tmp)
-            model_command([HERE/"song_models.py", "align", timing_vocal, dest, "--kit", KIT,
-                           "--lrc", job/"sung-words.lrc", "--language", language])
-            for name in ("ctc.json", "releases.json", "rows.json"):
-                (dest/name).replace(job/name)
-    rows = read(job/"rows.json")
+        if edition:
+            stage("Force-aligning the lyrics and measuring sung releases")
+            with tempfile.TemporaryDirectory(dir=job) as tmp:
+                dest = Path(tmp)
+                model_command([HERE/"song_models.py", "align", timing_vocal, dest, "--kit", KIT,
+                               "--lrc", job/"sung-words.lrc", "--language", language])
+                for name in ("ctc.json", "releases.json", "rows.json"):
+                    (dest/name).replace(job/name)
+        else:
+            limit = round(seconds*1000)
+            save(job/"rows.json", [[[w], [[a,min(b,limit)]]] for a,b,w in observation["words"]
+                                   if 0 <= a < min(b,limit)])
+    raw = read(job/"rows.json")
+    method = "Forced alignment" if edition else "Whisper word-timing estimates"
+    form = dict(title=title, artist=artist, lyricTiming=dict(method=method), rows=raw)
+    report = check_job(job, artist, title, observation["words"], edition=edition)
+    apply_published_form(job, form, report, raw, observation["words"])
+    rows = form["rows"]
     bpm = float(240 / np.median(np.diff(grid["downbeats"])))
 
     native = job/"dettato-raw.mid"
@@ -322,10 +346,11 @@ def analyze_song(job, recording, request, seconds, stage):
     ext["plan"] = PLAN
     ext["arrangementMidi"] = "all-parts.mid"
     stage("Identifying verse, chorus and bridge sections on the recording clock")
-    ext["regions"] = recording_regions(rows, seconds, bpm, labels, native)
-    review = f"{PLAN}. {lyric_source}; {language} forced alignment. Section loops follow the accepted bar grid."
+    ext["regions"] = (form.get("lyricRegions") if not labels else None) or recording_regions(
+        rows, seconds, bpm, labels, native)
+    review = f"{PLAN}. {lyric_source}; {language} {method}. Section loops follow the accepted bar grid."
     meta = dict(title=title, artist=artist, bpm=bpm, meter=4, rows=rows,
-                loopScheme="song-sections-v1", extraction=ext, review=review)
+                loopScheme="song-sections-v1", extraction=ext, review=review, publishedLyrics=form["publishedLyrics"])
     stage("Measuring musical key and key changes in the recording")
     observation = cached_measurement(recording, job/"detected-key.json", KeyDetector(), grid["downbeats"])
     if (job/"analysis.json").is_file():

@@ -75,6 +75,7 @@ description = "Build CPU Whisper and compare independent speech with altered tim
 run = """
 set -eu
 scripts/install-transcript-model
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=linux-four /usr/bin/python3 tests/check_published_lyrics.py
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=linux-four /usr/bin/python3 tests/check_transcript_audit.py
 """
 

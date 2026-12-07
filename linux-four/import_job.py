@@ -32,6 +32,7 @@ from import_bass import recording_bass, cut_bass as project_notes
 from scripted_song import PLAN, analyze_song, master_for
 from import_arrangement import install_arrangement, load_arrangement
 from import_patterns import recording_patterns
+from published_lyrics import check_job as check_published_words
 from transcript_audit import audit as audit_transcript
 from song_key import KEY_FIELDS, KeyDetector, apply_detection, audio_stamp, cached_measurement, migrate_midi_key
 from import_queue import enqueue, job_root, read, save, sync_dir
@@ -523,6 +524,9 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
         full["lyricRegions"] = list(labeled_regions(regions))
         stage("Comparing sung words with independent local speech recognition")
         audit = audit_transcript(full, job, job / "transcript-observations", original_sources=True)
+        guide = next(source for source in audit["sources"] if source["audio"] == "guide.wav")
+        audit["publishedLyrics"] = check_published_words(job, meta["artist"], meta["title"], guide["words"],
+                                                            edition=True)
         save(out / "transcript-audit.json", audit)
         full["transcriptAudit"] = "transcript-audit.json"
         stage("Finding recurring MIDI phrases on the accepted bar grid")

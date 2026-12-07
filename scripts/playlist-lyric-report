@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Render the private playlist's word and section checks for the operator."""
+import argparse
+from collections import Counter
+from html import escape
+import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+
+def clock(ms):
+    minutes, seconds = divmod(ms // 1000, 60)
+    return f"{minutes}:{seconds:02d}"
+
+
+def render(root):
+    recordings = []
+    counts = Counter()
+    for path in root.glob("*/source.json"):
+        source = json.loads(path.read_text())
+        if source["manifest"].get("supplemental"):
+            continue
+        title = escape(source["track"])
+        counts["playlist"] += 1
+        report_file = path.with_name("published-form.json")
+        if not report_file.exists():
+            recordings.append((title, "Pending"))
+            continue
+        report = json.loads(report_file.read_text())
+        changes, regions = report["edits"], report.get("regions", [])
+        counts["processed"] += 1
+        counts["corrected"] += bool(changes)
+        counts["edits"] += len(changes)
+        counts["reference"] += bool(report["reference"])
+        counts["labeled"] += bool(regions)
+        differences = "".join(f"<li>{clock(e['startMs'])} &nbsp; {escape(e['heard'])} → "
+                              f"<strong>{escape(e['published'])}</strong></li>" for e in changes)
+        sections = "".join(f"<li>{clock(r['startMs'])}–{clock(r['endMs'])} &nbsp; "
+                           f"{escape(r['kind'].capitalize())}</li>" for r in regions)
+        body = f"<p>{len(changes)} word corrections · {len(regions)} located sections</p>"
+        if report["reference"]:
+            body += f"<p>Whole-transcript word agreement &nbsp; {report['agreement']:.0%}</p>"
+            body += f"<p>Lyric source &nbsp; {escape(report['reference'])}</p>"
+        elif not changes and not regions:
+            body += f"<p>{escape(report['sectionLookup'])}</p>"
+        if "publishedAlignment" in report:
+            clock_info = report["publishedAlignment"]
+            body += (f"<p>{clock_info['alignedWords']} words aligned to the isolated vocal using "
+                     f"{escape(clock_info['source'])}, {clock(clock_info['startMs'])}–{clock(clock_info['endMs'])}.</p>")
+        if sections:
+            body += f"<h3>Sections</h3><ul>{sections}</ul>"
+        if differences:
+            body += f"<h3>Word corrections</h3><ul>{differences}</ul>"
+        recordings.append((title,body))
+    return ("<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport "
+            "content='width=device-width, initial-scale=1'><title>Playlist lyric review</title>"
+            "<style>body{font:17px system-ui;max-width:64rem;margin:2rem auto;padding:0 1rem}"
+            "summary{cursor:pointer;padding:.4rem 0}li{margin:.25rem 0}</style><h1>Playlist lyric review</h1>"
+            f"<p>{counts['processed']} of {counts['playlist']} recordings checked. "
+            f"{counts['reference']} have a lyric reference. {counts['edits']} word corrections across {counts['corrected']} recordings. "
+            f"{counts['labeled']} recordings have sections located from a labeled lyric sheet.</p>"
+            + "".join(f"<details><summary>{title}</summary>{body}</details>" for title,body in sorted(recordings))
+            + "</html>")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("recordings", type=Path)
+    parser.add_argument("page", type=Path)
+    args = parser.parse_args()
+    with NamedTemporaryFile("w", dir=args.page.parent, delete=False) as stream:
+        stream.write(render(args.recordings))
+    os.chmod(stream.name, 0o644)
+    os.replace(stream.name, args.page)

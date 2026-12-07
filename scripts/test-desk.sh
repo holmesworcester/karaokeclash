@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 work=$(mktemp -d)
+export KARAOKE_LYRICS_OFFLINE=1 KARAOKE_LYRIC_INDEX="$work/empty-lyric-index"
 trap 'rm -rf "$work"' EXIT
 if [[ ${1:-} != --playlist-installed ]]; then export KARAOKE_SONG_BUILDER_DB="$work/versions.sqlite3"; fi
 cases=(discover -v -s tests -p 'test*.py')

@@ -1,0 +1,432 @@
+"""Batch the provisioned Add Song models, stopping at recording-clock extraction."""
+import collections
+import concurrent.futures
+import fcntl
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import traceback
+import urllib.error
+
+import numpy as np
+
+from audio import DATA
+from downbeats import BeatTracker
+from extraction import check_midi, check_rows
+from import_job import duration
+from import_queue import read, save
+from lyric_sections import section_sheet
+from published_lyrics import playlist_check
+from labeled_lyrics import artist_key, get, title_key
+from published_clock import corroboration
+from scripted_song import (HERE, KIT, PLAN, estimated_key, lyrics, model_command,
+                           split_dettato, vocal_scores, voice_edition)
+import transcript_audit
+from transcript_audit import digest, recognizer
+
+ROOT = DATA / "private/playlist-extraction"
+DOWNLOADS = ROOT.parent / "playlist-masters"
+DESK_SOURCES = ROOT.parent / "linux-four/sources"
+STEMS = ("guide", "backing", "drums", "bass", "guitar", "piano", "other")
+
+
+def read_whisper_json(path):
+    try:
+        return read(path)
+    except UnicodeDecodeError:
+        # Whisper's per-token JSON can split a UTF-8 sequence. Retain the parseable
+        # timing and surrounding words with a replacement marker at invalid bytes.
+        return json.loads(path.read_text(encoding="utf-8", errors="replace"))
+
+
+transcript_audit.read = read_whisper_json
+
+
+def batch_items():
+    supplemental = ROOT / "supplemental.json"
+    items = read(supplemental) if supplemental.is_file() else {}
+    return {**items, **read(DOWNLOADS / "manifest.json")}
+
+
+def log(message):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), message, flush=True)
+
+
+def output(row, item):
+    key = hashlib.sha256((row + "\n" + item["file"] + "\n" + str(item.get("source_id"))).encode()).hexdigest()[:14]
+    name = re.sub(r"[^a-z0-9]+", "-", row.lower()).strip("-")[:80]
+    return ROOT / "recordings" / f"{name}--{key}"
+
+
+def stage(job, label):
+    log(f"{job.name}: {label}")
+
+
+def make_grid(job, master, seconds):
+    path = job / "detected-bars.json"
+    if not path.exists():
+        stage(job, "Beat This")
+        save(path, BeatTracker().measure(master))
+    grid = read(path)
+    for field in ("beats", "downbeats"):
+        times = grid[field]
+        if any(not 0 <= t <= seconds + .04 for t in times) or any(b <= a for a, b in zip(times, times[1:])):
+            raise ValueError(f"Invalid {field} on the source clock")
+    return grid
+
+
+def prepare_stems(job, master):
+    if all((job / (stem + ".wav")).is_file() or (job / (stem + ".wv")).is_file() for stem in STEMS):
+        return
+    stage(job, "HT-Demucs six-source separation")
+    with tempfile.TemporaryDirectory(dir=job) as tmp:
+        folder = Path(tmp)
+        model_command([HERE / "song_models.py", "separate", master, folder])
+        for stem in STEMS:
+            name = stem + ".wav"
+            (folder / name).replace(job / name)
+
+
+def existing_sheets():
+    sheets = {}
+    for path in DESK_SOURCES.glob("*/master.info.json"):
+        lrc = path.with_name("reference.lrc")
+        if lrc.is_file() and path.with_name("master.webm").is_file():
+            try:
+                sheets.setdefault(read(path)["id"], []).append(lrc)
+            except (OSError, KeyError, json.JSONDecodeError):
+                pass
+    return sheets
+
+
+def timed_sheet(job, row, item, master, seconds):
+    marker = job / "lyric-edition.json"
+    if marker.exists():
+        return read(marker)
+    ref = job / "reference.lrc"
+    matched = existing_sheets().get(item.get("source_id"), [])
+    if len(matched) == 1:
+        shelf_master = matched[0].with_name("master.webm")
+        if master.samefile(shelf_master) or digest(master) == digest(shelf_master):
+            shutil.copyfile(matched[0], ref)
+    try:
+        result = lyrics(job, master, row, seconds)
+    except ValueError as error:
+        if not str(error).startswith("No unique edition-matched"):
+            raise
+        return None
+    save(marker, result)
+    return result
+
+
+def recognition_rows(observation, seconds):
+    limit = round(seconds * 1000)
+    rows = []
+    for start, end, word in observation["words"]:
+        start, end = max(0, start), min(limit, end)
+        if not word.strip() or start >= end:
+            continue
+        if rows and rows[-1][1][-1] == [start, end]:
+            rows[-1][0].append(word)
+            rows[-1][1].append([start, end])
+        else:
+            rows.append([[word], [[start, end]]])
+    return rows
+
+
+def time_words(job, guide, row, item, master, seconds):
+    rows_path = job / "rows.json"
+    evidence = job / "lyric-timing.json"
+    if rows_path.is_file() and evidence.is_file():
+        return read(rows_path), read(evidence)
+    stage(job, "Independent vocal recognition")
+    observe, model, model_sha = recognizer(job / "transcript-observations")
+    observation = observe(guide)
+    alignment_error = None
+    try:
+        sheet = timed_sheet(job, row, item, master, seconds)
+    except (urllib.error.URLError, TimeoutError) as error:
+        alignment_error = f"Lyric-sheet lookup unavailable: {error}"
+        sheet = None
+    language = (sheet[2] if sheet else "") or observation["language"]
+    rows = recognition_rows(observation, seconds)
+    evidence_data = dict(method="Whisper word-timing estimates", language=language,
+                         model=model, modelSha256=model_sha)
+    if not rows:
+        evidence_data["method"] = "No words recognized"
+    if sheet:
+        stage(job, "Forced alignment and release estimation")
+        clean, _ = section_sheet((job / "reference.lrc").read_text(encoding="utf-8-sig"))
+        (job / "sung-words.lrc").write_text(clean)
+        try:
+            with tempfile.TemporaryDirectory(dir=job) as tmp:
+                folder = Path(tmp)
+                model_command([HERE / "song_models.py", "align", guide, folder, "--kit", KIT,
+                               "--lrc", job / "sung-words.lrc", "--language", language])
+                aligned = read(folder / "rows.json")
+                check_rows(aligned, seconds)
+                if not aligned:
+                    raise ValueError("Forced alignment returned no lyric words")
+                for name in ("ctc.json", "releases.json"):
+                    (folder / name).replace(job / name)
+                rows = aligned
+            evidence_data.update(method="Forced alignment with release estimates", source=sheet[3])
+        except (ValueError, subprocess.CalledProcessError) as error:
+            alignment_error = f"Forced alignment unavailable: {error}"
+    if not sheet and not alignment_error:
+        alignment_error = "No unique edition-matched synced lyric sheet"
+    if alignment_error:
+        evidence_data["review"] = alignment_error
+    check_rows(rows, seconds)
+    save(rows_path, rows)
+    save(evidence, evidence_data)
+    return rows, evidence_data
+
+
+def extract_notes(job, master, guide, seconds, bpm, language):
+    native = job / "dettato-raw.mid"
+    if not native.exists():
+        stage(job, "Dettato whole-recording MIDI")
+        with tempfile.TemporaryDirectory(dir=job) as tmp:
+            folder = Path(tmp)
+            model_command(["-m", "dettato.cli", "--device", "cpu", master, "-o", folder])
+            (folder / (master.stem + ".json")).replace(job / "dettato-summary.json")
+            (folder / (master.stem + ".mid")).replace(native)
+    ext = split_dettato(native, job)
+    parts = ext["parts"]
+    for stem in STEMS:
+        if stem == "guide":
+            continue
+        ident = "percussion" if stem == "drums" else stem
+        role = {"drums": "percussion", "backing": "accompaniment"}.get(stem, "instrument")
+        part = parts.setdefault(ident, dict(label=stem.title(), role=role))
+        part.update(audio=stem + ".wv", audioSource="HT-Demucs six-source separation")
+    # Basic Pitch's configured entry point expects guide.wav. A resumed job can
+    # recreate that path exactly from the float archive if it still needs it.
+    if not (job / "guide.wav").exists() and not (job / "vocals-notes.json").exists():
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", guide, "-c:a", "pcm_f32le",
+                        job / "guide.wav"], check=True)
+    ext["lyricPart"], voices = vocal_scores(job, None, parts, seconds, bpm, language,
+                                          lambda msg: stage(job, msg))
+    parts[ext["lyricPart"]]["audio"] = "guide.wv"
+    arrangement = job / "all-parts.mid"
+    voice_edition(native, arrangement, 0, seconds, voices, whole=True)
+    ext.update(plan=PLAN, arrangementMidi=arrangement.name)
+    for name in {ext["rawMidi"], ext["arrangementMidi"], *(p["midi"] for p in parts.values() if "midi" in p)}:
+        check_midi(job / name)
+    return ext
+
+
+def pcm_hash(path):
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0",
+               "-c:a", "pcm_f32le", "-f", "hash", "-hash", "sha256", "-"]
+    return subprocess.check_output(command, text=True).strip().partition("=")[2]
+
+
+def archive_stems(job, seconds):
+    stage(job, "Lossless float stem archiving and verification")
+    hashes = {}
+    for stem in STEMS:
+        wav, archive = job / f"{stem}.wav", job / f"{stem}.wv"
+        if wav.is_file():
+            tmp = job / f"{stem}.next.wv"
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", wav,
+                            "-c:a", "wavpack", "-sample_fmt", "fltp", tmp], check=True)
+            checks = pcm_hash(wav), pcm_hash(tmp)
+            if checks[0] != checks[1]:
+                raise ValueError(f"{stem} archive changed PCM")
+            tmp.replace(archive)
+            wav.unlink()
+            hashes[stem] = checks[0]
+        else:
+            hashes[stem] = pcm_hash(archive)
+        if abs(duration(archive) - seconds) > .15:
+            raise ValueError(f"{stem} archive has incorrect duration")
+    save(job / "stems-verified.json", hashes)
+
+
+def attempt(row, item):
+    job = output(row, item)
+    job.mkdir(parents=True, exist_ok=True)
+    with (job / ".lease").open("w") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+        if not (job / "complete.json").is_file():
+            prepare(job, row, item)
+        else:
+            playlist_check(job)
+
+
+def prepare(job, row, item):
+    started = time.monotonic()
+    master = DOWNLOADS / item["file"]
+    seconds = duration(master)
+    if not (job / "source.json").exists():
+        save(job / "source.json", dict(track=row, manifest=item, sha256=digest(master), seconds=seconds))
+    else:
+        if read(job / "source.json")["sha256"] != digest(master):
+            raise ValueError("Recording bytes changed since analysis started")
+    grid = make_grid(job, master, seconds)
+    prepare_stems(job, master)
+    guide = job / "guide.wav"
+    if not guide.is_file():
+        guide = guide.with_suffix(".wv")
+    errors = {}
+    try:
+        rows, timing = time_words(job, guide, row, item, master, seconds)
+    except Exception as error:
+        errors["lyrics"] = str(error)
+        traceback.print_exc()
+    beats = grid["beats"]
+    bars = grid["downbeats"]
+    bpm = float(60 / np.median(np.diff(beats))) if len(beats) > 1 else 120.0
+    try:
+        language = read(job / "lyric-timing.json")["language"] if "lyrics" not in errors else ""
+        ext = extract_notes(job, master, guide, seconds, bpm, language)
+    except Exception as error:
+        errors["midi"] = str(error)
+        traceback.print_exc()
+    if not (job / "stems-verified.json").is_file():
+        archive_stems(job, seconds)
+    if errors:
+        raise ValueError(str(errors))
+    artist, _, title = row.partition(" - ")
+    ext.update(beats=beats, beatSource=grid["beatSource"], detectedGrid=grid)
+    save(job / "analysis.json", dict(title=title, artist=artist, bpm=bpm, downbeats=bars, rows=rows,
+                                      key=estimated_key(job / ext["rawMidi"]), lyricTiming=timing,
+                                      extraction=ext))
+    playlist_check(job)
+    save(job / "complete.json", dict(lyrics=timing["method"], wordCount=sum(len(r[0]) for r in rows),
+                                     beats=len(beats), downbeats=len(bars), parts=len(ext["parts"]),
+                                     elapsedSeconds=round(time.monotonic() - started)))
+    log(f"{row}: verified in {job.name}")
+
+
+def align_published_edition(row, ident):
+    item = batch_items()[row]
+    job = output(row, item)
+    candidate = json.loads(get(f"https://lrclib.net/api/get/{ident}"))
+    with (job / ".lease").open("a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+        meta = read(job / "analysis.json")
+        source = read(job / "source.json")
+        if (candidate["id"] != ident or artist_key(candidate["artistName"]) != artist_key(meta["artist"])
+                or title_key(candidate["trackName"]) != title_key(meta["title"])
+                or abs(candidate["duration"]-source["seconds"]) > 3 or not candidate.get("syncedLyrics")):
+            raise ValueError("Published sheet does not match this artist, title and recording duration")
+        if meta["lyricTiming"]["method"] != "Whisper word-timing estimates":
+            raise ValueError("The published clock upgrade requires independent recognition rows")
+        heard = [(a,b,t) for ws,spans in read(job/"rows.json") for w,(a,b) in zip(ws,spans)
+                 for t in transcript_audit.tokens(w)]
+        with tempfile.TemporaryDirectory(dir=job) as work:
+            dest = Path(work)
+            (dest/"reference.lrc").write_text(section_sheet(candidate["syncedLyrics"])[0])
+            model_command([HERE/"song_models.py", "align", job/"guide.wv", dest, "--kit", KIT,
+                           "--lrc", dest/"reference.lrc", "--language", meta["lyricTiming"]["language"]])
+            rows = read(dest/"rows.json")
+            check_rows(rows,source["seconds"])
+            evidence = corroboration(rows,heard)
+            save(job/"published-clock.json", dict(**evidence, rows=rows, source=f"LRCLIB {ident}",
+                 recordingSha256=source["sha256"], ctc=read(dest/"ctc.json"), releases=read(dest/"releases.json")))
+        playlist_check(job)
+
+
+def verified(row, item):
+    job = output(row, item)
+    return (job / "complete.json").is_file() and (job / "published-form.json").is_file()
+
+
+def failed_attempt(row, item, error):
+    path = output(row, item) / "error.json"
+    history = read(path) if path.exists() else []
+    history.append(dict(time=time.time(), error=str(error)))
+    save(path, history)
+    log(f"{row}: {error}")
+
+
+def available(items, running):
+    for row, item in items.items():
+        if row in running or item["status"] != "ready" or verified(row, item):
+            continue
+        path = output(row, item) / "error.json"
+        history = read(path) if path.is_file() else []
+        if history and (len(history) >= 3 or time.time() - history[-1]["time"] < 300):
+            continue
+        yield row, item
+
+
+def draining_tracks(items):
+    marker = ROOT / "handover.json"
+    if not marker.is_file():
+        return []
+    handover = read(marker)
+    command = Path(f"/proc/{handover['pid']}/cmdline")
+    try:
+        if str(ROOT / "run.py").encode() in command.read_bytes():
+            return [row for row in handover["tracks"] if row in items and not verified(row, items[row])]
+    except FileNotFoundError:
+        pass
+    return []
+
+
+def run(workers):
+    draining = False
+
+    def request_drain(signum, frame):
+        nonlocal draining
+        draining = True
+
+    signal.signal(signal.SIGUSR1, request_drain)
+    with (ROOT / "batch.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        running = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            while True:
+                items = batch_items()
+                for row, (item, future) in list(running.items()):
+                    if future.done():
+                        try:
+                            future.result()
+                        except Exception as error:
+                            traceback.print_exc()
+                            failed_attempt(row, item, error)
+                        del running[row]
+                previous = draining_tracks(items)
+                counts = collections.Counter(item["status"] for item in items.values() if not item.get("supplemental"))
+                complete = sum(verified(row, item) for row, item in items.items() if item["status"] == "ready")
+                save(ROOT / "status.json", dict(downloads=dict(counts), complete=complete,
+                    active=[*previous, *running], updated=time.time()))
+                if complete == len(items) and not running and time.time() - (DOWNLOADS / "manifest.json").stat().st_mtime >= 120:
+                    log(f"All {complete} recordings completed")
+                    return
+                if draining and not running:
+                    log("Paused after active recordings finished")
+                    return
+                if not draining and shutil.disk_usage(ROOT).free >= 16 * 1024**3:
+                    for row, item in available(items, {*previous, *running}):
+                        if len(previous) + len(running) >= workers:
+                            break
+                        running[row] = item, pool.submit(attempt, row, item)
+                time.sleep(5 if running else 35)
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--workers", type=int, default=7)
+    parser.add_argument("--one")
+    parser.add_argument("--lrclib-id", type=int, help="Corroborate a synced edition against the selected recording")
+    args = parser.parse_args()
+    if args.lrclib_id is not None:
+        if not args.one:
+            parser.error("--lrclib-id requires --one")
+        align_published_edition(args.one, args.lrclib_id)
+    elif args.one:
+        attempt(args.one, batch_items()[args.one])
+    else:
+        run(args.workers)

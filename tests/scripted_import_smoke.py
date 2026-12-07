@@ -24,7 +24,7 @@ def main():
             stamp = re.match(r"^\[(\d+):([\d.]+)\]", line)
             if stamp and int(stamp[1])*60+float(stamp[2]) < 36:
                 rows.append(line)
-        clip.with_suffix(".lrc").write_text("[ti:Import test]\n[ar:Test edition]\n[la:en]\n" + "\n".join(rows))
+        clip.with_suffix(".lrc").write_text("[ti:Import test]\n[ar:Test edition]\n[la:en]\n[Verse 1]\n" + "\n".join(rows))
         imports = job / "songs"
         env = dict(os.environ, KARAOKE_IMPORTS=str(imports), KARAOKE_CODEX=str(job/"no-cloud"))
         with (evidence/"worker.log").open("w") as log:
@@ -45,6 +45,9 @@ def main():
         assert {a["id"] for a in patterns["arrangements"]} == {"rawMidi", "arrangementMidi", "parts"}
         audit = json.loads((manifest.parent / full["transcriptAudit"]).read_text())
         assert any(r["matched"] > 10 for r in audit["sources"])
+        assert audit["publishedLyrics"]["source"] == "edition LRC"
+        assert audit["publishedLyrics"]["matchedWords"] > 10
+        assert any(r["kind"] == "verse" for r in full["lyricRegions"])
         assert full["rows"]["lead"] and full["lyricRegions"] and "lyricPatterns" in full
         output = dict(plan=extraction["plan"], bars=len(full["downbeats"])-1,
                       partCount=len(extraction["parts"]), matchedWords=audit["sources"][0]["matched"])

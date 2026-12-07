@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Index a pinned labeled-lyrics Parquet collection for offline playlist imports."""
+import argparse
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+from urllib.request import urlopen
+import zlib
+
+import pyarrow.parquet as pq
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
+from labeled_lyrics import artist_key, title_key
+
+COLLECTION = "theelderemo/genius-lyrics-cleaned"
+REVISION = "2a6c82329e467f3a7be78dee6ed2a90b29d78201"
+
+
+def build(folder, dest):
+    address = f"https://huggingface.co/api/datasets/{COLLECTION}/tree/{REVISION}/data"
+    with urlopen(address, timeout=20) as response:
+        files = json.load(response)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
+        temp = Path(staging)/"index.sqlite3"
+        with closing(sqlite3.connect(temp)) as db:
+            db.execute("pragma journal_mode=off")
+            db.execute("pragma synchronous=off")
+            db.execute("create table sheets (artist text,title text,credit text,name text,lyrics blob)")
+            db.execute("create table provenance (source text)")
+            db.execute("insert into provenance values (?)", (f"{COLLECTION}@{REVISION}",))
+            for item in files:
+                name = Path(item["path"]).name
+                path = folder/name
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != item["lfs"]["oid"]:
+                        raise ValueError(f"Invalid checksum for {name}")
+                for batch in pq.ParquetFile(path).iter_batches(batch_size=4096, columns=["artist","title","lyrics"]):
+                    rows = zip(*(col.to_pylist() for col in batch.columns))
+                    db.executemany("insert into sheets values (?,?,?,?,?)",
+                                   ((artist_key(a),title_key(t),a,t,zlib.compress(text.encode(),1))
+                                    for a,t,text in rows if a and t and text))
+                print(name, flush=True)
+            db.execute("create index song on sheets (artist,title)")
+            db.commit()
+        os.replace(temp, dest)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("parquet_directory", type=Path)
+    parser.add_argument("database", type=Path)
+    args = parser.parse_args()
+    build(args.parquet_directory, args.database)
