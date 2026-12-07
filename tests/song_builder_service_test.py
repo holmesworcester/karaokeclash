@@ -34,6 +34,12 @@ class ServiceTest(unittest.TestCase):
                 self.assertTrue(app.chant_match(lead)["parts"])
                 writer.commit()
                 self.assertTrue(next(r["favorite"] for r in app.catalog() if r["id"] == self.song))
+            # A contended optimization must not turn a successful ranking into HTTP 500.
+            with closing(app.prepared.connection()) as cache_writer:
+                cache_writer.execute("BEGIN IMMEDIATE")
+                rows = app.rhythm_candidates(lead, instrument=lead["parts"][0]["id"])
+                self.assertTrue(rows)
+                cache_writer.rollback()
 
     def req(self, path, data=None, *, base=None, **headers):
         host = urlsplit(base or os.environ["BUILDER_TEST_URL"])

@@ -58,11 +58,18 @@ class Prepared:
 
     def write(self, kind, song, scope, stamp, value):
         payload = zlib.compress(json.dumps(value, ensure_ascii=False, allow_nan=False).encode(), 1)
-        with closing(self.connection()) as db, db:
-            db.execute(
-                "INSERT OR REPLACE INTO prepared_matches VALUES (?,?,?,?,?)",
-                (kind, song, scope, stamp, payload),
-            )
+        try:
+            with closing(self.connection()) as db, db:
+                # This result is already available to the caller. Another worker
+                # can persist it on the next visit if the cache writer is busy.
+                db.execute("PRAGMA busy_timeout=250")
+                db.execute(
+                    "INSERT OR REPLACE INTO prepared_matches VALUES (?,?,?,?,?)",
+                    (kind, song, scope, stamp, payload),
+                )
+        except sqlite3.OperationalError as exc:
+            if (getattr(exc, "sqlite_errorcode", 0) & 255) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
 
     def mix_path(self, song, draft):
         token = digest(
