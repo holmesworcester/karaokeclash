@@ -10,7 +10,9 @@ from functools import lru_cache
 import math
 from statistics import median
 
-from song_builder_audio import bar_phase
+import numpy as np
+
+from song_builder_audio import bar_phase, bar_time
 
 BEAT = 24
 BAR = BEAT * 4
@@ -53,6 +55,144 @@ def _eligible_words(notes, section):
         if i < len(windows) and windows[i][0] < b and windows[i][0] <= a + WORD_ONSET_GRACE_SECONDS:
             yield a, b, text
 
+
+
+MIN_ATTACK_SECONDS = .125
+_CLOCK_EPSILON = 1e-8
+_STREAMS = ("word", "voice", "combined")
+
+
+def _attack_pattern(grid, section, note_spans):
+    # Match the dry singer gate. Pitches sounding at the same time are one
+    # entrance; touching notes can re-attack. Carrier changes never enter here.
+    gates = []
+    for a, b in sorted(note_spans):
+        if gates and (a == gates[-1][0] or a < gates[-1][1] - 1e-7):
+            gates[-1] = (gates[-1][0], max(b, gates[-1][1]))
+        else:
+            gates.append((a, b))
+    words = [(max(a, section["start"]), min(b, section["end"])) for text, a, b in section["words"]
+             if text.strip() and a < section["end"] and b > section["start"] and b > a]
+    starts = [a for a, _ in gates]
+    matched = set()
+    for a, b in sorted(words):
+        lo, hi = bisect_left(starts, a - WORD_ONSET_GRACE_SECONDS), bisect_right(starts, a + WORD_ONSET_GRACE_SECONDS)
+        # A word alignment and its pitched vowel may start a few ms apart.
+        # Coalesce at most one corresponding gate, preserving every other attack.
+        possible = (i for i in range(lo, hi) if i not in matched and gates[i][0] < b and gates[i][1] > a)
+        i = min(possible, key=lambda j: abs(starts[j] - a), default=None)
+        if i is not None:
+            matched.add(i)
+    combined = words + [span for i, span in enumerate(gates) if i not in matched]
+    stride = max(1, section["endBar"] - section["startBar"])
+    streams = []
+    smallest = (float("inf"), 0., 0.)
+    periodic = float("inf")
+    edge_a, edge_b = float("inf"), -float("inf")
+    for spans in (words, gates, combined):
+        unique = {}
+        for a, b in spans:
+            unique[a] = max(b, unique.get(a, b))
+        phases = [(bar_phase(grid, a) - section["startBar"], bar_phase(grid, b) - section["startBar"])
+                  for a, b in sorted(unique.items())]
+        streams.append(phases)
+        if phases:
+            edge_a, edge_b = min(edge_a, phases[0][0]), max(edge_b, phases[-1][0])
+            # Include the wrap even if the section has only one attack.
+            cyclic = sorted({a % stride for a, _ in phases})
+            periodic = min(periodic, cyclic[0] + stride - cyclic[-1],
+                           min((b - a for a, b in zip(cyclic, cyclic[1:])), default=stride))
+        for (a, _), (b, _) in zip(phases, phases[1:]):
+            if b - a < smallest[0]:
+                smallest = (b - a, a, b)
+    return dict(sourceBars=stride, streams=streams,
+                witness=list(smallest[1:]) if math.isfinite(smallest[0]) else None,
+                periodic=periodic if math.isfinite(periodic) else None,
+                bounds=[edge_a, edge_b] if math.isfinite(edge_a) else None)
+
+
+def vocal_attack_pattern(source, section, voice):
+    notes = ((max(a, section["start"]), min(b, section["end"])) for a,b,_,v in voice["notes"]
+             if v > 0 and a < section["end"] and b > section["start"] and b > a)
+    return _attack_pattern(source["bars"], section, notes)
+
+
+def _distinct(times):
+    ordered = np.unique(times)
+    if len(ordered) < 2:
+        return ordered
+    return ordered[np.r_[True, np.diff(ordered) > _CLOCK_EPSILON]]
+
+
+def _project_attacks(target, pattern, start_bar, end_bar, rate, offset_beats, repeat):
+    # Use the renderer's native bar positions, clip bounds and repetition period.
+    # Quantizing to grid ticks here would misclassify a 124 ms entrance as 125 ms.
+    bars = np.asarray(target["bars"], dtype=float)
+    origin = start_bar + offset_beats / 4
+    step = pattern["sourceBars"] / rate
+    cycles = max(0, math.ceil((end_bar - origin) / step - 1e-12)) if repeat else int(origin < end_bar)
+    shifts = origin + np.arange(cycles)[:, None] * step
+    low, high = max(0., bars[start_bar]), min(target["seconds"], bars[end_bar])
+    result = []
+    lo, hi = bar_phase(bars, low), bar_phase(bars, high)
+    for stream in pattern["streams"]:
+        if not stream or not cycles:
+            result.append(np.empty(0))
+            continue
+        native = np.asarray(stream) / rate
+        starts = (shifts + native[:, 0]).ravel()
+        ends = (shifts + native[:, 1]).ravel()
+        # Clipping in bar phase prevents edge clamping by np.interp from
+        # resurrecting an entrance outside this part or the recording.
+        inside = (starts < hi) & (ends > lo)
+        phase = np.maximum(starts[inside], lo)
+        i = np.clip(np.floor(phase).astype(int), 0, len(bars) - 2)
+        times = bars[i] + (phase - i) * (bars[i+1] - bars[i])
+        result.append(_distinct(times))
+    return result
+
+
+def speed_window(target, pattern, start_bar, end_bar, rate=1, offset_beats=0, repeat=False, previous=None):
+    """Return (first,last) onsets for words, gate, reconciled streams; None means too fast."""
+    streams = _project_attacks(target, pattern, start_bar, end_bar, rate, offset_beats, repeat)
+    previous = previous or (None,) * 3
+    first, last = [], []
+    for times, before in zip(streams, previous):
+        if len(times):
+            if (before is not None and _CLOCK_EPSILON < times[0] - before < MIN_ATTACK_SECONDS - _CLOCK_EPSILON
+                    or np.any(np.diff(times) < MIN_ATTACK_SECONDS - _CLOCK_EPSILON)):
+                return None
+            first.append(float(times[0]))
+            last.append(float(times[-1]))
+        else:
+            first.append(None)
+            last.append(before)
+    return tuple(first), tuple(last)
+
+
+def draft_speed_violations(target, sources, parts):
+    """Report every sub-125 ms interval per singer, including across source/part boundaries."""
+    patterns, lanes = {}, {}
+    for part in parts:
+        key = part["sourceSong"], part["section"], part["voice"]
+        if key not in patterns:
+            source = sources[key[0]]
+            section = next(s for s in source["sections"] if s["id"] == key[1])
+            voice = next(v for v in source["voices"] if v["id"] == key[2])
+            patterns[key] = vocal_attack_pattern(source, section, voice)
+        lane = lanes.setdefault(part["mic"], [[], [], []])
+        projected = _project_attacks(target, patterns[key], part["startBar"], part["endBar"],
+                                     part.get("rate", 1), part.get("offsetBeats", 0), part.get("repeat", False))
+        for stream, times in zip(lane, projected):
+            stream.extend(times)
+    violations = []
+    for mic, streams in lanes.items():
+        for kind, stream in zip(_STREAMS, streams):
+            times = _distinct(stream)
+            for i in np.flatnonzero(np.diff(times) < MIN_ATTACK_SECONDS - _CLOCK_EPSILON):
+                a, b = float(times[i]), float(times[i+1])
+                violations.append(dict(mic=mic, kind=kind, start=a, end=b, gap=b-a))
+    return violations
 
 def _variants(notes, words, bars):
     # Count physical source entrances once at native resolution. Double time
@@ -130,6 +270,7 @@ def donor_profile(song):
             stride = max(1, sec["endBar"] - sec["startBar"])
             result["phrases"].append(dict(section=sec["id"], voice=voice["id"], sectionLabel=sec["label"],
                                           voiceLabel=voice["label"], sourceBars=stride,
+                                          attacks=_attack_pattern(grid, sec, source_notes),
                                           variants=_variants(notes, words, stride)))
     return result
 
@@ -194,6 +335,7 @@ def _subdivision(hits):
 
 
 def _target(song, instrument_ids, first, end):
+    bars = song["bars"]
     end = len(song["bars"]) - 1 if end is None else end
     if not 0 <= first < end < len(song["bars"]):
         raise ValueError("Choose a valid range on the target recording")
@@ -225,7 +367,7 @@ def _target(song, instrument_ids, first, end):
         # Detected beat counts do not establish a time signature.
         if label not in ("sparse", "mixed attacks"):
             label = f"1/{round(BAR / stride)} of a measured bar"
-    return dict(first=first, end=end, ticks=(end - first) * BAR, hits=hits, close=_near(hits),
+    return dict(clock=song, first=first, end=end, minBar=min(b-a for a,b in zip(bars[first:end], bars[first+1:end+1])), ticks=(end - first) * BAR, hits=hits, close=_near(hits),
                 tight=_near(hits, 1), count=len(ticks), gates=gates, voiced=gates.bit_count(), active=active,
                 shortField=2 if stride and stride <= BEAT * .4 else 3,
                 held=median(durations) >= BEAT * .85 and (not stride or stride >= BEAT),
@@ -258,7 +400,35 @@ def _tile(bits, period, count):
     return result
 
 
-def _best(target, phrase):
+def _safe_fit(target, phrase, rate, offset, previous):
+    pattern = phrase["attacks"]
+    song = target["clock"]
+    first, end = target["first"], target["end"]
+    origin = first + offset / 4
+    lo = max(0., song["bars"][first])
+    hi = min(song["seconds"], song["bars"][end])
+    if not pattern["bounds"]:
+        return False
+    # Cheap exact bounds handle the common cases without expanding hundreds
+    # of repeats per candidate. Only ambiguous tempo changes need full projection.
+    witness = pattern["witness"]
+    if witness:
+        a, b = (bar_time(song["bars"], origin + phase / rate) for phase in witness)
+        if lo <= a < b < hi and _CLOCK_EPSILON < b - a < MIN_ATTACK_SECONDS - _CLOCK_EPSILON:
+            return False
+    earliest = bar_time(song["bars"], origin + pattern["bounds"][0] / rate)
+    has_gate = (pattern["streams"][1] and
+                bar_time(song["bars"], origin + pattern["streams"][1][0][0] / rate) < hi)
+    clears_seam = all(t is None or earliest - t >= MIN_ATTACK_SECONDS - _CLOCK_EPSILON
+                      for t in (previous or ()))
+    if (has_gate and lo <= earliest < hi and clears_seam and
+            pattern["periodic"] * target["minBar"] / rate >= MIN_ATTACK_SECONDS - _CLOCK_EPSILON):
+        return True
+    bounds = speed_window(song, pattern, first, end, rate, offset, True, previous)
+    return bounds is not None and bounds[0][1] is not None
+
+
+def _best(target, phrase, previous=None):
     n, target_hits = target["ticks"], target["hits"]
     window = (1 << n) - 1
     best = None
@@ -300,7 +470,7 @@ def _best(target, phrase):
             confidence = 1 - extrapolated * uncertainty
             raw_score = value
             value *= confidence
-            if best is None or value > best["score"]:
+            if (best is None or value > best["score"]) and _safe_fit(target, phrase, rate, offset, previous):
                 best = dict(score=value, rate=rate, phaseBeats=offset, attackCoverage=attack,
                             directCoverage=direct, hitPrecision=precision, durationCoverage=duration, tightCoverage=tight, rawScore=raw_score,
                             sourceConfidence=confidence, observedWordHits=variant["observedWordHits"],
@@ -337,12 +507,12 @@ def _summary(target, profile, phrase, best):
                        f"{best['observedWordHits']} timed word entrances in the source.")
 
 
-def rank_phrases(target, profile, limit=10, instrument_ids=None, first_bar=0, end_bar=None):
+def rank_phrases(target, profile, limit=10, instrument_ids=None, first_bar=0, end_bar=None, previous=None):
     """Rank all eligible sections/voices of one donor against a target bar range."""
     reference = _target(target, instrument_ids, first_bar, end_bar)
     if reference is None:
         return []
-    ranked = [(p, _best(reference, p)) for p in profile["phrases"]]
+    ranked = [(p, fit) for p in profile["phrases"] if (fit := _best(reference, p, previous)) is not None]
     ranked.sort(key=lambda item: -item[1]["score"])
     return [_summary(reference, profile, p, score) for p, score in ranked[:limit]]
 
@@ -359,7 +529,7 @@ def rank_donors(target, profiles, limit=10, instrument_ids=None, first_bar=0, en
         best = None
         for phrase in profile["phrases"]:
             fit = _best(reference, phrase)
-            if best is None or fit["score"] > best[1]["score"]:
+            if fit is not None and (best is None or fit["score"] > best[1]["score"]):
                 best = phrase, fit
         if best is not None:
             ranked.append((profile, *best))

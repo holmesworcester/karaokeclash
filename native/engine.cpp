@@ -1,6 +1,7 @@
 // The PipeWire/JACK graph supplies planar 48 kHz audio. This callback never
 // enters Python, allocates, decodes a file, takes a mutex or waits for the GPU.
 #include "FourMixer.h"
+#include "DjEffects.h"
 #include "TempoWarp.h"
 #include "character.h"
 #include "TestSinger.h"
@@ -93,6 +94,7 @@ struct Timeline {
 };
 struct Engine {
     FourMixer mix;
+    DjEffects dj;
     CharacterLane characters[4];
     jack_client_t *client = nullptr;
     jack_port_t *in[4]{}, *out[2]{};
@@ -251,25 +253,34 @@ struct Engine {
             const int owner = run ? t->lane.load() : -1;
             const bool audibleBed = run && t->backingEnabled.load() &&
                 (owner < 0 || !(mutedBackings.load() & (1u << owner)));
+            Block musicLeft{}, musicRight{};
             mix.renderCaptured(
                 left + at, right + at, size,
                 [this](unsigned i, float *p, unsigned n) { characters[i].process(p, n); }, test,
-                audibleBed && t->carrierBacking ? owner : -1);
+                audibleBed && t->carrierBacking ? owner : -1, musicLeft, musicRight);
             if (audibleBed && t->recordedBacking) {
                 bool vocal = guide.load();
                 for (unsigned i = 0; i < size; ++i) {
                     double cursor = pos + i*speed;
                     float stereo[2];
                     backingWarp.read<2>(t->audio->bed.data(), t->start, t->end, cursor, speed, stereo);
+                    musicLeft[i] += stereo[0]/32768.f;
+                    musicRight[i] += stereo[1]/32768.f;
                     if (vocal && t->vocalAt(std::llround(cursor)) && !t->audio->guide.empty()) {
                         float guide[2];
                         guideWarp.read<2>(t->audio->guide.data(), std::max(t->start, t->voiceStart),
                                           std::min<int64_t>(t->voiceEnd, t->audio->guide.size()/2),
                                           cursor, speed, guide);
-                        for (int c=0; c<2; ++c) stereo[c] += .8f*guide[c];
+                        left[at+i] += .8f*guide[0]/32768.f;
+                        right[at+i] += .8f*guide[1]/32768.f;
                     }
-                    left[at+i] += stereo[0]/32768.f;
-                    right[at+i] += stereo[1]/32768.f;
+                }
+            }
+            dj.process(musicLeft.data(), musicRight.data(), size);
+            if (audibleBed) {
+                for (unsigned i = 0; i < size; ++i) {
+                    left[at+i] += musicLeft[i];
+                    right[at+i] += musicRight[i];
                 }
             }
             if (run) clock += size * step;
@@ -351,10 +362,21 @@ int desk_route(Engine *e, int capture, int i, const char *name) {
     auto self = jack_port_name(port);
     if (*name && jack_port_connected_to(port, name))
         return 0;
-    jack_port_disconnect(e->client, port);
     if (!*name)
-        return 0;
-    return capture ? jack_connect(e->client, name, self) : jack_connect(e->client, self, name);
+        return jack_port_connected(port) ? jack_port_disconnect(e->client, port) : 0;
+    // Keep the working route if a controller selects a port that just disappeared.
+    auto previous = jack_port_get_all_connections(e->client, port);
+    int result = capture ? jack_connect(e->client, name, self) : jack_connect(e->client, self, name);
+    if (previous) {
+        for (unsigned j = 0; !result && previous[j]; ++j) {
+            if (capture)
+                jack_disconnect(e->client, previous[j], self);
+            else
+                jack_disconnect(e->client, self, previous[j]);
+        }
+        jack_free(previous);
+    }
+    return result;
 }
 int desk_status(Engine *e, int which) {
     return which == 0 ? e->period.load() : which == 1 ? e->xruns.load() : e->offline.load();
@@ -524,9 +546,23 @@ int desk_export_notes(Engine *e, const char *anchor, int version, int *out, int 
     return count;
 }
 int desk_has_carrier(Engine *e, const char *anchor) { return e->carrier(anchor) != nullptr; }
+void desk_mic_volume(Engine *e, int lane, float gain) {
+    if (lane >= 0 && lane < int(lanes) && std::isfinite(gain))
+        e->mix.lane[lane].volume = std::clamp(gain, 0.f, 2.f);
+}
+void desk_dj(Engine *e, int control, float value) { e->dj.set(control, value); }
+// Registered once during DeskAudio construction, before activating the audio client.
+void desk_register_voice_preset(Engine *e, int voice, const double *params) {
+    if (namedVoice(voice)) e->mix.voicePresets[firstVoicePreset-voice]=BuilderSound(params);
+}
 void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int flags, const float *v) {
     auto &l = e->mix.lane[i];
     const Score *score=e->carrier(anchor);
+    if (namedVoice(voice)) {
+        const auto engine=e->mix.voicePresets[firstVoicePreset-voice].engine;
+        if (engine==BuilderEngine::Tal || engine==BuilderEngine::Chorale)
+            l.effect.prepareBuilderPlugin(engine==BuilderEngine::Chorale);
+    }
     if (score && score->builder && voice==1) {
         if (score->builder->needsTal) l.effect.prepareBuilderPlugin(false);
         if (score->builder->needsChorale) l.effect.prepareBuilderPlugin(true);

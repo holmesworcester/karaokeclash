@@ -8,6 +8,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gtk, Pango
 
+from backing_loops import family_key
 from playlist import Playlist, searchable
 
 SONG = Gtk.TargetEntry.new("application/x-karaoke-song", Gtk.TargetFlags.SAME_APP, 0)
@@ -17,11 +18,63 @@ _EDITION = r"(?:original(?: studio)?(?: album)?|studio(?: album)?|album) (?:vers
 _EDITION_SUFFIX = re.compile(rf"(?:\s*\({_EDITION}\)|\s*\[{_EDITION}\]|\s+[-–—]\s+{_EDITION})\s*$", re.I)
 
 
-class SongLibrary(Playlist):
-    def __init__(self):
-        super().__init__("Song library", "Search songs or artists", lambda key: None)
+def context_key(event):
+    return event.keyval == Gdk.KEY_Menu or (
+        event.keyval == Gdk.KEY_F10 and event.state & Gdk.ModifierType.SHIFT_MASK)
 
+
+def touch_context(widget, open_menu):
+    gesture = Gtk.GestureLongPress.new(widget)
+    # GTK starts a touch drag after its own hold delay. Open row actions first;
+    # a moving finger still cancels the hold and drags normally.
+    gesture.set_property("delay-factor", .7)
+    gesture.set_touch_only(True)
+    gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+    def held(gesture, x, y):
+        if open_menu(x, y):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+
+    gesture.connect("pressed", held)
+    return gesture
+
+
+class SongLibrary(Playlist):
+    def __init__(self, enqueue=None):
+        super().__init__("Song library", "Search songs, artists or lyrics", lambda key: None)
+        self.enqueue = enqueue
+        self.open_actions = None
+        self.search.set_name("library.search")
+        self.rows.set_name("library.song")
+        self.rows.set_activate_on_single_click(False)
+        self.rows.connect("key-press-event", self.result_key)
+        self.rows.connect("popup-menu", lambda *_: self.selected_menu())
+        self.search.connect("activate", self.search_activate)
+
+        self.browse_song = None
         self.request_rows = {}
+
+    def selected_key(self):
+        return getattr(self.rows.get_selected_row(), "key", None)
+
+    def selected_menu(self):
+        row = self.items.get(self.selected_key())
+        if row and row.get_child_visible() and self.open_actions:
+            return self.open_actions(row, row.get_allocated_width() // 2, row.get_allocated_height() // 2)
+        return False
+
+    def result_key(self, _, event):
+        if context_key(event):
+            return self.selected_menu()
+        if self.enqueue and event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            return self.enqueue(self.selected_key())
+        return False
+
+    def search_activate(self, *_):
+        key = self.selected_key() or next((k for k, row in self.items.items() if row.get_child_visible()), None)
+        if self.enqueue and key:
+            self.rows.select_row(self.items[key])
+            self.enqueue(key)
 
     def show_requests(self, records, action):
         # Only user-visible changes rebuild a row, preserving an expanded prompt
@@ -54,6 +107,7 @@ class SongLibrary(Playlist):
                 prompt = Gtk.Expander()
                 preview = Gtk.Label(label=notes, xalign=0, ellipsize=Pango.EllipsizeMode.END,
                                     width_chars=1, max_width_chars=18)
+                prompt.set_name("library.request." + job.name.replace("-", "_") + ".notes")
                 prompt.set_label_widget(preview)
                 prompt.set_label_fill(True)
                 full = Gtk.Label(label=notes, xalign=0, wrap=True, selectable=True, max_width_chars=23)
@@ -67,6 +121,7 @@ class SongLibrary(Playlist):
                 caption = "Retry" if again else "Cancel"
                 control = Gtk.Button.new_from_icon_name("view-refresh-symbolic" if again else "window-close-symbolic",
                                                         Gtk.IconSize.MENU)
+                control.set_name("library.request." + job.name.replace("-", "_") + "." + caption.lower())
                 control.set_relief(Gtk.ReliefStyle.NONE)
                 control.set_valign(Gtk.Align.START)
                 control.get_accessible().set_name(caption)
@@ -82,34 +137,102 @@ class SongLibrary(Playlist):
             self.request_rows[job] = row
             row.show_all()
 
-    def show_catalog(self, songs, loops):
+    def show_catalog(self, songs, loops, midi_available=None, extra=None, versions=None):
         entries = []
         for key in loops:
             song = songs[key]
             title = _EDITION_SUFFIX.sub("", song["title"]) or song["title"]
             entries.append((key, title, song.get("artist", ""), ""))
+        entries.extend((key, song["title"], song["artist"], "") for key, song in (extra or {}).items())
         self.refill(sorted(entries, key=lambda row: (row[1].casefold(), row[2].casefold())))
-        for key in loops:
+        families = {}
+        for key, song in songs.items():
+            families.setdefault(family_key(song), []).append(song)
+        for key, options in loops.items():
+            row = self.items[key]
+            # Index the already-loaded lyric sheets, including alternate cuts,
+            # once per catalog refresh. Typing never reads a media file.
+            editions = families[family_key(songs[key])]
+            words = " ".join(word for song in editions for lines in song.get("rows", {}).values()
+                             for phrase, _ in lines for word in phrase)
+            row.terms += " " + searchable(songs[key]["title"] + " " + words)
+            guide = any(song.get("guide") and song["guide"].is_file() for song in editions)
+            midi = (midi_available(key) if midi_available is not None else bool(songs[key].get("score")))
+            has_sections = any(option.startswith("section/") for option in options)
+            self.features(row, guide, midi, has_sections)
             request = songs[key].get("importRequest")
             if request:
-                row = self.items[key]
                 prompt = request["notes"]
                 row.terms += " " + searchable(request["source"] + " " + prompt)
                 row.set_tooltip_text("\n".join(filter(None, (row.get_accessible().get_name(), request["source"], prompt))))
+            estimate = songs[key].get("keyDetection", {})
+            if "disagreesWith" in estimate:
+                hint = f'Saved key: {estimate["disagreesWith"]} · Detected: {estimate["key"]} ({estimate["confidence"]:.0%})'
+                row.set_tooltip_text("\n".join(filter(None, (row.get_tooltip_text(), hint))))
+        for key, song in (extra or {}).items():
+            row = self.items[key]
+            row.terms += " " + searchable(song.get("words", ""))
+            self.features(row, *song["available"])
+        if versions:
+            for key, row in self.items.items():
+                row.terms += " " + searchable(" ".join(name for _, name, _ in versions(key)))
         self.rows.invalidate_filter()
+
+    @staticmethod
+    def features(row, vocals, midi, sections):
+        box = row.get_child().get_child()
+        box.set_orientation(Gtk.Orientation.HORIZONTAL)
+        box.set_spacing(5)
+        names = []
+        for present, icon, label in ((vocals, "audio-input-microphone-symbolic", "Vocals"),
+                                     (midi, "audio-x-generic-symbolic", "MIDI"),
+                                     (sections, "view-list-symbolic", "Sections")):
+            if present:
+                image = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU)
+                image.set_tooltip_text(label)
+                box.pack_end(image, False, False, 0)
+                image.show()
+                names.append(label)
+        description = " · ".join(names) or "Backing only"
+        row.get_accessible().set_description(description)
+        row.set_tooltip_text(row.get_accessible().get_name() + "\n" + description)
 
     def refill(self, entries):
         super().refill(entries)
         for key, row in self.items.items():
             # Imported song IDs can end in /full. Search the displayed song and artist.
             row.terms = searchable(row.get_accessible().get_name())
+            for label in row.get_child().get_children():
+                label.set_max_width_chars(28)
             source = Gtk.EventBox()
             content = row.get_child()
             row.remove(content)
             source.add(content)
             row.add(source)
             source.show_all()
-            source.connect("button-press-event", lambda _, event, r=row: self.rows.select_row(r) or False)
+            def context(x, y, r=row, widget=source):
+                self.rows.select_row(r)
+                return bool(self.open_actions and self.open_actions(widget, x, y))
+
+            def press(_, event, r=row, show=context):
+                if event.button == Gdk.BUTTON_SECONDARY:
+                    return show(event.x, event.y)
+                self.rows.select_row(r)
+                return False
+
+            source.connect("button-press-event", press)
+            source.hold = touch_context(source, context)
+            if self.enqueue:
+                # Browsing a result is silent, including when it is already selected.
+                gesture = Gtk.GestureMultiPress.new(source)
+                gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+                def released(g, n, x, y, k=key):
+                    if n == 1 and self.browse_song:
+                        self.browse_song(k)
+                    elif n == 2:
+                        self.enqueue(k)
+                gesture.connect("released", released)
+                source.tap = gesture
             source.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [SONG], Gdk.DragAction.COPY)
             source.connect("drag-begin", self.show_drag_preview)
             source.connect("drag-data-get", self.drag_song, key)

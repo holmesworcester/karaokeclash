@@ -10,6 +10,7 @@ import weakref
 import numpy as np
 
 from backing_loops import PRESETS, family_key
+from song_voice_presets import LIVE_VOICES, SOUNDS
 from desk_catalog import DeskCatalog, model_part
 from midi_catalog import current_song, exempt
 from carrier import prepare_score
@@ -50,6 +51,7 @@ class DeskAudio(Audio):
             "score": (None, (P, S, D, SP, I)),
             "backing_score_with_melody": (None, (P, S, S, S, C.POINTER(I), I, D, D, D, C.POINTER(D), I, D, I, I, FP, C.POINTER(I), I)),
             "builder_plugin": (I, (P, I, I)),
+            "register_voice_preset": (None, (P, I, C.POINTER(D))),
             "builder_score_voiced": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, C.POINTER(D), D, C.POINTER(D), I)),
             "builder_score_carrier": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, C.POINTER(D), D, C.POINTER(D), I, C.POINTER(D), I)),
             "builder_score": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, D, C.POINTER(D), I)),
@@ -80,6 +82,8 @@ class DeskAudio(Audio):
             "hear": (I, (P, I, I)),
             "hearing": (I, (P, I)),
             "peak": (F, (P, I)),
+            "mic_volume": (None, (P, I, F)),
+            "dj": (None, (P, I, F)),
             "master": (None, (P, F, I)),
             "buffer": (None, (P, I)),
             "collect": (None, (P,)),
@@ -125,6 +129,8 @@ class DeskAudio(Audio):
             f.restype, f.argtypes = result, args
         self.ptr = self.lib.desk_new()
         self._free_engine = weakref.finalize(self, self.lib.desk_free, self.ptr)
+        for voice, key in LIVE_VOICES.items():
+            self.call("register_voice_preset", voice, (D * 16)(*SOUNDS[key].parameters()))
         self.opened = False
         self.imported = set()
         self.backing_ids = {}
@@ -458,7 +464,7 @@ class DeskAudio(Audio):
             len(guide) // 2 if guide is not None else 0,
             round(start * 48000),
             round(end * 48000),
-            True,
+            region.get("loop", True),
             region["bpm"],
             round(a * 48000),
             round(b * 48000),

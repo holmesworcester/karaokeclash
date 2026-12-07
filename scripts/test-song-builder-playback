@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+work=$(mktemp -d)
+service=
+cleanup() {
+    if [[ -n $service ]]; then kill "$service" 2>/dev/null || true; wait "$service" 2>/dev/null || true; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+evidence=${BUILDER_TEST_EVIDENCE:-build/evidence/song-builder/saved-playback}
+mkdir -p "$evidence"
+if [[ -n ${SONG_BUILDER_BASE:-} ]]; then
+    base="$SONG_BUILDER_BASE"
+    manifest=${SONG_BUILDER_MANIFEST:?Set the saved versions manifest when verifying a running builder}
+else
+    zone=${KARAOKE_MIDI_ZONE:-/mnt/storage/holmes-karaoke/tracks/midi-zone}
+    export KARAOKE_SONG_BUILDER_DB="$work/versions.sqlite3"
+    manifest="$work/manifest.json"
+    /usr/bin/python3 scripts/seed-song-builder-examples.py --zone "$zone" --db "$KARAOKE_SONG_BUILDER_DB" --manifest "$manifest" --song "${SONG_BUILDER_CASE:-all}"
+    /usr/bin/python3 linux-four/song_builder.py --zone "$zone" --port 0 >"$work/port" 2>"$evidence/service.log" &
+    service=$!
+    for _ in {1..300}; do
+        if [[ -s $work/port ]]; then break; fi
+        if ! kill -0 "$service" 2>/dev/null; then cat "$evidence/service.log"; exit 1; fi
+        sleep .1
+    done
+    read -r port <"$work/port"
+    base="http://127.0.0.1:$port/"
+fi
+cp midi-zone/{package.json,package-lock.json} "$work/"
+npm ci --prefix "$work" --no-audit --no-fund
+export NODE_PATH="$work/node_modules"
+node tests/song-builder-saved-playback.cjs "$base" "$manifest" "$evidence" "${SONG_BUILDER_CASE:-}"

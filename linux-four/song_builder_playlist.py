@@ -6,13 +6,31 @@ from pathlib import Path
 
 from lyric_sections import karaoke_data
 from midi_reference import read_parts
-from song_builder_audio import sections_from_cut
+from song_builder_audio import lead_words, sections_from_cut
 
 PREFIX = "playlist-"
 
 
 def read(path):
     return json.loads(path.read_bytes())
+
+
+def midi_lane(identifier, label, tracks):
+    # Keep the saved carrier ID and its original sorted notes. Compound source
+    # files can change patch while an earlier note is still sounding.
+    tracks = [track for track in tracks if track["notes"]]
+    patches = {(t["channel"], t["bank"], t["program"]) for t in tracks}
+    if len(patches) == 1:
+        channel, bank, program = patches.pop()
+        return dict(id=identifier, label=label, channel=channel, bank=bank, program=program,
+                    notes=sorted(n for t in tracks for n in t["notes"]))
+    assigned = sorted((n, (t["channel"], t["bank"], t["program"])) for t in tracks for n in t["notes"])
+    indices = {}
+    for index, (_, patch) in enumerate(assigned):
+        indices.setdefault(patch, []).append(index)
+    return dict(id=identifier, label=label, notes=[n for n,_ in assigned],
+                presets=[dict(channel=ch, bank=bank, program=pg, indices=ix)
+                         for (ch,bank,pg),ix in indices.items()])
 
 
 class FinishedRecordings:
@@ -69,13 +87,19 @@ class FinishedRecordings:
         if regions:
             aligned["lyricRegions"] = regions
         cut.update(karaoke_data(aligned, cut))
+        # Preserve the actual lead lane when a multivoice edition has one.
+        lanes = aligned["rows"]
+        lead = lanes.get(data.get("extraction", {}).get("lyricPart"), lanes.get("lead"))
+        lead_lines = cut["lyricLines"] if lead is None else [
+            [[word, a, b] for word, (a, b) in zip(tokens, spans)] for tokens, spans in lead
+        ]
         detector = data.get("extraction", {}).get("detectedGrid", {})
         counts = detector.get("beatsPerBar", []) if isinstance(detector, dict) else []
         observed = {}
         if isinstance(detector, dict) and detector.get("downbeats") == data["downbeats"]:
             observed = {str(leading+i): n for i, n in enumerate(counts) if isinstance(n, int) and n > 0}
         return dict(bars=grid, firstBar=1-leading, seconds=seconds, sections=sections_from_cut(cut),
-                    observedBeatsByBar=observed)
+                    leadWords=lead_words(lead_lines, seconds), observedBeatsByBar=observed)
 
     def lyric_lines(self, song):
         rows = read(self.folder(song) / "analysis.json").get("rows", [])
@@ -90,22 +114,20 @@ class FinishedRecordings:
         stamp = self.stamp(song)
         data = read(folder / "analysis.json")
         ext = data["extraction"]
-        parts, voices = [], []
+        parts, voices, percussion = [], [], []
         for ident, source in ext["parts"].items():
-            if not source.get("midi") or source.get("role") in ("percussion", "accompaniment"):
+            if not source.get("midi") or source.get("role") == "accompaniment":
                 continue
             is_voice = ident == ext.get("lyricPart") or "vocal" in source.get("role", "")
             if vocals_only and not is_voice:
                 continue
-            tracks = read_parts(folder / source["midi"])
-            notes = sorted(n for t in tracks if t["channel"] != 9 for n in t["notes"])
-            if not notes:
-                continue
-            lane = dict(id=ident, label=source["label"], notes=notes)
-            if is_voice:
-                voices.append(lane)
-            else:
-                parts.append(lane)
+            tracks = read_parts(folder / source["midi"], with_banks=True)
+            drum_tracks = [t for t in tracks if t["channel"] == 9 or source.get("role") == "percussion"]
+            pitched = [t for t in tracks if t["channel"] != 9 and source.get("role") != "percussion"]
+            if drum_tracks and not vocals_only:
+                percussion.append(midi_lane(ident, source["label"], drum_tracks))
+            if pitched:
+                (voices if is_voice else parts).append(midi_lane(ident, source["label"], pitched))
         voices.sort(key=lambda lane: lane["id"] != ext.get("lyricPart"))
         stems = {k: str(folder / (k + ".wv")) for k in ("guide", "drums") if (folder / (k + ".wv")).is_file()}
         for voice in voices:
@@ -113,6 +135,6 @@ class FinishedRecordings:
                 voice["sourceAudioLabel"] = "Recorded vocal guide"
         return dict(**self.metadata(song, stamp), **self.sections(song, stamp),
                     arrangement="playlist-vocals", arrangements=[dict(id="playlist-vocals", label="Instruments and vocals")],
-                    key=song, cutStart=0, parts=parts, voices=voices, patterns=[],
+                    key=song, cutStart=0, parts=parts, voices=voices, percussion=percussion, patterns=[],
                     stemStatus={k: k in stems for k in ("guide", "drums")},
                     _stems=stems, _soundfont=str(self.zone / "soundfont.sf2"))

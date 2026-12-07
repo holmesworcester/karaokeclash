@@ -1,4 +1,5 @@
 """Immutable song-builder versions shared by the browser and the operator desk."""
+from song_builder_keys import built_keys
 from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
@@ -8,6 +9,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+import threading
 from uuid import uuid4
 import zlib
 
@@ -18,8 +20,12 @@ def database_path():
 
 
 class VersionStore:
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
+        self.read_only = read_only
         self.path = Path(path)
+        self._restore_lock = threading.Lock()
+        if read_only:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
             db.executescript("""
@@ -46,7 +52,10 @@ class VersionStore:
             """)
 
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=15)
+        if self.read_only:
+            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.15)
+        else:
+            db = sqlite3.connect(self.path, timeout=15)
         db.execute("PRAGMA foreign_keys=ON")
         db.row_factory = sqlite3.Row
         return db
@@ -74,6 +83,11 @@ class VersionStore:
         return digest
 
     def materialize(self, db, digest):
+        # Two browser requests can reopen the same backed-up asset concurrently.
+        with self._restore_lock:
+            return self._restore(db, digest)
+
+    def _restore(self, db, digest):
         folder = self.media_cache
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         target = folder / digest
@@ -96,6 +110,12 @@ class VersionStore:
     def save(self, draft, sources):
         created = datetime.now(timezone.utc).isoformat()
         saved = {**draft, "id": uuid4().hex, "created": created, "final": bool(draft.get("final"))}
+        if saved["song"] in sources:
+            saved["keyTimeline"] = built_keys(sources[saved["song"]], saved.get("keyChanges", []))
+        elif saved.get("keyChanges"):
+            raise ValueError("Timed key corrections require a recording")
+        else:
+            saved["keyTimeline"] = []
         with closing(self.connect()) as db, db:
             db.execute("INSERT INTO versions VALUES (?,?,?,?,?,?)",
                        (saved["id"], saved["song"], saved["name"], saved["final"], created,
@@ -112,12 +132,39 @@ class VersionStore:
         return saved
 
     def list_versions(self, song=None):
-        query = "SELECT id,song,name,created,final FROM versions"
+        query = """SELECT id,song,name,created,final,
+                   CASE WHEN json_type(draft,'$.example')='object' THEN json_extract(draft,'$.example') END AS example
+                   FROM versions"""
         if song is not None:
             query += " WHERE song=?"
         with closing(self.connect()) as db:
             rows = db.execute(query + " ORDER BY created DESC,id", (song,) if song is not None else ())
-            return [dict(dict(row), final=bool(row["final"])) for row in rows]
+            result = []
+            for row in rows:
+                item = dict(row)
+                item["final"] = bool(item["final"])
+                raw = item.pop("example")
+                if raw is not None:
+                    item["example"] = json.loads(raw)
+                result.append(item)
+            return result
+
+    def performance_catalog(self, installed):
+        """Read one committed library view without extracting any archived audio."""
+        by_song, missing = {}, {}
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            rows = db.execute("SELECT song,id,name,final FROM versions ORDER BY final DESC,created DESC,id")
+            for song, version, name, final in rows:
+                by_song.setdefault(song, []).append((version, name, bool(final)))
+            for song in by_song.keys() - installed:
+                # Use the preferred playable take's own lead snapshot, never another take's donor.
+                version = by_song[song][0][0]
+                row = db.execute("""SELECT data FROM sources JOIN snapshots USING(hash)
+                                    WHERE version=? AND song=?""", (version, song)).fetchone()
+                if row:
+                    missing[song] = json.loads(zlib.decompress(row[0]))
+        return by_song, missing
 
     def read(self, version):
         with closing(self.connect()) as db:
@@ -126,17 +173,19 @@ class VersionStore:
                 raise KeyError("Unknown version")
             return json.loads(row[0])
 
-    def sources(self, version):
+    def sources(self, version, *, audio=True):
         with closing(self.connect()) as db:
             rows = db.execute("""SELECT song,data FROM sources JOIN snapshots USING(hash)
                                  WHERE version=?""", (version,))
             result = {}
             for song, data in rows:
                 snap = json.loads(zlib.decompress(data))
-                if "_media" in snap:
-                    snap["_stems"] = {r: self.materialize(db, digest) for r, digest in snap.pop("_media").items()}
-                if "_fontDigest" in snap:
-                    snap["_soundfont"] = self.materialize(db, snap.pop("_fontDigest"))
+                media, font = snap.pop("_media", {}), snap.pop("_fontDigest", None)
+                if audio:
+                    if media:
+                        snap["_stems"] = {r: self.materialize(db, digest) for r, digest in media.items()}
+                    if font:
+                        snap["_soundfont"] = self.materialize(db, font)
                 result[song] = snap
         if not result:
             raise KeyError("Unknown version")

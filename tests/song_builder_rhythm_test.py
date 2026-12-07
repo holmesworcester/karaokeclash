@@ -7,7 +7,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from song_builder_audio import bar_time, compile_draft
-from song_builder_rhythm import donor_profile, rank_donors, rank_phrases
+from song_builder_match import donor_draft
+from song_builder_rhythm import donor_profile, draft_speed_violations, rank_donors, rank_phrases, speed_window, vocal_attack_pattern
 
 
 def make_song(identifier, beats, length=.2, *, bars=4, target=False, words=True, real_grid=None):
@@ -26,7 +27,9 @@ def make_song(identifier, beats, length=.2, *, bars=4, target=False, words=True,
 
 class DonorRhythm(unittest.TestCase):
     def test_sixteenths_choose_articulated_double_time_over_long_vowels(self):
-        target = make_song("target", [i/4 for i in range(16)], .18, bars=67, target=True)
+        # Straight sixteenths here remain at or below the 120-BPM limit.
+        grid = [sum([2., 2.3, 2.1, 2.15][i % 4] for i in range(n)) for n in range(68)]
+        target = make_song("target", [i/4 for i in range(16)], .18, bars=67, target=True, real_grid=grid)
         fast = make_song("real syllables", [i/2 for i in range(8)], .35, bars=1)
         long = make_song("sustained vowel", [0], 4, bars=2)
         ranked = rank_donors(target, [donor_profile(long), donor_profile(fast)])
@@ -91,7 +94,7 @@ class DonorRhythm(unittest.TestCase):
         self.assertEqual(whole['phaseUnit'], 'quarter of a measured bar')
 
     def test_distinguishes_a_sung_word_from_a_pitch_tracker_attack(self):
-        target = make_song("keys", [i/4 for i in range(16)], .19, target=True)
+        target = make_song("keys", [i/4 for i in range(16)], .19, target=True, real_grid=[0, 2., 4.1, 6.3, 8.4])
         voiced = make_song("one vowel per hit", [i/4 for i in range(16)], .19, bars=1)
         tracking = make_song("fragmented sustained vowel", [i/4 for i in range(16)], .19, bars=1, words=False)
         a,b = rank_donors(target, list(map(donor_profile,(tracking,voiced))))
@@ -150,6 +153,84 @@ class DonorRhythm(unittest.TestCase):
         self.assertGreater(rows[1]["score"],.85, "a genuinely precise short loop remains competitive")
         local = rank_phrases(target,donor_profile(one),first_bar=4,end_bar=5)[0]
         self.assertEqual(local["rawScore"],local["score"])
+
+    def test_real_clock_limit_words_notes_and_the_gap_between_them(self):
+        target = make_song("fast lead", [i/4 for i in range(16)], target=True, real_grid=[0, 2., 4., 5.6, 7.6])
+        singer = make_song("singer", [i/2 for i in range(8)], bars=1, real_grid=[0, 2.])
+        section, voice = singer["sections"][0], singer["voices"][0]
+        pattern = vocal_attack_pattern(singer, section, voice)
+        # 2x reaches exactly 125 ms in the first two bars; then the measured grid accelerates.
+        self.assertIsNotNone(speed_window(target, pattern, 0, 2, 2, repeat=True))
+        self.assertIsNone(speed_window(target, pattern, 0, 4, 2, repeat=True))
+        self.assertEqual(rank_donors(target, [donor_profile(singer)])[0]["rate"], 1)
+        # One held source note can still carry several words that are too fast.
+        voice["notes"] = [[0, 2., 60, 95], [0, 2., 64, 85], [.05, 1.8, 67, 88]]
+        section["words"] = [["one", .0, .059], ["two", .060, .20]]
+        self.assertEqual(rank_phrases(target, donor_profile(singer)), [], "even half-time is too fast")
+        part = dict(mic=1, startBar=0, endBar=2, sourceSong=singer["id"], section="phrase", voice="singer",
+                    instruments=["keys"], rate=1)
+        bad = draft_speed_violations(target, {"singer": singer}, [part])
+        self.assertEqual({x["kind"] for x in bad}, {"word", "combined"})
+        self.assertAlmostEqual(bad[0]["gap"], .060)
+        # One timed word with two actual vocal re-entries, while the carrier keeps playing.
+        section["words"] = [["long", .0, 1.]]
+        voice["notes"] = [[0, .04, 60, 90], [.12, .5, 72, 88]]
+        self.assertIsNone(speed_window(target, vocal_attack_pattern(singer, section, voice), 0, 1))
+        # A vowel aligned 30 ms after its word counts once. A later separate
+        # voiced consonant and a subsequent unpitched word cannot be 100 ms apart.
+        voice["notes"] = [[.03, .09, 60, 95], [.20, .24, 60, 88]]
+        section["words"] = [["now", 0, .1], ["later", .30, .45]]
+        bad = draft_speed_violations(target, {"singer": singer}, [part])
+        self.assertEqual([(x["kind"], round(x["gap"],3)) for x in bad], [("combined", .1)])
+        section["words"][1][1] = .325
+        self.assertEqual(draft_speed_violations(target, {"singer": singer}, [part]), [])
+
+    def test_limit_detects_repeats_and_cross_donor_seams_exactly_on_the_playback_clock(self):
+        lead = make_song("lead", [0, .1, 1], target=True, real_grid=[0, 2., 4., 6., 8.])
+        first = make_song("first", [0, 3.8], bars=1, real_grid=[0, 2.])
+        second = make_song("second", [.02], bars=1, real_grid=[0, 2.])
+        a = dict(mic=1, startBar=0, endBar=1, sourceSong="first", section="phrase",
+                 voice="singer", instruments=["keys"], rate=1)
+        b = dict(a, sourceSong="second", startBar=1, endBar=2)
+        sources = {"first":first, "second":second}
+        self.assertEqual(draft_speed_violations(lead, sources, [a]), [])
+        self.assertEqual(draft_speed_violations(lead, sources, [b]), [])
+        self.assertEqual(draft_speed_violations(lead, sources, [a, dict(b, mic=2)]), [])
+        bad = draft_speed_violations(lead, sources, [a,b])
+        self.assertAlmostEqual(min(x["gap"] for x in bad), .11)
+        self.assertAlmostEqual(min(x["gap"] for x in draft_speed_violations(lead, sources,
+                               [dict(a, endBar=3, repeat=True)])), .1)
+        safe = rank_phrases(lead, donor_profile(first))[0]
+        self.assertEqual(safe["rate"], .5)
+        generated = dict(a, endBar=4, rate=safe["rate"], offsetBeats=safe["phaseBeats"], repeat=True)
+        self.assertEqual(draft_speed_violations(lead, sources, [generated]), [])
+        expected_words = compile_draft(lead, sources, {"parts":[a,b]}, words_only=True)["words"]
+        self.assertEqual([round(w["start"], 3) for w in expected_words], [0, 1.9, 2.01])
+
+    def test_ordered_progression_inserts_a_short_rest_for_a_tight_phrase_transition(self):
+        target = make_song("dance", [0, 1, 2, 3], target=True, real_grid=[0, 2, 4, 6, 8])
+        singer = make_song("vocal", [0], bars=2, real_grid=[0, 2, 4])
+        target["revision"] = singer["revision"] = "1"
+        sec = singer["sections"][0]
+        singer["sections"] = [
+            dict(sec, id="verse", label="Verse", startBar=0, endBar=1, start=0, end=2,
+                 words=[["verse", .50, .6], ["end", 1.94, 1.99]]),
+            dict(sec, id="chorus", label="Chorus", startBar=1, endBar=2, start=2, end=4,
+                 words=[["chorus", 2.01, 2.12], ["end", 3.5, 3.60]]),
+        ]
+        singer["voices"][0]["notes"] = [[a, b, 60, 100] for section in singer["sections"]
+                                         for _, a, b in section["words"]]
+        match = dict(voice="singer", section="verse", rate=1, phaseBeats=0, reason="verse fit")
+        result = donor_draft(target, singer, match, "ordered")
+        self.assertEqual(result["sequence"], "ordered")
+        lane = [p for p in result["parts"] if p["mic"] == 1]
+        self.assertEqual([(p["section"], p["rate"]) for p in lane[:2]], [("verse", 1), ("chorus", 1)])
+        self.assertGreater(lane[1]["offsetBeats"], 0)
+        self.assertEqual(lane[-1]["endBar"], 4)
+        sources = {target["id"]:target, singer["id"]:singer}
+        self.assertEqual(draft_speed_violations(target, sources, result["parts"]), [])
+        words = compile_draft(target, sources, result, words_only=True)["words"]
+        self.assertTrue(all(b["start"]-a["start"] >= .125-1e-8 for a,b in zip(words, words[1:])))
 
     def test_missing_material_is_ineligible(self):
         target = make_song("same", [0,1], target=True)

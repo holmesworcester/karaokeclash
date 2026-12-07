@@ -137,46 +137,49 @@ export function createRhythmPicker({ request, context, applyDraft, label, search
       }
     }
   }
+  async function prepareDraft(row, reference, sequence, signal) {
+    const draft = await request(
+      'rhythm-draft',
+      {
+        ...reference,
+        donor: idOf(row),
+        sequence,
+        leadRevision: row.leadRevision,
+        donorRevision: row.sourceRevision,
+      },
+      'json',
+      signal,
+    );
+    signal.throwIfAborted();
+    if (!draft?.parts?.length)
+      throw Error('This recording has no usable whole-song arrangement. Choose another vocal source.');
+    const ids = [...new Set([draft.song, ...draft.parts.map((p) => p.sourceSong)])];
+    const scores = await Promise.all(
+      ids.map((id) => {
+        const query =
+          id === draft.song && draft.arrangement
+            ? '?arrangement=' + encodeURIComponent(draft.arrangement)
+            : '';
+        return request('songs/' + encodeURIComponent(id) + query, undefined, 'json', signal);
+      }),
+    );
+    if (scores.some((s) => draft.sourceRevisions?.[s.id] && draft.sourceRevisions[s.id] !== s.revision))
+      throw Error('A recording changed while arranging. Refresh the rhythm matches and try again.');
+    return { draft, sources: new Map(scores.map((s) => [s.id, s])) };
+  }
   async function build() {
     const row = rows.find((item) => idOf(item) === selected);
     if (!row || busy) return;
     const active = context(),
-      token = ++requestNumber,
-      donor = idOf(row);
+      token = ++requestNumber;
     controller?.abort();
     controller = new AbortController();
     busyState(true);
     status.textContent = 'Arranging vocals from ' + row.title + '…';
     try {
-      const body = {
-        ...candidateReference,
-        donor,
-        sequence: $('rhythm-sequence').value,
-        leadRevision: row.leadRevision,
-        donorRevision: row.sourceRevision,
-      };
-      const draft = await request('rhythm-draft', body, 'json', controller.signal);
+      const take = await prepareDraft(row, candidateReference, $('rhythm-sequence').value, controller.signal);
       if (token !== requestNumber) return;
-      if (!draft?.parts?.length)
-        throw Error('This recording has no usable whole-song arrangement. Choose another vocal source.');
-      const ids = [...new Set([draft.song, ...draft.parts.map((p) => p.sourceSong)])];
-      const scores = await Promise.all(
-        ids.map((id) => {
-          const arrangement = id === draft.song ? draft.arrangement : undefined;
-          return request(
-            'songs/' +
-              encodeURIComponent(id) +
-              (arrangement ? '?arrangement=' + encodeURIComponent(arrangement) : ''),
-            undefined,
-            'json',
-            controller.signal,
-          );
-        }),
-      );
-      if (token !== requestNumber) return;
-      if (scores.some((s) => draft.sourceRevisions?.[s.id] && draft.sourceRevisions[s.id] !== s.revision))
-        throw Error('A recording changed while arranging. Refresh the rhythm matches and try again.');
-      const opened = applyDraft(draft, new Map(scores.map((s) => [s.id, s])), active);
+      const opened = applyDraft(take.draft, take.sources, active);
       status.textContent = opened
         ? 'Using vocals from ' + row.title + '.'
         : 'Ready in Auto match. Your current edit is still open.';
@@ -200,6 +203,7 @@ export function createRhythmPicker({ request, context, applyDraft, label, search
   find.onclick = search;
   apply.onclick = build;
   return {
+    prepareDraft,
     clear,
     setBar,
     setLead(song) {
@@ -216,6 +220,5 @@ export function createRhythmPicker({ request, context, applyDraft, label, search
     refresh: () => {
       if (searched && view.open && !busy) return search();
     },
-    watching: () => searched && view.open && !busy,
   };
 }

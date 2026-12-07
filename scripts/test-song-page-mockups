@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+work=$(mktemp -d)
+service=
+cleanup() {
+    if [[ -n $service ]]; then kill "$service" 2>/dev/null || true; wait "$service" 2>/dev/null || true; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+evidence=${MOCKUP_EVIDENCE:-build/evidence/song-builder/picker-mockups}
+mkdir -p "$evidence"
+if [[ -n ${MOCKUP_BASE:-} ]]; then
+    base=$MOCKUP_BASE
+else
+    site="$work/site"
+    scripts/build-song-page-mockups "$site"
+    /usr/bin/python3 - "$site" "$work/port" 2>"$evidence/server.log" <<'PY' &
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import sys
+
+with ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=sys.argv[1])) as server:
+    Path(sys.argv[2]).write_text(str(server.server_port) + "\n")
+    server.serve_forever()
+PY
+    service=$!
+    for _ in {1..100}; do
+        if [[ -s $work/port ]]; then break; fi
+        if ! kill -0 "$service" 2>/dev/null; then cat "$evidence/server.log"; exit 1; fi
+        sleep .1
+    done
+    read -r port < "$work/port"
+    base="http://127.0.0.1:$port/"
+fi
+cp midi-zone/{package.json,package-lock.json} "$work/"
+npm ci --prefix "$work" --cache "$work/npm-cache" --no-audit --no-fund
+export NODE_PATH="$work/node_modules"
+node tests/song-page-picker-mockups.cjs "$base" "$evidence"

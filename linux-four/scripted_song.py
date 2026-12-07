@@ -17,6 +17,7 @@ from lyric_sections import recording_regions, section_sheet
 from performance_midi import write_parts
 from recording import local_path
 from split_dettato import split_dettato
+from song_key import KEY_FIELDS, KeyDetector, apply_detection, cached_measurement, estimated_key, migrate_midi_key
 
 KIT = Path(os.environ.get("KARAOKE_SKILL_TOOLS", "/mnt/storage/holmes-wt/karaoke-is-all-you-need"))
 HERE = Path(__file__).resolve().parent
@@ -136,23 +137,6 @@ def vocal_scores(job, original, parts, seconds, bpm, language, stage):
     return primary, voices
 
 
-def estimated_key(native):
-    from midi_reference import read_parts
-    chroma = np.zeros(12)
-    for part in read_parts(native):
-        if part["channel"] != 9:
-            for a, b, pitch, velocity in part["notes"]:
-                chroma[pitch % 12] += max(0, b-a) * velocity
-    key_name = "Unknown"
-    if np.std(chroma) > 0:
-        profiles = {"major": [6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88],
-                    "minor": [6.33,2.68,3.52,5.38,2.6,3.53,2.54,4.75,3.98,2.69,3.34,3.17]}
-        names = "C Db D Eb E F Gb G Ab A Bb B".split()
-        _, key_name = max((np.corrcoef(chroma, np.roll(profile, i))[0,1], f"{names[i]} {mode}")
-                          for mode, profile in profiles.items() for i in range(12))
-    return key_name
-
-
 def analyze_song(job, recording, request, seconds, stage):
     grid = read(job / "detected-bars.json")
     if len(grid["downbeats"]) < 5 or not any(n == 4 for n in grid["beatsPerBar"]):
@@ -223,11 +207,15 @@ def analyze_song(job, recording, request, seconds, stage):
     stage("Identifying verse, chorus and bridge sections on the recording clock")
     ext["regions"] = recording_regions(rows, seconds, bpm, labels, native)
     review = f"{PLAN}. {lyric_source}; {language} forced alignment. Section loops follow the accepted bar grid."
-    key_name = estimated_key(native)
-    if key_name != "Unknown":
-        review += " Key estimated from the duration-weighted MIDI pitch classes."
-    meta = dict(title=title, artist=artist, key=key_name, bpm=bpm, meter=4, rows=rows,
+    meta = dict(title=title, artist=artist, bpm=bpm, meter=4, rows=rows,
                 loopScheme="song-sections-v1", extraction=ext, review=review)
+    stage("Measuring musical key and key changes in the recording")
+    observation = cached_measurement(recording, job/"detected-key.json", KeyDetector(), grid["downbeats"])
+    if (job/"analysis.json").is_file():
+        previous = read(job/"analysis.json")
+        migrate_midi_key(previous, job, previous.get("extraction", {}).get("rawMidi"))
+        meta.update({k: previous[k] for k in KEY_FIELDS if k in previous})
+    apply_detection(meta, observation)
     if any(n != 4 for n in grid["beatsPerBar"]):
         meta["gridReview"] = "Scripted selection uses only complete runs with four measured beats per bar; other intervals are retained as uncertain."
     save(job/"analysis.json", meta)

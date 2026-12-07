@@ -14,7 +14,7 @@ def install(runtime):
     subprocess.run([Path(__file__).with_name("desk-data"), "link"], check=True)
     subprocess.run([Path(__file__).with_name("install-pitch-model")], check=True)
     subprocess.run([Path(__file__).with_name("install-downbeat-model")], check=True)
-    for installer in ("install-transcript-model", "install-tal-vst3", "install-chorale-vst3"):
+    for installer in ("install-key-model", "install-transcript-model", "install-tal-vst3", "install-chorale-vst3"):
         subprocess.run([Path(__file__).with_name(installer)], check=True)
     bindir = Path(os.environ.get("XDG_BIN_HOME", Path.home() / ".local/bin"))
     config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "karaokeclash"

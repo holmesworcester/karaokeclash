@@ -4,8 +4,10 @@ from gi.repository import Gtk
 
 
 class PanePresets(Gtk.MenuButton):
-    def __init__(self, bank, save, pane):
+    def __init__(self, bank, save, pane, prefix):
         super().__init__(label="Presets…")
+        self.prefix = prefix
+        self.set_name(prefix + ".presets.open")
         self.bank, self.save = bank, save
         self.bindings = {}
         self.groups = {"pane": "Whole pane"}
@@ -24,6 +26,8 @@ class PanePresets(Gtk.MenuButton):
             control.get_accessible().set_name(pane + " preset " + title.lower())
         self.recall = Gtk.Button(label="Recall")
         self.write = Gtk.Button(label="Save preset")
+        for key, widget in (("scope", self.scope), ("name", self.names), ("recall", self.recall), ("save", self.write)):
+            widget.set_name(f"{prefix}.presets.{key}")
         grid.attach(self.recall, 1, 3, 1, 1)
         grid.attach(self.write, 2, 3, 1, 1)
         self.recall.connect("clicked", self.apply)
@@ -39,8 +43,19 @@ class PanePresets(Gtk.MenuButton):
         if group:
             self.groups[group] = group_label or group.title()
         self.bindings[key] = (label, group, get, set_value, in_pane)
+        widget = getattr(get, "__self__", None)
+        if isinstance(widget, Gtk.Widget):
+            self.name_control(key, widget)
+
+    def name_control(self, key, widget):
+        if "." not in widget.get_name():
+            label, group = self.bindings[key][:2]
+            if group == "compressor" and key.startswith("values."):
+                key = "compressor." + label.lower().replace(" ", "_")
+            widget.set_name(f"{self.prefix}.{key}")
 
     def attach_control(self, key, widget):
+        self.name_control(key, widget)
         def show(*_):
             self.get_popover().popup()
             self.scope.set_active_id(key)

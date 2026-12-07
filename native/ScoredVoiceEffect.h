@@ -9,7 +9,9 @@
 
 constexpr int vocoderHold = -1, tunelet = -2, talVocoder = -3, chorale = -4;
 inline bool tunesChord(int voice) { return voice == tunelet || voice == chorale; }
-inline bool fullyWet(int voice) { return tunesChord(voice) || voice == talVocoder; }
+constexpr int firstVoicePreset = -100, voicePresetSlots = 32;
+inline bool namedVoice(int voice) { return voice<=firstVoicePreset && voice>firstVoicePreset-voicePresetSlots; }
+inline bool fullyWet(int voice) { return tunesChord(voice) || voice == talVocoder || namedVoice(voice); }
 inline bool usesCarrier(int voice) { return voice == 1 || voice == vocoderHold || fullyWet(voice); }
 
 class ScoredVoiceEffect {
@@ -68,12 +70,20 @@ public:
     }
 
     void process(float *signal, unsigned n, double time, const Score &score, int mode, double speed,
-                 bool preview, float *carrierOut, float *carrierSide, float *voiceSide, double beatSeconds=.5, unsigned lane=0) {
-        if (score.builder && (mode==1 || mode==0)) {
-            if (lastScore!=&score || lastMode!=mode) builder.reset();
+                 bool preview, float *carrierOut, float *carrierSide, float *voiceSide, double beatSeconds=.5, unsigned lane=0,
+                 const BuilderSound *patch=nullptr) {
+        if (patch || (score.builder && (mode==1 || mode==0))) {
+            const auto &arrangement = score.builder ? *score.builder : score.presetNotes;
+            const bool changed = lastScore!=&score || lastMode!=mode || preview!=previewing;
+            if (changed) builder.reset();
+            if (patch && preview)
+                time = changed ? (score.chords.empty() ? 0 : score.chords.front().start) : nextTime;
+            nextTime=time+n*speed/rate;
+            previewing=preview;
             if (carrierSide) std::fill_n(carrierSide,n,0.f);
             std::fill_n(voiceSide,n,0.f);
-            builder.process(*score.builder,signal,voiceSide,carrierOut,n,time,speed,beatSeconds,targetClarity.load(),preview,lane,mode==0,
+            builder.process(arrangement,signal,voiceSide,carrierOut,n,score.localTime(time),speed,beatSeconds,
+                patch ? .5f : targetClarity.load(),preview && !patch,lane,mode==0,patch,
                 [&](float *mid,float *side,unsigned count,double at,BuilderEngine engine,bool changed) {
                     bool vst=engine==BuilderEngine::Chorale;
                     if (changed) harmony.reset(vst);

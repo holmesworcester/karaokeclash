@@ -1,5 +1,10 @@
 """Playback stems on the clock of each prepared catalog entry."""
+import json
+from functools import lru_cache
+
 from audio import DATA
+import library
+from song_key import published_keys
 from library import catalog as runtime_catalog
 
 # These alternate lyric parts share their parent arrangement and clock.
@@ -18,6 +23,11 @@ def playback_files(song):
     return folder / "backing.wav", folder / "drums.wav"
 
 
+@lru_cache(maxsize=256)
+def manifest_keys(path, size, modified):
+    return published_keys(json.loads(path.read_bytes()))
+
+
 def catalog():
     songs = runtime_catalog()
     radio = DATA / "private/linux-four/playback/Bellissima - Radio Mix"
@@ -25,6 +35,17 @@ def catalog():
         songs["Bellissima"].update(radioMix=True, artist="DJ Quicksilver", part="Radio Mix",
                                    label="Bellissima · Radio Mix", bpm=135.98, beat_zero=.069,
                                    bed=radio / "backing.wav", guide=None, teaserBar=0)
+    keys = {}
     for song in songs.values():
+        if song.get("cuts"):
+            edition, cut_id = song["id"].split("/", 1)
+            if edition not in keys:
+                manifest = library.IMPORTS / edition / "song.json"
+                try:
+                    st = manifest.stat()
+                    keys[edition] = manifest_keys(manifest, st.st_size, st.st_mtime_ns)
+                except FileNotFoundError:
+                    keys[edition] = {}
+            song.update(keys[edition].get(cut_id, {}))
         song["carrierBacking"] = playback_files(song)[0]
     return songs

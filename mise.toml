@@ -2,6 +2,10 @@
 description = "Build the Linux desk and test the controls and native transport with synthetic songs"
 run = "bash scripts/test-desk.sh --source"
 
+[tasks.test-performance-mix]
+description = "Build the desk and measure the DJ effects, mic faders and linked dynamics offline"
+run = "bash scripts/test-desk.sh --performance-mix"
+
 [tasks.test-desk]
 description = "Prepare the Linux runtime and test the GTK desk and native playback"
 run = "bash scripts/test-desk.sh"
@@ -76,8 +80,39 @@ set -eu
 scripts/install-transcript-model
 scripts/install-downbeat-model
 scripts/install-pitch-model
+scripts/install-key-model
 /usr/bin/python3 tests/scripted_import_smoke.py
 """
+
+[tasks.test-desk-playlist]
+description = "Build the desk and drive playlist gestures, the audience window and stereo playback under Xvfb"
+run = "bash scripts/test-desk.sh --playlist"
+
+[tasks.test-installed-playlist]
+description = "Exercise the playlist on the provisioned recording library and compare rendered stereo to its backings"
+run = "bash scripts/test-desk.sh --playlist-installed"
+
+[tasks.test-song-keys]
+description = "Install the key CNN and measure rendered modulations, cut clocks and hand edits"
+run = """
+set -eu
+scripts/install-key-model
+PYTHONPATH=linux-four OPENBLAS_NUM_THREADS=1 /usr/bin/python3 tests/check_song_keys.py
+"""
+
+[tasks.test-installed-song-key]
+description = "Render the provisioned Tony Moran recording through the native desk and measure its key change"
+run = """
+set -eu
+scripts/install-key-model
+export KARAOKE_RUNTIME="${KARAOKE_RUNTIME:-$(cat ~/.config/karaokeclash/runtime)}"
+export KARAOKE_DESK_ENGINE="${KARAOKE_DESK_ENGINE:-$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")}"
+PYTHONPATH="linux-four:$KARAOKE_RUNTIME/linux-four" OPENBLAS_NUM_THREADS=1 /usr/bin/python3 tests/check_installed_song_key.py
+"""
+
+[tasks.test-desk-midi]
+description = "Build the desk and exercise hardware mapping with virtual controllers and a private JACK audio return"
+run = "bash scripts/test-desk.sh --midi-map"
 
 [tasks.test-song-builder]
 description = "Build a timed MIDI and stem fixture, then exercise the arranger, PCM renderer, SQLite service and Chromium editor"
@@ -87,9 +122,17 @@ run = "bash scripts/test-song-builder"
 description = "Verify full arrangements and saved audio against the provisioned private MIDI Zone library"
 run = "bash scripts/test-song-builder --library"
 
+[tasks.test-song-builder-playback]
+description = "Seed the ten real arrangements and play both takes in Chromium against their timed singer sheets"
+run = "bash scripts/test-song-builder-playback"
+
 [tasks.test-song-builder-desk]
 description = "Build the native mixer and perform a saved web arrangement in a private GTK desk with synthetic mic input"
 run = "bash scripts/test-song-builder-desk"
+
+[tasks.test-song-page-mockups]
+description = "Build the two Blue picker mockups and exercise their real recording and mic options in Chromium"
+run = "bash scripts/test-song-page-mockups"
 
 [tasks.review-song-voices]
 description = "Build the desk and measure level-matched microphone renders against private recording excerpts"

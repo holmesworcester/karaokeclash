@@ -231,6 +231,7 @@ def review(manifest, out, *, require_matched=False, assets=None):
             continue
         row = data[key]
         stock = None
+        live_error = None
         phrase = row.get("matchedPhrase")
         if phrase:
             from song_voice_phrase import measure_phrase, render_phrase
@@ -261,14 +262,17 @@ def review(manifest, out, *, require_matched=False, assets=None):
                 # Drain delayed effects (including the loop) before trimming the playback file.
                 input_mic = np.pad(dry, (0, extra)) if extra else dry
                 carrier = score.get("carrier") if performance.get("fittedCarrier") else None
-                def perform(partials):
+                def perform(partials, live_preset=None):
                     rendered = render_voice(input_mic, keys, [(0, seconds + extra / RATE, key)], bpm=score["bpm"],
-                                            tempo_changes=score.get("tempoChanges", []), carrier=partials)
+                                            tempo_changes=score.get("tempoChanges", []), carrier=partials, live_preset=live_preset)
                     return np.pad(rendered[extra:], ((max(0, -delay), 0), (0, 0)))[:len(dry)] if delay else rendered
 
                 wet = perform(carrier)
-                if carrier:
-                    stock = perform(None)
+                if carrier or key == "fragments-of-time":
+                    stock = perform(None, live_preset=key)
+                    live_error = float(np.max(np.abs(stock - wet)))
+                    if live_error > .0001:
+                        raise ValueError(f"{key}: live mic differs from the audition by {live_error:.6f} peak")
             else:
                 notes = phrase["notes"]
                 seconds = phrase["seconds"]
@@ -346,7 +350,7 @@ def review(manifest, out, *, require_matched=False, assets=None):
         stock_html = ""
         if stock is not None:
             levels["stock"] = encode(out / f"{key}-stock.wav", stock)
-            stock_html = player(key + "-stock.wav", "Same voice and notes with the standard preset carrier")
+            stock_html = player(key + "-stock.wav", "Live mic preset on the same voice and notes")
         previous_html = ""
         if "previousRender" in row:
             previous = decode(assets / row["previousRender"], channels=2)
@@ -364,6 +368,8 @@ def review(manifest, out, *, require_matched=False, assets=None):
             "notes": notes,
             **{k: row[k] for k in ("recordedMic", "recordedPulse", "micSource", "micCredit", "micSourceUrl", "context", "previousRender") if k in row},
         }
+        if live_error is not None:
+            results[key]["liveMicPeakDifference"] = live_error
         matched_html = ""
         if phrase:
             # Preserve both stereo fields on one clock, before any lossy encoding.

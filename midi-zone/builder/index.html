@@ -6,46 +6,122 @@
     <meta name="theme-color" content="#13241e" />
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="builder.css" />
-    <title>Song builder · MIDI Zone</title>
+    <title>Songs · MIDI Zone</title>
   </head>
   <body>
     <header class="mast">
-      <span class="brand">MIDI Zone</span><span class="brand-sub">Song builder</span>
-      <a class="fun-view" href="fun.html" target="_blank" rel="noopener">Most fun songs</a>
+      <span class="brand">MIDI Zone</span><a id="back-songs" class="brand-sub" href="./" hidden>← Back to songs</a>
     </header>
-    <main>
+    <template id="library-template">
+      <main id="song-library">
+        <h1>Songs</h1>
+        <div class="library-controls">
+          <label>Find a song<input id="song-search" type="search" placeholder="Song or artist" /></label>
+          <label>Sort songs<select id="song-order"><option value="title">Title</option><option value="fun">Most fun</option></select></label>
+        </div>
+        <p id="song-count" class="muted" role="status">Loading songs…</p>
+        <button id="retry-library" hidden>Retry library</button>
+        <ul id="song-list" aria-label="Songs"></ul>
+      </main>
+    </template>
+    <main id="song-detail" hidden>
       <div class="song-head">
         <div>
           <p id="artist"></p>
-          <h1 id="title">Choose a song</h1>
+          <h1 id="title">Loading song…</h1>
         </div>
         <button id="favorite" aria-pressed="false" disabled>☆ Top song</button>
       </div>
-      <div class="song-controls">
-        <label>Find a lead song<input id="song-search" type="search" placeholder="Song or artist" /></label
-        ><label>Lead recording<select id="song"></select></label
-        ><label>MIDI arrangement<select id="arrangement"></select></label>
-      </div>
-      <p id="status" role="status">Loading library…</p>
+      <label class="detail-arrangement">MIDI arrangement<select id="arrangement"></select></label>
+      <p id="status" role="status">Loading recording…</p>
       <div id="workspace" hidden>
+        <section class="performance" aria-labelledby="player-heading">
+          <div class="performance-head">
+            <h2 id="player-heading">Song player</h2>
+            <div class="performance-choices">
+              <label>Auto match<select id="match">
+                <option value="">Choose a match</option>
+                <optgroup id="match-local" label="This song"></optgroup>
+                <optgroup id="match-sources" label="Other vocal recordings"></optgroup>
+                <optgroup id="match-working" label="Working arrangements"></optgroup>
+              </select></label>
+              <label>Saved version<select id="version">
+                <option value="">Choose a version</option>
+              </select></label>
+              <label class="filter-matches">Filter vocal recordings
+                <input id="match-filter" type="search" placeholder="Recording or artist" />
+              </label>
+              <div class="match-feedback">
+                <span id="match-count" class="muted"></span>
+                <span id="match-status" role="status"></span>
+                <button id="match-retry" hidden>Retry matches</button>
+              </div>
+            </div>
+          </div>
+          <div class="player-arrangement">
+            <div id="karaoke" aria-label="Four karaoke screens"></div>
+            <div class="arrangement-view" role="group" aria-labelledby="timeline-heading">
+              <div class="timeline-head">
+                <h3 id="timeline-heading">Arrangement timeline</h3>
+                <div>
+                  <button id="previous" aria-label="Previous bars">‹</button
+                  ><label class="inline">Edit bar <input id="jump" type="number" step="1" /></label
+                  ><button id="next" aria-label="Next bars">›</button>
+                </div>
+              </div>
+              <div id="timeline" aria-label="Original song bars and three microphone lanes"></div>
+              <div class="timeline-foot">
+                <p id="timeline-selection"></p>
+                <label class="check"><input id="follow-playback" type="checkbox" checked />Follow playback</label>
+              </div>
+            </div>
+          </div>
+          <div class="song-seek">
+            <output id="played" for="seek">0:00</output>
+            <input id="seek" type="range" min="0" max="0" step="0.01" value="0" aria-label="Song position" />
+            <span id="duration">0:00</span>
+          </div>
+          <div class="transport">
+            <button id="play" class="primary">▶ Play</button><button id="stop" disabled>Stop</button
+            ><label
+              >Listen to<select id="range">
+                <option value="4">4 bars</option>
+                <option value="1">1 bar</option>
+                <option value="8">8 bars</option>
+                <option value="whole" selected>Whole song</option>
+              </select></label
+            ><label
+              >Mix<select id="solo">
+                <option value="">All mics + lead</option>
+                <option value="1">Solo mic 1</option>
+                <option value="2">Solo mic 2</option>
+                <option value="3">Solo mic 3</option>
+              </select></label
+            ><label class="check"><input type="checkbox" id="loop" />Loop</label>
+          </div>
+          <audio controls id="audio" hidden></audio>
+        </section>
+        <section id="original-recording" aria-labelledby="recording-heading">
+          <h2 id="recording-heading">Original recording</h2>
+          <div class="recording-columns">
+            <div><h3>All parts</h3><ul id="original-parts"></ul></div>
+            <div>
+              <h3>All lyric sections</h3><ol id="original-sections"></ol>
+              <details><summary>Full lyric sheet</summary><div id="original-lines"></div></details>
+            </div>
+          </div>
+        </section>
         <section class="work">
           <div class="section-heading">
             <h2>Arrangement</h2>
             <button id="blank">Start blank</button>
-          </div>
-          <div class="option-bar">
-            <label>Auto match<select id="match"></select></label
-            ><label
-              >Saved version<select id="version">
-                <option value="">Choose a version</option>
-              </select></label
-            >
           </div>
           <details id="song-voices">
             <summary>Mic voice presets</summary>
             <label class="check"><input id="song-voice-global-on" type="checkbox" />Use one voice for the song</label>
             <label>Song preset<select id="song-voice-global"></select></label>
             <label id="mic-voice-label">Mic preset<select id="song-voice-mic"></select></label>
+            <label>Mic 4 (lead) preset<select id="song-voice-lead" data-control-id="song.mic.4.voice"></select></label>
             <label>Selected part<select id="song-voice-part"></select></label>
             <button id="song-voice-hear">Hear preset with recorded vocal</button>
             <p id="song-voice-effective" role="status"></p>
@@ -104,6 +180,7 @@
               <p id="rhythm-fit" class="muted"></p>
               <label
                 >Song progression<select id="rhythm-sequence">
+                  <option value="matched">Match sections across the song</option>
                   <option value="loop">Loop best-fitting section</option>
                   <option value="ordered">Follow source sections in order</option>
                 </select></label
@@ -112,35 +189,6 @@
             </div>
           </details>
           <p id="summary" class="muted" hidden></p>
-          <div class="transport">
-            <button id="play" class="primary">▶ Listen</button><button id="stop" disabled>Stop</button
-            ><label
-              >Listen to<select id="range">
-                <option value="4">4 bars</option>
-                <option value="1">1 bar</option>
-                <option value="8">8 bars</option>
-                <option value="whole">Whole song</option>
-              </select></label
-            ><label
-              >Mix<select id="solo">
-                <option value="">All mics + lead</option>
-                <option value="1">Solo mic 1</option>
-                <option value="2">Solo mic 2</option>
-                <option value="3">Solo mic 3</option>
-              </select></label
-            ><label class="check"><input type="checkbox" id="loop" checked />Loop</label>
-          </div>
-          <audio controls id="audio" hidden></audio>
-          <div id="karaoke" aria-label="Active lyrics" hidden></div>
-          <div class="timeline-head">
-            <h3>Lead song timeline</h3>
-            <div>
-              <button id="previous" aria-label="Previous bars">‹</button
-              ><label class="inline">Bar <input id="jump" type="number" step="1" /></label
-              ><button id="next" aria-label="Next bars">›</button>
-            </div>
-          </div>
-          <div id="timeline" aria-label="Original song bars and three microphone lanes"></div>
         </section>
         <div class="edit-columns">
           <section id="picker">
@@ -207,6 +255,7 @@
               ><button id="hear-guide" hidden>Hear recorded words</button
               ><button id="add" class="primary">Place at bar</button>
             </div>
+            <p id="phrase-lyrics" class="lyrics-line" aria-label="Source lyric preview" hidden></p>
             <fieldset>
               <legend>Cover these MIDI parts</legend>
               <div id="anchors"></div>
@@ -276,6 +325,13 @@
             </details>
           </section>
         </div>
+        <details id="desk-controls">
+          <summary>Performance knobs &amp; MIDI</summary>
+          <div id="desk-knobs" aria-live="polite"></div>
+          <div class="toolbar"><select id="desk-target" aria-label="Available knob"></select>
+            <button type="button" id="desk-add">Add knob</button></div>
+          <p id="desk-feedback" role="status"></p>
+        </details>
         <section class="save">
           <h2>Save a version</h2>
           <div class="toolbar">
@@ -287,6 +343,16 @@
         </section>
       </div>
     </main>
-    <script type="module" src="editor.js"></script>
+    <script type="module">
+      import { isSongPage, openLibrary } from './library.js';
+      if (isSongPage(new URLSearchParams(location.search))) {
+        document.getElementById('back-songs').hidden = false;
+        document.getElementById('song-detail').hidden = false;
+        await import('./editor.js');
+      } else {
+        document.getElementById('song-detail').replaceWith(document.getElementById('library-template').content.cloneNode(true));
+        openLibrary();
+      }
+    </script>
   </body>
 </html>

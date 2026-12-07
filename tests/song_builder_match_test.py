@@ -167,6 +167,27 @@ class SameSongArranger(unittest.TestCase):
             self.assertEqual(draft["parts"][0]["rate"], rate)
             self.assertEqual(draft["summary"]["directNotes"], 3)
 
+    def test_same_song_suggestions_respect_real_singer_speed(self):
+        song = score()
+        song.update(bars=[0, 2], seconds=2)
+        section = song["sections"][0]
+        song["sections"] = [section]
+        song["parts"][0]["notes"] = [[i / 16, i / 16 + .05, 52, 100] for i in range(24)]
+        song["parts"] = song["parts"][:1]
+        for spacing in (.125, .04):
+            attacks = [.25 + i * spacing for i in range(8)]
+            section["words"] = [["hey", t, t + .03] for t in attacks]
+            song["voices"][0]["notes"] = [[t, t + .03, 60, 100] for t in attacks]
+            options = suggest(song)
+            if spacing == .125:
+                self.assertTrue(options)
+                for draft in options:
+                    for part in draft["parts"]:
+                        self.assertGreaterEqual(spacing / part["rate"], .125)
+            else:
+                # Even half-time would require another word after only 80 ms.
+                self.assertEqual(options, [])
+
     def test_contrasting_pitch_contours_are_distinguished(self):
         song = score()
         song["sections"] = song["sections"][:2]

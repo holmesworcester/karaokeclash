@@ -114,6 +114,20 @@ class AudioRouting(unittest.TestCase):
         self.assertAlmostEqual(d.conductor_bar(), bar)
         self.assert_output(self.render(256), self.STEMS["red"][0])
 
+    def test_dj_eq_kills_drums_and_midi_monitor_together(self):
+        d = self.desk
+        d.songs["red"]["score"] = {"duration": 1, "events": [[0, [57]]]}
+        d.audio.import_scores(d.songs)
+        d.cells[0][0].assign("red")
+        d.mix_controls[1].set_active_id("stripped_midi")
+        d.install()
+        d.play.clicked()
+        self.assertGreater(self.render(4800)[:, 0].std(), 500)
+        for band in ("low", "mid", "high"):
+            d.dj.controls["dj.eq." + band].set_value(0)
+        self.render(2400)
+        self.assert_output(self.render(4800), (0, 0))
+
     def test_stripped_plus_midi_shares_clock_and_exposes_the_playing_panes_glide(self):
         d = self.desk
         d.songs["red"]["score"] = {"duration": 1, "events": [[0, [57]], [.32, []], [.68, [69]]]}
@@ -402,6 +416,7 @@ class AudioRouting(unittest.TestCase):
         song["rows"] = {"lead": [(["Ready"], [[0, 1000]])]}
         d.cells[1][0].assign("red")
         lead, other = d.test.sources[:2]
+        d.midi_map.maps.controls["desk.mic_setup"].w.clicked()
         self.assertTrue(lead.get_mapped())
         self.assertEqual(other.get_active_id(), "auto")
 

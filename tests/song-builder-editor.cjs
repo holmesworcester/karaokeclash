@@ -1,6 +1,7 @@
 const { strict: assert } = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
+const http = require('node:http');
 const puppeteer = require('puppeteer-core');
 
 async function run() {
@@ -44,9 +45,17 @@ async function run() {
   }
   try {
     await page.goto(base + '?song=' + encodeURIComponent(song) + '&arrangement=2&bar=2');
-    await page.waitForFunction(() => document.querySelector('#match')?.options.length >= 4);
+    await page.waitForSelector('#match optgroup[label="This song"] option[value="1"]');
     assert.equal(await value('#jump'), '2', 'retains pickup bar numbering from MIDI Zone');
     assert.ok(await page.$('.block'), 'first attempt arranges the full song');
+    assert.equal(await value('#range'), 'whole');
+    assert.equal(await page.$eval('#loop', (el) => el.checked), false);
+    assert.equal(
+      await page.$$eval('#karaoke [data-mic]', (panels) => panels.map((p) => p.dataset.mic).join(',')),
+      '1,2,3,0',
+    );
+    await page.waitForSelector('#karaoke :is([data-mic="1"],[data-mic="2"],[data-mic="3"]) .sung-word');
+    assert.match(await text('#karaoke [data-mic="0"] .audience-source'), /Firework/);
     await page.select('#match', '1');
     assert.equal(await value('#name'), 'Same song 2');
     await page.click('#preferences > summary');
@@ -62,8 +71,9 @@ async function run() {
     await pick('Come');
     assert.equal(await value('#jump'), '2', 'phrase audition preserves bar selection');
     assert.equal((await page.$$('.block')).length, 0);
-    await page.waitForFunction(() => !document.querySelector('#karaoke').hidden);
-    assert.match(await text('#karaoke'), /Come|back/);
+    await page.waitForFunction(() => !document.querySelector('#phrase-lyrics').hidden);
+    assert.match(await text('#phrase-lyrics'), /Come|back/);
+    assert.equal(await text('#karaoke [data-mic="2"] .audience-rest'), 'No vocal assigned');
     if (!(await page.$eval('#hear-guide', (el) => el.hidden))) {
       const listen = page.waitForResponse((r) => r.url().includes('monitor=guide') && r.ok());
       await page.click('#hear-guide');
@@ -161,6 +171,7 @@ async function run() {
     await page.click('#song-voices > summary');
     await page.select('#song-voice-global', 'hide-and-seek');
     await page.select('#song-voice-mic', 'voice-of-energy');
+    await page.select('#song-voice-lead', 'fragments-of-time');
     await page.click('#song-voice-global-on');
     assert.match(await text('#song-voice-effective'), /Song override.*Hide and Seek/);
     await page.click('#song-voice-fold-defaults');
@@ -175,12 +186,21 @@ async function run() {
     await page.click('#song-voice-global-on');
     await input('#name', 'Browser arrangement');
     await page.click('#final');
+    await page.click('#desk-controls summary');
+    await page.waitForSelector('#desk-target option');
+    await page.select('#desk-target', 'dj.eq.low');
+    await page.click('#desk-add');
+    await page.select('#desk-knobs select', 'note');
+    await page.$eval('#desk-knobs input', n => {n.value = 42; n.dispatchEvent(new Event('change'));});
+    await page.click('#desk-controls summary');
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved Browser arrangement'),
     );
     const id = await value('#version'),
       saved = await (await fetch(base + 'api/versions/' + encodeURIComponent(id))).json();
+    assert.deepEqual(saved.performanceControls, [{id:'dj.eq.low',value:42,
+      mapping:{source:['*',1,'note',0],mode:'toggle',min:0,max:1}}]);
     const lane = saved.parts.sort((a, b) => a.startBar - b.startBar);
     assert.deepEqual(
       lane.map((p) => [p.mic, p.startBar, p.endBar]),
@@ -191,6 +211,7 @@ async function run() {
     );
     assert.deepEqual(lane.map(p => p.voicePreset), ['hide-and-seek', 'desk-clear']);
     assert.equal(saved.globalVoiceOn, true);
+    assert.equal(saved.micVoices[4], 'fragments-of-time');
     assert.equal(lane[0].rate, 2);
     assert.equal(lane[0].mode, 'hold');
     assert.equal(lane[1].delay.beats, 0.5);
@@ -204,6 +225,7 @@ async function run() {
       body: JSON.stringify({ draft: saved }),
     });
     assert.ok((await direct.json()).words.some((w) => w.mic === 2 && w.text === 'First'));
+    await page.click('#loop');
     await page.select('#range', '1');
     await page.select('#solo', '2');
     await page.click('#play');
@@ -212,12 +234,19 @@ async function run() {
     await page.click('#stop');
     await page.click('#blank');
     assert.equal((await page.$$('.block')).length, 0);
+    assert.equal(new URL(page.url()).searchParams.get('version'), null);
+    assert.equal(new URL(page.url()).searchParams.get('blank'), '1');
+    await page.reload();
+    await page.waitForSelector('#match optgroup[label="This song"] option[value="1"]');
+    assert.equal((await page.$$('.block')).length, 0, 'blank page survives reload when versions exist');
     await page.select('#version', id);
     await page.waitForFunction(() => document.querySelectorAll('.block').length === 2);
     await input('#jump', 5);
     await page.select('#mic', '2');
     assert.equal(await value('#glide'), '145');
     assert.match(await text('#song-voice-effective'), /Song override.*Hide and Seek/);
+    await page.click('#song-voices > summary');
+    assert.equal(await value('#song-voice-lead'), 'fragments-of-time');
     await page.click('#song-voice-global-on');
     assert.match(await text('#song-voice-effective'), /Mic 2 · Desk default/);
     await page.select('#song-voice-global', 'fragments-of-time');
@@ -266,7 +295,7 @@ async function run() {
     await page.waitForFunction(() => !document.querySelector('.result'));
 
     await page.setViewport({ width: 390, height: 844, isMobile: true, deviceScaleFactor: 1 });
-    await page.waitForFunction(() => document.querySelector('#match')?.options.length >= 4);
+    await page.waitForSelector('#match optgroup[label="This song"] option[value="1"]');
     assert.ok(
       await page.evaluate(() => document.documentElement.scrollWidth <= 391),
       'phone layout fits viewport',
@@ -397,6 +426,12 @@ async function run() {
     await input('#rhythm-search', 'Fixture vocalist', 'input');
     await page.select('#rhythm-song', 'rhythm-donor');
     assert.match(await text('#rhythm-fit'), /% matched section fit.*× vocal speed/);
+    assert.equal(
+      await value('#rhythm-sequence'),
+      'matched',
+      'new donors default to phrase-by-phrase matching',
+    );
+    await page.select('#rhythm-sequence', 'loop');
     await page.evaluate(() => {
       window.delayRoute = 'api/rhythm-draft';
     });
@@ -437,6 +472,25 @@ async function run() {
       savedCross = await (await fetch(base + 'api/versions/' + externalId)).json();
     assert.ok(savedCross.parts.length > 0 && savedCross.parts.every((p) => p.sourceSong === 'rhythm-donor'));
     assert.equal(savedCross.song, song);
+    const exact = new URL(page.url());
+    assert.equal(exact.searchParams.get('version'), externalId);
+    assert.equal(exact.searchParams.get('song'), song);
+    const sheet = await (await fetch(base + 'api/versions/' + externalId + '/lyrics')).json();
+    const changedLane = sheet.words.find((w) => w.end > w.start + 0.1);
+    assert.ok(changedLane);
+    const seek = (changedLane.start + changedLane.end) / 2;
+    await input('#seek', seek, 'input');
+    await page.waitForFunction(
+      ({ w, t }) => {
+        const words = [...document.querySelectorAll('#karaoke [data-mic="' + w.mic + '"] .current')];
+        return words.some(
+          (el) => el.textContent === w.text && Number(el.dataset.start) <= t && t < Number(el.dataset.end),
+        );
+      },
+      {},
+      { w: changedLane, t: seek },
+    );
+    assert.match(await text('#karaoke [data-mic="' + changedLane.mic + '"] .audience-source'), /Pulse calls/);
     const audible = savedCross.parts[0];
     await input('#jump', audible.startBar);
     await page.select('#mic', String(audible.mic));
@@ -470,41 +524,349 @@ async function run() {
     await page.waitForFunction(() =>
       document.querySelector('#rhythm-status').textContent.includes('Using vocals from'),
     );
+    await findLocal(4, 8);
+    await page.select('#rhythm-song', 'rhythm-donor');
+    await page.select('#rhythm-sequence', 'matched');
+    const matchedRequest = page.waitForResponse(
+      (r) =>
+        r.url().endsWith('api/rhythm-draft') &&
+        JSON.parse(r.request().postData()).sequence === 'matched' &&
+        r.ok(),
+    );
+    await page.click('#rhythm-apply');
+    const matched = await (await matchedRequest).json();
+    assert.ok(matched.parts.length && matched.parts.every((part) => part.sourceSong === 'rhythm-donor'));
+    await page.waitForFunction((name) => document.querySelector('#name').value === name, {}, matched.name);
+    assert.ok(await page.$('.block'));
     await page.click('#blank');
     await page.select('#version', externalId);
     await page.waitForFunction(() => document.querySelector('#name').value === 'One external vocal source');
     await input('#jump', audible.startBar);
     await page.select('#mic', String(audible.mic));
     assert.match(await text('#source-name'), /Pulse calls/);
-    const funPage = await browser.newPage();
-    funPage.on('pageerror', (e) => errors.push(e.message));
-    await funPage.setViewport({ width: 390, height: 844, isMobile: true });
-    const funLink = await page.$eval('a.fun-view', (a) => a.href);
-    await funPage.goto(funLink);
-    const other = '#ranked tr[data-song="other"] select';
-    await funPage.waitForSelector(other);
-    await funPage.select(other, '5');
-    await funPage.waitForFunction(
-      () =>
-        document.querySelector('#ranked tr').dataset.song === 'other' &&
-        document.querySelector('#feedback').textContent.startsWith('Saved 5'),
+    await page.evaluate(async () => {
+      await fetch('api/fun-rating', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ song: 'other', rating: 5 }),
+      });
+    });
+    assert.equal(await page.$('#song-search'), null, 'song detail only contains vocal-source searches');
+    await Promise.all([page.waitForNavigation(), page.click('#back-songs')]);
+    const links = '#song-list a[data-song]';
+    await page.waitForSelector(links);
+    assert.equal(await page.$('#workspace'), null, 'library and editor are separate views');
+    await page.select('#song-order', 'fun');
+    await page.waitForFunction(() => document.querySelector('#song-list a')?.dataset.song === 'other');
+    assert.match(await text('#song-list li:first-child'), /5\/5/);
+    await page.select('#song-order', 'title');
+    await page.waitForFunction(
+      () => document.querySelector('#song-list a')?.dataset.song === 'firework-test',
     );
-    await funPage.reload();
-    await funPage.waitForSelector(other);
-    assert.equal(await funPage.$eval(other, (e) => e.value), '5');
-    await funPage.select('#sort', 'title');
-    assert.equal(await funPage.$eval('#ranked tr', (e) => e.dataset.song), song);
-    await funPage.type('#find', 'another artist');
-    assert.equal(await funPage.$$eval('#ranked tr', (es) => es.length), 1);
-    assert.equal(await funPage.$eval('#ranked a', (e) => new URL(e.href).searchParams.get('song')), 'other');
-    assert.ok(await funPage.evaluate(() => document.documentElement.scrollWidth <= 390));
-    await funPage.select(other, '');
-    await funPage.waitForFunction(() =>
-      document.querySelector('#feedback').textContent.includes('automatic score'),
+    await input('#song-search', 'Fixture vocalist', 'input');
+    assert.equal((await page.$$(links)).length, 1);
+    const destination = await page.$eval(links, (link) => link.href);
+    assert.equal(new URL(destination).searchParams.get('song'), 'rhythm-donor');
+    await Promise.all([page.waitForNavigation(), page.click(links)]);
+    await page.waitForFunction(() => document.querySelector('#title')?.textContent === 'Pulse calls');
+    await page.goBack();
+    await page.waitForSelector(links);
+    assert.equal(await value('#song-search'), 'Fixture vocalist');
+    assert.equal((await page.$$(links)).length, 1);
+    await page.goForward();
+    await page.waitForFunction(() => document.querySelector('#title')?.textContent === 'Pulse calls');
+    await Promise.all([page.waitForNavigation(), page.click('#back-songs')]);
+    await page.waitForSelector(links);
+    assert.equal(await value('#song-search'), 'Fixture vocalist');
+    // A final take, an explicit non-final take and a blank URL remain distinct after reload.
+    await page.goto(base + '?song=' + song);
+    await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, id);
+    assert.equal(await value('#seek'), '0');
+    assert.equal(await value('#range'), 'whole');
+    await page.goto(exact.href);
+    await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, externalId);
+    await page.waitForSelector('#karaoke [data-mic="1"] .sung-word');
+    const mobile = await page.$$eval('#karaoke [data-mic]', (panels) =>
+      panels.map((p) => {
+        const { x, y, width } = p.getBoundingClientRect();
+        return { x, y, width };
+      }),
     );
-    await funPage.click('#ranked a');
-    await funPage.waitForFunction(() => document.querySelector('#title')?.textContent === 'Second song');
-    await funPage.close();
+    assert.equal(mobile[0].y, mobile[1].y);
+    assert.equal(mobile[2].y, mobile[3].y);
+    assert.ok(mobile[2].y > mobile[0].y && mobile[0].width > 130);
+    await page.click('#play');
+    await readyAudio();
+    assert.ok(
+      await page.$eval(
+        '#audio',
+        (a, id) => a.currentSrc.endsWith('/versions/' + id + '/mix.mp3'),
+        externalId,
+      ),
+    );
+    assert.ok(await page.$eval('#audio', (a) => a.currentTime < 1.5));
+    await page.$eval(
+      '#audio',
+      (a, t) => {
+        a.pause();
+        a.currentTime = t;
+      },
+      seek,
+    );
+    await page.waitForFunction(
+      (w) =>
+        [...document.querySelectorAll('#karaoke [data-mic="' + w.mic + '"] .current')].some(
+          (el) => el.textContent === w.text,
+        ),
+      {},
+      changedLane,
+    );
+    await page.select('#version', id);
+    await page.waitForFunction(
+      (id) =>
+        document.querySelector('#version').value === id &&
+        new URL(location.href).searchParams.get('version') === id &&
+        document.querySelector('#audio').hidden,
+      {},
+      id,
+    );
+    assert.ok(
+      Math.abs(Number(await value('#seek')) - seek) < 0.05,
+      'switching versions keeps the position on the lead clock',
+    );
+    // An operator can change their mind while the first pin's grid is loading.
+    await page.evaluate((id) => {
+      const previous = window.fetch.bind(window);
+      window.fetch = async (...args) => {
+        const result = await previous(...args);
+        if (
+          String(args[0]).startsWith('api/songs/') &&
+          String(args[0]).includes('version=' + id) &&
+          !window.releaseGrid
+        ) {
+          await new Promise((resolve) => {
+            window.releaseGrid = resolve;
+          });
+        }
+        return result;
+      };
+    }, externalId);
+    await page.select('#version', externalId);
+    await page.waitForFunction(() => typeof window.releaseGrid === 'function');
+    assert.ok(await page.$eval('#version', (el) => el.offsetWidth > 0 && !el.disabled));
+    await page.select('#version', id);
+    await page.waitForFunction(
+      (id) =>
+        new URL(location.href).searchParams.get('version') === id &&
+        !document.querySelector('#workspace').hasAttribute('aria-busy'),
+      {},
+      id,
+    );
+    await page.evaluate(() => window.releaseGrid());
+    await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, id);
+    // The player ranks vocal sources automatically while keeping saved performances playable.
+    const rankedOption = '#match optgroup[label="Other vocal recordings"] option[value="donor:rhythm-donor"]';
+    const savedRows = async () => (await fetch(base + 'api/versions?song=' + song)).json();
+    const readTake = async (key) => (await fetch(base + 'api/versions/' + key)).json();
+    const originals = await Promise.all([readTake(id), readTake(externalId)]);
+    const beforeMatches = await savedRows();
+    const builds = [];
+    const trackBuild = (r) => {
+      if (r.url().endsWith('/api/rhythm-draft')) builds.push(JSON.parse(r.postData()));
+    };
+    page.on('request', trackBuild);
+    await page.goto(exact.href);
+    await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, externalId);
+    await page.waitForSelector(rankedOption);
+    assert.ok(await page.$eval('#match', (el) => el.offsetWidth > 0 && !!el.closest('.performance')));
+    assert.ok(!(await page.$eval('#rhythm-picker', (el) => el.open)));
+    assert.deepEqual(
+      builds,
+      [],
+      'opening a saved performance lists donor titles without arranging any donor',
+    );
+    assert.match(await text(rankedOption), /Pulse calls/);
+    await page.goto(base + '?song=' + song + '&arrangement=2&blank=1');
+    await page.waitForSelector(rankedOption);
+    assert.equal((await page.$$('.block')).length, 0);
+    assert.deepEqual(builds, [], 'loading ranked donor titles preserves a blank start');
+    await input('#match-filter', 'unavailable title', 'input');
+    assert.equal(await page.$(rankedOption), null);
+    await input('#match-filter', 'Pulse calls', 'input');
+    await page.waitForSelector(rankedOption);
+    assert.match(await text(rankedOption), /Fixture vocalist/);
+    const draftResponse = page.waitForResponse((r) => r.url().endsWith('/api/rhythm-draft') && r.ok());
+    await page.select('#match', 'donor:rhythm-donor');
+    const proposed = await (await draftResponse).json();
+    assert.equal(builds.length, 1);
+    assert.equal(builds[0].song, song);
+    assert.equal(builds[0].donor, 'rhythm-donor');
+    assert.equal(builds[0].sequence, 'matched');
+    assert.equal(builds[0].instrument, undefined);
+    assert.equal(builds[0].firstBar, undefined);
+    assert.equal(builds[0].endBar, undefined);
+    await page.waitForFunction((name) => document.querySelector('#name').value === name, {}, proposed.name);
+    const grid = await (await fetch(base + 'api/songs/' + song + '?arrangement=2')).json();
+    assert.equal(proposed.song, song);
+    for (const micId of [1, 2, 3]) {
+      const lane = proposed.parts.filter((part) => part.mic === micId);
+      assert.ok(lane.every((p) => p.sourceSong === 'rhythm-donor' && p.instruments.length));
+      assert.equal(lane[0]?.startBar, 0);
+      assert.equal(lane.at(-1).endBar, grid.bars.length - 1);
+      assert.ok(lane.every((part, i) => !i || part.startBar === lane[i - 1].endBar));
+      assert.ok(await page.$('.rail.m' + micId + ' .block'));
+    }
+    assert.equal(await value('#version'), '');
+    assert.equal(new URL(page.url()).searchParams.get('version'), null);
+    assert.equal(await value('#range'), 'whole');
+    const rendered = page.waitForResponse((r) => r.url().endsWith('/api/preview') && r.ok());
+    await page.click('#play');
+    const mix = await rendered;
+    const submitted = JSON.parse(mix.request().postData());
+    assert.deepEqual(submitted.draft.parts, proposed.parts);
+    assert.equal(submitted.first, 0);
+    assert.equal(submitted.end, grid.bars.length - 1);
+    await readyAudio();
+    assert.ok(
+      await page.$eval('#audio', (a, seconds) => Math.abs(a.duration - seconds) < 0.01, grid.seconds),
+    );
+    await page.click('#stop');
+    assert.deepEqual(await savedRows(), beforeMatches, 'previewing a match creates no version');
+    await input('#name', 'Player suggested Pulse calls', 'input');
+    await page.click('#save');
+    await page.waitForFunction(() =>
+      document.querySelector('#save-status').textContent.startsWith('Saved Player suggested'),
+    );
+    const playerTake = await value('#version');
+    assert.notEqual(playerTake, externalId);
+    assert.deepEqual((await readTake(playerTake)).parts, proposed.parts);
+    assert.equal((await savedRows()).length, beforeMatches.length + 1);
+    assert.deepEqual(await Promise.all([readTake(id), readTake(externalId)]), originals);
+    page.off('request', trackBuild);
+    async function holdPlayerDonor() {
+      await page.goto(base + '?song=' + song + '&arrangement=2&blank=1');
+      await page.waitForSelector(rankedOption);
+      await page.evaluate(() => {
+        const fetchOriginal = window.fetch.bind(window);
+        window.fetch = async (path, ...rest) => {
+          const response = await fetchOriginal(path, ...rest);
+          if (path !== 'api/rhythm-draft') return response;
+          // Consume the real response first. An abort after delivery cannot retract its bytes.
+          const body = await response.text();
+          await new Promise((resolve) => {
+            window.releaseDonor = resolve;
+          });
+          const delivered = new Response(body, { status: response.status, headers: response.headers });
+          const parse = delivered.json.bind(delivered);
+          delivered.json = async () => {
+            const parsed = await parse();
+            window.donorArrivedAfterAbort = !!rest[0]?.signal?.aborted;
+            return parsed;
+          };
+          return delivered;
+        };
+      });
+      await page.select('#match', 'donor:rhythm-donor');
+      await page.waitForFunction(() => typeof window.releaseDonor === 'function');
+    }
+    await holdPlayerDonor();
+    await input('#name', 'Leave this blank arrangement open', 'input');
+    await page.evaluate(() => window.releaseDonor());
+    await page.waitForFunction(
+      (name) =>
+        [...document.querySelectorAll('#match-working option')].some((o) => o.textContent.includes(name)),
+      {},
+      proposed.name,
+    );
+    assert.equal(await value('#name'), 'Leave this blank arrangement open');
+    assert.equal((await page.$$('.block')).length, 0);
+    assert.equal(await value('#version'), '');
+    await holdPlayerDonor();
+    await page.select('#version', id);
+    await page.waitForFunction((id) => new URL(location.href).searchParams.get('version') === id, {}, id);
+    await page.evaluate(() => window.releaseDonor());
+    await page.waitForFunction(() => window.donorArrivedAfterAbort === true);
+    assert.equal(await value('#version'), id, 'a late donor cannot replace a newer saved-version choice');
+    assert.equal(await value('#name'), originals[0].name);
+    for (const part of originals[0].parts) {
+      await input('#jump', part.startBar); // The fixture starts at bar 0.
+      await page.select('#mic', String(part.mic));
+      assert.equal(Number(await value('#start')), part.startBar);
+      assert.equal(Number(await value('#end')), part.endBar - 1);
+      const selected = await page.$eval(
+        '.rail.m' + part.mic + ' .block.active .chunk-section',
+        (el) => el.textContent,
+      );
+      const source = await (await fetch(base + 'api/songs/' + part.sourceSong + '?version=' + id)).json();
+      assert.equal(selected, source.sections.find((section) => section.id === part.section).label);
+    }
+    assert.equal((await savedRows()).length, beforeMatches.length + 1);
+    await page.goto(base + '?song=rhythm-donor&version=' + id);
+    await page.waitForFunction(() =>
+      document.querySelector('#status').textContent.includes('another recording'),
+    );
+    assert.ok(await page.$eval('#workspace', (el) => el.hidden));
+    const donorPage = base + '?song=rhythm-donor';
+    async function seedTake(style, name) {
+      const response = await fetch(base + 'api/versions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          song: 'rhythm-donor',
+          name,
+          parts: [],
+          final: false,
+          example: { collection: 'Fixture collection', style, name },
+        }),
+      });
+      assert.ok(response.ok, 'fixture example saved');
+      return response.json();
+    }
+    const seed = await seedTake('matched', 'First rehearsal');
+    const alternate = await seedTake('ordered', 'Second rehearsal');
+    await page.goto(donorPage);
+    await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, seed.id);
+    await page.goto(donorPage + '&version=' + alternate.id);
+    await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, alternate.id);
+    await input('#name', 'My new rehearsal', 'input');
+    await page.click('#save');
+    await page.waitForFunction(() =>
+      document.querySelector('#save-status').textContent.startsWith('Saved My new rehearsal'),
+    );
+    const manual = await value('#version');
+    assert.equal((await (await fetch(base + 'api/versions/' + manual)).json()).example, undefined);
+    await page.goto(donorPage);
+    await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, manual);
+    // A reverse proxy can mount the tool under a room-specific directory.
+    const prefix = '/rooms/studio/songs/';
+    const mounted = http.createServer((incoming, outgoing) => {
+      if (!incoming.url.startsWith(prefix)) {
+        outgoing.writeHead(404).end();
+        return;
+      }
+      const destination = new URL(incoming.url.slice(prefix.length), base);
+      const headers = { ...incoming.headers, host: destination.host };
+      if (headers.origin) headers.origin = destination.origin;
+      const forwarded = http.request(destination, { method: incoming.method, headers }, (response) => {
+        outgoing.writeHead(response.statusCode, response.headers);
+        response.pipe(outgoing);
+      });
+      forwarded.on('error', () => outgoing.destroy());
+      incoming.pipe(forwarded);
+    });
+    await new Promise((resolve) => mounted.listen(0, '127.0.0.1', resolve));
+    try {
+      const nested = 'http://127.0.0.1:' + mounted.address().port + prefix;
+      await page.goto(nested + '?q=Pulse');
+      await page.waitForSelector('#song-list a');
+      assert.equal(await page.$eval('#song-list a', (a) => a.href), nested + '?song=rhythm-donor');
+      await Promise.all([page.waitForNavigation(), page.click('#song-list a')]);
+      await page.waitForFunction((id) => document.querySelector('#version')?.value === id, {}, manual);
+      assert.equal(await page.$eval('#back-songs', (a) => a.href), nested + '?q=Pulse');
+    } finally {
+      mounted.closeAllConnections();
+      await new Promise((resolve) => mounted.close(resolve));
+    }
     assert.deepEqual(errors, []);
     console.log('Song builder browser tests passed.');
   } catch (err) {
@@ -513,7 +875,17 @@ async function run() {
     await page.screenshot({ path: path.join(out, 'editor-failure.png'), fullPage: true });
     fs.writeFileSync(
       path.join(out, 'editor-failure.txt'),
-      JSON.stringify({ errors, status: await text('#status'), body: await text('main') }, null, 2),
+      JSON.stringify(
+        {
+          errors,
+          status: await page.evaluate(
+            () => (document.querySelector('#status') || document.querySelector('#song-count'))?.textContent,
+          ),
+          body: await text('main'),
+        },
+        null,
+        2,
+      ),
     );
     throw err;
   } finally {

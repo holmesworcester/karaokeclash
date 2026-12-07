@@ -27,6 +27,8 @@ struct Score {
         return playable() ? this : nullptr;
     }
     std::unique_ptr<BuilderScore> builder;
+    // The same oscillator renderer follows regular catalog scores and saved builder parts.
+    BuilderScore presetNotes;
     std::string backingFamily;
     std::vector<Note> notes;
     std::vector<Note> upper, lead, bass;
@@ -131,6 +133,26 @@ struct Score {
                 frames.push_back({change.start, change.notes, change.notes & ~active});
                 active = change.notes;
             }
+        }
+        if (!builder) {
+            presetNotes = {};
+            presetNotes.effects.push_back({0, INFINITY, INFINITY, 0, 0, 0, {}});
+            if (!carrierNotes.empty()) {
+                for (const auto &note:carrierNotes) {
+                    if (note.end<=note.start || note.pitch<0 || note.pitch>127) continue;
+                    const float key=float(note.pitch);
+                    presetNotes.notes.push_back({note.start,note.end,key,key,0,gains[note.pitch]});
+                }
+            } else {
+                // Legacy audio-derived carriers contain chord frames only.
+                for (size_t i=0;i<frames.size();++i) {
+                    const double end=i+1<frames.size() ? frames[i+1].start : stereoFrames/48000.;
+                    if (end<=frames[i].start) continue;
+                    for (unsigned key=0;key<128;++key) if (frames[i].held[key])
+                        presetNotes.notes.push_back({frames[i].start,end,float(key),float(key),0,gains[key]});
+                }
+            }
+            presetNotes.compile();
         }
         findHarmonyRegister();
         compileLegato();

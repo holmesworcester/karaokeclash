@@ -1,5 +1,6 @@
 #pragma once
 #include "ClearVoice.h"
+#include "ChantTimbres.h"
 #include "SyllableLoop.h"
 #include "ScoredVst.h"
 #include <algorithm>
@@ -10,8 +11,6 @@
 
 // Immutable event lists live on the saved version's score. Each physical mic
 // owns its oscillator phases, speech envelopes and feedback samples.
-// A fixed harmonic spectrum on a MIDI note. The mic supplies every amplitude envelope.
-struct CarrierPartial { unsigned harmonic, band; float cosine, sine; };
 struct BuilderNote {
     double start, end;
     float key, from;
@@ -19,6 +18,7 @@ struct BuilderNote {
     unsigned slot=0;
     std::vector<CarrierPartial> partials;
     double frequency=0;
+    std::array<CarrierTimbre,3> timbres{};
 };
 enum class BuilderEngine { Clear, Hold, TalkBox, Fixed, Tal, Tunelet, Chorale, SyllableLoop, ArticulatedHold };
 struct BuilderSound {
@@ -27,6 +27,12 @@ struct BuilderSound {
     float low=80, high=8400, formant=0, attack=5, release=40, consonants=.5f;
     float brightness=.75f, unison=0, through=0, saw=.8f, pulse=.3f, chorus=0;
     float bassDb=0, airDb=0;
+    int carrierProfile() const {
+        if (engine==BuilderEngine::ArticulatedHold) return 0;
+        if (engine==BuilderEngine::Hold && bands==20) return 1;
+        if (engine==BuilderEngine::Hold && bands==8) return 2;
+        return -1;
+    }
     BuilderSound() = default;
     explicit BuilderSound(const double *p):
         engine(BuilderEngine(int(p[0]))), bands(unsigned(p[1])), low(p[2]), high(p[3]),
@@ -35,7 +41,7 @@ struct BuilderSound {
 };
 struct BuilderFx { double start, end, reset, beats, decay, sustain; BuilderSound sound; };
 struct BuilderScore {
-    struct Frame { double at; std::vector<unsigned> notes; bool shaped=false; };
+    struct Frame { double at; std::vector<unsigned> notes; bool shaped=false; unsigned profiles=0; };
     std::vector<BuilderNote> notes;
     std::vector<BuilderFx> effects;
     std::vector<Frame> frames;
@@ -52,7 +58,17 @@ struct BuilderScore {
         }
         struct Edge { double at; unsigned note; bool on; };
         std::vector<Edge> edges;
+        std::array<unsigned,128> occurrences{};
         for (unsigned i=0; i<notes.size(); ++i) {
+            using namespace chant_timbres;
+            auto &note=notes[i];
+            int pitch=int(std::round(note.key));
+            if (pitch>=0 && pitch<128 && std::abs(pitch-note.key)<.01f) {
+                unsigned occurrence=occurrences[pitch]++;
+                note.timbres={lookup(keys0,variations0,pitch,occurrence),lookup(keys1,variations1,pitch,occurrence),
+                              lookup(keys2,variations2,pitch,occurrence)};
+                shapedCarrier|=note.timbres[0].count!=0;
+            }
             notes[i].frequency=440*std::exp2((notes[i].key-69)/12.);
             shapedCarrier|=!notes[i].partials.empty();
             edges.push_back({notes[i].start,i,true});
@@ -75,7 +91,16 @@ struct BuilderScore {
                 }
             } while (i<edges.size() && edges[i].at==at);
             const bool shaped=std::any_of(active.begin(),active.end(),[&](unsigned k){return !notes[k].partials.empty();});
-            frames.push_back({at,active,shaped});
+            unsigned profiles=active.empty() ? 0 : 7;
+            uint64_t voicing=0;
+            for (auto idx:active) {
+                const int pitch=int(std::lround(notes[idx].key));
+                if (pitch>=24 && pitch<88) voicing |= uint64_t(1)<<(pitch-24);
+                for (unsigned j=0;j<3;++j)
+                    if (!notes[idx].timbres[j].count) profiles &= ~(1u<<j);
+            }
+            if (!chant_timbres::calibratedChord(voicing)) profiles=0;
+            frames.push_back({at,active,shaped,profiles});
         }
         for (auto &mic:oscillators) mic.resize(slots);
         if (shapedCarrier) for (auto &mic:phases) mic.resize(slots);
@@ -239,11 +264,13 @@ class BuilderVoice {
         const unsigned i=index&(tableSize-1);
         return sineTable[i]+fraction*(sineTable[i+1]-sineTable[i]);
     }
-    float partialReturn(const BuilderScore &score,const BuilderScore::Frame &f,unsigned lane,double at,double speed,float *monitor) {
+    float partialReturn(const BuilderScore &score,const BuilderScore::Frame &f,unsigned lane,double at,double speed,int profile,float *monitor) {
         float sum=0, raw=0, norm=0;
         for (auto index:f.notes) {
             const auto &note=score.notes[index];
-            if (note.partials.empty()) continue;
+            CarrierTimbre timbre{note.partials.data(),unsigned(note.partials.size())};
+            if (!f.shaped && profile>=0) timbre=note.timbres[profile];
+            if (!timbre.count) continue;
             auto &phase=score.phases[lane][note.slot];
             if (phase.note!=&note) {
                 phase.note=&note;
@@ -257,7 +284,8 @@ class BuilderVoice {
             }
             unsigned lastHarmonic=0;
             float sine=0, cosine=0;
-            for (const auto &part:note.partials) {
+            for (unsigned j=0;j<timbre.count;++j) {
+                const auto &part=timbre.data[j];
                 if (part.harmonic*hz>=.46*rate) continue;
                 const auto band=std::min(part.band,voice.activeBands-1);
                 const auto &filter=voice.bank[band];
@@ -282,10 +310,10 @@ class BuilderVoice {
     }
 
     float bassGain=0, airGain=0, lowCoef=0, highCoef=0;
-    void select(const BuilderFx *chunk) {
+    void select(const BuilderFx *chunk,const BuilderSound *patch) {
         fx=chunk; syllable.reset(); presence.reset(); horn={}; harmonyBody={}; harmonySide={}; mouthLow=mouthLow2=0; written=0; held=nullptr; soloPitch=-1;
         if (!fx) return;
-        const auto &sound=fx->sound;
+        const auto &sound=patch ? *patch : fx->sound;
         bassGain=std::pow(10.f,sound.bassDb/20)-1;
         airGain=std::pow(10.f,sound.airDb/20)-1;
         midTone={}; sideTone={};
@@ -335,7 +363,7 @@ public:
     template<class Harmony>
     void process(const BuilderScore &score,float *signal,float *side,float *monitor,unsigned n,
                  double time,double speed,double beatSeconds,float clarity,bool stopped,unsigned lane,
-                 bool monitorOnly,Harmony harmonize) {
+                 bool monitorOnly,const BuilderSound *patch,Harmony harmonize) {
         if (stopped) {
             if (!monitorOnly) std::fill_n(signal,n,0.f);
             if (monitor) std::fill_n(monitor,n,0.f);
@@ -364,12 +392,13 @@ public:
             while (end<n && time+end*step<boundary) ++end;
             bool changed=chunk!=fx || discontinuity;
             if (changed) {
-                select(chunk);
+                select(chunk,patch);
                 if (score.shapedCarrier) std::fill(score.phases[lane].begin(),score.phases[lane].end(),BuilderScore::Phase{});
             }
             discontinuity=false;
-            const BuilderSound sound=fx ? fx->sound : BuilderSound{};
+            const BuilderSound sound=fx ? (patch ? *patch : fx->sound) : BuilderSound{};
             auto engine=sound.engine;
+            const int profile=sound.carrierProfile();
             for (unsigned i=begin;i<end;++i) {
                 const double at=time+i*step;
                 while (frame!=score.frames.end() && frame->at<=at) ++frame;
@@ -416,9 +445,9 @@ public:
                 carrier[i]=sum; sounding[i]=top>=0 || engine==BuilderEngine::Fixed;
                 if (monitor) monitor[i]=sum;
                 const bool chant=engine==BuilderEngine::ArticulatedHold || engine==BuilderEngine::Hold;
-                shaped[i]=chant && f && f->shaped;
+                shaped[i]=fx && chant && f && (f->shaped || (profile>=0 && (f->profiles & (1u<<profile))));
                 if (monitorOnly) {
-                    if (shaped[i] && monitor) partialReturn(score,*f,lane,at,speed,monitor+i);
+                    if (shaped[i] && monitor) partialReturn(score,*f,lane,at,speed,profile,monitor+i);
                     continue;
                 }
                 if (engine==BuilderEngine::SyllableLoop) {
@@ -431,7 +460,7 @@ public:
                     const float detail=std::clamp(sound.consonants+(clarity-.5f),0.f,1.f);
                     wet[i]=voice.process(signal[i],sum,true,1.f,detail);
                     if (shaped[i])
-                        harmonics[i]=partialReturn(score,*f,lane,at,speed,monitor ? monitor+i : nullptr);
+                        harmonics[i]=partialReturn(score,*f,lane,at,speed,profile,monitor ? monitor+i : nullptr);
                 }
             }
             if (!monitorOnly) {

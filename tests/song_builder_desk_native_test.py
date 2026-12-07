@@ -1,6 +1,8 @@
 """Open a saved web version through the GTK desk and render three physical mic inputs offline."""
 import ctypes as C
+import os
 from pathlib import Path
+import tempfile
 import threading
 import time
 import unittest
@@ -31,7 +33,9 @@ def database():
         stems[role]=str(dest)
     song = dict(id='fixture',title='Library master',artist='Test',arrangement='score',seconds=4.,
                 bars=[0.,2.,4.], _stems=stems, sections=[], parts=[], voices=[])
-    draft = dict(song=song['id'], parts=[], name='Club rehearsal', arrangement='score', final=True)
+    song['detectedKeys'] = [dict(startMs=0,endMs=2000,key='E major',source='detected'),
+                            dict(startMs=2000,endMs=4000,key='Ab major',source='detected')]
+    draft = dict(song=song['id'], parts=[],keyChanges=[dict(startMs=2000,endMs=2500,key='E major')], name='Club rehearsal', arrangement='score', final=True)
     for i,(text, pitch) in enumerate([('Wait here',48),('I am going',62),('Goodbye',71)]):
         s = dict(id=str(i),startBar=0,endBar=1,start=0.,end=2.,
                  words=[[w,.06+j*.07,.115+j*.07] for j,w in enumerate(text.split())])
@@ -48,42 +52,46 @@ def database():
 
 class BuiltDesk(unittest.TestCase):
     def setUp(self):
+        work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, KARAOKE_SONG_BUILDER_DB=str(work / "builder.sqlite3")))
+        self.enterContext(patch("desk.STATE", work / "state.json"))
         self.store,self.version=database()
         with patch('desk.catalog',return_value={}), patch.object(DeskAudio,'resources'):
             self.desk=Desk()
         self.addCleanup(self.desk.close)
 
     def choose(self):
-        p=self.desk.built_picker.get_popover()
-        p.popup()
-        scroll=next(w for w in p.get_child() if isinstance(w,Gtk.ScrolledWindow))
-        rows=scroll.get_child().get_child()
-        row=next(r for r in rows if r.key==self.version['id'])
-        rows.emit('row-activated',row)
-        self.wait_loaded()
+        q = self.desk.playlist
+        self.assertIn("fixture", self.desk.library.items)
+        q.enqueue("fixture")
+        self.desk.versions.show_song("fixture", q.entries[-1])
+        self.wait_for(lambda: any(row[0] == self.version["id"] for row in self.desk.versions.store))
+        it = next(row.iter for row in self.desk.versions.store if row[0] == self.version["id"])
+        self.desk.versions.rows.get_selection().select_iter(it)
+        q.activate(q.entries[-1]["id"], False)
+        self.wait_for(lambda: self.desk.ready)
 
-    def wait_loaded(self):
+    def wait_for(self, condition):
         end=time.monotonic()+10
         ctx=GLib.MainContext.default()
-        def loaded():
-            key=self.desk.strips[0]['lyrics']
-            return self.desk.ready and self.desk.songs.get(key,{}).get("builderVersion")==self.version["id"]
-        while not loaded() and time.monotonic()<end:
+        while not condition() and time.monotonic()<end:
             while ctx.pending():
                 ctx.iteration(False)
             time.sleep(.015)
-        self.assertTrue(loaded(),self.desk.info)
+        self.assertTrue(condition(),self.desk.info)
 
-    def render(self,lane,enabled,seconds=2):
+    def render(self,lane,enabled,seconds=2,*,recording=None,playing=True):
         d=self.desk
         for i in range(4):
             d.audio.call('live',i,i==lane and enabled)
         d.audio.call('transport',1,0)
-        d.audio.call('transport',0,1)
+        d.audio.call('transport',0,int(playing))
         rate=48000
         sig=np.zeros(round(rate*seconds),'f4')
         t=np.arange(len(sig))/rate
         sig[:]=(.35*np.sin(2*np.pi*190*t)+.12*np.sin(2*np.pi*570*t))*(t<.30)
+        if recording is not None:
+            sig = recording
         inputs=(FP*4)()
         inputs[lane]=sig.ctypes.data_as(FP)
         out=np.empty(len(sig),'f4'); right=np.empty_like(out)
@@ -127,8 +135,131 @@ class BuiltDesk(unittest.TestCase):
             else:
                 self.assertLess(energy(.54,.62),.0002)
         # New saves are visible in the picker without changing the loaded version.
-        self.store.save(dict(self.version,name='New revision'),self.store.sources(self.version['id']))
+        latest = self.store.save(dict(self.version,name='New revision'),self.store.sources(self.version['id']))
+        d.library.search.set_text("New revision")
+        self.wait_for(lambda: d.library.items["fixture"].get_child_visible() and
+                      any(row[0] == latest["id"] for row in d.versions.store))
+        self.assertEqual(d.versions.title.get_text(), "Library master")
+        self.assertEqual(d.playlist.current["version"], self.version["id"])
         self.assertEqual([s['lyrics'] for s in d.strips[:3]],keys)
+
+    def test_trio_plays_the_builder_lead_sheets_and_only_the_remaining_backing_part(self):
+        sources = self.store.sources(self.version["id"])
+        lead = sources["fixture"]
+        word = dict(text="Main",start=.1,end=.8,mic=0,line=0)
+        lead["leadWords"] = [word]
+        lead["otherLeads"] = [dict(words=[dict(word, text=name)]) for name in ("Answer", "Together")]
+        timeline = [dict(startMs=0, endMs=2000, key="D major"),
+                    dict(startMs=2000, endMs=4000, key="G minor")]
+        lead["detectedKeys"] = [dict(row, source="detected") for row in timeline]
+        self.version = self.store.save(dict(self.version, leadLayout="trio", keyChanges=[]), sources)
+        self.choose()
+        d = self.desk
+        d.show_stage()
+        for lane, text in [(1,"Together"), (2,"Answer"), (3,"Main")]:
+            track = d.stage.panes[lane].song_for(d.backing, None)
+            self.assertEqual(track["rows"]["lead"][0][0], [text])
+            self.assertEqual(track["builderNotes"], [])
+            self.assertEqual(d.strips[lane]["voice"], 0)
+        track = d.stage.panes[0].song_for(d.backing, None)
+        self.assertTrue(track["builderNotes"])
+        self.assertEqual(track["keyTimeline"], lead["detectedKeys"])
+        d.audio.call("backing_enabled", False)
+        backing = self.render(0, True)
+        lead_audio = self.render(3, True)
+        self.assertGreater(np.max(abs(lead_audio[:1920])), .02)
+        self.assertLess(np.max(abs(backing[:1920])), .001)
+
+    def test_duet_puts_the_saved_singers_in_separate_audience_panes(self):
+        sources = self.store.sources(self.version["id"])
+        lead = sources[self.version["song"]]
+        word = dict(text="Together",start=.1,end=.8,mic=0,line=0)
+        lead["leadWords"] = [word]
+        lead["otherLeads"] = [dict(label="Second singer",words=[dict(word,text="Answer")])]
+        self.version = self.store.save(dict(self.version,leadLayout="duet"),sources)
+        self.choose()
+        d = self.desk
+        for lane, text in [(2,"Answer"),(3,"Together")]:
+            track = d.stage.panes[lane].song_for(d.backing,None)
+            self.assertEqual(track["rows"]["lead"][0][0],[text])
+            self.assertEqual(track["builderNotes"],[])
+            self.assertEqual(d.strips[lane]["voice"],0)
+
+    def test_performance_reads_the_frozen_musical_key_at_a_seek(self):
+        from library import scale_mask
+        self.choose()
+        d = self.desk
+        self.assertFalse(hasattr(d, 'key_editor_button'))
+        d.strips[0]['anchor'] = 'autotune'
+        d.configure()
+        for when, expected in [(2.25,'E major'), (2.5,'Ab major'), (1.5,'E major')]:
+            d.audio.call('transport', 1, round(when*48000))
+            d.tick()
+            self.assertEqual(d.pitch_mask(0), scale_mask(expected))
+        self.assertEqual(d.songs[d.strips[0]['lyrics']]['keyTimeline'], self.version['keyTimeline'])
+
+    def test_live_preset_follows_an_ordinary_catalog_score(self):
+        from audio import PARAMS
+        from song_voice_presets import VOICE_IDS
+        d = self.desk
+        score = b"two catalog notes"
+        d.audio.call("note", score, 0., .4, 57)
+        d.audio.call("note", score, .4, .8, 64)
+        d.audio.call("score", score, 0., None, 0)
+        values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
+        d.audio.call("config", 0, VOICE_IDS["fragments-of-time"], score, 0, 0, values)
+        t = np.arange(38400) / 48000
+        vowel = (.2*np.sin(2*np.pi*180*t) + .08*np.sin(2*np.pi*540*t)).astype("f4")
+        out = self.render(0, True, recording=vowel, playing=False)
+        from scipy.signal import periodogram
+        for offset, pitch in [(5000,220.), (25000,329.63)]:
+            hz, power = periodogram(out[offset:offset+9000], 48000, nfft=32768)
+            # The mouth can emphasize an upper harmonic. Compare the energy of
+            # each candidate fundamental below its second harmonic.
+            def level(f):
+                return power[(hz>f-5) & (hz<f+5)].sum()
+            self.assertGreater(level(pitch), 4*level(329.63 if pitch==220. else 220.))
+
+    def test_live_picker_routes_recorded_voice_to_each_mic_and_keeps_the_saved_take(self):
+        from subprocess import check_output
+        from song_voice_presets import SOUNDS, VOICE_IDS
+        from test_voice_state import choose
+
+        d = self.desk
+        # The rehearsal voice ships in the release runtime. Feed its samples to
+        # the capture inputs and collect the native stereo mix without JACK.
+        guide = Path(os.environ["KARAOKE_RUNTIME"]) / "assets/voice-check.flac"
+        pcm = check_output(["ffmpeg", "-v", "error", "-i", str(guide), "-t", "2",
+                            "-ac", "1", "-ar", "48000", "-f", "f32le", "-"])
+        recording = np.frombuffer(pcm, "<f4")
+        self.assertGreater(np.std(recording), .005)
+        self.choose()
+        d.audio.call("backing_enabled", False)
+        names = ["doin-it-right", "fragments-of-time", "voice-of-energy", "hide-and-seek"]
+        d.mic_setup.show_all()
+        for i, name in enumerate(names):
+            d.rack_picker.set_active_id(str(i))
+            picker = d.cells[i][2]
+            self.assertEqual(picker.get_name(), f"mic.{i+1}.voice")
+            choose(picker, VOICE_IDS[name])
+            self.assertEqual(picker.get_label(), SOUNDS[name].label)
+        def capture(lane, playing=True):
+            return self.render(lane, True, recording=recording, playing=playing)
+        first, second = capture(0), capture(1)
+        choose(d.cells[0][2], VOICE_IDS["voice-of-energy"])
+        changed, unchanged = capture(0), capture(1)
+        self.assertGreater(np.std(changed-first), .001)
+        self.assertGreater(np.std(second), .001)
+        np.testing.assert_allclose(second, unchanged, atol=3e-5)
+        # The lead mic has no scored backing part and works even while stopped.
+        self.assertGreater(np.std(capture(3, False)), .001)
+        from desk import settings
+        self.wait_for(lambda: not d.dirty)
+        self.assertEqual([s["voice"] for s in settings()["strips"]],
+                         [VOICE_IDS[k] for k in ["voice-of-energy", *names[1:]]])
+        self.assertNotIn("micVoices", self.store.read(self.version["id"]))
+        choose(d.cells[0][2], 1)
+        self.assertEqual(d.cells[0][2].get_label(), SOUNDS["desk-clear"].label)
 
     def test_saved_global_reaches_physical_mics_and_releases_to_local(self):
         # Two immutable takes share the same scores and local voices.
@@ -139,8 +270,13 @@ class BuiltDesk(unittest.TestCase):
         def load(enabled):
             self.version=self.store.save(dict(take,globalVoiceOn=enabled),sources)
             self.desk.load_built_version(self.version["id"])
-            self.wait_loaded()
+            self.wait_for(lambda: self.desk.ready and self.desk.songs.get(
+                self.desk.strips[0]['lyrics'], {}).get("builderVersion") == self.version["id"])
             self.desk.audio.call("backing_enabled",False)
+            self.assertEqual(self.desk.cells[0][2].get_sensitive(), not enabled)
+            if enabled:
+                self.desk.voice(0, -104)  # A hardware control can call a disabled picker.
+                self.assertEqual(self.desk.strips[0]["voice"], 1)
             return [self.render(i,True) for i in range(3)]
         overridden,local=load(True),load(False)
         for i in range(3):

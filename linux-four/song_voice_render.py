@@ -12,11 +12,12 @@ from audio import FP, PARAMS
 from clip_clock import ClipClock
 from desk_audio import DeskAudio
 from song_builder_desk import install_scores
+from song_voice_presets import DEFAULT, VOICE_IDS
 
 RATE = 48000
 
 
-def render_voice(mic, notes, parts, *, seek=0, bpm=120, tempo_changes=(), carrier=None):
+def render_voice(mic, notes, parts, *, seek=0, bpm=120, tempo_changes=(), carrier=None, live_preset=None):
     """parts contains (start seconds, end seconds, resolved voice ID) for one mic."""
     # Automation is on the input sample clock, just like an operator moving
     # the tempo control during a performance. Split blocks at event boundaries.
@@ -33,7 +34,7 @@ def render_voice(mic, notes, parts, *, seek=0, bpm=120, tempo_changes=(), carrie
             "builderNotes": [[*n, n[2], 0, 1] if len(n) == 3 else n for n in notes],
             "builderEffects": [[a, b, b, 0, 0, 0] for a, b, _ in parts],
             "builderMic": 1,
-            "builderPresets": [key for _, _, key in parts],
+            "builderPresets": [DEFAULT if live_preset is not None else key for _, _, key in parts],
             "bpm": bpm,
             "downbeats": list(np.arange(0, end + 240 / bpm, 240 / bpm)),
         }
@@ -45,7 +46,7 @@ def render_voice(mic, notes, parts, *, seek=0, bpm=120, tempo_changes=(), carrie
         audio.call("stage_clock", *audio.clock_args(ClipClock(song)))
         audio.call("launch_at", -1, 0)
         values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
-        audio.call("config", 0, 1, b"audition", 0, 0, values)
+        audio.call("config", 0, VOICE_IDS[live_preset] if live_preset is not None else 1, b"audition", 0, 0, values)
         audio.call("carrier_clock", 0, 0, bpm)
         audio.call("live", 0, 1)
         audio.call("backing_enabled", False)

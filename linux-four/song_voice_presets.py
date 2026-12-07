@@ -96,7 +96,7 @@ SOUNDS = {
     ),
     "o-superman": Sound(
         "Laurie Anderson · O Superman",
-        "Roland VP-330 chords. Eventide loop on the separate ha part.",
+        "Roland VP-330 chords. The O Judge sound is still approximate.",
         "TAL",
         release=130,
         bass_db=1,
@@ -176,6 +176,14 @@ SOUNDS = {
     ),
 }
 DEFAULT = "desk-clear"
+# These desk voice IDs are saved in sessions and mapped by MIDI. Keep them stable.
+LIVE_VOICES = {
+    -100: "desk-clear", -101: "love-lockdown", -102: "hide-and-seek",
+    -103: "doin-it-right", -104: "fragments-of-time", -105: "o-superman",
+    -106: "o-superman-ha", -107: "voice-of-energy", -108: "vp330-strings",
+    -109: "vc10", -110: "ems2000", -111: "vsm201", -112: "juno-poly", -113: "microkorg",
+}
+VOICE_IDS = {key: voice for voice, key in LIVE_VOICES.items()}
 
 
 def effective_sound(draft, part):
@@ -193,7 +201,7 @@ def validate_sounds(draft):
         raise ValueError("Invalid global voice switch")
     check(draft.get("globalVoice", DEFAULT))
     mics = draft.get("micVoices", {})
-    if not isinstance(mics, dict) or set(mics) - {"1", "2", "3"}:
+    if not isinstance(mics, dict) or set(mics) - {"1", "2", "3", "4"}:
         raise ValueError("Invalid mic voice selection")
     for value in mics.values():
         check(value)

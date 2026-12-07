@@ -64,13 +64,16 @@ class MicControls(unittest.TestCase):
         }
         library = SongLibrary()
         self.addCleanup(library.destroy)
-        library.show_catalog(songs, songs)
+        for key, song in songs.items():
+            song["id"] = key
+        library.show_catalog(songs, backing_loops(songs))
         for key, expected in (("work/full", ["Work It", "Missy Elliott"]),
                               ("blue/full", ["Blue (Da Ba Dee)", "Eiffel 65"]),
                               ("tipsy/full", ["Tipsy (Club Mix)", "J-Kwon"])):
             row = library.items[key]
             labels = [w.get_text() for w in descendants(row) if isinstance(w, Gtk.Label)]
             self.assertEqual(labels, expected)
+            self.assertEqual(row.get_accessible().get_description(), "Backing only")
             self.assertEqual(row.get_accessible().get_name(), " · ".join(expected))
         self.assertIn(albums, library.items["work/full"].get_tooltip_text())
         library.search.set_text("under construction")
@@ -149,7 +152,7 @@ class MicControls(unittest.TestCase):
             self.assertEqual(mic["anchor"], "natural")
             self.assertEqual(mic["reverb"], 37)
 
-    def test_drop_click_and_exposed_dials(self):
+    def test_mic_racks_expose_effects_and_leave_song_assignment_to_the_playlist(self):
         desk = Desk.__new__(Desk)
         desk.library = SongLibrary()
         desk.library.refill([("café", "Café", "Chorus", "Test")])
@@ -168,6 +171,7 @@ class MicControls(unittest.TestCase):
         desk.session = {"presets": {}}
         desk.midi_controls = []
         desk.preset_controls = []
+        desk.compressor_controls = []
         from test_mode import TestMode
         desk.test = TestMode(desk)
         desk.audio = Mock()
@@ -181,23 +185,7 @@ class MicControls(unittest.TestCase):
             pane = desk.cell(index)
             window.add(pane)
             window.show_all()
-            hear, see = [w for w in descendants(pane) if isinstance(w, SongTarget)]
-            for target, icon in [(hear, "audio-input-microphone-symbolic"), (see, "camera-video-symbolic")]:
-                image, caption = target.get_child().get_children()
-                self.assertEqual(image.get_icon_name()[0], icon)
-                self.assertEqual(caption.get_text(), "Drag here")
-                self.assertIn(target.role, target.get_accessible().get_name())
-            data = Mock()
-            data.get_data.return_value = "café".encode()
-            context = Mock()
-            with patch.object(Gtk, "drag_finish") as finish:
-                hear.drop(hear, context, 0, 0, data, 0, 123)
-                finish.assert_called_once_with(context, True, False, 123)
-            self.assertEqual(desk.strips[index]["anchor"], "café")
-            self.assertIsNone(desk.strips[index]["lyrics"])
-            desk.library.rows.select_row(desk.library.items["café"])
-            see.clicked()
-            self.assertEqual(desk.strips[index]["lyrics"], "café")
+            self.assertFalse(any(isinstance(w, SongTarget) for w in descendants(pane)))
             dials = [w for w in descendants(pane) if isinstance(w, Dial)]
             self.assertEqual(len(dials), 16)
             lead = next(w for w in dials if "vocal lead" in w.get_accessible().get_name())
@@ -235,6 +223,7 @@ class MicControls(unittest.TestCase):
                             "Red": "rgb(182,92,73)", "Blue": "rgb(71,123,163)",
                             "Green": "rgb(79,133,100)", "Gold": "rgb(173,125,48)",
                         }[name])
+                desk.midi_map.maps.controls["desk.mic_setup"].w.clicked()
                 menu = desk.pair_controls[0].get_popover()
                 menu.popup()
                 rows = next(w for w in descendants(menu) if isinstance(w, Gtk.ListBox))
@@ -247,7 +236,7 @@ class MicControls(unittest.TestCase):
                 with patch.object(desk, "assignment_changed"):
                     desk.cells[2][0].assign("verse")
                 self.assertEqual(desk.bar_pairs[0]["lyrics"], "verse")
-                room = next(w for w in descendants(desk.window) if isinstance(w, Dial)
+                room = next(w for w in descendants(desk.mic_setup) if isinstance(w, Dial)
                             and w.get_accessible().get_name() == "Green room reverb")
                 room.set_value(40)
                 audio.return_value.call.assert_any_call("reverb", 2, .4)

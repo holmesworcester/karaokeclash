@@ -123,6 +123,19 @@ async function run() {
     const page=await browser.newPage();
     const errors=[];page.on('pageerror',error=>errors.push(error.message));
     await page.evaluateOnNewDocument(()=>{
+      // Record the program each synth channel reports, as the worklet itself announces it.
+      window.programs={};
+      const Worklet=window.AudioWorkletNode;
+      window.AudioWorkletNode=class extends Worklet{
+        constructor(...args){
+          super(...args);
+          this.port.addEventListener('message',e=>{
+            for(const m of [].concat(e.data)){
+              if(m?.type==='eventCall'&&m.data?.type==='programChange')window.programs[m.data.data.channel]=m.data.data.program;
+            }
+          });
+        }
+      };
       const playMedia=HTMLMediaElement.prototype.play;
       HTMLMediaElement.prototype.play=function(...args){
         window.lastPlayedReference=this.src;
@@ -177,7 +190,11 @@ async function run() {
     await page.click('#versions button:first-child');
     await page.waitForFunction(()=>!document.querySelector('#play').disabled&&document.querySelector('#play').textContent.includes('Pause'));
 
-    assert.equal(await page.$eval('#sound',e=>e.value),'vox');
+    // A browser with no saved choice plays Keys on piano and Bass on fingered bass, as written.
+    assert.equal(await page.$eval('#sound',e=>e.value),'written');
+    const programs=expected=>page.waitForFunction(expected=>Object.entries(expected).every(
+      ([channel,program])=>window.programs[channel]===program),{timeout:5000,polling:20},expected);
+    await programs({0:0,1:33});
     async function spectrum(){
       return page.evaluate(async()=>{
         const sum=window.spectrum().map(()=>0);
@@ -189,11 +206,19 @@ async function run() {
         return sum.map(x=>x/total);
       });
     }
-    const vox=await spectrum();
-    await page.select('#sound','written');
     const piano=await spectrum();
-    assert.ok(vox.reduce((v,x,i)=>v+Math.abs(x-piano[i]),0)>.20,'voice and piano sound different across written program changes');
     await page.select('#sound','vox');
+    await programs({0:54,1:54});
+    const vox=await spectrum();
+    assert.ok(vox.reduce((v,x,i)=>v+Math.abs(x-piano[i]),0)>.20,'voice and piano sound different across written program changes');
+    // All parts has no sung part, so the lead-vocal choice restores both written programs mid-playback.
+    await page.select('#sound','lead');
+    await programs({0:0,1:33});
+    const reopened=await browser.newPage();
+    await reopened.goto(base);
+    await reopened.waitForSelector('#play:enabled');
+    assert.equal(await reopened.$eval('#sound',e=>e.value),'lead','the sound choice survives a reload');
+    await reopened.close();
     await page.click('#play');
     for(const [t,label] of [[0,'Pickup'],[.25,'Bar 1 · Beat 1'],[1.9,'Bar 2 · Beat 3'],[2.5,'Bar 3 · Beat 1']]){
       await page.$eval('#seek',(e,t)=>{e.value=t;e.dispatchEvent(new Event('input'));},t);
@@ -229,7 +254,7 @@ async function run() {
     await page.click('#recording');
     await page.waitForFunction(()=>document.querySelector('#play').textContent.includes('Pause')&&document.querySelector('#recording').textContent.includes('Return'));
     const at=await page.$eval('#seek',e=>Number(e.value));
-    assert.ok(at>=1.95&&at<5,'recording shares the MIDI playhead');
+    assert.ok(at>=1.95&&at<5,'recording shares the MIDI playhead: '+at);
     await page.click('#recording');
     await page.waitForFunction(()=>document.querySelector('#play').textContent.includes('Pause')&&window.level?.()>.001);
     await page.click('#lyric-sections [data-cut-id="main"]');
@@ -243,6 +268,14 @@ async function run() {
     assert.equal(await page.$eval('#parts [aria-pressed="true"]',e=>e.dataset.channel),'1');
     await page.click('#play');
     await page.waitForFunction(()=>window.level?.()>.004);
+    // Only the lead vocal melody takes Synth Vox. Keys and the choir keep their written programs.
+    await programs({0:0,1:52,2:54});
+    await page.click('button[aria-label="Solo Lead vocal melody"]');
+    const sungVox=await spectrum();
+    await page.select('#sound','written');
+    await programs({0:0,1:52,2:0});
+    const sungWritten=await spectrum();
+    assert.ok(sungVox.reduce((v,x,i)=>v+Math.abs(x-sungWritten[i]),0)>.20,'the lead melody changes sound when Synth Vox is applied to it alone');
     await page.click('#play');
     await page.click('#recording');
     await page.waitForFunction(()=>window.lastPlayedReference?.endsWith('/assets/vocal-source.wav')&&document.querySelector('#recording').textContent==='Return to MIDI');

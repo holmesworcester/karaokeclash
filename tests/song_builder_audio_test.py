@@ -12,7 +12,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'linux-four'))
 from song_builder_audio import (SAMPLE_RATE, bar_phase, bar_time, catalog, compile_draft,
-                                load_song, render_phrase, render_preview, render_source_phrase)
+                                load_song, render_original_part, render_phrase, render_preview,
+                                render_source_phrase, singer_cues)
 
 
 def read(path):
@@ -26,7 +27,7 @@ def fixture():
     sec = dict(id='v', label='Verse', startBar=0, endBar=2, start=.4, end=3.,
                words=[['am', .4, 1.], ['calling', 1.4, 3.]])
     src = dict(id='source', bars=[0., 2., 4., 6.], seconds=6., voices=[voice], sections=[sec])
-    track = dict(id='keys', label='Keys', notes=[[1., 1.85, 57, 110], [2., 3., 64, 110]])
+    track = dict(id='keys', label='Keys', bank=0, program=0, channel=0, notes=[[1., 1.85, 57, 110], [2., 3., 64, 110]])
     song = dict(id='lead', bars=[0., 1., 3., 4.], seconds=4., parts=[track])
     part = dict(mic=2, startBar=1, endBar=2, sourceSong='source', section='v', voice='voice',
                 instruments=['keys'], rate=2, mode='gated')
@@ -46,6 +47,16 @@ class Audio(unittest.TestCase):
 
     def segment(self, data, first, end):
         return data[round(first*SAMPLE_RATE):round(end*SAMPLE_RATE)]
+
+    def test_long_sustained_audio_is_sample_continuous_across_buffer_boundaries(self):
+        self.song.update(bars=[0, 2, 4, 6, 8, 10], seconds=10)
+        self.song["parts"][0]["notes"] = [[0, 10, 64, 110]]
+        self.source["voices"][0]["notes"] = [[.4,3.,72,100]]
+        self.part.update(startBar=0, endBar=5, mode="hold", rate=1)
+        full = self.render([self.part], first=0, end=5)
+        interior = self.render([self.part], first=1, end=4)
+        self.assertGreater(np.max(abs(full[4*SAMPLE_RATE:4*SAMPLE_RATE+20])), .001)
+        np.testing.assert_array_equal(full[2*SAMPLE_RATE:8*SAMPLE_RATE], interior)
 
     def test_pitch_changes_under_held_syllable_and_gaps(self):
         output = self.render([self.part])
@@ -138,6 +149,108 @@ class Audio(unittest.TestCase):
         with patch('song_builder_audio._note_events', side_effect=AssertionError('Rendered audio for lyric lookup')):
             timed = compile_draft(self.song, {'source':self.source}, {'parts':[self.part]}, words_only=True)
         self.assertTrue(timed['words'])
+
+    def test_lyrics_count_the_rest_between_real_carrier_notes(self):
+        song, src, part = self.song, self.source, self.part
+        song['parts'][0]['notes'] = [[0., .5, 65, 100], [3., 3.7, 65, 100]]
+        src['voices'][0]['notes'] = [[0., 6., 70, 100]]
+        src['sections'][0].update(start=0., end=6., startBar=0, endBar=3,
+                                  words=[['sing', 0., .6], ['rest', 2., 3.], ['again', 4., 5.]])
+        part.update(startBar=0, endBar=3, rate=1, delay={'beats': 2, 'decay': .8})
+        song['parts'].append(dict(id='strings', notes=[[0., 4., 75, 100]]))
+        score = compile_draft(song, {'source': src}, {'parts': [part, dict(part, mic=3, instruments=['strings'])]})
+        cues = singer_cues(song, score)
+        self.assertTrue(any(e['echo'] and .5 <= e['start'] < 3 for e in score['events']))
+        self.assertIn(dict(start=.5, end=3., returns=True), cues['rests'][2])
+        self.assertEqual([w['text'] for w in cues['words'] if w['mic'] == 2], ['sing', 'again'])
+        self.assertEqual([w['text'] for w in cues['words'] if w['mic'] == 3], ['sing', 'rest', 'again'])
+
+    def test_original_part_solo_contains_only_its_written_notes(self):
+        self.song['parts'].append(dict(id='other', notes=[[0., .3, 65, 90]]))
+        render_original_part(self.song, 'instrument', 'keys', 0, self.path)
+        solo = read(self.path)
+        self.assertEqual(len(solo), SAMPLE_RATE * 4)
+        self.assertEqual(np.max(abs(solo[:SAMPLE_RATE])), 0)
+        self.assertGreater(np.max(abs(solo[SAMPLE_RATE:2*SAMPLE_RATE])), .01)
+
+    def test_review_uses_written_program_velocity_and_drum_kit_without_changing_singer_vox(self):
+        render_phrase(self.source,'v','voice',self.path)
+        vox_before = read(self.path)
+        notes = [[0, .35, 60, 115], [1, 1.35, 60, 36]]
+        self.song["parts"] = [dict(id="p",label="Piano",channel=0,bank=0,program=0,notes=notes),
+                              dict(id="b",label="Bass",channel=1,bank=0,program=38,notes=notes)]
+        self.song["percussion"] = [dict(id="kit",label="Drums",channel=9,bank=128,program=0,
+                                        notes=[[0,.05,36,110],[1,1.05,38,110]])]
+        outputs = []
+        for kind, identifier in [("instrument","p"),("instrument","b"),("percussion","kit")]:
+            render_original_part(self.song,kind,identifier,0,self.path)
+            outputs.append(read(self.path).mean(axis=1))
+        piano,bass,drum = outputs
+        self.assertGreater(np.max(np.abs(piano-bass)), .02)
+        self.assertGreater(np.max(abs(piano[:SAMPLE_RATE//4])), 2*np.max(abs(piano[SAMPLE_RATE:5*SAMPLE_RATE//4])))
+        # The bank-128 kick is bass-heavy; the snare is noisy in the upper bands.
+        def high_fraction(samples):
+            energy = abs(np.fft.rfft(samples*np.hanning(len(samples))))**2
+            frequencies = np.fft.rfftfreq(len(samples),1/SAMPLE_RATE)
+            return energy[frequencies > 1200].sum()/energy.sum()
+        self.assertGreater(high_fraction(drum[SAMPLE_RATE:SAMPLE_RATE+2400]), high_fraction(drum[:2400])+.1)
+        # A 50 ms MIDI drum event retains its real kit release.
+        self.assertGreater(np.max(abs(drum[1500:2400])), .002)
+        render_phrase(self.source,'v','voice',self.path)
+        np.testing.assert_array_equal(vox_before, read(self.path))
+
+    def test_old_snapshot_review_enrichment_keeps_saved_notes_and_checks_revision(self):
+        from song_builder import Builder
+        from song_builder_store import VersionStore
+        folder = Path(self.folder.name)
+        app = Builder(folder, folder/"versions.sqlite3")
+        frozen = dict(self.song,arrangement="original",revision="A",leadWords=[dict(text="ab")],
+                      voices=[],parts=[dict(id="keys",label="Saved keys",notes=[[0,1,60,80]])])
+        current = dict(frozen,parts=[dict(id="keys",label="Current keys",notes=[[0,1,72,80]],
+                                          channel=2,bank=0,program=12)],
+                       percussion=[dict(id="kit",label="Drums",notes=[[0,1,36,99]],channel=9,bank=128,program=0)])
+        store=VersionStore(folder/"archive.sqlite3")
+        saved=store.save(dict(song="lead",name="Original score",parts=[]), {"lead":frozen})
+        snapshot=store.sources(saved["id"],audio=False)
+        original_source=app.source
+        with patch.object(app, "source", return_value=current):
+            enriched=original_source("lead",snapshots=snapshot,original_parts=True)
+        self.assertEqual(enriched["parts"][0], dict(frozen["parts"][0],channel=2,bank=0,program=12))
+        self.assertEqual(enriched["percussion"], current["percussion"])
+        with patch.object(app, "source", return_value=dict(current,revision="B")):
+            old=original_source("lead",snapshots=snapshot,original_parts=True)
+        with self.assertRaisesRegex(ValueError,"written MIDI sound is unavailable"):
+            render_original_part(old,"instrument","keys",0,self.path)
+        self.assertNotIn("percussion",old)
+        self.assertEqual(store.sources(saved["id"],audio=False)["lead"],frozen)
+
+    def test_playlist_keeps_percussion_and_bank_changes_out_of_the_carrier_choices(self):
+        import mido
+        from song_builder_playlist import FinishedRecordings
+        library = Path(self.folder.name)
+        job=library/"kit"
+        job.mkdir()
+        midi=mido.MidiFile()
+        track=midi.add_track("Keyboard and kit")
+        for channel, bank, program, pitch in [(0,0,0,60),(0,5,48,67),(9,0,0,36)]:
+            track.extend([mido.Message("control_change",channel=channel,control=32,value=bank),
+                          mido.Message("program_change",channel=channel,program=program),
+                          mido.Message("note_on",channel=channel,note=pitch,velocity=100),
+                          mido.Message("note_off",channel=channel,note=pitch,time=240)])
+        midi.save(job/"parts.mid")
+        analysis={"extraction":{"parts":{"keys":{"label":"Keys","role":"instrument","midi":"parts.mid"}}}}
+        (job/"analysis.json").write_text(json.dumps(analysis))
+        catalog=FinishedRecordings(library,library)
+        with patch.object(catalog,"stamp",return_value=1), patch.object(catalog,"metadata",return_value={}), \
+             patch.object(catalog,"sections",return_value={}):
+            song=catalog.load("playlist-kit",None)
+        self.assertEqual([row["id"] for row in song["parts"]],["keys"])
+        self.assertEqual([n[2] for n in song["parts"][0]["notes"]],[60,67])
+        self.assertEqual([(p["bank"],p["program"],p["indices"]) for p in song["parts"][0]["presets"]],
+                         [(0,0,[0]),(5,48,[1])])
+        self.assertEqual(song["percussion"][0]["bank"],128)
+        self.assertEqual(song["percussion"][0]["notes"][0][2],36)
+        self.assertEqual(song['voices'],[])
 
     def test_saved_arrangement_and_joined_preview_have_identical_pcm(self):
         self.part.update(mode='hold', startBar=0,endBar=3)
