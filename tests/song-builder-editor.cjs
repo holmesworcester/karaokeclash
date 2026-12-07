@@ -407,7 +407,7 @@ async function run() {
     assert.equal(await page.$eval('#rhythm-apply', (el) => el.disabled), true);
     await input('#rhythm-search', 'Fixture vocalist', 'input');
     await page.select('#rhythm-song', 'rhythm-donor');
-    assert.match(await text('#rhythm-fit'), /% matched section fit.*× vocal speed/);
+    assert.match(await text('#rhythm-fit'), /% matched section fit.*× original pace/);
     assert.equal(
       await value('#rhythm-sequence'),
       'matched',
@@ -691,14 +691,12 @@ async function run() {
     await page.waitForFunction((name) => document.querySelector('#name').value === name, {}, proposed.name);
     const grid = await (await fetch(base + 'api/songs/' + song + '?arrangement=2')).json();
     assert.equal(proposed.song, song);
-    for (const micId of [1, 2, 3]) {
-      const lane = proposed.parts.filter((part) => part.mic === micId);
-      assert.ok(lane.every((p) => p.sourceSong === 'rhythm-donor' && p.instruments.length));
-      assert.equal(lane[0]?.startBar, 0);
-      assert.equal(lane.at(-1).endBar, grid.bars.length - 1);
-      assert.ok(lane.every((part, i) => !i || part.startBar === lane[i - 1].endBar));
-      assert.ok(await page.$('.rail.m' + micId + ' .block'));
-    }
+    assert.equal(builds[0].mic, 1);
+    assert.ok(proposed.parts.length);
+    assert.ok(proposed.parts.every((p) => p.mic === 1 && p.sourceSong === 'rhythm-donor' && p.instruments.length));
+    assert.ok(await page.$('.rail.m1 .block'));
+    assert.equal(await page.$('.rail.m2 .block'), null);
+    assert.equal(await page.$('.rail.m3 .block'), null);
     assert.equal(await value('#version'), '');
     assert.equal(new URL(page.url()).searchParams.get('version'), null);
     assert.equal(await value('#range'), 'whole');
@@ -726,6 +724,18 @@ async function run() {
     assert.deepEqual((await readTake(playerTake)).parts, proposed.parts);
     assert.equal((await savedRows()).length, beforeMatches.length + 1);
     assert.deepEqual(await Promise.all([readTake(id), readTake(externalId)]), originals);
+    const micOptions = page.waitForResponse(r => r.url().endsWith('/api/rhythm-candidates') &&
+      r.request().postData() && JSON.parse(r.request().postData()).mic === 2 && r.ok());
+    await page.select('#match-mic', '2');
+    await micOptions;
+    await page.waitForSelector(rankedOption);
+    const twoMics = page.waitForRequest(r => r.url().endsWith('/api/lyrics') &&
+      JSON.parse(r.postData()).draft.parts.some(p => p.mic === 2));
+    await page.select('#match', 'donor:rhythm-donor');
+    const combined = JSON.parse((await twoMics).postData()).draft;
+    assert.deepEqual(combined.parts.filter(p => p.mic === 1), proposed.parts);
+    assert.ok(combined.parts.some(p => p.mic === 2));
+    assert.equal(combined.parts.some(p => p.mic === 3), false);
     page.off('request', trackBuild);
     async function holdPlayerDonor() {
       await page.goto(base + '?song=' + song + '&arrangement=2&blank=1');

@@ -22,6 +22,19 @@ from song_builder_store import VersionStore
 class ServiceTest(unittest.TestCase):
     song = "firework-test"
 
+    def test_song_page_can_open_and_prepare_matches_during_a_version_write(self):
+        from song_builder import Builder
+        with tempfile.TemporaryDirectory() as folder:
+            app = Builder(os.environ["BUILDER_TEST_ZONE"], Path(folder)/"versions.db")
+            with closing(app.store.connect()) as writer:
+                writer.execute("BEGIN EXCLUSIVE")
+                writer.execute("INSERT INTO favorites VALUES (?)", (self.song,))
+                lead = app.source(self.song)
+                self.assertFalse(next(r["favorite"] for r in app.catalog() if r["id"] == self.song))
+                self.assertTrue(app.chant_match(lead)["parts"])
+                writer.commit()
+                self.assertTrue(next(r["favorite"] for r in app.catalog() if r["id"] == self.song))
+
     def req(self, path, data=None, *, base=None, **headers):
         host = urlsplit(base or os.environ["BUILDER_TEST_URL"])
         with closing(HTTPConnection(host.hostname, host.port, timeout=60)) as conn:
@@ -444,7 +457,7 @@ class ServiceTest(unittest.TestCase):
                 self.assertEqual(reopened.rhythm_candidates(lead),ranked)
             chant = app.chant_match(lead)
             self.assertEqual({p["sourceSong"] for p in chant["parts"]}, {"rhythm-donor"})
-            with patch("song_builder_arrange.matched_draft", side_effect=AssertionError("Rebuilt stored chant")):
+            with patch.object(reopened, "match_lane", side_effect=AssertionError("Rebuilt stored mic matches")):
                 self.assertEqual(reopened.chant_match(lead), chant)
             _, sources = app.resolve(chant)
             app.prepared.render(lead, chant, sources)

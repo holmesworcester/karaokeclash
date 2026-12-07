@@ -13,7 +13,7 @@ import re
 from statistics import median
 
 from song_builder_audio import bar_phase, bar_time, compile_draft
-from song_builder_rhythm import _eligible_words, is_phrase
+from song_builder_rhythm import _eligible_words, _repetition, is_phrase
 from song_builder_lyrics import LyricModel, annotate_sections, tokens
 
 GRID = 32
@@ -46,6 +46,7 @@ class Clip:
     rhythm: Rhythm
     words: frozenset
     sung: tuple
+    repetition: float
 
 
 def _note_features(notes, word_starts=()):
@@ -113,7 +114,7 @@ def _clips(song):
                         rhythm.down |= attack
                 if rhythm.sounding:
                     clips.append(Clip(sec, voice_id, rate, max(1, math.ceil(end_phase / rate - 1e-8)),
-                                      rhythm, frozenset(tokens(sec["text"])), sung))
+                                      rhythm, frozenset(tokens(sec["text"])), sung, _repetition(sung)))
     return clips
 
 
@@ -228,7 +229,7 @@ def musical_regions(song, instruments, preferred=4):
         first = end
 
 
-def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model):
+def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model, lead_rhythm):
     target_cache, lead_cache, best = {}, {}, []
     first = song["bars"][start]
     duration = max(song["seconds"], 1)
@@ -243,7 +244,7 @@ def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model):
         repeat = bool(clip.sung) and stride < window
         if length not in target_cache:
             target_cache[length] = _local(rhythm, start, length)
-            lead_cache[length] = _lead_at(song, start, start + length)
+            lead_cache[length] = (*_lead_at(song, start, start + length), _local(lead_rhythm, start, length))
         target = target_cache[length]
         if not target.onsets:
             continue
@@ -253,7 +254,7 @@ def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model):
         coverage = _recall(vocal.sounding, target.onsets)
         contour = (_recall(_close(vocal.up), target.up) + _recall(_close(vocal.down), target.down)) / 2
         sound_time = _recall(vocal.sounding, target.sounding)
-        lead, lyrics = lead_cache[length]
+        lead, lyrics, singing = lead_cache[length]
         heard = clip.section["text"]
         if length < clip.length and clip.section.get("words"):
             cutoff = bar_time(song["bars"], clip.section["startBar"] + length * clip.rate)
@@ -266,6 +267,9 @@ def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model):
         # possible, but not a reward for matching only their strongest attack.
         score = 2.8 * accents + 1.4 * entrances + 1.2 * contour + 2.2 * coverage + sound_time
         score += 0.4 * structure + 0.3 * progression + 2.3 * relation
+        opposing = (vocal.up & _close(singing.down)) | (vocal.down & _close(singing.up))
+        independent = vocal.accents & singing.sounding & ~_close(singing.accents)
+        score -= (opposing.bit_count() + independent.bit_count()) / max(1, vocal.onsets.bit_count())
         score -= 1.5 * (1 - length / clip.length)
         if clip.rate != 1:
             score -= 0.12 if pref["musicalVariation"] == "varied" else 0.3
@@ -273,6 +277,7 @@ def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model):
         if pref["lyricVariety"] == "varied":
             score -= min(2.5, 0.9 * count)
         else:
+            score += .6 * clip.repetition
             score += 1.5 * (remembered == (clip.section["id"], clip.voice, clip.rate))
         best.append(Fit(score, clip, limit, coverage, accents, explanation, repeat))
     return sorted(best, key=lambda f: -f.score)
@@ -293,7 +298,7 @@ def _fx(fit, varied):
     return mode, sustain, {"beats": beats, "decay": decay, "resetBar": fit.end}
 
 
-def _group_parts(song, tracks, target, clips, prefs, option, group, group_count, model, check_speed):
+def _group_parts(song, tracks, target, clips, prefs, option, group, group_count, model, check_speed, lead_rhythm):
     rhythm, events = target
     seen, pattern_memory = Counter(), {}
     rotation = list(range(group + 1, 4, group_count))
@@ -316,7 +321,7 @@ def _group_parts(song, tracks, target, clips, prefs, option, group, group_count,
         lead, _ = _lead_at(song, first, limit)
         family = _section_kind(lead) if lead else ""
         signature = pattern_at.get(first, (family,))
-        ranked = _fits(song, rhythm, clips, first, limit, prefs, seen, pattern_memory.get(signature), model)
+        ranked = _fits(song, rhythm, clips, first, limit, prefs, seen, pattern_memory.get(signature), model, lead_rhythm)
         mic = rotation[len(parts) % len(rotation)]
         previous = last_attacks.get(mic)
         candidates = []
@@ -423,7 +428,7 @@ def suggest(song, preferences=None):
     clips = _clips(song)
     if not clips:
         return []
-    from song_builder_rhythm import speed_window, vocal_attack_pattern
+    from song_builder_rhythm import singer_window, vocal_attack_pattern
     sections = {s["id"]: s for s in song["sections"]}
     voices = {v["id"]: v for v in song["voices"]}
 
@@ -433,10 +438,11 @@ def suggest(song, preferences=None):
 
     @lru_cache(maxsize=4096)
     def check_speed(section, voice, rate, first, end, repeat, previous):
-        return speed_window(song, pattern(section, voice), first, end, rate=rate, repeat=repeat, previous=previous)
+        return singer_window(song, pattern(section, voice), first, end, rate=rate, repeat=repeat, previous=previous)
 
     model = LyricModel(song["sections"]) if prefs["relationship"] in ("words", "themes", "opposite") else None
     target_layouts = {}
+    lead_rhythm, _ = _target(song, song["voices"][:1])
     drafts = []
     for option in range(count):
         layout = option % 3 if prefs["musicalVariation"] == "varied" else 0
@@ -449,7 +455,7 @@ def suggest(song, preferences=None):
         parts = []
         for i, (tracks, target) in enumerate(targets):
             parts.extend(_group_parts(song, tracks, target, clips, prefs, option, (i + layout) % len(targets),
-                                      len(targets), model, check_speed))
+                                      len(targets), model, check_speed, lead_rhythm))
         parts.sort(key=lambda p: (p["startBar"], p["mic"]))
         if not parts:
             continue
@@ -475,7 +481,7 @@ def donor_draft(song, donor, match, sequence="loop", reference_bar=0):
         sections = [s for s in sorted(donor["sections"], key=lambda s: s["start"]) if eligible(s)]
     if not sections or not groups or (sequence == "loop" and not eligible(sections[0])):
         raise ValueError("This source needs sung sections and the lead needs a pitched instrument")
-    from song_builder_rhythm import speed_window, vocal_attack_pattern
+    from song_builder_rhythm import singer_window, vocal_attack_pattern
     total = len(song["bars"]) - 1
     parts = []
     first = index = 0
@@ -504,7 +510,7 @@ def donor_draft(song, donor, match, sequence="loop", reference_bar=0):
                         end = reference_bar if first < reference_bar else total
                     else:
                         end = min(total, first + max(1, math.ceil(release + offset / 4 - 1e-8)))
-                    checked = speed_window(song, patterns[s["id"]], first, end, rate, offset, loop, last_attacks)
+                    checked = singer_window(song, patterns[s["id"]], first, end, rate, offset, loop, last_attacks)
                     if checked is not None:
                         candidate = (s, rate, offset, end, checked)
                         if checked[0][1] is not None:

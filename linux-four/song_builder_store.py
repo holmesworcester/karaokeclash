@@ -25,6 +25,9 @@ class VersionStore:
         self._restore_lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
+            # Library navigation, lyrics and previews must remain readable while a
+            # performance is archiving its audio blobs in a write transaction.
+            db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS versions (
                     id TEXT PRIMARY KEY, song TEXT NOT NULL, name TEXT NOT NULL,

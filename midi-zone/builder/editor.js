@@ -58,7 +58,6 @@ let audioGeneration = 0,
   audioController;
 const edited = new WeakSet();
 const libraryMatches = new WeakSet();
-const primaryOrigins = new WeakMap();
 let rankedSources = [],
   rankingRequest,
   rankingKey,
@@ -216,7 +215,7 @@ function drawRankedSources() {
     rankedSources.length +
     ' source recording' +
     (rankedSources.length === 1 ? '' : 's') +
-    ' · Up to 8 sung attacks/sec';
+    ' for mic ' + mic;
   syncMatchSelection();
 }
 function cancelPrimaryBuild() {
@@ -225,10 +224,13 @@ function cancelPrimaryBuild() {
   pendingDonor = '';
   $('match-status').textContent = '';
 }
+function micReference() {
+  return { mic, instruments: active()?.instruments };
+}
 async function loadRankedSources(force = false) {
   // Candidates describe the latest published grid, even when the member is listening to an older saved take.
-  const reference = { song: song.id, arrangement: song.arrangement, preferChants: preferChants.checked };
-  const key = JSON.stringify([song.id, song.arrangement, catalog.find((s) => s.id === song.id)?.revision]);
+  const reference = { song: song.id, arrangement: song.arrangement, preferChants: preferChants.checked, ...micReference() };
+  const key = JSON.stringify([song.id, song.arrangement, catalog.find((s) => s.id === song.id)?.revision, reference.mic, reference.instruments]);
   if (!force && rankingKey === key) return;
   const changed = key !== rankingKey;
   rankingKey = key;
@@ -251,7 +253,7 @@ async function loadRankedSources(force = false) {
     if (!pendingDonor)
       $('match-status').textContent = rows.length
         ? ''
-        : 'No playable vocal matches. Auto matches allow up to eight sung attacks per second.';
+        : 'No singable matches for this mic.';
   } catch (err) {
     if (controller.signal.aborted) return;
     rankingKey = null;
@@ -491,13 +493,12 @@ async function openingMatch() {
   if (!options || !untouched()) return;
   if (result.take && preferChants.checked) {
     const take = result.take;
-    const row = take.rhythmMatch;
     try {
-      const source = await request('songs/' + enc(row.song));
+      const ids = Object.keys(take.sourceRevisions).filter((id) => id !== lead.id);
+      const donors = await Promise.all(ids.map((id) => request('songs/' + enc(id))));
       if (!untouched()) return;
-      if (preferChants.checked && source.revision === row.sourceRevision) {
-        primaryOrigins.set(take, originKey(row));
-        installLibraryDraft(take, new Map([[lead.id, lead], [source.id, source]]), original);
+      if (preferChants.checked && donors.every((d) => d.revision === take.sourceRevisions[d.id])) {
+        installLibraryDraft(take, new Map([lead, ...donors].map(s => [s.id, s])), original);
         return;
       }
     } catch (error) {
@@ -643,7 +644,9 @@ function selectBar(value, lane) {
   if (targetRange && (bar < targetRange.startBar || bar >= targetRange.endBar)) {
     clearTarget();
   }
-  mic = leadsFor().includes(lane) ? 1 : lane;
+  const nextMic = leadsFor().includes(lane) ? 1 : lane;
+  if (mic !== nextMic && buildRequest) cancelPrimaryBuild();
+  mic = nextMic;
   rhythmPicker.setBar();
   if (bar < page || bar >= page + width()) page = Math.floor(bar / width()) * width();
   const part = active();
@@ -652,6 +655,9 @@ function selectBar(value, lane) {
   pending = false;
   ++pickGeneration;
   $('mic').value = mic;
+  $('match-mic').value = mic;
+  for (const option of $('match-mic').options) option.disabled = leadsFor().includes(Number(option.value));
+  loadRankedSources();
   drawTimeline();
   drawInspector();
 }
@@ -1330,55 +1336,59 @@ async function playFromSection(section) {
   $('solo').value = '';
   await playMix();
 }
-function originKey(row) {
-  return JSON.stringify([song.id, song.arrangement, row.leadRevision, row.song, row.sourceRevision]);
-}
 async function chooseMatch() {
   const value = $('match').value;
   cancelPrimaryBuild();
   if (!value) return;
-  let chosen = drafts[Number(value)];
+  const chosen = drafts[Number(value)];
   if (value.startsWith('donor:')) {
     const donor = value.slice(6),
       row = rankedSources.find((r) => r.song === donor);
     if (!row) return;
-    const key = originKey(row);
-    chosen = drafts.find((d) => primaryOrigins.get(d) === key && !edited.has(d));
-    if (!chosen) {
-      const controller = new AbortController(),
-        original = { draft, editRevision };
-      buildRequest = controller;
-      pendingDonor = donor;
-      $('match-retry').hidden = true;
-      $('match-status').textContent = 'Arranging vocals from ' + row.title + '…';
-      try {
-        const take = await rhythmPicker.prepareDraft(
-          row,
-          { song: song.id, arrangement: song.arrangement },
-          'matched',
-          controller.signal,
-        );
-        if (controller.signal.aborted) return;
-        primaryOrigins.set(take.draft, key);
-        pendingDonor = '';
-        const opened = installLibraryDraft(take.draft, take.sources, original);
-        $('match-status').textContent = opened
-          ? 'Using vocals from ' + row.title + '.'
-          : 'Ready in Working arrangements. Your current edit is still open.';
-      } catch (err) {
-        if (!controller.signal.aborted) {
-          $('match-status').textContent = err.message;
-          $('match-retry').hidden = false;
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          buildRequest = null;
-          pendingDonor = '';
-          syncMatchSelection();
-        }
+    const controller = new AbortController(),
+      original = { draft, editRevision };
+    const base = structuredClone(draft), baseSources = new Map(sources), reference = micReference();
+    buildRequest = controller;
+    pendingDonor = donor;
+    $('match-retry').hidden = true;
+    $('match-status').textContent = 'Arranging vocals from ' + row.title + '…';
+    try {
+      const take = await rhythmPicker.prepareDraft(
+        row,
+        { song: song.id, arrangement: song.arrangement, ...reference },
+        'matched',
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      if (baseSources.get(base.song)?.revision !== row.leadRevision)
+        throw Error('This saved grid has changed. Open the current song to match this mic.');
+      const keep = base.parts.filter(p => p.mic !== reference.mic);
+      const keptIds = new Set(keep.map(p => p.sourceSong));
+      if (keptIds.has(donor) && base.sourceRevisions?.[donor] && base.sourceRevisions[donor] !== row.sourceRevision)
+        throw Error('Another mic uses an older edition of this recording.');
+      const combined = { ...base, name: take.draft.name, parts: [...keep, ...take.draft.parts],
+        baseVersion: base.id || base.baseVersion, final: false,
+        sourceRevisions: { ...Object.fromEntries(Object.entries(base.sourceRevisions || {}).filter(([k]) => keptIds.has(k))),
+          ...take.draft.sourceRevisions } };
+      for (const field of ['id', 'summary', 'previewAudio', 'micMatches', 'rhythmMatch', 'example']) delete combined[field];
+      pendingDonor = '';
+      const opened = installLibraryDraft(combined, new Map([...baseSources, ...take.sources]), original);
+      $('match-status').textContent = opened
+        ? 'Using vocals from ' + row.title + '.'
+        : 'Ready in Working arrangements. Your current edit is still open.';
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        $('match-status').textContent = err.message;
+        $('match-retry').hidden = false;
       }
-      return;
+    } finally {
+      if (!controller.signal.aborted) {
+        buildRequest = null;
+        pendingDonor = '';
+        syncMatchSelection();
+      }
     }
+    return;
   }
   if (!chosen) return;
   const playing = audioState?.kind === 'mix' && !audio.paused;
@@ -1437,6 +1447,7 @@ $('version').onchange = action(async () => {
     });
 });
 $('mic').onchange = () => selectBar(bar, num('mic'));
+$('match-mic').onchange = () => { cancelPrimaryBuild(); selectBar(bar, num('match-mic')); };
 function browseBar(index) {
   if (audioState?.kind === 'mix' && (index < page || index >= page + width()))
     $('follow-playback').checked = false;

@@ -42,7 +42,8 @@ export function createRhythmPicker({ request, context, applyDraft, label, search
     if (row) {
       if (row.sectionLabel) facts.push(row.sectionLabel);
       if (row.voiceLabel) facts.push(row.voiceLabel);
-      facts.push(Math.round(row.score * 100) + '% matched section fit', row.rate + '× vocal speed');
+      facts.push(Math.round(row.score * 100) + '% matched section fit');
+      if (Number.isFinite(row.originalSpeed)) facts.push(row.originalSpeed.toFixed(2) + '× original pace');
       if (row.targetLabels?.length) facts.push('Rhythm from ' + row.targetLabels.join(' + '));
       if (Number.isFinite(row.attackCoverage)) {
         facts.push(Math.round(row.attackCoverage * 100) + '% of backing attacks align');

@@ -1,9 +1,10 @@
 """Build full performances from rhythm-ranked vocal donors on the lead recording's bar clock."""
 
 from collections import Counter
+from bisect import bisect_left
 
 from song_builder_match import _groups, coverage, musical_regions
-from song_builder_rhythm import rank_donors, rank_phrases, speed_window
+from song_builder_rhythm import rank_donors, rank_phrases, singer_window
 
 
 class NoPlayableMatch(ValueError):
@@ -15,6 +16,14 @@ def carrier_groups(target):
     if not groups:
         raise NoPlayableMatch("The target has no playable pitched carriers")
     return [groups[i % len(groups)] for i in range(3)]
+
+
+def mic_reference(target, mic):
+    groups = carrier_groups(target)
+    ids = tuple(t["id"] for t in groups[mic-1])
+    shared = sum(tuple(t["id"] for t in g) == ids for g in groups[:mic-1])
+    # Two singers on the same instrument can articulate different subdivisions.
+    return ids, 1 / (2 ** shared)
 
 
 def choose_for_lanes(target, groups, profiles, fixed_ids=None, chants=()):
@@ -54,10 +63,35 @@ def regions(song, instruments):
     yield from musical_regions(song, set(instruments), preferred=8)
 
 
-def matched_lane(target, donor, profile, default, mic, tracks, focus=None):
+def rank_mic_donors(target, profiles, ids, pace_scale):
+    # A recording that suits the chorus can still be unusable in the intro.
+    # Audition typical, sparse and busy passages. The chosen donor is then
+    # tested again in every actual region, with singer timing across seams.
+    starts = sorted({n[0] for t in target["parts"] if t["id"] in ids for n in t["notes"] if n[3] > 0})
+    grid = target["bars"]
+    passages = []
+    for first, end in regions(target, ids):
+        n = bisect_left(starts, grid[end]) - bisect_left(starts, grid[first])
+        if n:
+            passages.append((n/(end-first), first, end))
+    if not passages:
+        return []
+    passages.sort()
+    samples = {passages[i][1:] for i in (len(passages)//4, len(passages)//2, 3*len(passages)//4)}
+    best, totals = {}, Counter()
+    for first, end in sorted(samples):
+        for row in rank_donors(target, profiles, None, ids, first, end, pace_scale):
+            key = row["id"]
+            totals[key] += row["score"]
+            if key not in best or row["score"] > best[key]["score"]:
+                best[key] = row
+    return sorted((dict(row, score=.55*row["score"] + .45*totals[key]/len(samples))
+                   for key,row in best.items()), key=lambda row: -row["score"])
+
+
+def matched_lane(target, donor, profile, mic, tracks, focus=None, pace_scale=1):
     ids = [t["id"] for t in tracks]
     sections = {s["id"]: s for s in donor["sections"]}
-    count = Counter()
     remembered = {}
     previous = None
     last_attacks = None
@@ -79,7 +113,7 @@ def matched_lane(target, donor, profile, default, mic, tracks, focus=None):
         pattern = attacks.get((row["section"], row["voice"]))
         if pattern is None:
             return None
-        return speed_window(target, pattern, first, end, row["rate"], row["phaseBeats"], True, previous)
+        return singer_window(target, pattern, first, end, row["rate"], row["phaseBeats"], True, previous)
 
     for first, end in windows:
         target_section = max(
@@ -101,47 +135,32 @@ def matched_lane(target, donor, profile, default, mic, tracks, focus=None):
         def merit(row):
             key = row["section"]
             sec = sections[key]
+            pattern = (key, row["voice"], row["rate"], row["phaseBeats"])
             source_position = sec["start"] / max(0.01, donor["seconds"])
             score = row["score"]
             if section_type and sec["label"].casefold().startswith(section_type):
+                score += 0.14
+            if family is not None and remembered.get(family) == pattern:
+                score += 0.10
+            if pattern == previous:
                 score += 0.065
-            if family is not None and remembered.get(family) == key:
-                score += 0.055
-            if key == previous:
-                score -= 0.085
-            return score - 0.016 * count[key] - 0.055 * abs(source_position - first / total)
+            return score - 0.055 * abs(source_position - first / total)
 
         best = focus["match"] if (first, end) == forced else None
         if best is None or timing(best, first, end, last_attacks) is None:
             options = rank_phrases(target, profile, limit=None, instrument_ids=scored_ids,
-                                   first_bar=first, end_bar=end, previous=last_attacks)
-            best = max(options, key=merit, default=default)
+                                   first_bar=first, end_bar=end, previous=last_attacks, pace_scale=pace_scale)
+            best = max(options, key=merit, default=None)
+        if best is None:
+            continue
         checked = timing(best, first, end, last_attacks)
-        if checked is None:
-            # A carrier may be silent here, or the previous syllable may reach
-            # the boundary. Keep the preceding arrangement and choose a playable
-            # new section, allowing a short rest before its first word.
-            choices = [dict(section=p["section"], voice=p["voice"], score=0.) for p in profile["phrases"]]
-            for choice in sorted(choices, key=merit, reverse=True):
-                for rate in dict.fromkeys([default["rate"], .5, 1, 2]):
-                    for offset in (default["phaseBeats"], 0., .25, .5, 1., 2., 4.):
-                        candidate = dict(choice, rate=rate, phaseBeats=offset)
-                        check = timing(candidate, first, end, last_attacks)
-                        if check is not None and check[0][1] is not None:
-                            best, checked = candidate, check
-                            break
-                    if checked is not None:
-                        break
-                if checked is not None:
-                    break
-        if checked is None:
-            raise NoPlayableMatch("No playable arrangement stays within eight sung attacks per second.")
+        if checked is None or checked[0][1] is None:
+            continue
         last_attacks = checked[1]
         key = best["section"]
-        previous = key
+        previous = (key, best["voice"], best["rate"], best["phaseBeats"])
         if family is not None:
-            remembered[family] = key
-        count[key] += 1
+            remembered[family] = previous
         parts.append(
             dict(
                 mic=mic,
@@ -155,11 +174,15 @@ def matched_lane(target, donor, profile, default, mic, tracks, focus=None):
                 repeat=True,
                 rate=best["rate"],
                 offsetBeats=best["phaseBeats"],
+                singerFit={k: best[k] for k in ("originalSpeed", "meterFit", "wordsPerBar", "repetition", "leadConflict")},
+                reason=f"{best['originalSpeed']:.2f}× original pace · {best['wordsPerBar']:.1f} words/bar",
                 glideMs=0,
                 sustainMs=0,
                 delay={"beats": 0, "decay": 0},
             )
         )
+    if not parts:
+        raise NoPlayableMatch(f"No singable passage for mic {mic}.")
     return parts
 
 
@@ -184,10 +207,14 @@ def matched_arrangement(lead, groups, choices, sources, focus=None):
         if uses[carrier_ids[index]] > 1:
             profile = dict(profile, phrases=[p for p in profile["phrases"] if p["voice"] == whole["voice"]])
         lane_focus = focus if index == focused_lane else None
-        parts.extend(matched_lane(lead, donor, profile, whole, index + 1, tracks, focus=lane_focus))
+        parts.extend(matched_lane(lead, donor, profile, index + 1, tracks, focus=lane_focus))
+    return arrangement_from_parts(lead, parts, sources)
+
+
+def arrangement_from_parts(lead, parts, sources):
     parts.sort(key=lambda p: (p["startBar"], p["mic"]))
     donor_ids = {part["sourceSong"] for part in parts}
-    title = sources[next(iter(donor_ids))]["title"] if len(donor_ids) == 1 else "Three vocal donors"
+    title = sources[next(iter(donor_ids))]["title"] if len(donor_ids) == 1 else "Per-mic vocals"
     return dict(
         name=title + " · Matched phrases",
         song=lead["id"],

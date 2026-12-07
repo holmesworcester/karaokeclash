@@ -20,6 +20,13 @@ from song_builder_rhythm_test import make_song
 def recordings():
     lead = make_song("lead", [0, 1, 2, 3], bars=48, target=True)
     lead["revision"] = "lead-clock"
+    # Give the arrangement an actual musical reason to change sections.
+    original_lead = lead["sections"][0]
+    lead["sections"] = []
+    for label, first, end in [("Verse", 0, 24), ("Chorus", 24, 48)]:
+        words = [w for w in original_lead["words"] if lead["bars"][first] <= w[1] < lead["bars"][end]]
+        lead["sections"].append(dict(original_lead, id=label, label=label, words=words, startBar=first,
+                                     endBar=end, start=lead["bars"][first], end=lead["bars"][end]))
     bass = lead["parts"][0]
     bells = dict(
         bass,
@@ -94,6 +101,37 @@ class MatchedArrangement(unittest.TestCase):
         self.assertGreater(draft["summary"]["directNotes"], 20)
         legacy = self.app.rhythm_draft(self.lead, self.donor)
         self.assertEqual(legacy["sequence"], "loop")
+
+    def test_auto_matches_each_mics_carrier_and_delivers_different_sung_paces(self):
+        grid = list(range(0, 33, 2))
+        def recording(key, beats, target=False):
+            return dict(make_song(key, beats, bars=16, real_grid=grid, target=target), revision=key)
+        lead = recording("lead", [0,2], True)
+        donors = [recording("slow hook", [0,2]), recording("fast hook", [i/2 for i in range(8)])]
+        slow = lead["parts"][0]
+        fast = recording("keys", [i/2 for i in range(8)], True)["parts"][0]
+        lead["parts"] = [dict(slow, id="bass"), dict(fast, id="arp", notes=[[a,b,k+24,v] for a,b,k,v in fast["notes"]])]
+        library = {s["id"]:s for s in [lead, *donors]}
+        self.app.source = lambda key, *args: library[key]
+        self.app.catalog = lambda: [dict(id=s["id"], revision=s["revision"], chant=s is not lead) for s in library.values()]
+        self.app.profile_cached = lambda key, revision: donor_profile(library[key])
+        draft = self.app.chant_match(lead)
+        validate(draft, lead, library)
+        lanes = {r["mic"]:r for r in draft["micMatches"]}
+        self.assertEqual((lanes[1]["id"],lanes[2]["id"]), ("slow hook","fast hook"))
+        words = compile_draft(lead, library, draft, words_only=True)["words"]
+        counts = [sum(w["mic"] == i for w in words) for i in (1,2)]
+        self.assertEqual(counts, [32,128])
+        for p in draft["parts"]:
+            self.assertEqual(p["singerFit"]["originalSpeed"], 1.)
+            self.assertEqual(p["instruments"],lanes[p["mic"]]["targetInstruments"])
+        # Three mics can share one arp. One takes the eighths while another
+        # keeps the easy two-word pulse, on the same native instrument.
+        lead.update(parts=lead["parts"][1:], revision="just the arp")
+        draft = self.app.chant_match(lead)
+        lanes = {r["mic"]:r for r in draft["micMatches"]}
+        self.assertEqual((lanes[1]["id"], lanes[3]["id"]), ("fast hook","slow hook"))
+        self.assertEqual(lanes[1]["targetInstruments"],lanes[3]["targetInstruments"])
 
     def test_explicit_carrier_passage_preserves_exact_auditioned_fit(self):
         first, end = 17, 22

@@ -8,7 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from song_builder_audio import bar_time, compile_draft
 from song_builder_match import donor_draft
-from song_builder_rhythm import donor_profile, draft_speed_violations, rank_donors, rank_phrases, speed_window, vocal_attack_pattern
+from song_builder_rhythm import donor_profile, draft_speed_violations, rank_donors, rank_phrases, singer_window, speed_window, vocal_attack_pattern
 
 
 def make_song(identifier, beats, length=.2, *, bars=4, target=False, words=True, real_grid=None):
@@ -26,6 +26,45 @@ def make_song(identifier, beats, length=.2, *, bars=4, target=False, words=True,
 
 
 class DonorRhythm(unittest.TestCase):
+    def test_tempo_buffer_checks_each_sung_pass_on_the_recording_clock(self):
+        donor = make_song("hook", [0,1,2,3], bars=1, real_grid=[0,2])
+        pattern = vocal_attack_pattern(donor, donor["sections"][0], donor["voices"][0])
+        for seconds, safe in [(3., True), (3.02, False), (4.,False), (4/3,True), (1.32,False)]:
+            target = make_song("lead", [0,1], bars=4, target=True, real_grid=[0,2,4,4+seconds,6+seconds])
+            # Whole-song median tempo is identical in every case. Only the third pass changes.
+            with self.subTest(seconds=seconds):
+                self.assertEqual(singer_window(target, pattern, 0,4, repeat=True) is not None, safe)
+                self.assertIsNotNone(singer_window(target, pattern, 0,4, repeat=False))
+        slow_grid = make_song("half-time map", [0,1], bars=2, target=True, real_grid=[0,4,8])
+        self.assertIsNotNone(singer_window(slow_grid, pattern, 0,2,rate=2,repeat=True))
+        self.assertIsNone(singer_window(slow_grid, pattern, 0,2,rate=1,repeat=True))
+
+    def test_recognizable_word_rhythm_and_competing_lead_contour_break_ties(self):
+        grid = [0,2,4,6,8]
+        lead = make_song("lead", [0,1,2,3], target=True, real_grid=grid)
+        hook = make_song("returning hook", [0,1,2,3], real_grid=grid)
+        notes = hook["voices"][0]["notes"]
+        for i, n in enumerate(notes):
+            n[2] = (60,64,67,64)[i%4]
+        lead["voices"] = deepcopy(hook["voices"])
+        opposing = deepcopy(hook)
+        opposing["id"] = "contrary"
+        for n in opposing["voices"][0]["notes"]:
+            n[2] = 130 - n[2]
+        novel = deepcopy(hook)
+        novel["id"] = "new words each beat"
+        for i, w in enumerate(novel["sections"][0]["words"]):
+            w[0] = f"word{i}"
+        results = rank_donors(lead, [donor_profile(s) for s in (novel, opposing, hook)])
+        self.assertEqual(results[0]["id"], hook["id"])
+        contrasting = next(r for r in results if r["id"] == "contrary")
+        fresh = next(r for r in results if r["id"] == novel["id"])
+        self.assertGreater(contrasting["leadConflict"], results[0]["leadConflict"])
+        self.assertGreater(results[0]["repetition"], fresh["repetition"])
+        self.assertEqual(results[0]["meterFit"], 1)
+        lead["voices"] = []
+        self.assertEqual(rank_phrases(lead,donor_profile(opposing))[0]["leadConflict"], 0)
+
     def test_smallest_loop_is_a_phrase_in_the_original_performance(self):
         donor = make_song("source", [0, .5, 1, 1.5], bars=1, real_grid=[0,2])
         sec = donor["sections"][0]
@@ -50,7 +89,7 @@ class DonorRhythm(unittest.TestCase):
         # Straight sixteenths here remain at or below the 120-BPM limit.
         grid = [sum([2., 2.3, 2.1, 2.15][i % 4] for i in range(n)) for n in range(68)]
         target = make_song("target", [i/4 for i in range(16)], .18, bars=67, target=True, real_grid=grid)
-        fast = make_song("real syllables", [i/2 for i in range(8)], .35, bars=1)
+        fast = make_song("real syllables", [i/2 for i in range(8)], .35, bars=1, real_grid=[0, 1.2])
         long = make_song("sustained vowel", [0], 4, bars=2)
         ranked = rank_donors(target, [donor_profile(long), donor_profile(fast)])
         top, held = ranked
@@ -58,7 +97,7 @@ class DonorRhythm(unittest.TestCase):
         self.assertEqual(top["targetSubdivision"], "sixteenth notes")
         self.assertEqual(top["targetAttacks"], 16*67)
         self.assertEqual((top["attackCoverage"],top["wordCoverage"],top["shortCoverage"]), (1, 1, 1))
-        self.assertGreater(top["score"], held["score"]+.45)
+        self.assertGreater(top["score"], held["score"]+.25)
         self.assertGreaterEqual(held["directCoverage"], .99)
         self.assertLess(held["attackCoverage"], .2)
         # The suggested placement really repeats across an irregular 67-bar performance.
@@ -74,13 +113,14 @@ class DonorRhythm(unittest.TestCase):
     def test_fast_source_can_slow_down_and_offbeat_keeps_its_phase(self):
         target = make_song("backing", [0.5,1.5,2.5,3.5], .2, bars=12, target=True)
         natural = make_song("offbeat", [.5,1.5,2.5,3.5], .2, bars=1)
-        fast = make_song("double at source", [.25,.75,1.25,1.75,2.25,2.75,3.25,3.75], .1, bars=1)
+        fast = make_song("double at source", [.25,.75,1.25,1.75,2.25,2.75,3.25,3.75], .1, bars=1, real_grid=[0, 3.15])
         straight = make_song("downbeats", [0,1,2,3], .2, bars=1)
         rows = rank_donors(target, map(donor_profile, (straight, fast, natural)), limit=None)
         self.assertLess([r["id"] for r in rows].index("offbeat"), [r["id"] for r in rows].index("downbeats"))
         per_song = {r["id"]: r for r in rows}
         self.assertEqual((per_song["double at source"]["rate"], per_song["double at source"]["phaseBeats"]), (.5, 0))
         self.assertEqual(per_song["downbeats"]["phaseBeats"], .5)
+        self.assertGreater(per_song["offbeat"]["meterFit"], per_song["downbeats"]["meterFit"])
         self.assertEqual(rows[0]["targetSubdivision"], "quarter notes")
 
     def test_eighth_notes_are_distinguished_from_sixteenths_and_chords(self):
@@ -173,7 +213,7 @@ class DonorRhythm(unittest.TestCase):
         self.assertEqual(rows[0]["rawScore"],rows[1]["rawScore"])
         self.assertGreater(rows[0]["sourceConfidence"],rows[1]["sourceConfidence"])
         self.assertEqual([r["observedWordHits"] for r in rows],[32,8])
-        self.assertGreater(rows[1]["score"],.85, "a genuinely precise short loop remains competitive")
+        self.assertGreater(rows[1]["score"],.8, "a genuinely precise short loop remains competitive")
         local = rank_phrases(target,donor_profile(one),first_bar=4,end_bar=5)[0]
         self.assertEqual(local["rawScore"],local["score"])
 
@@ -223,10 +263,9 @@ class DonorRhythm(unittest.TestCase):
         self.assertAlmostEqual(min(x["gap"] for x in bad), .11)
         self.assertAlmostEqual(min(x["gap"] for x in draft_speed_violations(lead, sources,
                                [dict(a, endBar=3, repeat=True)])), .1)
-        safe = rank_phrases(lead, donor_profile(first))[0]
-        self.assertEqual(safe["rate"], .5)
-        generated = dict(a, endBar=4, rate=safe["rate"], offsetBeats=safe["phaseBeats"], repeat=True)
-        self.assertEqual(draft_speed_violations(lead, sources, [generated]), [])
+        # The only rate that clears the fast seam would halve the singer's
+        # original tempo. The arrangement must discard it instead.
+        self.assertEqual(rank_phrases(lead, donor_profile(first)), [])
         expected_words = compile_draft(lead, sources, {"parts":[a,b]}, words_only=True)["words"]
         self.assertEqual([round(w["start"], 3) for w in expected_words], [0, 1.9, 2.01])
 

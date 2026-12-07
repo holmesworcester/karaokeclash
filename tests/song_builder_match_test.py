@@ -153,7 +153,7 @@ class SameSongArranger(unittest.TestCase):
         self.assertEqual(reviewed["s2"]["mood"], [])
         self.assertEqual(reviewed["s2"]["themes"], [])
 
-    def test_density_can_pick_half_or_double_speed(self):
+    def test_dense_carriers_cannot_force_half_or_double_original_singer_speed(self):
         song = score()
         song["sections"] = song["sections"][:1]
         song["voices"][0]["notes"] = [[.5, .65, 60, 100], [1., 1.15, 64, 100], [1.5, 1.65, 67, 100]]
@@ -164,8 +164,8 @@ class SameSongArranger(unittest.TestCase):
             song["parts"] = [{"id": "keys", "label": "Keys", "notes":
                 [[t/rate, (t+.12)/rate, pitch, 100] for t, pitch in ((.5, 60), (1., 64), (1.5, 67))]}]
             draft = suggest(song, {"optionCount": 1})[0]
-            self.assertEqual(draft["parts"][0]["rate"], rate)
-            self.assertEqual(draft["summary"]["directNotes"], 3)
+            self.assertTrue(all(part["rate"] == 1 for part in draft["parts"]))
+            self.assertLess(draft["summary"]["directNotes"], 3)
 
     def test_same_song_suggestions_respect_real_singer_speed(self):
         song = score()

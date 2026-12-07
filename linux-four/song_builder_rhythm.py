@@ -84,6 +84,13 @@ def _eligible_words(notes, section):
 MIN_ATTACK_SECONDS = .125
 _CLOCK_EPSILON = 1e-8
 _STREAMS = ("word", "voice", "combined")
+# Product limits for an unrehearsed singer. Melody identification slows at
+# half/double tempo (doi:10.1177/0305735616671408); this is not a clinical cutoff.
+MIN_ORIGINAL_SPEED, MAX_ORIGINAL_SPEED = 2/3, 1.5
+
+
+def _in_tempo_range(speed):
+    return MIN_ORIGINAL_SPEED - 1e-8 <= speed <= MAX_ORIGINAL_SPEED + 1e-8
 
 
 def _attack_pattern(grid, section, note_spans):
@@ -129,7 +136,30 @@ def _attack_pattern(grid, section, note_spans):
         for (a, _), (b, _) in zip(phases, phases[1:]):
             if b - a < smallest[0]:
                 smallest = (b - a, a, b)
-    return dict(sourceBars=stride, streams=streams,
+    # Use adjacent entries within a source phrase. A rest between two lines
+    # is not a syllable the singer has to stretch across that silence.
+    anchors = streams[0] or streams[1]
+    intervals = {(a, b) for a, b in (*anchors, *streams[1]) if b > a}
+    intervals.update((a, b) for (a, release), (b, _) in zip(anchors, anchors[1:])
+                     if b > a and b - release <= .5)
+    sounding = []
+    for a, b in sorted(intervals):
+        if sounding and a <= sounding[-1][1]:
+            sounding[-1][1] = max(sounding[-1][1], b)
+        else:
+            sounding.append([a, b])
+    segments = []
+    for a, b in sounding:
+        for i in range(math.floor(a), math.ceil(b)):
+            j = min(len(grid)-2, max(0, section["startBar"]+i))
+            lo, hi, seconds = max(i,a), min(i+1,b), grid[j+1]-grid[j]
+            if segments and segments[-1][2] == seconds and lo <= segments[-1][1]:
+                segments[-1][1] = max(hi, segments[-1][1])
+            else:
+                segments.append([lo, hi, seconds])
+    lengths = [seconds for _, _, seconds in segments] or [grid[1]-grid[0]]
+    return dict(sourceBars=stride, streams=streams, tempoSegments=segments,
+                nativeBar=[min(lengths), median(lengths), max(lengths)],
                 witness=list(smallest[1:]) if math.isfinite(smallest[0]) else None,
                 periodic=periodic if math.isfinite(periodic) else None,
                 bounds=[edge_a, edge_b] if math.isfinite(edge_a) else None)
@@ -194,6 +224,42 @@ def speed_window(target, pattern, start_bar, end_bar, rate=1, offset_beats=0, re
     return tuple(first), tuple(last)
 
 
+def _tempo_ok(target, pattern, first, end, rate, offset, repeat, bar_lengths):
+    low, typical, high = pattern["nativeBar"]
+    shortest, usual, longest = bar_lengths
+    if not _in_tempo_range(rate * typical / usual):
+        return False
+    if _in_tempo_range(rate * low / longest) and _in_tempo_range(rate * high / shortest):
+        return True
+    # At a tempo change only intervals that are actually sung count. Test the
+    # physical seconds between corresponding words in every audible repetition.
+    grid = target["bars"]
+    start = first + offset / 4
+    while start < end:
+        for a, b, seconds in pattern["tempoSegments"]:
+            left, right = max(first, start + a/rate), min(end, start + b/rate)
+            if left >= right:
+                continue
+            for i in range(math.floor(left + 1e-9), math.ceil(right - 1e-9)):
+                if not _in_tempo_range(rate * seconds / (grid[i+1]-grid[i])):
+                    return False
+        if not repeat:
+            break
+        start += pattern["sourceBars"] / rate
+    return True
+
+
+def _bar_lengths(grid, first, end):
+    lengths = [b-a for a,b in zip(grid[first:end], grid[first+1:end+1])]
+    return min(lengths), median(lengths), max(lengths)
+
+
+def singer_window(target, pattern, first, end, rate=1, offset_beats=0, repeat=False, previous=None):
+    if _tempo_ok(target, pattern, first, end, rate, offset_beats, repeat, _bar_lengths(target["bars"], first, end)):
+        return speed_window(target, pattern, first, end, rate, offset_beats, repeat, previous)
+    return None
+
+
 def draft_speed_violations(target, sources, parts):
     """Report every sub-125 ms interval per singer, including across source/part boundaries."""
     patterns, lanes = {}, {}
@@ -218,7 +284,33 @@ def draft_speed_violations(target, sources, parts):
                 violations.append(dict(mic=mic, kind=kind, start=a, end=b, gap=b-a))
     return violations
 
-def _variants(notes, words, bars):
+def _motions(notes):
+    """Pitch movement between consecutive voiced notes, ignoring a new line after a rest."""
+    last = None
+    for a, b, pitch in sorted(notes):
+        if last and a > last[0] + .01 and a - last[1] <= .5 and abs(pitch-last[2]) >= 2:
+            yield a, pitch > last[2]
+        if not last or a > last[0] + .01:
+            last = a, b, pitch
+
+
+def _words_only(words):
+    return tuple("".join(c for c in w.casefold() if c.isalnum()) for w in words)
+
+
+def _repetition(words):
+    """Fraction of consecutive words that return with the same spacing a short cycle later."""
+    labels = _words_only(text for _, _, text in words)
+    gaps = [b[0]-a[0] for a,b in zip(words, words[1:])]
+    best = 0.
+    for period in range(1, min(8, len(words)//2) + 1):
+        same = sum(labels[i] == labels[i-period] and labels[i+1] == labels[i+1-period]
+                   and abs(gaps[i] - gaps[i-period]) < 1/24 for i in range(period, len(gaps)))
+        best = max(best, same / max(1, len(gaps)-period))
+    return best
+
+
+def _variants(notes, words, bars, motion):
     # Count physical source entrances once at native resolution. Double time
     # can combine separate entrances on the destination grid; it cannot change
     # the number of observations supporting a source phrase.
@@ -260,10 +352,29 @@ def _variants(notes, words, bars):
             short8 &= articulated
             short16 &= articulated
         # Hex encodes long sections without JSON's decimal integer limits.
-        masks = [format(value, "x") for value in (hits, phrasing, short16, short8, gates)]
+        up, down = (sum(1 << t for t in {round(a*BAR/rate)-origin for a, rises in motion if rises == direction})
+                    for direction in (True, False))
+        masks = [format(value, "x") for value in (hits, phrasing, short16, short8, gates, up, down)]
+        # Preserve an original pickup as a pickup and a downbeat as a downbeat.
+        # A compressed odd-bar loop can alternate its metrical position on successive passes.
+        phases = [a for a, _, _ in words]
+        def meter(offset):
+            errors, weights = 0., 0.
+            cycles = 2 if bars/rate % 1 else 1
+            for cycle in range(cycles):
+                for a in phases:
+                    placed = (cycle*bars+a)/rate + offset/4
+                    downbeat = abs(a-round(a)) <= 1/32
+                    unit = 1 if downbeat else .25
+                    diff = abs((placed-a+unit/2) % unit-unit/2)
+                    weight = 2 if downbeat else 1
+                    errors += weight * min(1., diff/(1/8))
+                    weights += weight
+            return 1-errors/max(1, weights)
+        meter_scores = [meter(offset) for offset in OFFSETS]
         variants.append(dict(rate=rate, period=round(bars * BAR / rate), origin=origin, masks=masks,
                              observedWordHits=observed, distinctWords=vocabulary,
-                             activeSourceBars=active_bars))
+                             activeSourceBars=active_bars, meter=meter_scores))
     return variants
 
 
@@ -274,6 +385,13 @@ def donor_profile(song):
     grid = song["bars"]
     if len(grid) < 2:
         return result
+    # Count distinct performances of adjacent lyric pairs, not duplicate annotations.
+    occurrences = {}
+    for sec in song["sections"]:
+        sheet = sec.get("words", [])
+        labels = _words_only(w for w, _, _ in sheet)
+        for i, pair in enumerate(zip(labels, labels[1:])):
+            occurrences.setdefault(pair, set()).add(sheet[i][1])
     for voice in song["voices"]:
         ordered = sorted(voice["notes"])
         starts = [n[0] for n in ordered]
@@ -293,11 +411,17 @@ def donor_profile(song):
                      for a, b, text in _eligible_words(source_notes, sec)]
             if not is_phrase(words):
                 continue
+            labels = _words_only(text for _, _, text in words)
+            returning = sum(len(occurrences.get(pair, ())) > 1 for pair in zip(labels, labels[1:])) / (len(labels)-1)
+            motion = list(_motions((bar_phase(grid, max(a, sec["start"]))-origin,
+                                    bar_phase(grid, min(b, sec["end"]))-origin, pitch)
+                                   for a,b,pitch,vel in ordered[lo:hi] if vel > 0 and b > sec["start"]))
             stride = max(1, sec["endBar"] - sec["startBar"])
             result["phrases"].append(dict(section=sec["id"], voice=voice["id"], sectionLabel=sec["label"],
                                           voiceLabel=voice["label"], sourceBars=stride,
                                           attacks=_attack_pattern(grid, sec, source_notes),
-                                          variants=_variants(notes, words, stride)))
+                                          repetition=_repetition(words), returning=returning,
+                                          variants=_variants(notes, words, stride, motion)))
     return result
 
 
@@ -360,7 +484,7 @@ def _subdivision(hits):
     return label, stride
 
 
-def _target(song, instrument_ids, first, end):
+def _target(song, instrument_ids, first, end, pace_scale=1):
     bars = song["bars"]
     end = len(song["bars"]) - 1 if end is None else end
     if not 0 <= first < end < len(song["bars"]):
@@ -383,6 +507,10 @@ def _target(song, instrument_ids, first, end):
         for tick, length in lengths.items():
             combined[tick] = max(combined.get(tick, 0), length)
     ticks, durations = _attacks(combined)
+    # A second singer assigned the same instrument can carry every other pulse.
+    # Keep the underlying carrier sounding and score the singer on that subdivision.
+    step = max(1, round(1 / pace_scale))
+    ticks, durations = ticks[::step], durations[::step]
     hits = sum(1 << t for t in ticks)
     active = sum(_run(i * BAR, (i + 1) * BAR) for i in {t // BAR for t in ticks})
     label, stride = _subdivision(ticks)
@@ -393,7 +521,29 @@ def _target(song, instrument_ids, first, end):
         # Detected beat counts do not establish a time signature.
         if label not in ("sparse", "mixed attacks"):
             label = f"1/{round(BAR / stride)} of a measured bar"
-    return dict(clock=song, first=first, end=end, minBar=min(b-a for a,b in zip(bars[first:end], bars[first+1:end+1])), ticks=(end - first) * BAR, hits=hits, close=_near(hits),
+    def phase(t):
+        return bar_phase(bars, t) - first
+    def mask(phases):
+        return sum(1 << t for t in {round(a*BAR) for a in phases if 0 <= a < end-first})
+    start_time, stop_time = bars[first], bars[end]
+    lead_notes = song["voices"][0]["notes"] if song.get("voices") else []
+    lead = [(phase(a), phase(b), k) for a,b,k,v in lead_notes if v and a < stop_time and b > start_time]
+    lead_gate = 0
+    for a,b,_ in lead:
+        lead_gate |= _run(max(0, round(a*BAR)), min((end-first)*BAR, round(b*BAR)))
+    lyric_attacks = set()
+    for w in song.get("leadWords", []):
+        if w["start"] < stop_time and w["end"] > start_time:
+            a, b = phase(w["start"]), phase(w["end"])
+            lyric_attacks.add(a)
+            lead_gate |= _run(max(0, round(a*BAR)), min((end-first)*BAR, round(b*BAR)))
+    lead_hits = mask(lyric_attacks or (a for a,_,_ in lead))
+    motion = list(_motions(lead))
+    durations_by_bar = _bar_lengths(bars, first, end)
+    return dict(clock=song, first=first, end=end, minBar=durations_by_bar[0], barLengths=durations_by_bar,
+                leadGate=lead_gate, leadHits=_near(lead_hits), leadUp=_near(mask(a for a,up in motion if up)),
+                leadDown=_near(mask(a for a,up in motion if not up)),
+                ticks=(end - first) * BAR, hits=hits, close=_near(hits),
                 tight=_near(hits, 1), count=len(ticks), gates=gates, voiced=gates.bit_count(), active=active,
                 shortField=2 if stride and stride <= BEAT * .4 else 3,
                 held=median(durations) >= BEAT * .85 and (not stride or stride >= BEAT),
@@ -460,16 +610,23 @@ def _best(target, phrase, previous=None):
     best = None
     for variant in phrase["variants"]:
         period, rate = variant["period"], variant["rate"]
-        hits, words, sixteenths, eighths, gates = (int(s, 16) for s in variant["masks"])
+        original_speed = rate * phrase["attacks"]["nativeBar"][1] / target["barLengths"][1]
+        if not _in_tempo_range(original_speed):
+            continue
+        hits, words, sixteenths, eighths, gates, up, down = (int(s, 16) for s in variant["masks"])
         short = sixteenths if target["shortField"] == 2 else eighths
         tiled = {}
-        for offset in OFFSETS:
+        for i, offset in enumerate(OFFSETS):
             beats = round(offset * BEAT)
             repeats = max(0, (n - beats + period - 1) // period)
             if repeats not in tiled:
-                tiled[repeats] = [_tile(m, period, repeats) for m in (hits, words, short, gates)]
+                tiled[repeats] = [_tile(m, period, repeats) for m in (hits, words, short, gates, up, down)]
             shift = variant["origin"] + beats
-            on, word, brief, gate = (_shift(m, shift) & window for m in tiled[repeats])
+            on, word, brief, gate, rise, fall = (_shift(m, shift) & window for m in tiled[repeats])
+            # Hearing one word from a longer source before the passage cuts off
+            # cannot establish the original phrase, even if the carrier fits.
+            if (_shift(words, shift) & window).bit_count() < 2 or not (gate & target["gates"]):
+                continue
             covered = target_hits & _near(on)
             attack = covered.bit_count() / target["count"]
             available = on & target["active"]
@@ -496,8 +653,28 @@ def _best(target, phrase, previous=None):
             confidence = 1 - extrapolated * uncertainty
             raw_score = value
             value *= confidence
-            if (best is None or value > best["score"]) and _safe_fit(target, phrase, rate, offset, previous):
+            meter = variant["meter"][i]
+            tempo_cost = max(0., abs(math.log2(original_speed)) - math.log2(1.15))
+            words_per_bar = word.bit_count() * BAR/n
+            carrier_density = target["count"] * BAR/n
+            pace_fit = min(words_per_bar, carrier_density) / max(.01, words_per_bar, carrier_density)
+            # Busy independent entrances during a lead line compete for attention.
+            # Opposing simultaneous melodic motion adds evidence. Listening to a
+            # flat chant or a response in a lead rest incurs no contour penalty.
+            competing = (word & target["leadGate"] & ~target["leadHits"]).bit_count() / max(1, word.bit_count())
+            contrary = ((rise & target["leadDown"]) | (fall & target["leadUp"])).bit_count() / max(1, word.bit_count())
+            lead_conflict = min(1., .55*competing + .45*contrary)
+            repetition = max(phrase["repetition"], min(1., 1/phrase["sourceBars"]) * extrapolated)
+            familiarity = .6*phrase["returning"] + .4*repetition
+            value *= (1 - .4*tempo_cost) * (.75 + .25*meter) * (.89 + .11*pace_fit)
+            value *= (1 - .20*lead_conflict) * (.94 + .06*familiarity)
+            if ((best is None or value > best["score"])
+                    and _safe_fit(target, phrase, rate, offset, previous)
+                    and _tempo_ok(target["clock"], phrase["attacks"], target["first"], target["end"],
+                                  rate, offset, True, target["barLengths"])):
                 best = dict(score=value, rate=rate, phaseBeats=offset, attackCoverage=attack,
+                            originalSpeed=original_speed, meterFit=meter, wordsPerBar=words_per_bar,
+                            repetition=repetition, returningWords=phrase["returning"], leadConflict=lead_conflict,
                             directCoverage=direct, hitPrecision=precision, durationCoverage=duration, tightCoverage=tight, rawScore=raw_score,
                             sourceConfidence=confidence, observedWordHits=variant["observedWordHits"],
                             distinctWords=variant["distinctWords"], activeSourceBars=variant["activeSourceBars"],
@@ -533,9 +710,9 @@ def _summary(target, profile, phrase, best):
                        f"{best['observedWordHits']} timed word entrances in the source.")
 
 
-def rank_phrases(target, profile, limit=10, instrument_ids=None, first_bar=0, end_bar=None, previous=None):
+def rank_phrases(target, profile, limit=10, instrument_ids=None, first_bar=0, end_bar=None, previous=None, pace_scale=1):
     """Rank all eligible sections/voices of one donor against a target bar range."""
-    reference = _target(target, instrument_ids, first_bar, end_bar)
+    reference = _target(target, instrument_ids, first_bar, end_bar, pace_scale)
     if reference is None:
         return []
     ranked = [(p, fit) for p in profile["phrases"] if (fit := _best(reference, p, previous)) is not None]
@@ -543,9 +720,9 @@ def rank_phrases(target, profile, limit=10, instrument_ids=None, first_bar=0, en
     return [_summary(reference, profile, p, score) for p, score in ranked[:limit]]
 
 
-def rank_donors(target, profiles, limit=10, instrument_ids=None, first_bar=0, end_bar=None):
+def rank_donors(target, profiles, limit=10, instrument_ids=None, first_bar=0, end_bar=None, pace_scale=1):
     """Rank one best repeating section per other recording, on target musical time."""
-    reference = _target(target, instrument_ids, first_bar, end_bar)
+    reference = _target(target, instrument_ids, first_bar, end_bar, pace_scale)
     if reference is None:
         return []
     ranked = []

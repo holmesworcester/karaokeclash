@@ -4,14 +4,16 @@ from contextlib import closing
 from hashlib import sha256
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
+import weakref
 import zlib
 
 from song_builder_audio import render_preview
 
 # A ranking change should not re-encode an identical mix or re-index its MIDI.
-MATCH_REVISION = "musical-phrases-4"
+MATCH_REVISION = "per-mic-singer-fit-2"
 MIX_REVISION = PATTERN_REVISION = "musical-phrases-3"
 
 
@@ -25,22 +27,38 @@ class Prepared:
     def __init__(self, store):
         self.store = store
         self.folder = store.path.with_suffix(store.path.suffix + ".previews")
-        with closing(store.connect()) as db, db:
-            db.execute("""CREATE TABLE IF NOT EXISTS prepared_matches (
+        self.rank_path = store.path.with_suffix(store.path.suffix + ".ranks")
+        schema = """CREATE TABLE IF NOT EXISTS prepared_matches (
                 kind TEXT, song TEXT, scope TEXT, stamp TEXT, payload BLOB,
-                PRIMARY KEY(kind,song,scope))""")
+                PRIMARY KEY(kind,song,scope))"""
+        with closing(store.connect()) as db:
+            self.legacy_patterns = bool(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prepared_matches'").fetchone())
+        # Keep the WAL open between writes by the idle preparation worker.
+        self.rank_reader = sqlite3.connect(self.rank_path, timeout=15, check_same_thread=False)
+        weakref.finalize(self, self.rank_reader.close)
+        self.rank_reader.execute("PRAGMA journal_mode=WAL")
+        self.rank_reader.execute(schema)
+
+    def connection(self):
+        db = sqlite3.connect(self.rank_path, timeout=15)
+        db.execute("PRAGMA synchronous=NORMAL")
+        return db
 
     def read(self, kind, song, scope, stamp):
-        with closing(self.store.connect()) as db:
-            row = db.execute(
-                "SELECT payload FROM prepared_matches WHERE kind=? AND song=? AND scope=? AND stamp=?",
-                (kind, song, scope, stamp),
-            ).fetchone()
+        query = "SELECT payload FROM prepared_matches WHERE kind=? AND song=? AND scope=? AND stamp=?"
+        args = kind, song, scope, stamp
+        with closing(self.connection()) as db:
+            row = db.execute(query, args).fetchone()
+        if row is None and kind == "patterns" and self.legacy_patterns:
+            # Existing installations already have their MIDI analyses in the versions file.
+            with closing(self.store.connect()) as db:
+                row = db.execute(query, args).fetchone()
         return json.loads(zlib.decompress(row[0])) if row else None
 
     def write(self, kind, song, scope, stamp, value):
         payload = zlib.compress(json.dumps(value, ensure_ascii=False, allow_nan=False).encode(), 1)
-        with closing(self.store.connect()) as db, db:
+        with closing(self.connection()) as db, db:
             db.execute(
                 "INSERT OR REPLACE INTO prepared_matches VALUES (?,?,?,?,?)",
                 (kind, song, scope, stamp, payload),
