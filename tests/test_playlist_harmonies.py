@@ -121,6 +121,22 @@ class PlaylistHarmonies(unittest.TestCase):
             harmony.candidate_spans([[0, 400, 62, 87], [12, 490, 63, 90]]), []
         )
 
+    def test_partial_utf8_in_whisper_tokens_preserves_the_timed_words(self):
+        from transcript_audit import transcribe
+
+        def decode(command, **kwargs):
+            if "-of" in command:
+                path = Path(command[command.index("-of") + 1]).with_suffix(".json")
+                path.write_bytes(
+                    b'{"result":{"language":"es"},"transcription":['
+                    b'{"text":"dime","offsets":{"from":100,"to":290},"tokens":[{"text":"\xc3"}]},'
+                    b'{"text":"ahora","offsets":{"from":300,"to":780}}]}'
+                )
+
+        with patch("transcript_audit.subprocess.run", side_effect=decode):
+            result = transcribe(Path("guide.flac"), "whisper", "model", "es")
+        self.assertEqual(result["words"], [[100, 290, "dime"], [300, 780, "ahora"]])
+
     def test_duet_words_are_reserved_for_the_assigned_singer(self):
         lead = [[["sing", "now"], [[50, 270], [270, 520]]]]
         answer = [[["I", "will"], [[250, 400], [400, 480]]]]

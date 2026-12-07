@@ -1,6 +1,7 @@
 """Compare the scored words with an independent local recognition pass on the vocal audio."""
 from collections import defaultdict
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -69,7 +70,9 @@ def transcribe(audio, cli, model, language):
         subprocess.run([cli, "-ng", "-t", "3", "-m", model, "-l", language, "-nf",
                         "-ml", "1", "-sow", "-oj", "-of", prefix, "-f", pcm],
                        check=True, stdout=subprocess.DEVNULL)
-        raw = read(prefix.with_suffix(".json"))
+        # Whisper sometimes ends a JSON token between two UTF-8 bytes. Keep
+        # the surrounding timed words; a broken character cannot corroborate a lyric.
+        raw = json.loads(prefix.with_suffix(".json").read_text(encoding="utf-8", errors="replace"))
     words = []
     for row in raw["transcription"]:
         text = row["text"].strip()

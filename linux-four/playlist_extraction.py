@@ -40,18 +40,6 @@ DESK_SOURCES = ROOT.parent / "linux-four/sources"
 STEMS = ("guide", "backing", "drums", "bass", "guitar", "piano", "other")
 
 
-def read_whisper_json(path):
-    try:
-        return read(path)
-    except UnicodeDecodeError:
-        # Whisper's per-token JSON can split a UTF-8 sequence. Retain the parseable
-        # timing and surrounding words with a replacement marker at invalid bytes.
-        return json.loads(path.read_text(encoding="utf-8", errors="replace"))
-
-
-transcript_audit.read = read_whisper_json
-
-
 def batch_items():
     supplemental = ROOT / "supplemental.json"
     items = read(supplemental) if supplemental.is_file() else {}
