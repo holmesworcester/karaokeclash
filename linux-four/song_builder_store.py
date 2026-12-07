@@ -13,6 +13,17 @@ from uuid import uuid4
 import zlib
 
 
+VOCAL_MODES = {"autoharmony": "Autoharmony", "autotune": "Autotune", "off": "Off"}
+DEFAULT_VOCAL_MODE = "autoharmony"
+
+
+def vocal_mode(draft):
+    mode = draft.get("vocalMode", DEFAULT_VOCAL_MODE)
+    if not isinstance(mode, str) or mode not in VOCAL_MODES:
+        raise ValueError("Choose Autoharmony, Autotune or Off for the lead vocal")
+    return mode
+
+
 def database_path():
     data = Path(os.environ.get("KARAOKE_DATA", "/mnt/storage/holmes-karaoke"))
     return Path(os.environ.get("KARAOKE_SONG_BUILDER_DB", data / "private/song-builder/versions.sqlite3"))
@@ -108,7 +119,7 @@ class VersionStore:
 
     def save(self, draft, sources):
         created = datetime.now(timezone.utc).isoformat()
-        saved = {**draft, "id": uuid4().hex, "created": created, "final": bool(draft.get("final"))}
+        saved = {**draft, "vocalMode": vocal_mode(draft), "id": uuid4().hex, "created": created, "final": bool(draft.get("final"))}
         with closing(self.connect()) as db, db:
             db.execute("INSERT INTO versions VALUES (?,?,?,?,?,?)",
                        (saved["id"], saved["song"], saved["name"], saved["final"], created,

@@ -397,6 +397,7 @@ function selectDraft(value, savedId = null) {
     showRecording(song, action(auditionOriginalPart), action(playFromSection));
   }
   $('save-status').textContent = edited.has(draft) ? 'Unsaved edits' : '';
+  $('lead-vocal-mode').value = draft.vocalMode ?? 'autoharmony';
   $('final').checked = !!draft.final;
   $('name').value = draft.name || song.title;
   drawChoices();
@@ -1462,6 +1463,10 @@ $('apply-returns').onclick = action(() => {
 });
 $('name').oninput = () => {
   draft.name = $('name').value;
+  dirty(false);
+};
+$('lead-vocal-mode').onchange = () => {
+  draft.vocalMode = $('lead-vocal-mode').value;
   dirty(false);
 };
 $('final').onchange = () => {

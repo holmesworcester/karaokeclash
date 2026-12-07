@@ -1,5 +1,5 @@
 """Full-window performance desk, with detailed routing and effects in setup."""
-from gi.repository import Gtk, Pango
+from gi.repository import GObject, Gtk, Pango
 from mic_mix import MicMix
 
 VERTICAL = Gtk.Orientation.VERTICAL
@@ -109,7 +109,15 @@ def arrange(desk, outer, header, import_button):
     header.set_name("desk-transport")
     header.set_border_width(3)
     desk.now = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=28)
-    for widget in (desk.now, desk.time, desk.seek, desk.midi_map.toggle, desk.settings_menu):
+    lead = Gtk.ComboBoxText()
+    lead.set_name("desk.lead_vocal_mode")
+    lead.get_accessible().set_name("Lead vocal mode")
+    lead.set_model(desk.vocal_modes[3].get_model())
+    lead.set_id_column(1)
+    desk.vocal_modes[3].bind_property("active", lead, "active",
+                                      GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
+    for widget in (desk.now, desk.time, desk.seek, Gtk.Label(label="Lead vocal"), lead,
+                   desk.midi_map.toggle, desk.settings_menu):
         header.pack_start(widget, widget is desk.seek, True, 2)
     outer.pack_start(header, False, False, 0)
     desk.midi_map.bar.pack_end(desk.midi_map.status, False, False, 4)

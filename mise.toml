@@ -6,7 +6,12 @@ run = "bash scripts/test-desk.sh --source"
 description = "Build the desk and measure the DJ effects, mic faders and linked dynamics offline"
 run = "bash scripts/test-desk.sh --performance-mix"
 
+[tasks.test-recorded-harmonies]
+description = "Build the desk and compare its live harmony return to recorded choir and pop parts"
+run = "bash scripts/test-desk.sh --recorded-harmonies"
+
 [tasks.test-desk]
+depends = ["test-recorded-harmonies"]
 description = "Prepare the Linux runtime and test the GTK desk and native playback"
 run = "bash scripts/test-desk.sh"
 
@@ -80,6 +85,7 @@ set -eu
 scripts/install-transcript-model
 scripts/install-downbeat-model
 scripts/install-pitch-model
+scripts/install-backing-vocal-model
 scripts/install-key-model
 /usr/bin/python3 tests/scripted_import_smoke.py
 """

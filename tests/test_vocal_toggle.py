@@ -54,6 +54,7 @@ class VocalToggle(unittest.TestCase):
                     desk.test.refresh()
                     desk.test.buttons[lane].clicked()
                 for strip in desk.strips:
+                    strip["vocal_mode"] = "off"  # Identify each dry guide by its input frequency.
                     strip["compressor"] = False
                 desk.configure()
                 desk.install()

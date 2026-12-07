@@ -172,6 +172,8 @@ async function run() {
     await page.click('#final');
     await page.click('#desk-controls summary');
     await page.waitForSelector('#desk-target option');
+    assert.equal(await value('#lead-vocal-mode'), 'autoharmony');
+    await page.select('#lead-vocal-mode', 'off');
     await page.select('#desk-target', 'dj.eq.low');
     await page.click('#desk-add');
     await page.select('#desk-knobs select', 'note');
@@ -183,6 +185,7 @@ async function run() {
     );
     const id = await value('#version'),
       saved = await (await fetch(base + 'api/versions/' + encodeURIComponent(id))).json();
+    assert.equal(saved.vocalMode, 'off');
     assert.deepEqual(saved.performanceControls, [{id:'dj.eq.low',value:42,
       mapping:{source:['*',1,'note',0],mode:'toggle',min:0,max:1}}]);
     const lane = saved.parts.sort((a, b) => a.startBar - b.startBar);
@@ -222,6 +225,7 @@ async function run() {
     assert.equal((await page.$$('.block')).length, 0, 'blank page survives reload when versions exist');
     await page.select('#version', id);
     await page.waitForFunction(() => document.querySelectorAll('.block').length === 2);
+    assert.equal(await value('#lead-vocal-mode'), 'off');
     await input('#jump', 5);
     await page.select('#mic', '2');
     assert.equal(await value('#glide'), '145');

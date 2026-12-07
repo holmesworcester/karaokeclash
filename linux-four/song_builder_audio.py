@@ -97,11 +97,51 @@ def section_index(zone_path, song_id):
     return sections_from_cut(_edition(zone_path, song_id)[1])
 
 
+def vocal_score(record, start, seconds):
+    """Put harmony entries and effective keys on the saved version's zero-based clock."""
+    from song_key import key_timeline, vocal_key_source
+    lo, hi = round(start * 1000), round((start + seconds) * 1000)
+    harmony = [[max(a, lo) - lo, min(b, hi) - lo, notes]
+               for a, b, notes in record.get("backingHarmonyMs", []) if a < hi and b > lo]
+    keys = [dict(row, startMs=max(lo, row["startMs"]) - lo, endMs=row["endMs"] - lo)
+            for row in key_timeline(vocal_key_source(record), hi) if row["endMs"] > lo and row["key"]]
+    return dict(backingHarmonyMs=harmony, detectedKeys=keys)
+
+
 @lru_cache(maxsize=512)
 def _import_audio(path, mtime):
     manifest = json.loads(path.read_text())
-    return {c['id']: (path.parent / c['audio'], manifest.get('loopFamily'), c.get('loopRole'), c.get('end'))
-            for c in manifest['cuts']}
+    cuts = {}
+    for cut in manifest["cuts"]:
+        folder = path.parent / cut["audio"]
+        score = {k: manifest[k] for k in ("key", "keySource") if k in manifest}
+        if cut["id"] == "full" and "keyDetection" in manifest:
+            score["keyDetection"] = manifest["keyDetection"]
+        score.update({k: cut[k] for k in ("key", "keySource", "keyDetection", "backingHarmonyMs") if k in cut})
+        if manifest.get("keySource") == "provided" and cut.get("keySource") != "provided":
+            score.update(key=manifest["key"], keySource="provided")
+        cuts[cut["id"]] = dict(id=path.parent.name + "/" + cut["id"], bed=folder / "backing.wav",
+                               guide=folder / "guide.wav", rows=cut.get("rows", {}),
+                               family=manifest.get("loopFamily"), role=cut.get("loopRole"),
+                               end=cut.get("end"), **score)
+    return cuts
+
+
+def _import_vocal_score(entry, imports):
+    sidecar = entry["bed"].with_name("backing-harmonies.json")
+    if "backingHarmonyMs" in entry or not sidecar.is_file():
+        return entry
+    from prepare_backing_harmonies import current_chart
+    chart = json.loads(sidecar.read_bytes())
+    group, sep, cut = chart.get("backingId", "").partition("/")
+    if not sep or group in (".", "..") or not group:
+        return entry
+    manifest = imports / group / "song.json"
+    if manifest.is_file():
+        other = _import_audio(manifest, manifest.stat().st_mtime_ns).get(cut)
+        if current_chart(chart, entry, other, entry["bed"]):
+            return dict(entry, backingHarmonyMs=chart["backingHarmonyMs"])
+    return entry
 
 
 def _find_stems(root, key, cut):
@@ -119,21 +159,21 @@ def _find_stems(root, key, cut):
         if manifest.is_file():
             imported = _import_audio(manifest, manifest.stat().st_mtime_ns).get(cut_id)
         if imported is None:
-            return {}
+            return {}, {}
     else:
         # A legacy family can acquire a Full master while keeping its old catalog key.
         # Look for the authored full-role cut on this recording's clock.
         for manifest in sorted(imports.glob('*/song.json')):
             for candidate in _import_audio(manifest, manifest.stat().st_mtime_ns).values():
-                folder, family, role, end = candidate
-                if family == key and role == 'full' and end is not None and abs(
+                end = candidate["end"]
+                if candidate["family"] == key and candidate["role"] == "full" and end is not None and abs(
                         end - (cut.get('start', 0) + cut['seconds'])) < .01:
                     imported = candidate
                     break
             if imported:
                 break
     if imported:
-        folder = imported[0]
+        folder = imported["bed"].parent
         guides.append(folder / 'guide.wav')
     else:
         folder = desk / 'playback' / key
@@ -142,17 +182,28 @@ def _find_stems(root, key, cut):
                   'O Superman - Ah': 'O Superman'}.get(key, key)
         folder = desk / 'playback' / parent
         if key == 'Bellissima' and (desk / 'playback/Bellissima - Radio Mix/drums.wav').is_file():
-            return {'drums': str(desk / 'playback/Bellissima - Radio Mix/drums.wav')}
+            folder = desk / 'playback/Bellissima - Radio Mix'
+            guides = []
         roots = [Path(os.environ.get('KARAOKE_FOUR_LIBRARY', root / 'chants-lbd/media')),
                  root / 'playground-integrated/o-superman']
         if runtime:
             roots.append(Path(runtime) / 'assets/chants')
             if key == 'Get Low':
                 guides.append(Path(runtime) / 'mockups/four-mics/media/get-low/guide.m4a')
-        guides.extend(f / (key + ' - Guide.m4a') for f in roots)
+        if folder.name != 'Bellissima - Radio Mix':
+            guides.extend(f / (key + ' - Guide.m4a') for f in roots)
     candidates = {'guide': guides, 'drums': [folder / 'drums.wav']}
-    return {role: str(next(p for p in paths if p.is_file())) for role, paths in candidates.items()
-            if any(p.is_file() for p in paths)}
+    record = _import_vocal_score(imported, imports) if imported else {}
+    backing = folder / 'backing.wav'
+    sidecar = backing.with_suffix('.key.json')
+    if not record.get('keyDetection') and backing.is_file() and sidecar.is_file():
+        observed = json.loads(sidecar.read_bytes())
+        stamp = backing.stat()
+        if observed.get('audioStamp') == [stamp.st_size, stamp.st_mtime_ns]:
+            record = dict(record, keyDetection=observed)
+    stems = {role: str(next(p for p in paths if p.is_file())) for role, paths in candidates.items()
+             if any(p.is_file() for p in paths)}
+    return stems, vocal_score(record, cut.get("start", 0), cut["seconds"])
 
 
 def _tracks(zone, version):
@@ -205,12 +256,12 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
         ids = [by_track[i] for i in p.get('tracks', [p.get('track')]) if i in by_track]
         if ids:
             patterns.append(dict(length=p['length'], hits=p['hits'], instruments=ids))
-    stems = {} if vocals_only else _find_stems(
+    stems, score = ({}, {}) if vocals_only else _find_stems(
         Path(os.environ.get('KARAOKE_DATA', zone.parent.parent)), data.get('key', song_id), cut)
     if 'guide' in stems:
         for voice in voices:
             voice['sourceAudioLabel'] = 'Recorded vocal guide (may include other singers)'
-    return dict(id=song_id, title=data['title'], artist=data.get('artist', ''), arrangement=version['id'],
+    return dict(**score, id=song_id, title=data['title'], artist=data.get('artist', ''), arrangement=version['id'],
                 arrangements=[dict(id=v['id'], label=v['label']) for v in versions],
                 key=data.get('key', song_id), asset=version['asset'], bars=cut['bars'],
                 firstBar=cut.get('firstBar', 1), seconds=cut['seconds'], cutStart=cut.get('start', 0),

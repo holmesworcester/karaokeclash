@@ -28,6 +28,7 @@ class MicEffects(unittest.TestCase):
                                  [f"mic.{n}.volume" for n in range(1, 5)])
                 mix.compression["enabled"].set_active(False)
                 for lane in range(4):
+                    desk.vocal_modes[lane].set_active_id("off")  # Measure the written FFT bins.
                     desk.audio.call("live", lane, 1)
                 frames = 48000
                 t = np.arange(frames) / frames
@@ -94,6 +95,7 @@ class MicEffects(unittest.TestCase):
             self.assertIs(target.face, dial)
             self.assertIs(target.w.get_adjustment(), dial.get_adjustment())
         for lane in range(4):
+            desk.vocal_modes[lane].set_active_id("off")
             desk.audio.call("live", lane, 1)
         mix.compression["enabled"].set_active(True)
         mix.compression["max_lift"].set_value(0)
@@ -197,6 +199,7 @@ class MicEffects(unittest.TestCase):
                     desk.voice(0, 0)
                     desk.install()
                     desk.test.refresh()
+                    desk.vocal_modes[1].set_active_id("off")  # Compare original guide and carrier frequencies.
                     desk.test.buttons[1].clicked()
 
                     def spectrum():

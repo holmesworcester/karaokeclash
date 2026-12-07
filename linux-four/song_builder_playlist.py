@@ -6,7 +6,7 @@ from pathlib import Path
 
 from lyric_sections import karaoke_data
 from midi_reference import read_parts
-from song_builder_audio import lead_words, sections_from_cut
+from song_builder_audio import lead_words, sections_from_cut, vocal_score
 
 PREFIX = "playlist-"
 
@@ -133,7 +133,8 @@ class FinishedRecordings:
         for voice in voices:
             if "guide" in stems:
                 voice["sourceAudioLabel"] = "Recorded vocal guide"
-        return dict(**self.metadata(song, stamp), **self.sections(song, stamp),
+        clock = self.sections(song, stamp)
+        return dict(**self.metadata(song, stamp), **clock, **vocal_score(data, 0, clock["seconds"]),
                     arrangement="playlist-vocals", arrangements=[dict(id="playlist-vocals", label="Instruments and vocals")],
                     key=song, cutStart=0, parts=parts, voices=voices, percussion=percussion, patterns=[],
                     stemStatus={k: k in stems for k in ("guide", "drums")},

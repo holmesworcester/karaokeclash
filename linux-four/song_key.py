@@ -117,6 +117,14 @@ def playback_key(song, seconds=None):
     return _key_at(song, seconds)[0]
 
 
+def vocal_key_source(song):
+    if song.get("key") and song.get("keySource") == "provided":
+        return dict(song, keyDetection={})
+    if song.get("key") and song.get("keySource") == "detected" and not song.get("keyDetection"):
+        return dict(song, keyDetection={"key": song["key"]})
+    return song
+
+
 def key_timeline(song, duration_ms):
     """Resolved intervals on the backing file clock for the desk and harmony consumers."""
     edges = {0, duration_ms}

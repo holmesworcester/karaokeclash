@@ -95,6 +95,51 @@ class BuiltDesk(unittest.TestCase):
         d.audio.call('transport',0,0)
         return out
 
+    def test_saved_lead_mode_drives_live_audio_and_reloads_after_a_desk_override(self):
+        from test_backing_harmonies import RATE, hz, pitch, vowel
+        sources = self.store.sources(self.version["id"])
+        sources["fixture"]["backingHarmonyMs"] = [[0, 1000, [4]], [1000, 2000, [7]]]
+        sources["fixture"]["detectedKeys"] = [dict(startMs=0, endMs=4000, key="C major")]
+        # Save the same song twice with different performance defaults.
+        off = self.store.save(dict(self.version, vocalMode="off"), sources)
+        self.version = self.store.save(dict(self.version, vocalMode="autoharmony"), sources)
+        self.choose()
+        desk = self.desk
+        control = desk.midi_map.maps.controls["desk.lead_vocal_mode"].w
+        self.assertTrue(control.get_mapped())
+        self.assertEqual(control.get_active_id(), "autoharmony")
+        mic = vowel(np.full(2 * RATE, 60.29))
+        inputs = (FP * 4)()
+        inputs[3] = mic.ctypes.data_as(FP)
+        def render():
+            desk.audio.call("backing_enabled", False)
+            desk.audio.call("live", 3, True)
+            desk.audio.call("transport", 1, 0)
+            desk.audio.call("transport", 0, 1)
+            out = np.zeros((2, len(mic)), "f4")
+            desk.audio.call("render", inputs, *(x.ctypes.data_as(FP) for x in out), len(mic))
+            desk.audio.call("transport", 0, 0)
+            return out.mean(axis=0)
+        def level(block, note):
+            spectrum = abs(np.fft.rfft(block * np.hanning(len(block))))
+            return max(spectrum[abs(np.fft.rfftfreq(len(block), 1 / RATE) - hz(note)) < 4])
+        harmony = render()
+        control.set_active_id("autotune")
+        self.assertEqual(desk.vocal_modes[3].get_active_id(), "autotune")
+        tuned = render()
+        for start, note in ((RATE // 2, 64), (3 * RATE // 2, 67)):
+            window = slice(start, start + RATE // 3)
+            self.assertGreater(level(harmony[window], note), 15 * level(tuned[window], note))
+            self.assertAlmostEqual(pitch(tuned[window]), 60, delta=.07)
+        desk.vocal_modes[3].set_active_id("off")
+        self.assertEqual(control.get_active_id(), "off")
+        self.assertAlmostEqual(pitch(render()[-RATE // 2:]), 60.29, delta=.07)
+        self.assertEqual(self.store.read(self.version["id"])["vocalMode"], "autoharmony")
+        for version in (self.version, off):
+            desk.load_built_version(version["id"], playlist=True)
+            self.wait_for(lambda: desk.preparing_version is None)
+            self.assertEqual(control.get_active_id(), version["vocalMode"])
+
     def test_saved_version_to_three_native_mics_and_song_clock(self):
         d=self.desk
         for k,v in [('pulse.enabled',True),('delay.enabled',True),('reverb',25)]:

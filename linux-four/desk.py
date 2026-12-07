@@ -31,6 +31,7 @@ from playlist_versions import VersionPane
 from version_rack import VersionRack
 from performance_playlist import PerformancePlaylist
 from song_import import SongImport
+from song_builder_store import DEFAULT_VOCAL_MODE, VOCAL_MODES
 import song_builder_desk
 from test_mode import TestMode, VOCAL_SOURCES
 from dial import Dial
@@ -44,7 +45,7 @@ from midi_catalog import current_song
 from pane_presets import PanePresets
 from library import lyric_position, position, resolve, scale_mask
 from key_editor import KeyEditor
-from song_key import playback_key
+from song_key import playback_key, vocal_key_source
 
 BACKING_MIXES = {"full": "Full", "stripped": "Stripped", "carrier": "MIDI carrier",
                  "stripped_midi": "Stripped + MIDI"}
@@ -111,7 +112,9 @@ def picker(label, items, select, current, disabled=lambda _: False):
 def strip(lyrics):
     return dict(
         lyrics=lyrics,
-        anchor="natural",
+        anchor="autotune",
+        vocal_mode=DEFAULT_VOCAL_MODE,
+        retune_ms=40,
         playback_mode="full",
         midi_version="all",
         midi_hold=False,
@@ -169,7 +172,14 @@ def settings():
             if s["voice"] not in VOICE_OPTIONS:
                 raise ValueError()
             s["lyrics"] = None
-            s["anchor"] = "natural"
+            if s.get("vocal_mode") not in VOCAL_MODES:
+                s["vocal_mode"] = ("off" if s.get("autotune") is False else
+                                   "autotune" if s.get("harmonize") is False else DEFAULT_VOCAL_MODE)
+            s.pop("autotune", None)
+            s.pop("harmonize", None)
+            ms = s.get("retune_ms", 40)
+            s["retune_ms"] = max(0, min(400, ms)) if isinstance(ms, (float, int)) else 40
+            s["anchor"] = "autotune" if s["vocal_mode"] != "off" else "natural"
             if len(s["values"]) != len(PARAMS):
                 raise ValueError()
             s["values"] = [
@@ -297,6 +307,7 @@ class Desk:
         self.resume_playing = False
         self.bar_pairs = {}
         self.hear_modes = []
+        self.vocal_modes = []
         self.pair_controls = []
         self.source_buttons = {}
         self.mix_controls = {}
@@ -875,6 +886,8 @@ class Desk:
     def restore_builder_mix(self):
         baseline = self.session.pop("builder_previous_mix", None)
         if baseline:
+            if "leadVocalMode" in baseline:
+                self.vocal_modes[3].set_active_id(baseline["leadVocalMode"])
             for rack, values in zip(self.preset_controls, baseline["lanes"]):
                 for name, value in values.items():
                     rack.set_control(name, value)
@@ -897,6 +910,7 @@ class Desk:
                 self.restore_builder_mix()
                 controls = ("pulse.enabled", "delay.enabled", "reverb", "voice", "midi_version", "mix")
                 self.session["builder_previous_mix"] = dict(
+                    leadVocalMode=self.vocal_modes[3].get_active_id(),
                     lanes=[{key: rack.bindings[key][2]() for key in controls} for rack in self.preset_controls],
                     tempo=self.tempo.get_value(), slot=next(i for i,w in self.source_buttons.items() if w.get_active()))
                 song_builder_desk.activate(self, songs, playlist=playlist, play=self.version_autoplay)
@@ -1043,6 +1057,31 @@ class Desk:
         for w in [mode, effects, hear, live, meter, pairing]:
             controls.add(w)
         rack.pack_start(controls, False, False, 0)
+        vocals = Gtk.Box(spacing=4)
+        mode_select = Gtk.ComboBoxText()
+        mode_select.set_name(f"mic.{i+1}.vocal_mode")
+        mode_select.get_accessible().set_name(MIC_NAMES[i] + " vocal mode")
+        for value, label in VOCAL_MODES.items():
+            mode_select.append(value, label)
+        mode_select.set_active_id(s["vocal_mode"])
+        def select_vocal_mode(widget):
+            value = widget.get_active_id()
+            if value and value != s["vocal_mode"]:
+                if s["anchor"] in ("natural", "autotune"):
+                    s["anchor"] = "natural" if value == "off" else "autotune"
+                change("vocal_mode", value)
+        mode_select.connect("changed", select_vocal_mode)
+        self.vocal_modes.append(mode_select)
+        presets.bind("vocal_mode", "Vocal mode", None, mode_select.get_active_id, mode_select.set_active_id)
+        vocals.add(mode_select)
+        retune = Dial(MIC_NAMES[i] + " retune time", 0, 400, s["retune_ms"], 40, " ms")
+        retune.set_name(f"mic.{i+1}.retune_ms")
+        retune.connect("value-changed", lambda w: change("retune_ms", round(w.get_value())))
+        presets.bind("retune_ms", "Retune time", None, retune.get_value, retune.set_value)
+        presets.attach_control("retune_ms", retune)
+        vocals.add(Gtk.Label(label="Retune"))
+        vocals.add(retune)
+        rack.pack_start(vocals, False, False, 0)
         vocoder = VocoderControls(MIC_NAMES[i], i, s, self.audio, presets, self.save)
         self.vocoder_panels.append(vocoder)
         rack.pack_start(vocoder.inline, False, False, 0)
@@ -1169,6 +1208,8 @@ class Desk:
     def set_song_assignment(self, lane, field, value):
         self.builder_request += 1
         self.strips[lane][field] = value
+        if field == "anchor" and value in ("natural", "autotune"):
+            self.vocal_modes[lane].set_active_id("off" if value == "natural" else "autotune")
         if hasattr(self, "playlist"):
             self.playlist.remember_assignment(lane, field, value)
 
@@ -1254,26 +1295,24 @@ class Desk:
 
     def tuning_key(self, lane):
         source = resolve(self.strips, lane)
-        if source["anchor"] != "autotune":
-            return None
-        song = self.songs.get(source["lyrics"], {})
-        if self.ready and song:
+        song = self.songs.get(source["anchor"]) or self.songs.get(source["lyrics"], {})
+        if self.ready:
             leader = next(i for i, strip in enumerate(self.strips) if strip is source)
             clip, elapsed, _ = self.pane_transport(leader)
-            if clip and family_key(clip) == family_key(song):
-                return playback_key(self.songs.get(clip.get("id"), clip), clip["start"] + position(clip, elapsed))
-            if clip:
-                return playback_key(song, lyric_position(song, clip, elapsed))
-        return playback_key(song)
+            if clip and clip.get("id") and (not song or family_key(clip) == family_key(song)):
+                return playback_key(vocal_key_source(self.songs.get(clip["id"], clip)), clip["start"] + position(clip, elapsed))
+            if clip and clip.get("id") and song:
+                return playback_key(vocal_key_source(song), lyric_position(song, clip, elapsed))
+        return playback_key(vocal_key_source(song))
 
     def pitch_mask(self, lane):
-        source = resolve(self.strips, lane)
-        return scale_mask(self.tuning_key(lane)) if source["anchor"] == "autotune" else 0
+        return scale_mask(self.tuning_key(lane)) if self.strips[lane]["vocal_mode"] != "off" else 0
 
     def configure_pitch(self, lane, carrier, key):
         strip = self.strips[lane]
-        tuned = resolve(self.strips, lane)["anchor"] == "autotune"
-        mask = scale_mask(key) if tuned else 0
+        scale = scale_mask(key)
+        mask = scale if strip["vocal_mode"] != "off" else 0
+        self.audio.call("live_vocals", lane, strip["retune_ms"], strip["vocal_mode"] == "autoharmony", scale)
         flags = (int(strip["pulse"]) | int(strip["delay"]) << 1 |
                  int(strip["compressor"]) << 2 | int(strip["midi_hold"]) << 3)
         self.audio.call("config", lane, strip["voice"], carrier.encode(), mask, flags,

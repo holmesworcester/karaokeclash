@@ -203,13 +203,15 @@ class SongRequests(unittest.TestCase):
 
         with (patch.object(import_job, "IMPORTS", self.imports),
               patch("scripted_song.model_command", side_effect=model),
-              patch("scripted_song.hear_voices", return_value=[[500, 900, 62, 90]]) as vocals,
+              patch("scripted_song.singer_notes", return_value=[[500, 900, 62, 90]]) as lead,
+              patch("scripted_song.backing_notes", return_value=[[500, 900, 62, 90]]) as vocals,
               patch("import_job.analyze", side_effect=AssertionError("Unexpected cloud request")),
               patch("carrier.note_candidates", side_effect=AssertionError("Ran a legacy transcription"))):
             target = import_job.prepare(job)
         self.assertEqual(request["plan"], PLAN)
         self.assertEqual(calls, ["demucs","ctc","dettato"])
-        vocals.assert_called_once()
+        self.assertEqual(lead.call_args.args[0].name, "lead.wav")
+        self.assertEqual(vocals.call_args.args[0].name, "backing-vocals.wav")
         published = import_queue.read(target/"song.json")
         self.assertEqual(published["keySource"], "detected")
         self.assertEqual(published["key"], published["keyDetection"]["key"])
@@ -399,6 +401,13 @@ class SongRequests(unittest.TestCase):
                 if fmt in part:
                     self.assertEqual((release / ext["parts"][ident][fmt]).read_bytes(),
                                      (self.root / part[fmt]).read_bytes())
+        self.assertEqual(import_queue.read(self.root / "analysis.json")["backingHarmonyMs"], full["backingHarmonyMs"])
+        self.assertEqual(full["backingHarmonyMs"],full["backingHarmonyByLead"]["singer"])
+        self.assertEqual(full["backingHarmonyMs"][0], [143,385,[-4]])
+        self.assertEqual(songs[release.name + "/teaser"]["backingHarmonyMs"],[])
+        harmony_loop = songs[release.name + "/hook-1"]["backingHarmonyMs"]
+        self.assertEqual(len(harmony_loop),8)
+        self.assertAlmostEqual(harmony_loop[4][0]-harmony_loop[0][0],4*BAR*1000,delta=1)
         percussion = mido.MidiFile(release / ext["parts"]["kit"]["midi"])
         self.assertEqual([(m.channel, m.note, m.time) for m in percussion.tracks[0] if m.type == "note_on"],
                          [(9, 38, 137)] + [(9, 38, 1920 - 233)] * 3)

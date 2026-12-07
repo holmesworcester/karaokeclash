@@ -116,6 +116,22 @@ class Audio(unittest.TestCase):
         self.assertGreater(np.max(abs(self.segment(sustained,.53,.58))),.005)
         self.assertEqual(np.max(abs(self.segment(sustained,.635,.685))),0)
 
+    def test_imported_vocal_score_uses_the_cut_clock_and_the_provided_key(self):
+        from song_builder_audio import _find_stems
+        root = Path(self.folder.name)
+        imports = root / "songs"
+        edition = imports / "test-edition"
+        edition.mkdir(parents=True)
+        manifest = dict(key="Db minor", keySource="provided", cuts=[dict(
+            id="full", audio="audio", key="D major", keySource="detected",
+            keyDetection=dict(key="D major", sections=[]),
+            backingHarmonyMs=[[0, 850, [4]], [950, 1400, [7]], [1600, 2000, [-3]]])])
+        (edition / "song.json").write_text(json.dumps(manifest))
+        with patch.dict(os.environ, KARAOKE_IMPORTS=str(imports)):
+            _, score = _find_stems(root, "test-edition/full", dict(start=.8, seconds=.8))
+        self.assertEqual(score["backingHarmonyMs"], [[0, 50, [4]], [150, 600, [7]]])
+        self.assertEqual(score["detectedKeys"], [dict(startMs=0, endMs=800, key="Db minor", source="provided")])
+
     def test_original_drum_stem_cut_offset_and_guide_phrase(self):
         stem = Path(self.folder.name) / 'guide.wav'
         raw = np.zeros(8*SAMPLE_RATE,dtype='<i2')
@@ -238,12 +254,15 @@ class Audio(unittest.TestCase):
                           mido.Message("note_on",channel=channel,note=pitch,velocity=100),
                           mido.Message("note_off",channel=channel,note=pitch,time=240)])
         midi.save(job/"parts.mid")
-        analysis={"extraction":{"parts":{"keys":{"label":"Keys","role":"instrument","midi":"parts.mid"}}}}
+        analysis={"extraction":{"parts":{"keys":{"label":"Keys","role":"instrument","midi":"parts.mid"}}},
+                  "backingHarmonyMs":[[50, 300, [3]]], "key":"F major", "keySource":"detected"}
         (job/"analysis.json").write_text(json.dumps(analysis))
         catalog=FinishedRecordings(library,library)
         with patch.object(catalog,"stamp",return_value=1), patch.object(catalog,"metadata",return_value={}), \
-             patch.object(catalog,"sections",return_value={}):
+             patch.object(catalog,"sections",return_value={"seconds": 4}):
             song=catalog.load("playlist-kit",None)
+        self.assertEqual(song["backingHarmonyMs"], [[50, 300, [3]]])
+        self.assertEqual(song["detectedKeys"][0]["key"], "F major")
         self.assertEqual([row["id"] for row in song["parts"]],["keys"])
         self.assertEqual([n[2] for n in song["parts"][0]["notes"]],[60,67])
         self.assertEqual([(p["bank"],p["program"],p["indices"]) for p in song["parts"][0]["presets"]],

@@ -49,6 +49,8 @@ class AudioRouting(unittest.TestCase):
         d.tempo.set_value(240)
         d.open_audio = lambda: True
         for strip in d.strips:
+            # Measure exact sample routing with both mic processors bypassed.
+            strip["vocal_mode"] = "off"
             strip["compressor"] = False
         d.cells[0][1].assign("red")
         d.install()

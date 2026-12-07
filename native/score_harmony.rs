@@ -8,6 +8,7 @@ use tunelet_harmony::{
 // Align it with the formant stage, and admit only aperiodic high-band energy.
 pub struct Diction {
     delay: Vec<f32>,
+    owned: Vec<bool>,
     index: usize,
     highpass: [f32; 5],
     filter: [f32; 2],
@@ -28,6 +29,7 @@ impl Diction {
         let b = (1. + c) / (2. * (1. + a));
         Self {
             delay: vec![0.; latency],
+            owned: vec![false; latency],
             index: 0,
             highpass: [b, -2. * b, b, -2. * c / (1. + a), (1. - a) / (1. + a)],
             filter: [0.; 2],
@@ -43,6 +45,7 @@ impl Diction {
 
     fn reset(&mut self) {
         self.delay.fill(0.);
+        self.owned.fill(false);
         self.filter.fill(0.);
         self.prev.fill(0.);
         self.moments.fill(0.);
@@ -51,7 +54,12 @@ impl Diction {
         self.envelope = 0.;
     }
 
-    fn process(&mut self, input: f32, mut wet: [f32; 2]) -> [f32; 2] {
+    fn process(&mut self, input: f32, mut wet: [f32; 2], backing_gate: Option<bool>) -> [f32; 2] {
+        // A consonant admitted at the microphone can arrive after its pitched
+        // row has closed. Carry its eligibility on the same delay as its audio.
+        let admitted = backing_gate.map_or(true, |on| {
+            std::mem::replace(&mut self.owned[self.index], on)
+        });
         let x = std::mem::replace(&mut self.delay[self.index], input);
         self.index = (self.index + 1) % self.delay.len();
         let [b0, b1, b2, a1, a2] = self.highpass;
@@ -75,11 +83,12 @@ impl Diction {
             * ((residual - 0.02) * 14.).clamp(0., 1.);
         self.amount += self.smooth * (hiss - self.amount);
         self.envelope = x.abs().max(self.envelope * (1. - self.smooth));
+        let consonant = if admitted { high * self.amount } else { 0. };
         for (ch, y) in wet.iter_mut().enumerate() {
             // Remove the formant model's DC offset and fade its silent tail.
             self.dc[ch] += self.dc_step * (*y - self.dc[ch]);
-            *y = ((*y - self.dc[ch]) * (1. - self.amount) + high * self.amount)
-                * (self.envelope * 100000.).min(1.);
+            let voiced = if backing_gate == Some(false) { 0. } else { (*y - self.dc[ch]) * (1. - self.amount) };
+            *y = (voiced + consonant) * (self.envelope * 100000.).min(1.);
         }
         wet
     }
@@ -89,6 +98,7 @@ pub struct Harmony {
     diction: Diction,
     dsp: Processor,
     notes: [i32; 4],
+    backing_gate: Option<bool>,
 }
 
 #[no_mangle]
@@ -110,6 +120,7 @@ pub extern "C" fn score_harmony_new(hz: u32) -> *mut Harmony {
         diction: Diction::new(hz as f32, dsp.latency_frames()),
         dsp,
         notes: [-1; 4],
+        backing_gate: None,
     }))
 }
 
@@ -125,6 +136,12 @@ pub unsafe extern "C" fn score_harmony_reset(h: &mut Harmony) {
     h.dsp.reset();
     h.diction.reset();
     h.notes.fill(-1);
+}
+
+#[no_mangle]
+pub extern "C" fn score_backing_intervals(h: &mut Harmony, intervals: &[i32;4], mask: u32, retune_ms: f32) {
+    h.backing_gate = Some(intervals.iter().any(|&n| n != 128));
+    h.dsp.set_backing_intervals(*intervals, mask, retune_ms);
 }
 
 #[no_mangle]
@@ -186,7 +203,7 @@ pub unsafe extern "C" fn score_harmony_render(
     for i in 0..frames {
         let [l, r] = h
             .diction
-            .process(mid[i], [left[i] as f32 / 32768., right[i] as f32 / 32768.]);
+            .process(mid[i], [left[i] as f32 / 32768., right[i] as f32 / 32768.], h.backing_gate);
         mid[i] = (l + r) * 0.5;
         side[i] = (r - l) * 0.5;
     }
@@ -222,8 +239,55 @@ pub unsafe extern "C" fn score_diction_process(
     for i in 0..frames {
         let m = *mid.add(i);
         let s = *side.add(i);
-        let [l, r] = diction.process(*mic.add(i), [m - s, m + s]);
+        let [l, r] = diction.process(*mic.add(i), [m - s, m + s], None);
         *mid.add(i) = (l + r) * 0.5;
         *side.add(i) = (r - l) * 0.5;
+    }
+}
+
+// The lead uses Tunelet's single choir reader. Its retune control is the
+// half-life of the pitch correction after a new target has been detected.
+#[no_mangle]
+pub extern "C" fn lead_tuner_new(hz: u32) -> *mut Processor {
+    let rate = match hz {
+        48000 => SampleRate::Hz48000,
+        44100 => SampleRate::Hz44100,
+        _ => return std::ptr::null_mut(),
+    };
+    let cfg = ProcessorConfig::default();
+    Box::into_raw(Box::new(Processor::new(PrepareConfig::new(rate, 512).unwrap(), cfg).unwrap()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn lead_tuner_free(ptr: *mut Processor) {
+    if !ptr.is_null() {
+        drop(Box::from_raw(ptr));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn lead_tuner_reset(dsp: &mut Processor) {
+    dsp.reset();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn lead_tuner_render(dsp: &mut Processor, mask: u32, ms: f32,
+                                            input: *mut f32, frames: usize) {
+    let mut cfg = dsp.config();
+    let scale = tunelet_harmony::NoteMask::new(std::array::from_fn(|i| mask & (1 << i) != 0));
+    let control = &mut cfg.resynthesis.correction;
+    if control.notes != scale || control.retune_ms != ms {
+        control.notes = scale;
+        control.retune_ms = ms;
+        dsp.set_config(cfg).unwrap();
+    }
+    let signal = std::slice::from_raw_parts_mut(input, frames);
+    let mut pcm = [0i16; 512];
+    for (dst, &x) in pcm.iter_mut().zip(signal.iter()) {
+        *dst = (32767. * x.clamp(-1., 1.)).round() as i16;
+    }
+    dsp.process_mono_in_place(&mut pcm[..frames], &[]).unwrap();
+    for (x, &s) in signal.iter_mut().zip(pcm.iter()) {
+        *x = s as f32 / 32768.;
     }
 }

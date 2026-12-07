@@ -5,6 +5,7 @@ from functools import lru_cache
 from audio import DATA
 import library
 from song_key import published_keys
+from prepare_backing_harmonies import current_chart
 from library import catalog as runtime_catalog
 
 # These alternate lyric parts share their parent arrangement and clock.
@@ -47,5 +48,12 @@ def catalog():
                 except FileNotFoundError:
                     keys[edition] = {}
             song.update(keys[edition].get(cut_id, {}))
-        song["carrierBacking"] = playback_files(song)[0]
+        backing = playback_files(song)[0]
+        if backing and song.get("cuts") and "backingHarmonyMs" not in song:
+            score = backing.with_name("backing-harmonies.json")
+            if score.is_file():
+                line = json.loads(score.read_bytes())
+                if current_chart(line, song, songs.get(line.get("backingId")), backing):
+                    song["backingHarmonyMs"] = line["backingHarmonyMs"]
+        song["carrierBacking"] = backing
     return songs

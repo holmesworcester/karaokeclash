@@ -149,7 +149,7 @@ class MicControls(unittest.TestCase):
         self.assertEqual(session["routes"], routes)
         for mic in session["strips"]:
             self.assertIsNone(mic["lyrics"])
-            self.assertEqual(mic["anchor"], "natural")
+            self.assertEqual(mic["anchor"], "autotune")
             self.assertEqual(mic["reverb"], 37)
 
     def test_mic_racks_expose_effects_and_leave_song_assignment_to_the_playlist(self):
@@ -160,6 +160,7 @@ class MicControls(unittest.TestCase):
         desk.strips = [strip(None) for _ in range(4)]
         desk.bar_pairs = {}
         desk.hear_modes = []
+        desk.vocal_modes = []
         desk.pair_controls = []
         desk.cells = []
         desk.vocoder_panels = []
@@ -187,7 +188,7 @@ class MicControls(unittest.TestCase):
             window.show_all()
             self.assertFalse(any(isinstance(w, SongTarget) for w in descendants(pane)))
             dials = [w for w in descendants(pane) if isinstance(w, Dial)]
-            self.assertEqual(len(dials), 16)
+            self.assertEqual(len(dials), 17)
             lead = next(w for w in dials if "vocal lead" in w.get_accessible().get_name())
             lead.set_value(35)
             self.assertEqual(desk.strips[index]["lead"], 35)
