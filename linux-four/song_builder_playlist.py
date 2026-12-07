@@ -115,6 +115,7 @@ class FinishedRecordings:
         self.root = Path(root)
         self.zone = Path(zone)
         self.metadata = lru_cache(maxsize=1024)(self._metadata)
+        self.list_identity = lru_cache(maxsize=1024)(self._list_identity)
         self.sections = lru_cache(maxsize=128)(self._sections)
 
     def folder(self, song):
@@ -138,12 +139,25 @@ class FinishedRecordings:
         return dict(id=song, title=analysis["title"], artist=analysis.get("artist", ""),
                     revision=(f"{stamp}-word-form-v1" if self._infer_word_form(analysis) else str(stamp)), playlist=True)
 
+    @staticmethod
+    def _list_identity(path, stamp):
+        source = read(path)
+        return source.get("track"), "chants" in source.get("manifest", {}).get("lists", [])
+
     def catalog(self):
+        chant_list = self.zone.parent / "chord-progressions" / "chants.md"
+        try:
+            chants = {line[2:].strip() for line in chant_list.read_text().splitlines() if line.startswith("- ")}
+        except FileNotFoundError:
+            chants = None
         rows = []
         for marker in self.root.glob("*/complete.json"):
             song = PREFIX + marker.parent.name
             try:
-                rows.append(self.metadata(song, self.stamp(song)))
+                entry = self.metadata(song, self.stamp(song))
+                source = marker.with_name("source.json")
+                track, tagged = self.list_identity(source, source.stat().st_mtime_ns) if source.is_file() else (None, False)
+                rows.append(dict(entry, chant=track in chants if chants is not None and track else tagged))
             except (FileNotFoundError, KeyError, ValueError):
                 continue
         return rows

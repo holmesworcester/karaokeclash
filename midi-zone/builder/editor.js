@@ -1,4 +1,4 @@
-import { prepareWorkspace, createChoiceList } from './workspace.js';
+import { prepareWorkspace, createChoiceList, preference, remember as storePreference } from './workspace.js';
 import { keyLane } from './song-keys.js';
 import { createAudience, clockLabel } from './player.js';
 import { showRecording } from './recording.js';
@@ -8,6 +8,8 @@ import { atBar, correspondingBars, fitHints, place, placeRange, resize } from '.
 
 const $ = (id) => document.getElementById(id);
 const audio = $('audio');
+const preferChants = $('prefer-chants');
+preferChants.checked = preference('prefer-chants', true);
 const audience = createAudience($('karaoke'));
 let position = 0,
   sheetController,
@@ -183,7 +185,7 @@ function syncMatchSelection() {
   $('match').value = pendingDonor ? 'donor:' + pendingDonor : String(index);
   if (!$('match').value && index >= 0) $('match').value = String(index);
   if (!$('match').value) $('match').value = '';
-  $('match').disabled = !drafts.length && !$('match-sources').children.length;
+  $('match').disabled = !drafts.length && !rankedSources.length;
 }
 function drawChoices() {
   const local = [],
@@ -200,16 +202,16 @@ function drawChoices() {
   $('version').value = versionId || '';
 }
 function drawRankedSources() {
-  items(
-    'match-sources',
-    rankedSources.map((row) =>
-      opt(
-        Math.round(row.score * 100) + '% · ' + recordingLabel(row.song, row.title, row.artist),
-        'donor:' + row.song,
-      ),
-    ),
-  );
-  $('match-sources').hidden = !rankedSources.length;
+  const chants = [], others = [];
+  for (const row of rankedSources) {
+    const group = preferChants.checked && row.chant ? chants : others;
+    group.push(opt(Math.round(row.score * 100) + '% · ' + recordingLabel(row.song, row.title, row.artist),
+      'donor:' + row.song));
+  }
+  items('match-chants', chants);
+  items('match-sources', others);
+  $('match-chants').hidden = !chants.length;
+  $('match-sources').hidden = !others.length;
   $('match-count').textContent =
     rankedSources.length +
     ' source recording' +
@@ -225,7 +227,7 @@ function cancelPrimaryBuild() {
 }
 async function loadRankedSources(force = false) {
   // Candidates describe the latest published grid, even when the member is listening to an older saved take.
-  const reference = { song: song.id, arrangement: song.arrangement };
+  const reference = { song: song.id, arrangement: song.arrangement, preferChants: preferChants.checked };
   const key = JSON.stringify([song.id, song.arrangement, catalog.find((s) => s.id === song.id)?.revision]);
   if (!force && rankingKey === key) return;
   const changed = key !== rankingKey;
@@ -473,6 +475,38 @@ async function matchSong(autoSelect = true) {
     selectDraft(options[0]);
   } else drawChoices();
   message(options.length ? '' : 'No same-song matches are available. You can start blank.');
+  return options;
+}
+async function openingMatch() {
+  if (!preferChants.checked || !catalog.some((entry) => entry.chant && entry.id !== song.id))
+    return matchSong();
+  const lead = song, original = { draft, editRevision }, audioToken = audioGeneration;
+  const untouched = () => song === lead && draft === original.draft && editRevision === original.editRevision &&
+    audioGeneration === audioToken && !pendingDonor && !buildRequest;
+  const reference = { song: lead.id, arrangement: lead.arrangement, leadRevision: lead.revision };
+  const [options, result] = await Promise.all([
+    matchSong(false),
+    request('chant-match', reference).then((take) => ({ take }), (error) => ({ error })),
+  ]);
+  if (!options || !untouched()) return;
+  if (result.take && preferChants.checked) {
+    const take = result.take;
+    const row = take.rhythmMatch;
+    try {
+      const source = await request('songs/' + enc(row.song));
+      if (!untouched()) return;
+      if (preferChants.checked && source.revision === row.sourceRevision) {
+        primaryOrigins.set(take, originKey(row));
+        installLibraryDraft(take, new Map([[lead.id, lead], [source.id, source]]), original);
+        return;
+      }
+    } catch (error) {
+      result.error = error;
+    }
+  }
+  if (!untouched()) return;
+  if (options.length) selectDraft(options[0]);
+  if (result.error) message('Could not load the chant match. ' + result.error.message);
 }
 function prefsFrom(value) {
   const p = value.preferences;
@@ -599,7 +633,7 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
     );
   }
   if (!existing && !initial.options && (!saved || !drafts.length))
-    work.push(matchSong(!saved && !initial.blank));
+    work.push(saved || initial.blank ? matchSong(false) : openingMatch());
   await Promise.all(work);
 }
 function selectBar(value, lane) {
@@ -1296,6 +1330,9 @@ async function playFromSection(section) {
   $('solo').value = '';
   await playMix();
 }
+function originKey(row) {
+  return JSON.stringify([song.id, song.arrangement, row.leadRevision, row.song, row.sourceRevision]);
+}
 async function chooseMatch() {
   const value = $('match').value;
   cancelPrimaryBuild();
@@ -1305,7 +1342,7 @@ async function chooseMatch() {
     const donor = value.slice(6),
       row = rankedSources.find((r) => r.song === donor);
     if (!row) return;
-    const key = JSON.stringify([song.id, song.arrangement, row.leadRevision, donor, row.sourceRevision]);
+    const key = originKey(row);
     chosen = drafts.find((d) => primaryOrigins.get(d) === key && !edited.has(d));
     if (!chosen) {
       const controller = new AbortController(),
@@ -1381,6 +1418,10 @@ $('blank').onclick = () => {
   message('');
 };
 $('match').onchange = action(chooseMatch);
+preferChants.onchange = action(async () => {
+  storePreference('prefer-chants', preferChants.checked);
+  await Promise.all([loadRankedSources(true), rhythmPicker.refresh()]);
+});
 $('match-retry').onclick = () => loadRankedSources(true);
 $('rematch').onclick = action(async () => {
   message('Finding same-song matches…');
@@ -1554,9 +1595,12 @@ const refreshLibrary = action(async () => {
     const was = song.id,
       old = catalog.find((s) => s.id === was)?.revision;
     const latest = await request('songs');
-    const oldRevisions = new Map(catalog.map((row) => [row.id, row.revision]));
+    const oldRows = new Map(catalog.map((row) => [row.id, row]));
     const catalogChanged =
-      oldRevisions.size !== latest.length || latest.some((row) => oldRevisions.get(row.id) !== row.revision);
+      oldRows.size !== latest.length || latest.some((row) => {
+        const old = oldRows.get(row.id);
+        return old?.revision !== row.revision || old?.chant !== row.chant;
+      });
     indexCatalog(latest);
     favorites();
     const fresh = latest.find((s) => s.id === was)?.revision;

@@ -55,6 +55,7 @@ class Prepared:
                 draft.get("parts", []),
                 draft.get("glideByBar", {}),
                 draft.get("leadLayout", "shared"),
+                *sorted((k, v) for k, v in draft.get("sourceRevisions", {}).items() if k != song["id"]),
             ],
             revision=MIX_REVISION,
         )
@@ -64,14 +65,14 @@ class Prepared:
         path = self.mix_path(song, draft)
         return "api/prepared-audio/" + path.name if path.is_file() else None
 
-    def render(self, song, draft):
+    def render(self, song, draft, sources=None):
         dest = self.mix_path(song, draft)
         if dest.is_file():
             return
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
             wav, mp3 = Path(tmp) / "mix.wav", Path(tmp) / "mix.mp3"
-            render_preview(song, {song["id"]: song}, draft, 0, len(song["bars"]) - 1, None, wav)
+            render_preview(song, sources or {song["id"]: song}, draft, 0, len(song["bars"]) - 1, None, wav)
             subprocess.run(
                 [
                     "ffmpeg",

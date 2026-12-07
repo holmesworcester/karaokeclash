@@ -344,6 +344,36 @@ class ServiceTest(unittest.TestCase):
             (folder / "complete.json").write_text('{}')
             self.assertIn(source_id, [r["id"] for r in self.req("api/songs")[1]])
             self.assertIn(source_id, [r["song"] for r in self.req("api/rhythm-candidates", {"song": self.song})[1]])
+            request = {"song": self.song}
+            raw = self.req("api/rhythm-candidates", dict(request, preferChants=False))[1]
+            # Simulate a playlist edit without changing either recording or its cached MIDI score.
+            source_file = folder / "source.json"
+            source_file.write_text(json.dumps({"seconds": 8, "track": "Test - The new demo", "manifest": {"lists": ["songs", "chants"]}}))
+            both = self.req("api/rhythm-candidates", request)[1]
+            self.assertTrue(next(r["chant"] for r in both if r["song"] == source_id))
+            self.assertEqual([(r["song"], r["score"]) for r in raw], [(r["song"], r["score"]) for r in both])
+            from song_builder_playlist import FinishedRecordings
+            with tempfile.TemporaryDirectory() as root:
+                records = FinishedRecordings(folder.parent, Path(root) / "midi-zone")
+                playlist = Path(root) / "chord-progressions" / "chants.md"
+                playlist.parent.mkdir()
+                playlist.write_text("# Chants\n- Test - The new demo (Remix)\n")
+                self.assertFalse(next(r["chant"] for r in records.catalog() if r["id"] == source_id))
+                playlist.write_text("# Chants\n- Test - The new demo\n")
+                self.assertTrue(next(r["chant"] for r in records.catalog() if r["id"] == source_id))
+            # Give just the lower-ranked recording membership. The default selection
+            # must change even when the process reuses a stored whole-song ranking.
+            from song_builder import Builder
+            from unittest.mock import patch
+            app = Builder(zone, Path(os.environ["KARAOKE_SONG_BUILDER_DB"]))
+            lead = app.source(self.song)
+            low = raw[-1]["song"]
+            edited = [dict(r, chant=r["id"] == low) for r in app.catalog()]
+            with patch.object(app, "catalog", return_value=edited):
+                self.assertEqual(app.rhythm_candidates(lead, limit=1)[0]["song"], low)
+                self.assertEqual(app.rhythm_candidates(lead, limit=1, prefer_chants=False)[0]["song"], raw[0]["song"])
+            with patch.object(app, "catalog", return_value=[dict(r, chant=False) for r in edited]):
+                self.assertIsNone(app.chant_match(lead))
             score = self.req("api/songs/" + source_id)[1]
             self.assertLessEqual(score["bars"][0], 0)
             self.assertGreaterEqual(score["bars"][-1], score["seconds"])
@@ -412,6 +442,14 @@ class ServiceTest(unittest.TestCase):
                  patch.object(reopened,"_rank_library",side_effect=AssertionError("Re-ranked unchanged catalog")):
                 self.assertEqual(reopened.same_song_matches(lead,{}),options)
                 self.assertEqual(reopened.rhythm_candidates(lead),ranked)
+            chant = app.chant_match(lead)
+            self.assertEqual({p["sourceSong"] for p in chant["parts"]}, {"rhythm-donor"})
+            with patch("song_builder_arrange.matched_draft", side_effect=AssertionError("Rebuilt stored chant")):
+                self.assertEqual(reopened.chant_match(lead), chant)
+            _, sources = app.resolve(chant)
+            app.prepared.render(lead, chant, sources)
+            self.assertTrue(reopened.prepared.audio_url(lead, chant))
+            self.assertFalse(reopened.prepared.audio_url(lead, dict(chant, sourceRevisions={"rhythm-donor": "updated"})))
             stream = reopened.prepared.mix_path(lead,options[0])
             self.assertGreater(stream.stat().st_size,10000)
             pcm = subprocess.check_output(["ffmpeg","-v","error","-i",str(stream),"-f","s16le","-ac","1","pipe:1"])

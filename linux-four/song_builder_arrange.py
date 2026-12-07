@@ -6,14 +6,18 @@ from song_builder_match import _groups, coverage, musical_regions
 from song_builder_rhythm import rank_donors, rank_phrases, speed_window
 
 
+class NoPlayableMatch(ValueError):
+    pass
+
+
 def carrier_groups(target):
     groups = _groups(target["parts"])
     if not groups:
-        raise ValueError("The target has no playable pitched carriers")
+        raise NoPlayableMatch("The target has no playable pitched carriers")
     return [groups[i % len(groups)] for i in range(3)]
 
 
-def choose_for_lanes(target, groups, profiles, fixed_ids=None):
+def choose_for_lanes(target, groups, profiles, fixed_ids=None, chants=()):
     """Choose one donor per carrier group, or use the specified donor for each mic."""
     used = set()
     used_voices = {}
@@ -25,6 +29,8 @@ def choose_for_lanes(target, groups, profiles, fixed_ids=None):
             raise ValueError(f"No eligible vocal sections for {fixed_ids[index]}")
         pool = [lookup[fixed_ids[index]]] if fixed_ids else profiles
         options = rank_donors(target, pool, limit=None, instrument_ids=ids)
+        if not fixed_ids and chants:
+            options.sort(key=lambda row: row["id"] not in chants)
         for row in options:
             identity = (row["artist"].strip().casefold(), row["title"].strip().casefold())
             if not fixed_ids and (identity in used or row["title"].casefold() == target["title"].casefold()):
@@ -39,7 +45,7 @@ def choose_for_lanes(target, groups, profiles, fixed_ids=None):
             selected.append((profile, row))
             break
         else:
-            raise ValueError(f"No vocal donor stays within eight sung attacks per second on {ids} for {target['title']}.")
+            raise NoPlayableMatch(f"No vocal donor stays within eight sung attacks per second on {ids} for {target['title']}.")
     return selected
 
 
@@ -129,7 +135,7 @@ def matched_lane(target, donor, profile, default, mic, tracks, focus=None):
                 if checked is not None:
                     break
         if checked is None:
-            raise ValueError("No playable arrangement stays within eight sung attacks per second.")
+            raise NoPlayableMatch("No playable arrangement stays within eight sung attacks per second.")
         last_attacks = checked[1]
         key = best["section"]
         previous = key

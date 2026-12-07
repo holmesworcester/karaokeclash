@@ -2,14 +2,14 @@ import { scrollList } from './scroll-list.js';
 // Layout preferences belong to the operator's browser. They never change a saved song.
 const el = (id) => document.getElementById(id);
 const clamp = (v, min, max) => Math.max(min, Math.min(v, max));
-function preference(name, fallback) {
+export function preference(name, fallback) {
   try {
     return JSON.parse(localStorage.getItem('builder/' + name)) ?? fallback;
   } catch {
     return fallback;
   }
 }
-function remember(name, value) {
+export function remember(name, value) {
   try {
     localStorage.setItem('builder/' + name, JSON.stringify(value));
   } catch {}

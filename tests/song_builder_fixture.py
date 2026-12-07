@@ -39,7 +39,7 @@ for manifest in (zone / "songs").glob("*.json"):
     manifest.write_text(json.dumps(book))
 
 # A second playable, word-timed recording for cross-library draft/reload checks.
-donor = {"id": "rhythm-donor", "key": "rhythm-donor/full", "title": "Pulse calls", "artist": "Fixture vocalist"}
+donor = {"id": "rhythm-donor", "key": "rhythm-donor/full", "title": "Pulse calls", "artist": "Fixture vocalist", "lists": ["songs", "chants"]}
 book = json.loads((zone / "songs/firework-test.json").read_text())
 book.update(donor)
 for cut in book["cuts"]:

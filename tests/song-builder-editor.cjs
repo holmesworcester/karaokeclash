@@ -49,6 +49,19 @@ async function run() {
   }
   try {
     await page.goto(base + '?song=' + encodeURIComponent(song) + '&arrangement=2&bar=2');
+    await page.waitForSelector('#match-chants option[value="donor:rhythm-donor"]');
+    await page.waitForFunction(() => document.querySelector('#name').value === 'Pulse calls · Matched phrases');
+    assert.equal(await page.$eval('#prefer-chants', (el) => el.checked), true);
+    await page.click('#play');
+    await readyAudio();
+    await page.click('#stop');
+    await page.click('#preferences > summary');
+    await page.click('#prefer-chants');
+    await page.waitForSelector('#match-sources option[value="donor:rhythm-donor"]');
+    assert.equal(await value('#name'), 'Pulse calls · Matched phrases', 'changing the preference keeps the open take');
+    await page.goto(base + '?song=' + encodeURIComponent(song) + '&arrangement=2&bar=2');
+    await page.waitForFunction(() => document.querySelector('#name').value === 'Same song 1');
+    assert.equal(await page.$eval('#prefer-chants', (el) => el.checked), false);
     await page.waitForSelector('#match optgroup[label="This song"] option[value="1"]');
     assert.equal(await value('#jump'), '2', 'retains pickup bar numbering from MIDI Zone');
     assert.ok(await page.$('.block'), 'first attempt arranges the full song');
@@ -635,13 +648,15 @@ async function run() {
     await page.evaluate(() => window.releaseGrid());
     await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, id);
     // The player ranks vocal sources automatically while keeping saved performances playable.
-    const rankedOption = '#match optgroup[label="Other vocal recordings"] option[value="donor:rhythm-donor"]';
+    await page.evaluate(() => localStorage.setItem('builder/prefer-chants', 'true'));
+    const rankedOption = '#match-chants option[value="donor:rhythm-donor"]';
     const savedRows = async () => (await fetch(base + 'api/versions?song=' + song)).json();
     const readTake = async (key) => (await fetch(base + 'api/versions/' + key)).json();
     const originals = await Promise.all([readTake(id), readTake(externalId)]);
     const beforeMatches = await savedRows();
-    const builds = [];
+    const builds = [], chantRequests = [];
     const trackBuild = (r) => {
+      if (r.url().endsWith('/api/chant-match')) chantRequests.push(r.url());
       if (r.url().endsWith('/api/rhythm-draft')) builds.push(JSON.parse(r.postData()));
     };
     page.on('request', trackBuild);
@@ -660,6 +675,7 @@ async function run() {
     await page.waitForSelector(rankedOption);
     assert.equal((await page.$$('.block')).length, 0);
     assert.deepEqual(builds, [], 'loading ranked donor titles preserves a blank start');
+    assert.deepEqual(chantRequests, [], 'saved performances and blank starts skip the automatic chant');
     assert.equal(await page.$('#match-filter'), null);
     assert.match(await text(rankedOption), /Fixture vocalist/);
     const draftResponse = page.waitForResponse((r) => r.url().endsWith('/api/rhythm-draft') && r.ok());

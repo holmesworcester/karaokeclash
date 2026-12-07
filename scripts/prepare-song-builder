@@ -24,7 +24,10 @@ def prepare(app, catalog, first):
                     if matches:
                         app.prepared.render(song, matches[0])
                 if phase == "ranking" or item["id"] == first:
-                    app.rhythm_candidates(song)
+                    chant = app.chant_match(song)
+                    if chant and not app.prepared.audio_url(song, chant):
+                        lead, sources = app.resolve(chant)
+                        app.prepared.render(lead, chant, sources)
                 ok += 1
                 if ok == 1 or ok % 20 == 0:
                     print(phase, ok, "of", len(catalog), item["id"], flush=True)

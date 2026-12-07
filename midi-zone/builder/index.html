@@ -50,6 +50,7 @@
             <div class="performance-choices">
               <label>Auto match<select id="match">
                 <option value="">Choose a match</option>
+                <optgroup id="match-chants" label="Chants" hidden></optgroup>
                 <optgroup id="match-local" label="This song"></optgroup>
                 <optgroup id="match-sources" label="Other vocal recordings"></optgroup>
                 <optgroup id="match-working" label="Working arrangements"></optgroup>
@@ -142,6 +143,7 @@
           </div>
           <details id="preferences">
             <summary>Match preferences</summary>
+            <label class="check"><input type="checkbox" id="prefer-chants" checked />Prefer chants</label>
             <div class="fields">
               <label
                 >Musical variation<select id="variation">

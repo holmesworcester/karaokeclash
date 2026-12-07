@@ -118,6 +118,7 @@ export function createRhythmPicker({ request, context, applyDraft, label, search
         arrangement: active.song.arrangement,
         leadRevision: active.song.revision,
         instrument: $('rhythm-instrument').value || undefined,
+        preferChants: $('prefer-chants').checked,
         ...bounds(),
       };
       const candidates = await request('rhythm-candidates', reference, 'json', controller.signal);

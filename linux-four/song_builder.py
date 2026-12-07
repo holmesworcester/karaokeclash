@@ -166,7 +166,7 @@ class Builder:
         for row in audio.catalog(self.zone):
             manifest = self.zone / "songs" / (row["id"] + ".json")
             if manifest.is_file():
-                rows.append({**row, "favorite": row["id"] in favorites, "revision": str(manifest.stat().st_mtime_ns)})
+                rows.append({**row, "chant": "chants" in row.get("lists", []), "favorite": row["id"] in favorites, "revision": str(manifest.stat().st_mtime_ns)})
         rows.extend({**entry, "favorite": entry["id"] in favorites} for entry in self.finished.catalog())
         return sorted(rows, key=lambda s: (not s["favorite"], normalized(s["title"]), s["id"]))
 
@@ -248,18 +248,22 @@ class Builder:
                 self.rank_cache.move_to_end(key)
             return rows
 
-    def rhythm_candidates(self, target, limit=None, instrument=None, first=0, end=None):
+    def rhythm_candidates(self, target, limit=None, instrument=None, first=0, end=None, prefer_chants=True):
         # The cache key changes when a recording finishes or its timing changes.
-        entries = tuple(sorted((s["id"], s["revision"]) for s in self.catalog() if s["id"] != target["id"]))
+        others = [s for s in self.catalog() if s["id"] != target["id"]]
+        chants = {s["id"] for s in others if s.get("chant")}
+        entries = tuple(sorted((s["id"], s["revision"]) for s in others))
         if not entries:
             return []
+        if first == 0 and end == len(target["bars"]) - 1:
+            end = None
         key = (target["id"], target["arrangement"], target["revision"], entries, instrument, first, end)
         rows = self.cached_rank(key)
         if rows is None and not instrument and first==0 and end in (None,len(target["bars"])-1):
             old = self.prepared.read("ranks",target["id"],target["arrangement"],
                                      digest([target["revision"],target["arrangement"]]))
             if old and old["revisions"] == dict(entries):
-                return old["rows"][:limit]
+                rows = old["rows"]
         if rows is None:
             with self.rhythm_lock:
                 # Requests for the same cold recording share a computation;
@@ -271,7 +275,35 @@ class Builder:
                         self.rank_cache[key] = rows
                         if len(self.rank_cache) > 32:
                             self.rank_cache.popitem(last=False)
-        return rows[:limit]
+        # The stored scores are independent of playlist membership and display preferences.
+        if prefer_chants:
+            rows = sorted(rows, key=lambda row: row["song"] not in chants)
+        return [dict(row, chant=row["song"] in chants) for row in rows[:limit]]
+
+    def chant_match(self, target):
+        from song_builder_arrange import NoPlayableMatch, matched_draft
+
+        for row in self.rhythm_candidates(target):
+            if not row["chant"]:
+                break
+            key = row["song"]
+            scope = json.dumps([target["arrangement"], key])
+            stamp = digest([target["revision"], row["sourceRevision"]])
+            draft = self.prepared.read("chant-draft", target["id"], scope, stamp)
+            if draft is None:
+                donor = self.source(key)
+                if donor["revision"] != row["sourceRevision"]:
+                    continue
+                profile = self.profile_cached(key, donor["revision"])
+                try:
+                    draft = matched_draft(target, donor, profile, row)
+                except NoPlayableMatch:
+                    # A whole-song rhythm match can still fail on an individual mic.
+                    draft = {}
+                self.prepared.write("chant-draft", target["id"], scope, stamp, draft)
+            if draft:
+                return draft
+        return None
 
     def rhythm_draft(self, target, donor, sequence="loop", instrument=None, first=0, end=None):
         if target["id"] == donor["id"]:
@@ -615,6 +647,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Choose whether this is a top song")
             app.store.favorite(data["song"], data["favorite"])
             return self.json({"favorite": data["favorite"]})
+        if route == "api/chant-match":
+            target = app.source(data["song"], data.get("arrangement"))
+            if data.get("leadRevision", target["revision"]) != target["revision"]:
+                raise StaleSource("The lead recording was updated. Reopen it to find chant matches.")
+            draft = app.chant_match(target)
+            return self.json(dict(draft, previewAudio=app.prepared.audio_url(target, draft)) if draft else None)
         if route in ("api/rhythm-candidates", "api/rhythm-draft"):
             target = app.source(data["song"], data.get("arrangement"))
             if data.get("leadRevision") is not None and data["leadRevision"] != target["revision"]:
@@ -626,7 +664,11 @@ class Handler(BaseHTTPRequestHandler):
             first = number(data.get("firstBar", 0), 0, bars - 1, "First bar", integer=True)
             end = number(data.get("endBar", bars), first + 1, bars, "End bar", integer=True)
             if route == "api/rhythm-candidates":
-                return self.json(app.rhythm_candidates(target, instrument=instrument, first=first, end=end))
+                prefer = data.get("preferChants", True)
+                if type(prefer) is not bool:
+                    raise ValueError("Expected a boolean chant preference")
+                return self.json(app.rhythm_candidates(target, instrument=instrument, first=first, end=end,
+                                                       prefer_chants=prefer))
             with app.work():
                 donor = app.source(data["donor"])
                 if data.get("donorRevision") is not None and data["donorRevision"] != donor["revision"]:

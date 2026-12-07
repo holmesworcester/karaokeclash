@@ -202,6 +202,9 @@ class MatchedArrangement(unittest.TestCase):
             donors.append(donor_profile(source))
         choices = choose_for_lanes(self.lead, carrier_groups(self.lead), donors)
         self.assertEqual(len({p["title"] for p, _ in choices}), 3)
+        preferred = choose_for_lanes(self.lead, carrier_groups(self.lead), donors, chants={"song-3"})
+        self.assertEqual(preferred[0][0]["id"], "song-3")
+        self.assertEqual(len({p["title"] for p, _ in preferred}), 3)
 
 
 if __name__ == "__main__":

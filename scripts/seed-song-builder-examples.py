@@ -78,6 +78,7 @@ def complete_lead_words(app, sources):
 def arrange(app, lead, donor_id, styles, sibling=None):
     groups = carrier_groups(lead)
     sources = {lead["id"]: lead}
+    chants = set()
     if sibling:
         saved, snapshots = sibling
         fixed = [next(p["sourceSong"] for p in saved["parts"] if p["mic"] == i) for i in (1, 2, 3)]
@@ -87,6 +88,7 @@ def arrange(app, lead, donor_id, styles, sibling=None):
         fixed = [donor_id] * 3 if donor_id else None
         entries = [app.source(donor_id)] if donor_id else [s for s in app.catalog() if s["id"] != lead["id"]]
         profiles = []
+        chants = {entry["id"] for entry in entries if entry.get("chant")}
         for entry in entries:
             try:
                 profile = app.profile_cached(entry["id"], entry["revision"])
@@ -94,7 +96,7 @@ def arrange(app, lead, donor_id, styles, sibling=None):
                 continue
             if len({p["section"] for p in profile["phrases"]}) >= 2:
                 profiles.append(profile)
-    choices = choose_for_lanes(lead, groups, profiles, fixed)
+    choices = choose_for_lanes(lead, groups, profiles, fixed, chants)
     for profile, _ in choices:
         if profile["id"] not in sources:
             sources[profile["id"]] = app.source(profile["id"])
