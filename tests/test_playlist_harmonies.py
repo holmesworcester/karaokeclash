@@ -90,6 +90,73 @@ class PlaylistHarmonies(unittest.TestCase):
             detected = pitched_backing(lead, back, 0, 2000, guide)
             self.assertEqual({k for a, b, k, v in detected if b - a > 1500}, {60, 67})
 
+    def test_one_singers_bright_formants_and_an_independently_sung_octave(self):
+        from harmony_pitch_evidence import pitched_backing
+
+        rate = 24000
+        t = np.arange(3 * rate) / rate
+
+        def phase(note, vibrato, hz, offset):
+            contour = note + vibrato * np.sin(2 * np.pi * hz * t + offset)
+            return 2 * np.pi * np.cumsum(440 * 2 ** ((contour - 69) / 12)) / rate
+
+        base = phase(57, 0.23, 4.8, 0)
+        upper = phase(69, 0.30, 6.4, 1.5)
+        guide = [[0, 3000, k, 88] for k in (57, 69, 76, 81, 85, 88)]
+        with tempfile.TemporaryDirectory() as tmp:
+            lead, back = Path(tmp) / "lead.wav", Path(tmp) / "backing.wav"
+
+            def write(path, gains):
+                wavfile.write(
+                    path,
+                    rate,
+                    sum(g * np.sin((i + 1) * base) for i, g in enumerate(gains)).astype(
+                        "f4"
+                    ),
+                )
+
+            write(lead, [0.22, 0.025, 0.01, 0.005, 0.04, 0.012])
+            # Same singer on both outputs of a frequency-selective separator.
+            # The second through sixth harmonics can be louder than the fundamental.
+            write(back, [0.025, 0.20, 0.15, 0.08, 0.02, 0.06])
+            self.assertEqual(
+                harmony.pitch_chart(lead, back, 3, [[100, 2900]], guide), []
+            )
+            wavfile.write(
+                back,
+                rate,
+                (
+                    0.18 * np.sin(base)
+                    + 0.17 * np.sin(upper)
+                    + 0.035 * np.sin(2 * upper)
+                ).astype("f4"),
+            )
+            measured = pitched_backing(lead, back, 0, 3000, guide)
+            self.assertGreater(max(b - a for a, b, k, v in measured if k == 69), 2800)
+
+    def test_low_quality_lyric_clock_requires_three_independently_matching_words(self):
+        def lane(words, shift=0):
+            return [
+                [[w], [[i * 350 + shift, (i + 1) * 350 + shift]]]
+                for i, w in enumerate(words)
+            ]
+
+        broken = lane(["unrelated"])
+        lead = lane(["all", "night", "long"])
+        back = lane(["all", "night", "long"], 40)
+        self.assertTrue(
+            harmony.matching_phrases(broken, lead, back, estimated_clock=True)
+        )
+        self.assertFalse(harmony.matching_phrases(broken, lead, back))
+        self.assertFalse(
+            harmony.matching_phrases(broken, lead, back[:2], estimated_clock=True)
+        )
+        self.assertFalse(
+            harmony.matching_phrases(
+                broken, lead, lane(["let", "me", "go"], 40), estimated_clock=True
+            )
+        )
+
     def test_independent_lyric_evidence_rejects_response_and_ignores_instrumental_noise(
         self,
     ):

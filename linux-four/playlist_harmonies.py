@@ -32,7 +32,7 @@ from transcript_audit import digest, recognizer, tokens
 import harmony_word_alignment
 from harmony_pitch_evidence import pitched_backing
 
-VERSION = 3
+VERSION = 4
 
 
 def lead_rows(data):
@@ -63,11 +63,11 @@ def independent_passages(data):
     return merge_spans(spans)
 
 
-def input_stamp(job, data):
+def input_stamp(job, data, *, version=VERSION):
     source = read(job / "source.json")
     guide = read(job / "stems-verified.json")["guide"]
     payload = [
-        VERSION,
+        version,
         source["sha256"],
         source["seconds"],
         guide,
@@ -192,7 +192,7 @@ def observations(lead, backing, candidates, language, scratch):
     return heard[1], heard[0]
 
 
-def matching_phrases(rows, lead, backing):
+def matching_phrases(rows, lead, backing, *, estimated_clock=False):
     # Whisper word offsets are approximate. The two singers must independently
     # produce a consecutive sequence. Only use the guide to corroborate its text.
     both = shared_words(lead, backing, aligned=False)
@@ -219,6 +219,21 @@ def matching_phrases(rows, lead, backing):
                     matched.append([max(lo, a), min(hi, b)])
         if len(matched) >= 2:
             result.extend(merge_spans(matched))
+        elif estimated_clock:
+            # A language guessed from an intro can leave a nonsense lyric sheet.
+            # Require a longer coincident sequence on both isolated microphones.
+            def heard_in(lane):
+                return {
+                    token
+                    for labels, times in lane
+                    for w, (lo, hi) in zip(labels, times)
+                    if lo < b and hi > a
+                    for token in tokens(w)
+                }
+
+            shared = heard_in(lead) & heard_in(backing)
+            if len(shared) >= 3 and sum(map(len, shared)) >= 9:
+                result.append([a, b])
     return merge_spans(result)
 
 
@@ -271,12 +286,17 @@ def pitch_chart(lead, backing, seconds, spans, guide_notes):
     left = supported(articulate_notes(lead_events, front, seconds))
     right = articulate_notes(backing_events, shared, seconds)
     chart = intervals(left, right)
+    pitched = intervals(supported(lead_events), backing_events)
     result = []
     for a, b in spans:
         owned, _ = split_notes(chart, [[a, b]])
         # Reject bleed and momentary pitch disagreement during an attack.
         # Keep unisons that are part of a line with a sustained distinct pitch.
-        if sum(y - x for x, y, keys in owned if any(abs(k) >= 2 for k in keys)) >= 180:
+        observed, _ = split_notes(pitched, [[a, b]])
+        if (
+            sum(y - x for x, y, keys in observed if any(abs(k) >= 2 for k in keys))
+            >= 180
+        ):
             result.extend(owned)
     return result
 
@@ -360,15 +380,35 @@ def analyze(job, data, scratch, isolates=None):
         for key, path in (("lead", lead), ("backing", backing))
     }
     seconds = read(job / "source.json")["seconds"]
-    language = data.get("lyricTiming", {}).get("language") or "auto"
-    if language.startswith("en") and harmony_word_alignment.tools():
+    timing = data.get("lyricTiming", {})
+    language = timing.get("language") or "auto"
+    uncertain_language = (
+        not language.startswith("en")
+        and timing.get("method") == "Whisper word-timing estimates"
+    )
+    previous = data.get("harmonyExtraction", {})
+    if (
+        not uncertain_language
+        and previous.get("version") == 3
+        and "phraseSpansMs" in previous
+        and previous.get("wordEvidence")
+        and previous.get("input") == input_stamp(job, data, version=3)
+    ):
+        # Version four changes the pitch evidence. A verified word alignment on
+        # these exact stems and this lyric clock can be reused.
+        spans = previous["phraseSpansMs"]
+        meta["wordEvidence"] = previous["wordEvidence"]
+    elif language.startswith("en") and harmony_word_alignment.tools():
         spans = harmony_word_alignment.corroborate(rows, lead, backing, candidate)
         meta["wordEvidence"] = (
             "independent English CTC letter probabilities and timing on both singers"
         )
     else:
-        front, back = observations(lead, backing, candidate, language, scratch)
-        spans = matching_phrases(rows, front, back)
+        recognition_language = "auto" if uncertain_language else language
+        front, back = observations(
+            lead, backing, candidate, recognition_language, scratch
+        )
+        spans = matching_phrases(rows, front, back, estimated_clock=uncertain_language)
         meta["wordEvidence"] = (
             "independent overlapping recognized words on both singers"
         )
