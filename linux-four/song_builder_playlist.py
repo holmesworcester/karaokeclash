@@ -1,7 +1,10 @@
 """Read finished recordings directly from the extraction queue without publishing or modifying jobs."""
+from collections import defaultdict
 from functools import lru_cache
 import json
 import math
+import re
+import unicodedata
 from pathlib import Path
 
 from song_builder_keys import source_keys
@@ -33,6 +36,60 @@ def phrase_rows(rows, bpm):
                 continue
         result.append(([words[0]],[[start,end]]))
     return result
+
+
+def whisper_regions(rows, bpm):
+    """Find returning passages on the word clock before guessing display lines."""
+    if not all(len(words) == len(spans) == 1 for words, spans in rows):
+        return []
+    bar_ms = 240000 / max(1, bpm)
+    width = 8
+    tokens = [re.sub(r"[^\w]", "", unicodedata.normalize("NFKC", words[0]).casefold())
+              for words, _ in rows]
+    times = [spans[0] for _, spans in rows]
+    windows = defaultdict(list)
+    for i in range(len(rows) - width + 1):
+        key = tuple(tokens[i:i+width])
+        # Skip low-information chants and windows crossing instrumental breaks.
+        if all(key) and len(set(key)) >= 3 and all(
+            times[j][0] - times[j-1][1] <= 2 * bar_ms for j in range(i+1, i+width)
+        ):
+            windows[key].append(i)
+
+    starts = []
+    for hits in windows.values():
+        for i in hits:
+            if hits[0] + width <= i or i + width <= hits[-1]:
+                starts.append(i)
+    runs = []
+    for i in sorted(starts):
+        if runs and i < runs[-1][1]:
+            runs[-1][1] = i + width
+        else:
+            runs.append([i, i + width])
+    if not runs:
+        return []
+
+    regions = []
+    def append(kind, first, stop):
+        if first < stop:
+            regions.append(dict(kind=kind, startMs=times[first][0], endMs=times[stop-1][1],
+                                estimated=True))
+
+    def verse(first, stop):
+        for j in range(first+1, stop):
+            if times[j][0] - times[j-1][1] > 2 * bar_ms:
+                append("verse", first, j)
+                first = j
+        append("verse", first, stop)
+
+    cursor = 0
+    for first, stop in runs:
+        verse(cursor, first)
+        append("chorus", first, stop)
+        cursor = stop
+    verse(cursor, len(rows))
+    return regions
 
 
 def midi_lane(identifier, label, tracks):
@@ -71,10 +128,15 @@ class FinishedRecordings:
         # The batch and lyric recovery workers publish their completion/analysis files atomically.
         return max((folder / f).stat().st_mtime_ns for f in ("complete.json", "analysis.json"))
 
+    @staticmethod
+    def _infer_word_form(data):
+        return ("whisper" in str(data.get("lyricTiming", {}).get("method", "")).lower()
+                and not (data.get("lyricRegions") or data.get("extraction", {}).get("regions")))
+
     def _metadata(self, song, stamp):
         analysis = read(self.folder(song) / "analysis.json")
         return dict(id=song, title=analysis["title"], artist=analysis.get("artist", ""),
-                    revision=str(stamp), playlist=True)
+                    revision=(f"{stamp}-word-form-v1" if self._infer_word_form(analysis) else str(stamp)), playlist=True)
 
     def catalog(self):
         rows = []
@@ -103,9 +165,13 @@ class FinishedRecordings:
         cut = dict(start=0, seconds=seconds, bars=grid, bpm=data["bpm"])
         words = data["rows"]
         aligned = {"rows": words if isinstance(words, dict) else {"lead": words}, "lyricPatterns": []}
+        regions = data.get("lyricRegions") or data.get("extraction", {}).get("regions")
+        if self._infer_word_form(data):
+            lane = data.get("extraction", {}).get("lyricPart")
+            lead = aligned["rows"].get(lane, aligned["rows"].get("lead", []))
+            regions = whisper_regions(lead, data["bpm"])
         if "whisper" in str(data.get("lyricTiming", {}).get("method","")).lower():
             aligned["rows"] = {name: phrase_rows(rows, data["bpm"]) for name, rows in aligned["rows"].items()}
-        regions = data.get("lyricRegions") or data.get("extraction", {}).get("regions")
         if regions:
             aligned["lyricRegions"] = regions
         cut.update(karaoke_data(aligned, cut))

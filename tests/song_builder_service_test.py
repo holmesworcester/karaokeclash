@@ -449,6 +449,45 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(json.loads((folder/"analysis.json").read_bytes())["rows"],rows[:1])
             self.assertEqual(json.loads((folder/"complete.json").read_bytes())["wordCount"],1)
 
+    def test_playlist_word_form_survives_different_whisper_line_breaks(self):
+        from song_builder_playlist import FinishedRecordings
+        hook = "every night the street lights point my way home to you"
+        passages = ["watch the empty road", hook, "the first train passes", hook,
+                    hook, "rain runs down the window", hook]
+        rows = []
+        expected = []
+        t = 1000
+        for i, passage in enumerate(passages):
+            if i == 4:
+                t += 9000   # Instrumental break before the returning chorus.
+            start = t
+            for j, word in enumerate(passage.split()):
+                duration = 350 if j % 3 else 600
+                rows.append([[word], [[t, t + duration]]])
+                t += duration
+                if i == 6 and word == "to":
+                    t += 800   # Final word appears on its own display line.
+            expected.append((passage, start / 1000, t / 1000))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "test"
+            folder.mkdir()
+            analysis = dict(title="Return", bpm=120, downbeats=list(range(0, t//1000+2, 2)),
+                            rows=rows, lyricTiming={"method": "Whisper word-timing estimates"})
+            (folder / "source.json").write_text(json.dumps(dict(seconds=t/1000)))
+            (folder / "analysis.json").write_text(json.dumps(analysis))
+            recordings = FinishedRecordings(root, root)
+            sections = recordings.sections("playlist-test", 1)["sections"]
+            self.assertEqual([s["label"] for s in sections],
+                             ["Verse 1", "Chorus 1", "Verse 2", "Chorus 2", "Chorus 3", "Verse 3", "Chorus 4"])
+            self.assertEqual([(s["text"], s["start"], s["end"]) for s in sections], expected)
+
+            analysis["lyricRegions"] = [dict(kind="bridge", startMs=1000, endMs=t)]
+            (folder / "analysis.json").write_text(json.dumps(analysis))
+            reviewed = recordings.sections("playlist-test", 2)["sections"]
+            self.assertEqual([s["label"] for s in reviewed], ["Bridge 1"])
+
     def test_complete_section_search_and_word_line_grouping(self):
         from song_builder import Builder
         from song_builder_playlist import phrase_rows

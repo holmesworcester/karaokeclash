@@ -427,12 +427,12 @@ class Builder:
             if (song and key != song) or (favorites and not entry["favorite"]):
                 continue
             try:
-                stamp = int(entry["revision"])
+                stamp = entry["revision"]
                 with self.index_lock:
                     cached = self.section_cache.get(key)
                     if not cached or cached[0] != stamp:
                         index = []
-                        sections = (self.finished.sections(key, stamp)["sections"] if entry.get("playlist")
+                        sections = (self.finished.sections(key, self.finished.stamp(key))["sections"] if entry.get("playlist")
                                     else audio.section_index(self.zone, key))
                         for s in sections:
                             result = dict(song=key, title=entry["title"], artist=entry.get("artist", ""),
