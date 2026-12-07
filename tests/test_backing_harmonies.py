@@ -190,6 +190,19 @@ class LiveHarmonies(unittest.TestCase):
                 self.assertAlmostEqual(np.median(held), 64, delta=.15)
             self.assertAlmostEqual(pitch(wet[-16000:]), 65, delta=.2)
 
+    def test_held_backing_note_survives_a_moving_lead_in_a_whole_tone_gap(self):
+        # On "Fire" the lead rises from Db toward D on a held F backing.
+        # The recorded interval narrows from four semitones to three. Rounding
+        # both pitches down made the backing dip a whole tone to Eb.
+        time = np.arange(2 * RATE) / RATE
+        middle = (time >= .55) & (time < 1.40)
+        source = vowel(61.0 + .75 * middle + .10 * np.sin(2 * np.pi * 5 * time))
+        chart = [[0, 550, [4]], [550, 1400, [3]], [1400, 2000, [4]]]
+        tuned = mic_render(source, chart, key="Gb major", harmonize=False)
+        backing = mic_render(source, chart, key="Gb major") - tuned
+        for start, end in ((.20, .45), (.85, 1.20), (1.65, 1.90)):
+            self.assertAlmostEqual(pitch(backing[round(start * RATE):round(end * RATE)]), 65, delta=.25)
+
     def test_retune_time_reaches_the_isolated_backing_without_delaying_its_entry(self):
         mic = vowel(np.full(RATE * 2, 61.35))
         chart = [[150, 2000, [5]]]

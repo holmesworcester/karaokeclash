@@ -181,7 +181,7 @@
              self.correction = Q14::ONE;
              self.scale_initialized = false;
          }
-@@ -1209,22 +1265,77 @@
+@@ -1209,22 +1265,83 @@
              self.control_counter += 1;
              if counter == CONTROL_DUE {
                  self.control_counter = 0;
@@ -216,7 +216,13 @@
 +                            let entering = self.harmony_gains[slot] == Q12::ZERO;
 +                            self.harmony_gains[slot] = Q12::ZERO;
 +                            if *interval == 128 { continue; }
-+                            let wanted = (lead + *interval) as f32;
++                            let mut wanted = (lead + *interval) as f32;
++                            if tune_lead {
++                                // When the written interval falls exactly between two scale
++                                // notes, prefer the one approached by the singer. This keeps
++                                // a held backing pitch through a moving lead's vibrato.
++                                wanted += (pitch - lead as f32).clamp(-0.25, 0.25);
++                            }
 +                            if let Some(target) = nearest(wanted, mask) {
 +                                // A fresh part enters at its written interval. Only the
 +                                // tuning correction has to engage from there.
@@ -268,7 +274,7 @@
                  };
                  current = self.shift.mul(current);
                  if period == Q6::ZERO {
-@@ -1232,8 +1343,27 @@
+@@ -1232,8 +1349,27 @@
                  }
                  final_ratio = current;
                  self.voice_ratios[slot] = current;
