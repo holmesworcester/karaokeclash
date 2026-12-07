@@ -154,7 +154,7 @@ export function createRhythmPicker({ request, context, applyDraft, label, search
     );
     signal.throwIfAborted();
     if (!draft?.parts?.length)
-      throw Error('This recording has no usable whole-song arrangement. Choose another vocal source.');
+      throw Error('No singable passage fits this mic. Choose another vocal source.');
     const ids = [...new Set([draft.song, ...draft.parts.map((p) => p.sourceSong)])];
     const scores = await Promise.all(
       ids.map((id) => {

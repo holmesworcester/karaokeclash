@@ -35,6 +35,7 @@ for manifest in (zone / "songs").glob("*.json"):
         # From 2.5 to 6.5 seconds, Keys repeats the same quarter-second pulses
         # through two consecutive two-bar passages on the recording grid.
         voice["patterns"] = [{"track": 0, "length": 2, "hits": [3, 5]}]
+        voice["groupPatterns"] = [{"tracks": [0, 1], "length": 2, "hits": [3, 5]}]
         cut["versions"].append(dict(voice, id="dettato"))
     manifest.write_text(json.dumps(book))
 

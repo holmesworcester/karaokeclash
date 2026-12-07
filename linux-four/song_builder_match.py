@@ -12,7 +12,8 @@ import math
 import re
 from statistics import median
 
-from song_builder_audio import bar_phase, bar_time, compile_draft
+from song_builder_audio import bar_phase, bar_time, compile_draft, find_section
+from song_builder_passages import cycle, match_sections, origin as source_origin, section_index
 from song_builder_rhythm import _eligible_words, _repetition, is_phrase
 from song_builder_lyrics import LyricModel, annotate_sections, tokens
 
@@ -42,11 +43,11 @@ class Clip:
     section: dict
     voice: str
     rate: float
-    length: int
     rhythm: Rhythm
     words: frozenset
     sung: tuple
     repetition: float
+    release: float
 
 
 def _note_features(notes, word_starts=()):
@@ -77,13 +78,13 @@ def _clips(song):
         rows = sorted(voice["notes"])
         voices.append((voice["id"], rows, [n[0] for n in rows], max((n[1] - n[0] for n in rows), default=0)))
     clips = []
-    for sec in song["sections"]:
+    for sec in match_sections(song):
         if len(re.findall(r"[^\W_]+", sec["text"])) < 2 or sec["end"] <= sec["start"]:
             continue
-        origin = sec["startBar"]
+        origin = source_origin(sec)
         words = sorted(bar_phase(bars, w[1]) - origin for w in sec.get("words", [])
                        if w[1] < sec["end"] and w[2] > sec["start"] and tokens(w[0]))
-        end_phase = bar_phase(bars, sec["end"]) - origin
+        end_phase = max((bar_phase(bars,w[2]) - origin for w in sec.get("words", ())), default=bar_phase(bars, sec["end"]) - origin)
         for voice_id, rows, starts, max_len in voices:
             first = bisect_left(starts, sec["start"] - max_len)
             end = bisect_left(starts, sec["end"])
@@ -94,7 +95,9 @@ def _clips(song):
                      if vel > 0 and b > sec["start"]]
             sung = tuple((bar_phase(bars, a) - origin, bar_phase(bars, b) - origin, text)
                          for a, b, text in _eligible_words(spans, sec))
-            if sec.get("words") and not is_phrase(sung):
+            if not is_phrase(sung):
+                continue
+            if sung[0][0] - words[0] > .5:
                 continue
             features = list(_note_features(phrase, words))
             for rate in (1.0, 0.5, 2.0):
@@ -113,8 +116,7 @@ def _clips(song):
                     if direction < -1:
                         rhythm.down |= attack
                 if rhythm.sounding:
-                    clips.append(Clip(sec, voice_id, rate, max(1, math.ceil(end_phase / rate - 1e-8)),
-                                      rhythm, frozenset(tokens(sec["text"])), sung, _repetition(sung)))
+                    clips.append(Clip(sec, voice_id, rate, rhythm, frozenset(tokens(sec["text"])), sung, _repetition(sung), end_phase / rate))
     return clips
 
 
@@ -202,6 +204,8 @@ class Fit:
     accent: float
     relation: str
     repeat: bool
+    passes: int
+    offset: float
 
 
 def musical_regions(song, instruments, preferred=4):
@@ -233,15 +237,23 @@ def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model, lead
     target_cache, lead_cache, best = {}, {}, []
     first = song["bars"][start]
     duration = max(song["seconds"], 1)
+    attacks = (rhythm.onsets >> (start*GRID)) & ((1 << ((limit-start)*GRID))-1)
+    if not attacks:
+        return []
+    entrance = ((attacks & -attacks).bit_length()-1)/GRID
     for clip in clips:
         window = limit - start
-        length = min(clip.length, window)
-        if clip.sung and length < clip.length:
-            cutoff = length * clip.rate
-            if not is_phrase((a, b, text) for a, b, text in clip.sung if 0 <= a and b <= cutoff):
-                continue
-        stride = max(1, clip.section["endBar"] - clip.section["startBar"]) / clip.rate
-        repeat = bool(clip.sung) and stride < window
+        offset = 0.
+        if abs(clip.sung[0][0]/clip.rate - entrance) > .25:
+            offset = round(32 * (entrance - clip.sung[0][0]/clip.rate)) / 32
+        release = clip.release + offset
+        length = min(max(1, math.ceil(release - 1e-8)), window)
+        stride = cycle(clip.section) / clip.rate
+        fragment = clip.section.get("passageKind") == "fragment"
+        if release > window + 1e-7 or (fragment and (window < 4 or release+stride > window+1e-7)):
+            continue
+        passes = 1 + math.floor((window - release + 1e-8)/stride)
+        repeat = passes > 1
         if length not in target_cache:
             target_cache[length] = _local(rhythm, start, length)
             lead_cache[length] = (*_lead_at(song, start, start + length), _local(lead_rhythm, start, length))
@@ -249,6 +261,13 @@ def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model, lead
         if not target.onsets:
             continue
         vocal = clip.rhythm
+        shift = round(offset * GRID)
+        if shift:
+            vocal = Rhythm(*[(v << shift if shift > 0 else v >> -shift) for v in vars(vocal).values()])
+        audible = vocal.sounding & target.sounding
+        gate = ((audible & -audible).bit_length()-1)/GRID
+        if not audible or gate > entrance + .25:
+            continue
         accents = _recall(_close(vocal.accents), target.accents)
         entrances = _recall(_close(vocal.onsets), target.onsets)
         coverage = _recall(vocal.sounding, target.onsets)
@@ -256,21 +275,16 @@ def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model, lead
         sound_time = _recall(vocal.sounding, target.sounding)
         lead, lyrics, singing = lead_cache[length]
         heard = clip.section["text"]
-        if length < clip.length and clip.section.get("words"):
-            cutoff = bar_time(song["bars"], clip.section["startBar"] + length * clip.rate)
-            heard = " ".join(w for w, a, _ in clip.section["words"] if a < cutoff)
         relation, explanation = (model.compare(lead["id"], lyrics, clip.section["id"], heard, pref["relationship"])
                                  if model and lead else (0., ""))
         structure = bool(lead and _section_kind(lead) == _section_kind(clip.section))
         progression = max(0, 1 - abs(clip.section["start"] - first) / duration)
-        # Score a placement as a whole so chopping phrases at a boundary is
-        # possible, but not a reward for matching only their strongest attack.
+        # Assess the whole first pass on the backing and lead rhythms.
         score = 2.8 * accents + 1.4 * entrances + 1.2 * contour + 2.2 * coverage + sound_time
         score += 0.4 * structure + 0.3 * progression + 2.3 * relation
         opposing = (vocal.up & _close(singing.down)) | (vocal.down & _close(singing.up))
         independent = vocal.accents & singing.sounding & ~_close(singing.accents)
         score -= (opposing.bit_count() + independent.bit_count()) / max(1, vocal.onsets.bit_count())
-        score -= 1.5 * (1 - length / clip.length)
         if clip.rate != 1:
             score -= 0.12 if pref["musicalVariation"] == "varied" else 0.3
         count = seen[clip.words]
@@ -279,8 +293,10 @@ def _fits(song, rhythm, clips, start, limit, pref, seen, remembered, model, lead
         else:
             score += .6 * clip.repetition
             score += 1.5 * (remembered == (clip.section["id"], clip.voice, clip.rate))
-        best.append(Fit(score, clip, limit, coverage, accents, explanation, repeat))
-    return sorted(best, key=lambda f: -f.score)
+        span = math.ceil(release+(passes-1)*stride-1e-8)
+        end = min(limit, start + max(4 if fragment else 1, span))
+        best.append(Fit(score, clip, end, coverage, accents, explanation, repeat, passes, offset*4))
+    return sorted(best, key=lambda f: (f.clip.section.get("passageKind") == "fragment", -f.score))
 
 
 def _fx(fit, varied):
@@ -314,27 +330,50 @@ def _group_parts(song, tracks, target, clips, prefs, option, group, group_count,
                 for offset in range(pattern["length"]):
                     pattern_at[hit + offset] = (index, offset)
 
-    for first, limit in musical_regions(song, track_ids, preferred=8 if len(song["bars"]) > 32 else 4):
+    edges = [end for _,end in musical_regions(song, track_ids, preferred=8 if len(song["bars"]) > 32 else 4)]
+    first = 0
+    while first < edges[-1]:
         next_event = bisect_left(events, first * GRID)
-        if next_event == len(events) or events[next_event] >= limit * GRID:
-            continue
+        if next_event >= len(events):
+            break
+        first = max(first, events[next_event] // GRID)
+        limit = edges[bisect_right(edges, min(edges[-1]-1, first+3))]
+        for bar in range(first+1, limit):
+            if not (rhythm.sounding >> (bar*GRID)) & FULL_BAR:
+                limit = bar
+                break
         lead, _ = _lead_at(song, first, limit)
         family = _section_kind(lead) if lead else ""
         signature = pattern_at.get(first, (family,))
-        ranked = _fits(song, rhythm, clips, first, limit, prefs, seen, pattern_memory.get(signature), model, lead_rhythm)
         mic = rotation[len(parts) % len(rotation)]
         previous = last_attacks.get(mic)
-        candidates = []
-        for fit in ranked:
-            clip = fit.clip
-            bounds = check_speed(clip.section["id"], clip.voice, clip.rate, first, fit.end, fit.repeat, previous)
-            if bounds is None:
-                continue
-            candidates.append((fit, bounds[1]))
-            # Only the top alternatives within the score band can be selected.
-            if len(candidates) > option + group + 1 or fit.score < candidates[0][0].score - 0.75:
-                break
+        def choices(end):
+            candidates = []
+            ranked = _fits(song, rhythm, clips, first, end, prefs, seen, pattern_memory.get(signature), model, lead_rhythm)
+            for fit in ranked:
+                clip = fit.clip
+                bounds = check_speed(clip.section["id"], clip.voice, clip.rate, first, fit.end, fit.repeat, previous, fit.offset)
+                if bounds is None:
+                    continue
+                if candidates and clip.section.get("passageKind") == "fragment" and candidates[0][0].clip.section.get("passageKind") != "fragment":
+                    break
+                candidates.append((fit, bounds[1]))
+                # Only the top alternatives within the score band can be selected.
+                if len(candidates) > option + group + 1 or fit.score < candidates[0][0].score - 0.75:
+                    break
+            return candidates
+
+        candidates = choices(limit)
+        if not candidates or candidates[0][0].clip.section.get("passageKind") == "fragment":
+            extended = limit
+            while extended < min(edges[-1],first+32) and (rhythm.sounding >> (extended*GRID)) & FULL_BAR:
+                extended += 1
+            if extended > limit:
+                longer = choices(extended)
+                if longer and (not candidates or longer[0][0].clip.section.get("passageKind") != "fragment"):
+                    candidates = longer
         if not candidates:
+            first = limit
             continue
         # Several alternatives can share the same musical timbre.
         similar = [entry for entry in candidates if entry[0].score >= candidates[0][0].score - 0.75]
@@ -355,9 +394,10 @@ def _group_parts(song, tracks, target, clips, prefs, option, group, group_count,
             reasons.append(fit.relation)
         parts.append({"mic": mic, "startBar": first, "endBar": fit.end,
                       "sourceSong": song["id"], "section": section["id"], "voice": clip.voice,
-                      "instruments": [t["id"] for t in tracks], "rate": clip.rate, "mode": mode, "repeat": fit.repeat,
-                      "glideMs": 40 if varied else 0, "sustainMs": sustain, "offsetBeats": 0,
+                      "instruments": [t["id"] for t in tracks], "rate": clip.rate, "mode": mode, "repeat": fit.repeat, "sourcePasses": fit.passes,
+                      "glideMs": 40 if varied else 0, "sustainMs": sustain, "offsetBeats": fit.offset,
                       "delay": delay, "reason": " · ".join(reasons)})
+        first = fit.end
         seen[clip.words] += 1
         pattern_memory[signature] = (clip.section["id"], clip.voice, clip.rate)
     return parts
@@ -429,7 +469,7 @@ def suggest(song, preferences=None):
     if not clips:
         return []
     from song_builder_rhythm import singer_window, vocal_attack_pattern
-    sections = {s["id"]: s for s in song["sections"]}
+    sections = section_index(song)
     voices = {v["id"]: v for v in song["voices"]}
 
     @lru_cache(maxsize=None)
@@ -437,8 +477,8 @@ def suggest(song, preferences=None):
         return vocal_attack_pattern(song, sections[section], voices[voice])
 
     @lru_cache(maxsize=4096)
-    def check_speed(section, voice, rate, first, end, repeat, previous):
-        return singer_window(song, pattern(section, voice), first, end, rate=rate, repeat=repeat, previous=previous)
+    def check_speed(section, voice, rate, first, end, repeat, previous, offset):
+        return singer_window(song, pattern(section, voice), first, end, rate=rate, offset_beats=offset, repeat=repeat, previous=previous)
 
     model = LyricModel(song["sections"]) if prefs["relationship"] in ("words", "themes", "opposite") else None
     target_layouts = {}
@@ -476,7 +516,7 @@ def donor_draft(song, donor, match, sequence="loop", reference_bar=0):
                          for a,b,text in _eligible_words(notes,section))
 
     if sequence == "loop":
-        sections = [next(s for s in donor["sections"] if s["id"] == match["section"])]
+        sections = [find_section(donor, match["section"])]
     else:
         sections = [s for s in sorted(donor["sections"], key=lambda s: s["start"]) if eligible(s)]
     if not sections or not groups or (sequence == "loop" and not eligible(sections[0])):
@@ -495,7 +535,7 @@ def donor_draft(song, donor, match, sequence="loop", reference_bar=0):
             s = sections[index % len(sections)]
             index += 1
             for rate in rates:
-                origin = s["startBar"]
+                origin = source_origin(s)
                 base = match["phaseBeats"]
                 entry = (bar_phase(donor["bars"], s["start"]) - origin) / rate
                 if not loop and entry + base / 4 < -1e-8:

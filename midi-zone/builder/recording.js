@@ -2,7 +2,27 @@
 const element = (tag, text, className = '') =>
   Object.assign(document.createElement(tag), { textContent: text, className });
 
-export function showRecording(song, hearPart, hearSection, selectTarget) {
+export function patternGroups(song) {
+  const tracks = new Map([...song.parts, ...(song.voices || [])].map((track) => [track.id, track]));
+  return (song.patterns || []).map((pattern, index) => {
+    const label = pattern.instruments.map((id) => tracks.get(id)?.label || id).join(' + ') || 'Pattern ' + (index + 1);
+    const channels = new Set(pattern.instruments.map((id) => tracks.get(id)?.channel ?? id));
+    const runs = [];
+    for (const startBar of [...pattern.hits].sort((a, b) => a - b)) {
+      const endBar = startBar + pattern.length;
+      if (startBar < 0 || endBar >= song.bars.length) continue;
+      const previous = runs.at(-1);
+      if (previous && startBar <= previous.endBar) previous.endBar = Math.max(previous.endBar, endBar);
+      else runs.push({ id: index + '-' + startBar, label, startBar, endBar });
+    }
+    let channelLabel = channels.size === 1 ? 'Single channel' : channels.size + ' channels';
+    if (pattern.instruments.length > channels.size)
+      channelLabel += ' · ' + pattern.instruments.length + ' tracks';
+    return { label, channelLabel, runs };
+  }).filter((group) => group.runs.length);
+}
+
+export function showRecording(song, groups, hearPart, hearSection, selectTarget) {
   const parts = document.getElementById('original-parts');
   const verses = document.getElementById('original-sections');
   const barNumber = (i) => i + (song.firstBar ?? 1);
@@ -66,30 +86,22 @@ export function showRecording(song, hearPart, hearSection, selectTarget) {
     verses.append(row);
   }
   if (!sections.length) verses.append(element('li', 'No labeled lyric sections available.'));
-  const patterns = document.getElementById('original-patterns'),
-    names = new Map(song.parts.map((p) => [p.id, p.label]));
+  const patterns = document.getElementById('original-patterns');
   patterns.replaceChildren();
-  for (const [index, pattern] of (song.patterns || []).entries()) {
+  for (const group of groups) {
     const row = element('li', ''),
       heading = element('div', '', 'pattern-name');
     heading.append(
-      element('strong', pattern.instruments.map((id) => names.get(id) || id).join(' + ')),
-      element(
-        'small',
-        pattern.length +
-          (pattern.length === 1 ? ' bar' : ' bars') +
-          ' · ' +
-          pattern.hits.length +
-          ' occurrences',
-      ),
+      element('strong', group.label),
+      element('small', group.channelLabel),
+      element('small', group.runs.length + (group.runs.length === 1 ? ' unbroken run' : ' unbroken runs')),
     );
     const hits = element('div', '', 'pattern-hits');
-    for (const bar of pattern.hits) {
-      if (bar < 0 || bar + pattern.length >= song.bars.length) continue;
-      const label = barNumber(bar) + (pattern.length > 1 ? '–' + barNumber(bar + pattern.length - 1) : '');
+    for (const run of group.runs) {
+      const label = barNumber(run.startBar) + (run.endBar > run.startBar + 1 ? '–' + barNumber(run.endBar - 1) : '');
       const hit = element('button', label);
       hit.dataset.target = 'pattern';
-      hit.dataset.id = index + '-' + bar;
+      hit.dataset.id = run.id;
       hit.setAttribute('aria-pressed', 'false');
       hit.setAttribute('aria-label', heading.firstChild.textContent + ' · bars ' + label);
       hit.onclick = () => selectTarget('pattern', hit.dataset.id);

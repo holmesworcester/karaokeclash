@@ -1022,10 +1022,6 @@ body:has(#song-detail:not([hidden])) :is(main, .mast) {
   min-width: 0;
   flex: 1;
 }
-.pick-tools select {
-  max-width: 45%;
-  min-width: 0;
-}
 .pick-foot {
   justify-content: space-between;
   padding: 4px 0 0;
@@ -1223,3 +1219,9 @@ body:has(#song-detail:not([hidden])) :is(main, .mast) {
 .source-details { margin-top:12px; align-items:flex-start; }
 .source-details details { flex:1; min-width:min(220px,100%); }
 @media(max-width:680px){.structure-columns{grid-template-columns:minmax(0,1fr)}.song-head{align-items:flex-start}.song-actions{max-width:45%}}
+
+#playback-mixer { margin-block: .5rem; }
+#mix-tracks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .4rem 1rem; margin-block: .5rem; }
+#mix-tracks > div { display: flex; align-items: center; gap: .3rem; }
+#mix-tracks span { flex: 1; }
+#mix-tracks [aria-pressed="true"] { background: #214f40; color: white; }

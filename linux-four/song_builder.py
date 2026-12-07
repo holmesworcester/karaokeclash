@@ -20,6 +20,7 @@ import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
 import song_builder_audio as audio
+from song_builder_passages import match_sections, section_index
 from song_builder_prepare import PATTERN_REVISION, Prepared, digest, note_patterns
 from song_builder_match import donor_draft, suggest
 from song_builder_rhythm import donor_profile, rank_donors
@@ -88,10 +89,13 @@ def validate(draft, lead, sources):
     if not isinstance(chunks, list) or len(chunks) > bars * 3:
         raise ValueError("Expected at most one chunk per mic per bar")
     occupied = [set() for _ in range(3)]
+    section_ids = {k: set(section_index(source)) for k,source in sources.items()}
     for part in chunks:
         mic = number(part["mic"], 1, 3, "Mic", integer=True)
         first = number(part["startBar"], 0, bars - 1, "First bar", integer=True)
         end = number(part["endBar"], first + 1, bars, "End bar", integer=True)
+        if "sourcePasses" in part:
+            number(part["sourcePasses"], 1, bars*16+64, "Source repetitions", integer=True)
         if "phraseStartBar" in part:
             number(part["phraseStartBar"], 0, bars - 1, "Phrase origin", integer=True)
         if occupied[mic - 1].intersection(range(first, end)):
@@ -102,7 +106,7 @@ def validate(draft, lead, sources):
         if not isinstance(instruments, list) or set(instruments) - instrument_ids:
             raise ValueError("Unknown backing instrument")
         source = sources[part["sourceSong"]]
-        if part["section"] not in {s["id"] for s in source["sections"]}:
+        if part["section"] not in section_ids[part["sourceSong"]]:
             raise ValueError("Unknown lyric section")
         if part["voice"] not in {v["id"] for v in source["voices"]}:
             raise ValueError("Unknown source vocal")
@@ -194,7 +198,7 @@ class Builder:
                                            normalized(r["title"]), normalized(r["artist"]), r["id"]))
 
     def _rhythm_profile(self, key, revision):
-        stamp = digest(revision, revision="sung-tempo-segments-1")
+        stamp = digest(revision, revision="sung-passages-2")
         cached = self.prepared.read("singer-profile", key, "", stamp)
         if cached is not None:
             return cached
@@ -208,10 +212,9 @@ class Builder:
 
     def _rank_library(self, key, arrangement, revision, entries, instrument, first, end):
         target = self.source(key, arrangement)
-        whole = first == 0 and end in (None,len(target["bars"])-1)
         stamp = digest([revision,arrangement])
-        scope = self.rank_scope(arrangement, instrument)
-        previous = self.prepared.read("ranks",key,scope,stamp) if whole else None
+        scope = self.rank_scope(arrangement, instrument, first, end)
+        previous = self.prepared.read("ranks",key,scope,stamp)
         known = previous["revisions"] if previous else {}
         profiles = []
         revisions = dict(entries)
@@ -224,17 +227,17 @@ class Builder:
                 # An incomplete recording may still lack a readable vocal score.
                 continue
         ids, pace = instrument if isinstance(instrument, tuple) else ([instrument] if instrument else None, 1)
-        if whole and isinstance(instrument, tuple):
+        if isinstance(instrument, tuple):
             from song_builder_arrange import rank_mic_donors
-            rows = rank_mic_donors(target, profiles, ids, pace)
+            rows = rank_mic_donors(target, profiles, ids, pace, first, end)
         else:
             rows = rank_donors(target, profiles, limit=None, instrument_ids=ids, pace_scale=pace,
-                               first_bar=first, end_bar=end)
+                               first_bar=first, end_bar=end, placement=bool(first or end is not None))
         ranked = [dict(r,song=r["id"],sourceRevision=revisions[r["id"]],leadRevision=revision) for r in rows]
         if previous:
             ranked.extend(r for r in previous["rows"] if revisions.get(r["song"]) == r["sourceRevision"])
         ranked.sort(key=lambda r:(-r["score"],r["id"]))
-        if whole and (previous is None or known != revisions):
+        if previous is None or known != revisions:
             self.prepared.write("ranks",key,scope,stamp,dict(revisions=revisions,rows=ranked))
         return ranked
 
@@ -262,7 +265,9 @@ class Builder:
             return rows
 
     @staticmethod
-    def rank_scope(arrangement, instrument):
+    def rank_scope(arrangement, instrument, first=0, end=None):
+        if first or end is not None:
+            return json.dumps([arrangement, instrument, first, end])
         return json.dumps([arrangement, instrument]) if instrument else arrangement
 
     def rhythm_candidates(self, target, limit=None, instrument=None, first=0, end=None, prefer_chants=True):
@@ -276,8 +281,8 @@ class Builder:
             end = None
         key = (target["id"], target["arrangement"], target["revision"], entries, instrument, first, end)
         rows = self.cached_rank(key)
-        if rows is None and first==0 and end in (None,len(target["bars"])-1):
-            old = self.prepared.read("ranks",target["id"],self.rank_scope(target["arrangement"], instrument),
+        if rows is None:
+            old = self.prepared.read("ranks",target["id"],self.rank_scope(target["arrangement"], instrument, first, end),
                                      digest([target["revision"],target["arrangement"]]))
             if old and old["revisions"] == dict(entries):
                 rows = old["rows"]
@@ -334,19 +339,20 @@ class Builder:
         self.prepared.write("mic-chants", target["id"], target["arrangement"], stamp, draft)
         return draft or None
 
-    def match_lane(self, target, donor, mic, reference):
+    def match_lane(self, target, donor, mic, reference, first=0, end=None):
         from song_builder_arrange import matched_lane
         ids, pace = reference
         tracks = [p for p in target["parts"] if p["id"] in ids]
         profile = self.profile_cached(donor["id"], donor["revision"])
-        return matched_lane(target, donor, profile, mic, tracks, pace_scale=pace)
+        return matched_lane(target, donor, profile, mic, tracks, pace_scale=pace, first_bar=first, end_bar=end)
 
     def rhythm_draft(self, target, donor, sequence="loop", instrument=None, first=0, end=None):
         if target["id"] == donor["id"]:
             raise ValueError("Choose a different recording for a library rhythm match")
         profile = self.profile_cached(donor["id"], donor["revision"])
         matches = rank_donors(target, [profile], limit=1, instrument_ids=[instrument] if instrument else None,
-                              first_bar=first, end_bar=end)
+                              first_bar=first, end_bar=end,
+                              placement=bool(first or (end is not None and end < len(target["bars"])-1)))
         if not matches:
             raise ValueError("No playable vocal rhythm stays within eight sung attacks per second for this recording.")
         if sequence == "matched":
@@ -372,8 +378,9 @@ class Builder:
                 patterns = note_patterns(result)
                 self.prepared.write("patterns",song,result["arrangement"],token,patterns)
             result["patterns"] = patterns
-            return result
-        return dict(audio.load_song(self.zone, song, arrangement), revision=str(stamp))
+        else:
+            result = dict(audio.load_song(self.zone, song, arrangement), revision=str(stamp))
+        return dict(result, matchSections=match_sections(result))
 
     def source(self, song, arrangement=None, snapshots=None, *, original_parts=False):
         frozen = (snapshots or {}).get(song)
@@ -599,6 +606,7 @@ class Handler(BaseHTTPRequestHandler):
             public = {k: v for k, v in song.items() if not k.startswith("_")}
             if not version:
                 public["blankPreview"] = app.prepared.audio_url(song,{})
+            public["matchSections"] = [s for s in match_sections(song) if "passageKind" in s]
             analysis = annotate_sections(song)
             public["sections"] = [dict(s, lyricAnalysis=analysis[s["id"]]) for s in song["sections"]]
             return self.json(public)
@@ -630,7 +638,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "api/phrase":
             snapshots = app.saved_sources(args["version"], audio=True) if args.get("version") else {}
             song = app.source(args["song"], args.get("arrangement"), snapshots)
-            section = next((s for s in song["sections"] if s["id"] == args["section"]), None)
+            section = section_index(song).get(args["section"])
             if not section:
                 raise ValueError("Unknown lyric section")
             renderer = audio.render_source_phrase if args.get("monitor") == "guide" else audio.render_phrase
@@ -728,7 +736,7 @@ class Handler(BaseHTTPRequestHandler):
                 if mic is not None:
                     if donor["id"] == target["id"]:
                         raise ValueError("Choose a different vocal recording.")
-                    parts = app.match_lane(target, donor, mic, instrument)
+                    parts = app.match_lane(target, donor, mic, instrument, first, end)
                     return self.json(dict(song=target["id"], arrangement=target["arrangement"], parts=parts,
                                           sourceRevisions={target["id"]:target["revision"], donor["id"]:donor["revision"]},
                                           name=donor["title"] + " · Mic " + str(mic)))

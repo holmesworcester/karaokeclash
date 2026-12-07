@@ -15,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from song_builder import Builder, validate
-from song_builder_audio import _project, compile_draft, render_preview
+from song_builder_audio import _project, compile_draft, find_section, render_preview
 from song_builder_arrange import carrier_groups, choose_for_lanes, matched_arrangement
 from song_builder_match import coverage, donor_draft
 from song_builder_rhythm import MIN_ATTACK_SECONDS, donor_profile, draft_speed_violations
@@ -152,7 +152,7 @@ def measured_pace(lead, sources, parts, words):
         gates = []
         for part in (p for p in parts if p["mic"] == mic):
             donor = sources[part["sourceSong"]]
-            section = next(s for s in donor["sections"] if s["id"] == part["section"])
+            section = find_section(donor, part["section"])
             voice = next(v for v in donor["voices"] if v["id"] == part["voice"])
             spans = sorted(
                 (max(a, section["start"]), min(b, section["end"]))

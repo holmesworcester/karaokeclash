@@ -42,8 +42,14 @@ async function run() {
     });
   }
   async function pick(term) {
-    await input('#lyrics-search', term, 'input');
-    await page.waitForSelector('.result');
+    await input('#lyrics-search', 'firework ' + term, 'input');
+    await page.waitForFunction(
+      (term) =>
+        document.querySelectorAll('.result').length === 1 &&
+        document.querySelector('.result').textContent.includes(term),
+      {},
+      term,
+    );
     await page.click('.result');
     await readyAudio();
   }
@@ -106,34 +112,7 @@ async function run() {
     await page.select('#voice', voices[0]);
     await readyAudio();
     await page.click('#stop');
-    await page.click('#lyric-review summary');
-    await input('#moods', 'hopeful, playful');
-    await input('#themes', 'home, leaving');
-    const section = await page.$eval('.result.selected', (e) => e.dataset.section);
-    await Promise.all([
-      page.waitForResponse((r) => r.url().endsWith('api/matches') && r.ok()),
-      page.click('#save-tags'),
-    ]);
-    const annotated = await (await fetch(base + 'api/songs/' + song + '?arrangement=2')).json();
-    assert.deepEqual(annotated.sections.find((s) => s.id === section).review, {
-      mood: ['hopeful', 'playful'],
-      themes: ['home', 'leaving'],
-    });
-    assert.equal(
-      (await page.$$('.block')).length,
-      0,
-      'tag review refreshes suggestions but preserves the blank draft',
-    );
-    await Promise.all([
-      page.waitForResponse((r) => r.url().endsWith('api/matches') && r.ok()),
-      page.click('#reset-tags'),
-    ]);
-    assert.equal(
-      (await (await fetch(base + 'api/songs/' + song + '?arrangement=2')).json()).sections.find(
-        (s) => s.id === section,
-      ).review,
-      undefined,
-    );
+    assert.equal(await page.$('#lyric-review, #moods, #themes'), null, 'picking a vocal opens no lyric tag controls');
     assert.equal(
       await page.$eval('#fit-hint', (el) => el.hidden),
       true,
@@ -218,9 +197,47 @@ async function run() {
     assert.ok((await direct.json()).words.some((w) => w.mic === 2 && w.text === 'First'));
     await page.click('#loop');
     await page.select('#range', '1');
-    await page.select('#solo', '2');
+    await page.click('#playback-mixer summary');
     await page.click('#play');
     await readyAudio();
+    await page.$eval('#audio', audio => {
+      window.mixInterruptions = [];
+      for (const event of ['pause', 'emptied'])
+        audio.addEventListener(event, () => window.mixInterruptions.push(event), { once: true });
+    });
+    // Meter the Web Audio outputs while keeping the real browser routing intact.
+    await page.evaluate(() => {
+      const connect = AudioNode.prototype.connect;
+      window.mixMeters = [];
+      AudioNode.prototype.connect = function(destination, ...args) {
+        if (this instanceof GainNode && destination instanceof AudioDestinationNode) {
+          const meter = this.context.createAnalyser();
+          connect.call(this, meter);
+          window.mixMeters.push(meter);
+        }
+        return connect.call(this, destination, ...args);
+      };
+    });
+    await page.click('#mix-tracks [aria-label="Solo Keys"]');
+    await page.waitForFunction(() => {
+      const levels = window.mixMeters.map(meter => {
+        const data = new Float32Array(meter.fftSize);
+        meter.getFloatTimeDomainData(data);
+        return data.some(sample => Math.abs(sample) > .0001);
+      });
+      return levels[0] && levels[1] === false;
+    });
+    await page.click('#mix-tracks [aria-label="Solo Keys"]');
+    const isolatedMic = page.waitForResponse(response =>
+      response.url().endsWith('/api/preview') && JSON.parse(response.request().postData()).solo === 2);
+    await page.click('#mix-tracks [aria-label="Solo Mic 2"]');
+    assert.equal((await isolatedMic).status(), 200);
+    await page.waitForFunction(() => !document.querySelector('#mix-status').textContent);
+    await page.click('#mix-tracks [aria-label="On Mic 2"]');
+    await page.click('#mix-tracks [aria-label="Solo Mic 2"]');
+    assert.equal(await page.$eval('#mix-tracks [aria-label="On Mic 2"]', b => b.getAttribute('aria-pressed')), 'false');
+    assert.deepEqual(await page.evaluate(() => window.mixInterruptions), []);
+    assert.equal(await page.$eval('#audio', a => a.paused), false);
     assert.equal(await page.$eval('#audio', (a) => a.loop), true);
     await page.click('#stop');
     await page.click('#blank');
@@ -235,7 +252,7 @@ async function run() {
     await input('#jump', 5);
     await page.select('#mic', '2');
     assert.equal(await value('#glide'), '145');
-    await page.select('#source-filter', 'all');
+    assert.equal(await page.$('#source-filter'), null);
     await input('#lyrics-search', 'firework Come', 'input');
     await page.waitForFunction(
       () =>
@@ -252,27 +269,15 @@ async function run() {
       );
     }
     await setStar(false);
-    await page.select('#source-filter', 'favorites');
     await input('#lyrics-search', '', 'input');
-    await page.waitForFunction(() =>
-      document.querySelector('#sections').textContent.includes('Star a lead recording'),
-    );
+    await page.waitForSelector('.result[data-song="rhythm-donor"]');
     await setStar(true);
-    await page.waitForFunction(
-      (id) =>
-        document.querySelectorAll('.result').length === 2 &&
-        [...document.querySelectorAll('.result')].every((el) => el.dataset.song === id),
-      {},
-      song,
-    );
-    await input('#lyrics-search', 'come', 'input');
-    await page.waitForFunction(
-      () =>
-        document.querySelectorAll('.result').length === 1 &&
-        document.querySelector('.result').textContent.includes('Come'),
-    );
+    await page.waitForSelector('.result[data-song="rhythm-donor"]');
     await setStar(false);
-    await page.waitForFunction(() => !document.querySelector('.result'));
+    await input('#lyrics-search', 'no such lyric in this fixture', 'input');
+    await page.waitForFunction(
+      () => document.querySelector('#sections').textContent === 'No matching vocal sections.',
+    );
 
     await page.setViewport({ width: 390, height: 844, isMobile: true, deviceScaleFactor: 1 });
     await page.waitForSelector('#match optgroup[label="This song"] option[value="1"]');
@@ -478,9 +483,9 @@ async function run() {
     await input('#jump', audible.startBar);
     await page.select('#mic', String(audible.mic));
     assert.match(await text('#source-name'), /Pulse calls/);
-    assert.ok(await page.$('#source-filter option[value="donor:rhythm-donor"]'));
+    await input('#lyrics-search', 'firework Come', 'input');
+    await page.waitForSelector('.result[data-song="' + song + '"]');
     await page.select('#range', '1');
-    await page.select('#solo', '');
     await page.click('#play');
     await readyAudio();
     await page.click('#stop');
@@ -736,6 +741,21 @@ async function run() {
     assert.deepEqual(combined.parts.filter(p => p.mic === 1), proposed.parts);
     assert.ok(combined.parts.some(p => p.mic === 2));
     assert.equal(combined.parts.some(p => p.mic === 3), false);
+    // A timeline selection confines the new take to the chosen bars and mic.
+    const selection = await page.$eval('#original-sections .section-choice', (button) => ({
+      firstBar: Number(button.dataset.start), endBar: Number(button.dataset.end),
+    }));
+    const scopedRank = page.waitForResponse(r => r.url().endsWith('/api/rhythm-candidates') &&
+      JSON.parse(r.request().postData()).firstBar === selection.firstBar && r.ok());
+    await page.$eval('#original-sections .section-choice', (button) => button.click());
+    await scopedRank;
+    await page.waitForSelector(rankedOption);
+    const scopedRequest = page.waitForResponse(r => r.url().endsWith('/api/rhythm-draft') && r.ok());
+    await page.select('#match', 'donor:rhythm-donor');
+    const scoped = await (await scopedRequest).json();
+    assert.equal(builds.at(-1).endBar, selection.endBar);
+    assert.ok(scoped.parts.length && scoped.parts.every(p => p.mic === 2 &&
+      p.startBar >= selection.firstBar && p.endBar <= selection.endBar));
     page.off('request', trackBuild);
     async function holdPlayerDonor() {
       await page.goto(base + '?song=' + song + '&arrangement=2&blank=1');
@@ -948,6 +968,25 @@ async function run() {
       await page.waitForFunction(() => !document.querySelector('#place-choice').disabled);
       await page.click('#place-choice');
       assert.equal(await value('#end'), String(target.end + grid.firstBar - 1));
+      const headings = await page.$$eval('#original-patterns .pattern-name', (rows) =>
+        rows.map((row) => Array.from(row.children, (el) => el.textContent)),
+      );
+      assert.deepEqual(headings, [
+        ['Keys', 'Single channel', '1 unbroken run'],
+        ['Keys + Lead vocal melody', '2 channels', '1 unbroken run'],
+      ]);
+      const patternButtons = '#original-patterns li:first-child .pattern-hits button';
+      assert.deepEqual(await page.$$eval(patternButtons, (buttons) => buttons.map((b) => b.textContent)), [
+        (grid.firstBar + 3) + '–' + (grid.firstBar + 6),
+      ]);
+      const separated = await page.evaluate(async () => {
+        const { patternGroups } = await import('./recording.js');
+        const [group] = patternGroups({
+          bars: Array(12), parts: [], patterns: [{ instruments: [], length: 2, hits: [9, 2, 1, 4] }],
+        });
+        return group.runs.map(({ startBar, endBar }) => [startBar, endBar]);
+      });
+      assert.deepEqual(separated, [[1, 6], [9, 11]]);
       await page.click('#original-patterns .pattern-hits button');
       assert.equal(
         await page.$eval('#original-patterns .pattern-hits button', (e) => e.getAttribute('aria-pressed')),
@@ -955,6 +994,11 @@ async function run() {
       );
       assert.equal(await page.$('#original-sections [aria-pressed=true]'), null);
       assert.equal(await value('#range'), 'selection');
+      await page.click('.result span:first-child');
+      await page.waitForFunction(() => !document.querySelector('#place-choice').disabled);
+      await page.click('#place-choice');
+      assert.equal(await value('#jump'), String(grid.firstBar + 3));
+      assert.equal(await value('#end'), String(grid.firstBar + 6));
       await page.click('#lead-layout label:has([value=duet])');
       assert.equal(await text('#karaoke [data-mic="3"] h3'), 'Lead 2');
       await page.click('#karaoke', { clickCount: 2 });

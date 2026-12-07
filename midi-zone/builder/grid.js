@@ -85,7 +85,7 @@ function timeAt(bars, phase) {
 // Match the renderer's bar-phase mapping, including pickups and both tempo maps.
 export function fitHints(lead, source, section, startBar, endBar, rate, offsetBeats) {
   const hints = [];
-  const project = (phase) => startBar + offsetBeats / 4 + (phase - section.startBar) / rate;
+  const project = (phase) => startBar + offsetBeats / 4 + (phase - (section.originPhase ?? section.startBar)) / rate;
   const from = phaseAt(source.bars, section.start),
     to = phaseAt(source.bars, section.end);
   const targetStart = timeAt(lead.bars, project(from)),

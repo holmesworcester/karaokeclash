@@ -276,6 +276,14 @@ def _find(items, identifier, what):
     raise ValueError(f'Unavailable {what}: {identifier}')
 
 
+def find_section(song, identifier):
+    for section in song['sections']:
+        if section['id'] == identifier:
+            return section
+    from song_builder_passages import match_sections
+    return _find(match_sections(song), identifier, 'lyric section')
+
+
 def _project(source, song, part, section, pairs):
     """Map the entire phrase from its source bar, including any silence before its entrance."""
     source_bars, dest_bars = source['bars'], song['bars']
@@ -284,17 +292,21 @@ def _project(source, song, part, section, pairs):
         raise ValueError('Phrase speed must be positive')
     origin = part.get('phraseStartBar', part['startBar']) + float(part.get('offsetBeats', 0))/4
     repeats = part.get('repeat', False)
-    stride = max(1, section['endBar'] - section['startBar']) / rate
+    from song_builder_passages import cycle, origin as source_origin
+    stride = cycle(section) / rate
+    anchor = source_origin(section)
     target_end = min(song['seconds'], dest_bars[part['endBar']])
     target_start = max(0, dest_bars[part['startBar']])
     # Keep complete phrases a constant number of musical beats even when tempo varies.
     mapped = [(max(a, section['start']), min(b, section['end']), payload) for a, b, payload in pairs
               if a < section['end'] and b > section['start']]
     shift = origin
-    while shift < part['endBar']:
+    passes = 0
+    while shift < part['endBar'] and ('sourcePasses' not in part or passes < part['sourcePasses']):
+        passes += 1
         for a, b, payload in mapped:
-            start = max(target_start, bar_time(dest_bars, shift + (bar_phase(source_bars, a)-section['startBar'])/rate))
-            end = min(target_end, bar_time(dest_bars, shift + (bar_phase(source_bars, b)-section['startBar'])/rate))
+            start = max(target_start, bar_time(dest_bars, shift + (bar_phase(source_bars, a)-anchor)/rate))
+            end = min(target_end, bar_time(dest_bars, shift + (bar_phase(source_bars, b)-anchor)/rate))
             if end > start:
                 yield start, end, payload
         if not repeats or not mapped:
@@ -413,7 +425,7 @@ def _arranged_parts(song, sources, draft, lo, hi, solo=None):
         source = sources.get(part['sourceSong'])
         if source is None:
             raise ValueError('Source recording unavailable')
-        section = _find(source['sections'], part['section'], 'lyric section')
+        section = find_section(source, part['section'])
         voice = _find(source['voices'], part['voice'], 'vocal line')
         yield part, source, section, voice
 
@@ -669,7 +681,7 @@ def render_preview(song, sources, draft, first, end, solo, output_path):
 
 
 def render_phrase(song, section_id, voice_id, output_path):
-    section = _find(song['sections'], section_id, 'lyric section')
+    section = find_section(song, section_id)
     voice = _find(song['voices'], voice_id, 'vocal line')
     start, end = section['start'], section['end']
     notes = [dict(start=max(start, a), end=min(end, b), pitch=k, velocity=v,
@@ -793,7 +805,7 @@ def render_original_part(song, kind, identifier, first, output_path):
 
 def render_source_phrase(song, section_id, voice_id, output_path):
     """Audition the recording's vocal guide on the same clock as its displayed lyrics."""
-    section = _find(song['sections'], section_id, 'lyric section')
+    section = find_section(song, section_id)
     voice = _find(song['voices'], voice_id, 'vocal line')
     source = song.get('_stems', {}).get('guide')
     if not source or not voice.get('sourceAudioLabel'):

@@ -80,8 +80,7 @@
             </div>
             <div class="divider" role="separator" tabindex="0" aria-label="Resize lyric windows" aria-orientation="vertical"></div>
             <div id="picker" class="picker-column" role="region" aria-label="Vocal choices">
-              <div class="pick-tools"><input id="lyrics-search" type="search" aria-label="Find vocal sections by lyric, title or artist" placeholder="Search lyrics, song or artist" />
-                <select id="source-filter" aria-label="Vocal source"><option value="current">This recording</option><option value="all">Song library</option><option value="favorites">Top songs</option></select></div>
+              <div class="pick-tools"><input id="lyrics-search" type="search" aria-label="Find vocal sections by lyric, title or artist" placeholder="Search lyrics, song or artist" /></div>
               <div class="list-scroll"><div id="pick-columns"></div><div id="sections" role="listbox" aria-label="Vocal choices"></div><div id="choices-end" aria-hidden="true" hidden></div></div>
               <div class="pick-foot"><span id="section-count"></span><button id="place-choice" disabled>Place</button></div>
             </div>
@@ -118,15 +117,9 @@
                 <option value="8">8 bars</option>
                 <option value="selection" hidden>Selection</option><option value="whole" selected>Whole song</option>
               </select></label
-            ><label
-              >Mix<select id="solo">
-                <option value="">All mics + lead</option>
-                <option value="1">Solo mic 1</option>
-                <option value="2">Solo mic 2</option>
-                <option value="3">Solo mic 3</option>
-              </select></label
             ><label class="check"><input type="checkbox" id="loop" />Loop</label>
           </div>
+          <details id="playback-mixer"><summary>Playback mixer</summary><div id="mix-tracks"></div><span id="mix-status" role="status"></span></details>
           <audio controls id="audio" hidden></audio>
         </section>
         <section id="original-recording" aria-label="Song structure">
@@ -225,28 +218,6 @@
             <label>Vocal line<select id="voice"></select></label>
             <p id="sheet-note" class="muted" hidden></p>
             <p id="fit-hint" class="muted" role="status" hidden></p>
-            <details id="lyric-review" hidden>
-              <summary>Lyric mood and themes</summary>
-              <p id="tag-evidence" class="muted"></p>
-              <div class="fields">
-                <label
-                  >Moods (comma-separated)<input
-                    id="moods"
-                    placeholder="e.g. joyful, hopeful"
-                    maxlength="390"
-                /></label>
-                <label
-                  >Themes (comma-separated)<input
-                    id="themes"
-                    placeholder="e.g. home, leaving"
-                    maxlength="390"
-                /></label>
-              </div>
-              <div class="toolbar">
-                <button id="save-tags">Save tags</button><button id="reset-tags">Use automatic tags</button>
-              </div>
-              <p id="tag-status" class="muted" role="status"></p>
-            </details>
             <div class="toolbar">
               <button id="audition">▶ Preview vocal MIDI</button
               ><button id="hear-guide" hidden>Hear recorded words</button

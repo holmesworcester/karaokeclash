@@ -27,7 +27,8 @@ from scipy.signal import find_peaks
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from song_builder import Builder
-from song_builder_audio import bar_phase, compile_draft, render_phrase, render_preview
+from song_builder_audio import bar_phase, compile_draft, find_section, render_phrase, render_preview
+from song_builder_passages import section_index
 from song_builder_rhythm import MIN_ATTACK_SECONDS, OFFSETS, RATES, _project_attacks, draft_speed_violations, rank_donors
 
 # The numbered bar uses the internal measured grid index. The operator-facing bar
@@ -258,7 +259,7 @@ def timing_evidence(song, donor, track, first, end, draft):
     anchors = pulses(a for a, b, _, _ in track["notes"] if lo <= a < hi)
     part = draft["parts"][0]
     guide = donor.get("_stems", {}).get("guide")
-    section = next(s for s in donor["sections"] if s["id"] == part["section"])
+    section = find_section(donor, part["section"])
     if guide:
         cut = donor.get("cutStart", 0)
         hits = recorded_attacks(guide, cut + section["start"], cut + section["end"])
@@ -482,7 +483,7 @@ def focused_results(app, target, profiles, case, out, tmp, make_audio):
     for index, key in enumerate(wanted):
         donor = app.source(key)
         row = focused[key]
-        sec = next(s for s in donor["sections"] if s["id"] == row["section"])
+        sec = find_section(donor, row["section"])
         voice = next(v for v in donor["voices"] if v["id"] == row["voice"])
         draft = prepared_window(target, donor, track, first, end, row)
         prefix = label + "-" + str(index + 1)
@@ -519,7 +520,7 @@ def sequence_comparison(app, target, donor, out, tmp, make_audio):
         mics = sorted({p["mic"] for p in parts})
         assert parts and all(p["sourceSong"] == donor["id"] for p in parts)
         assert not draft_speed_violations(target, {donor["id"]:donor}, parts)
-        assert sections.keys() <= {s["id"] for s in donor["sections"]}
+        assert sections.keys() <= section_index(donor).keys()
         assert len(sections) == 1 if mode == "loop" else len(sections) > 1
         assert mics == [1, 2, 3]
         drafts[mode] = draft

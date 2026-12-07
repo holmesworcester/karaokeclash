@@ -119,6 +119,10 @@ class VersionStore:
                         json.dumps(saved, ensure_ascii=False, allow_nan=False)))
             for key, song in sources.items():
                 snap = {k: v for k, v in song.items() if k not in ("_stems", "_soundfont")}
+                if "matchSections" not in snap and any(p.get("sourceSong") == key and
+                        p.get("section", "").startswith("match-") for p in saved["parts"]):
+                    from song_builder_passages import match_sections
+                    snap["matchSections"] = match_sections(song)
                 snap["_media"] = {role: self.archive(db, path) for role, path in song.get("_stems", {}).items()}
                 if song.get("_soundfont"):
                     snap["_fontDigest"] = self.archive(db, song["_soundfont"])

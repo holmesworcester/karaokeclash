@@ -1,7 +1,8 @@
 import { prepareWorkspace, createChoiceList, preference, remember as storePreference } from './workspace.js';
+import { createMixer } from './mixer.js';
 import { keyLane } from './song-keys.js';
 import { createAudience, clockLabel } from './player.js';
-import { showRecording } from './recording.js';
+import { patternGroups, showRecording } from './recording.js';
 import { isSongPage, searchKey, recordingEditions } from './library.js';
 import { createRhythmPicker } from './rhythm-picker.js';
 import { atBar, correspondingBars, fitHints, place, placeRange, resize } from './grid.js';
@@ -71,8 +72,10 @@ const width = () => (innerWidth <= 680 ? 4 : 8);
 const count = () => song.bars.length - 1;
 const number = (index) => index + (song.firstBar ?? 1);
 const active = () => atBar(draft.parts, mic, bar);
-const sourceSection = (part) => sources.get(part?.sourceSong)?.sections.find((s) => s.id === part.section);
-const selectedSection = () => picked?.source.sections.find((s) => s.id === picked.sectionId);
+const findSection = (source, id) =>
+  source?.sections.find((s) => s.id === id) || source?.matchSections?.find((s) => s.id === id);
+const sourceSection = (part) => findSection(sources.get(part?.sourceSong), part?.section);
+const selectedSection = () => findSection(picked?.source, picked?.sectionId);
 const labelOf = (part) => sourceSection(part)?.label || part.section;
 const sourceTitle = (part) =>
   sources.get(part.sourceSong)?.title ||
@@ -80,7 +83,27 @@ const sourceTitle = (part) =>
   part.sourceSong;
 const placementLabel = (part) => labelOf(part) + ' – ' + sourceTitle(part);
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
-const matchesText = (query, value) => query.split(/\s+/).every((word) => searchKey(value).includes(word));
+const mixer = createMixer(audio, $('mix-tracks'), $('mix-status'), () =>
+  audioState?.kind === 'mix' ? { ...audioState, bars: song.bars } : null,
+  async (row, first, signal) => {
+    if (row.kind === 'mic') {
+      const result = await request('preview', { draft, first, end: Math.min(count(), first + 4), solo: row.id }, 'response', signal);
+      return result.arrayBuffer();
+    }
+    const query = new URLSearchParams({ song: song.id, arrangement: song.arrangement, first, kind: row.kind, part: row.id });
+    if (versionId || draft.baseVersion) query.set('version', versionId || draft.baseVersion);
+    return (await request('original-part?' + query, undefined, 'response', signal)).arrayBuffer();
+  });
+function mixTracks() {
+  return [
+    ...[1, 2, 3].map(id => ({ kind: 'mic', id, label: 'Mic ' + id, available: draft.parts.some(p => p.mic === id) })),
+    ...['guide', 'drums'].filter(id => song.stemStatus?.[id]).map(id => ({ kind: 'stem', id,
+      label: id === 'guide' ? 'Lead vocal recording' : 'Recorded drums', level: id === 'guide' ? .78 : .70 })),
+    ...[['instrument', song.parts], ['percussion', song.percussion || []]].flatMap(([kind, tracks]) =>
+      tracks.filter(p => (p.program != null || p.presets?.length) && p.notes.some(n => n[3] > 0))
+        .map(p => ({ kind, id: p.id, label: p.label }))),
+  ];
+}
 function blankDraft() {
   const value = {
     song: song.id,
@@ -131,6 +154,7 @@ function action(fn) {
   };
 }
 function stopAudio() {
+  mixer.clear();
   audioGeneration++;
   audioController?.abort();
   audioController = undefined;
@@ -204,7 +228,8 @@ function drawRankedSources() {
   const chants = [], others = [];
   for (const row of rankedSources) {
     const group = preferChants.checked && row.chant ? chants : others;
-    group.push(opt(Math.round(row.score * 100) + '% · ' + recordingLabel(row.song, row.title, row.artist),
+    group.push(opt(Math.round(row.score * 100) + '% · ' + recordingLabel(row.song, row.title, row.artist) +
+      (row.sectionLabel ? ' · ' + row.sectionLabel : ''),
       'donor:' + row.song));
   }
   items('match-chants', chants);
@@ -225,14 +250,16 @@ function cancelPrimaryBuild() {
   $('match-status').textContent = '';
 }
 function micReference() {
-  return { mic, instruments: active()?.instruments };
+  return { mic, instruments: active()?.instruments,
+    ...(targetRange ? { firstBar: targetRange.startBar, endBar: targetRange.endBar } : {}) };
 }
 async function loadRankedSources(force = false) {
   // Candidates describe the latest published grid, even when the member is listening to an older saved take.
   const reference = { song: song.id, arrangement: song.arrangement, preferChants: preferChants.checked, ...micReference() };
-  const key = JSON.stringify([song.id, song.arrangement, catalog.find((s) => s.id === song.id)?.revision, reference.mic, reference.instruments]);
+  const key = JSON.stringify([song.id, song.arrangement, catalog.find((s) => s.id === song.id)?.revision, reference.mic, reference.instruments, reference.firstBar, reference.endBar]);
   if (!force && rankingKey === key) return;
   const changed = key !== rankingKey;
+  if (changed && buildRequest) cancelPrimaryBuild();
   rankingKey = key;
   rankingRequest?.abort();
   const controller = new AbortController();
@@ -407,12 +434,14 @@ function selectDraft(value, savedId = null) {
   versionId = savedId;
   draft.parts ||= [];
   draft.leadLayout ||= 'shared';
+  mixer.reset(mixTracks());
   renderLeadLayout();
   if (reviewedSong !== song) {
     reviewedSong = song;
     targetRange = null;
-    populateTargets();
-    showRecording(song, action(auditionOriginalPart), action(playFromSection), focusTarget);
+    const groups = patternGroups(song);
+    populateTargets(groups);
+    showRecording(song, groups, action(auditionOriginalPart), action(playFromSection), focusTarget);
   }
   $('open-save').disabled = false;
   $('save-status').textContent = edited.has(draft) ? 'Unsaved edits' : '';
@@ -424,7 +453,6 @@ function selectDraft(value, savedId = null) {
   const summary = typeof evidence === 'string' ? evidence : evidence?.description || evidence?.text || '';
   $('summary').textContent = summary;
   $('summary').hidden = !summary;
-  showSourceFilters();
   refreshSections();
   hydrateAudience();
   updateLink();
@@ -434,6 +462,7 @@ function dirty(audioChanged = true) {
   if (!drafts.includes(draft) && !versionId) drafts.push(draft);
   edited.add(draft);
   if (audioChanged) {
+    mixer.reset(mixTracks());
     delete draft.previewAudio;
     delete draft.summary;
     $('summary').hidden = true;
@@ -590,7 +619,6 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
   $('duration').textContent = clockLabel(song.seconds);
   $('seek').setAttribute('aria-valuetext', clockLabel(position) + ' of ' + clockLabel(song.seconds));
   $('range').value = 'whole';
-  $('solo').value = '';
   $('loop').checked = false;
   rhythmPicker.setLead(song);
   $('artist').textContent = [song.artist, editionLabels.get(song.id)].filter(Boolean).join(' · ');
@@ -605,7 +633,6 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
   $('workspace').hidden = false;
   $('workspace').removeAttribute('aria-busy');
   $('lyrics-search').value = '';
-  $('source-filter').value = 'current';
   if (saved && latestDrafts) drafts = latestDrafts;
   if (initial.options) drafts = initial.options;
   selectDraft(saved || initial.chosen || existing?.draft || blankDraft(), saved?.id ?? versionId);
@@ -626,7 +653,6 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
         for (const source of donors) pinnedSources.set(source.id, source);
         if (songGeneration !== token || draft !== saved) return;
         if (donors.length) {
-          showSourceFilters();
           drawTimeline();
           if (!pending) selectBar(bar, mic);
         }
@@ -786,60 +812,6 @@ function inheritedGlide() {
   entries.sort((a, b) => Number(b[0]) - Number(a[0]));
   return entries[0]?.[1] ?? active()?.glideMs ?? 0;
 }
-function showReview(section) {
-  const review = section?.review || {},
-    analysis = section?.lyricAnalysis || {};
-  $('lyric-review').hidden = !section;
-  if (!section) return;
-  $('moods').value = (review.mood || analysis.mood || []).join(', ');
-  $('themes').value = (review.themes || analysis.themes || []).join(', ');
-  const reviewed = Object.keys(review).length > 0 || analysis.confidence === 'reviewed';
-  $('tag-evidence').textContent =
-    (reviewed
-      ? 'Reviewed tags'
-      : analysis.confidence === 'inferred'
-        ? 'Suggested tags'
-        : 'No confident automatic tags') +
-    (analysis.evidence?.length ? ' · ' + analysis.evidence.join(', ') : '');
-  $('reset-tags').disabled = !reviewed;
-  $('tag-status').textContent = '';
-}
-async function saveReview(reset = false) {
-  const section = selectedSection(),
-    source = picked?.source;
-  if (!section || !source) return;
-  const tags = (id) => [
-    ...new Set(
-      $(id)
-        .value.split(',')
-        .map((t) => t.trim().toLocaleLowerCase())
-        .filter(Boolean),
-    ),
-  ];
-  const data = reset ? { reset: true } : { mood: tags('moods'), themes: tags('themes') };
-  $('save-tags').disabled = true;
-  $('reset-tags').disabled = true;
-  try {
-    const result = await request('section-reviews', { song: source.id, section: section.id, ...data });
-    if (reset) delete section.review;
-    else section.review = { mood: data.mood, themes: data.themes };
-    if (result.lyricAnalysis) section.lyricAnalysis = result.lyricAnalysis;
-    else {
-      // Read the current review independently of the editor's saved musical snapshot.
-      const fresh = await request('songs/' + enc(source.id) + '?arrangement=' + enc(source.arrangement));
-      section.lyricAnalysis = fresh.sections.find((s) => s.id === section.id)?.lyricAnalysis;
-    }
-    if (selectedSection() === section) {
-      showReview(section);
-      $('tag-status').textContent = reset ? 'Using automatic tags.' : 'Tags saved for this lyric section.';
-    }
-    if (source.id === song.id) await matchSong(false);
-  } finally {
-    $('save-tags').disabled = false;
-    const current = selectedSection();
-    $('reset-tags').disabled = !current?.review && current?.lyricAnalysis?.confidence !== 'reviewed';
-  }
-}
 function showSheetNote() {
   const source = picked?.source,
     line = source?.voices.find((v) => v.id === $('voice').value);
@@ -893,7 +865,6 @@ function drawInspector() {
   $('audition').disabled = !section || !voices.length;
   $('hear-guide').hidden = !section || !source?.stemStatus?.guide;
   showSheetNote();
-  showReview(section);
   $('add').disabled = !section || !voices.length || !song.parts.length;
   $('add').textContent = targetRange ? 'Place in ' + targetRange.label : 'Place at bar ' + number(bar);
   $('place-choice').disabled = $('add').disabled;
@@ -1031,59 +1002,23 @@ function drawReturns() {
   $('returns').hidden = !bars.length;
 }
 let searchTimer;
-function showSourceFilters() {
-  const filter = $('source-filter'),
-    previous = filter.value;
-  for (const option of filter.querySelectorAll('[data-source]')) option.remove();
-  const used = new Set(draft.parts.map((p) => p.sourceSong));
-  for (const id of used) {
-    if (id === song.id || !sources.has(id)) continue;
-    const option = opt('Vocal source · ' + sources.get(id).title, 'donor:' + id);
-    option.dataset.source = id;
-    filter.append(option);
-  }
-  if (previous && [...filter.options].some((o) => o.value === previous)) filter.value = previous;
-  const only = used.size === 1 ? [...used][0] : null;
-  if (only && only !== song.id && filter.value === 'current') filter.value = 'donor:' + only;
-}
 function refreshSections() {
   clearTimeout(searchTimer);
   const token = ++searchGeneration;
-  const query = searchKey($('lyrics-search').value).trim(),
-    filter = $('source-filter').value;
-  const local =
-    filter === 'current' ? song : filter.startsWith('donor:') ? sources.get(filter.slice(6)) : null;
-  if (local) {
-    const hits = local.sections.filter((s) =>
-      matchesText(query, s.label + ' ' + s.text + ' ' + local.title + ' ' + local.artist),
-    );
-    showResults(hits.map((s) => ({ ...s, song: local.id, title: local.title, artist: local.artist })));
-  } else {
-    searchTimer = setTimeout(
-      action(async () => {
-        const hits = await request(
-          'sections?q=' + enc(query) + (filter === 'favorites' ? '&favorites=1' : ''),
-        );
-        if (token === searchGeneration) showResults(hits);
-      }),
-      query ? 100 : 0,
-    );
-  }
+  const query = searchKey($('lyrics-search').value).trim();
+  searchTimer = setTimeout(
+    action(async () => {
+      const hits = await request('sections?q=' + enc(query));
+      if (token === searchGeneration) showResults(hits);
+    }),
+    query ? 100 : 0,
+  );
 }
 function showResults(rows) {
   const box = $('sections');
   choices.set(rows);
   $('section-count').textContent = rows.length + ' found';
-  if (!rows.length) {
-    const favorites = $('source-filter').value === 'favorites';
-    const hint =
-      favorites && !catalog.some((s) => s.favorite)
-        ? 'Star a lead recording with ☆ Top song to browse its vocal sections here.'
-        : favorites
-          ? 'No vocal sections in your top songs match this search.'
-          : 'No matching vocal sections.';
-    box.append(node('p', hint, 'muted'));
-  }
+  if (!rows.length) box.append(node('p', 'No matching vocal sections.', 'muted'));
 }
 prepareWorkspace(message);
 const choices = createChoiceList(
@@ -1178,6 +1113,7 @@ function updateTimelineClock(t) {
   }
 }
 function tick() {
+  mixer.update();
   updateKaraoke();
   if (!audio.paused && audioState) frameId = requestAnimationFrame(tick);
 }
@@ -1272,18 +1208,17 @@ async function playMix(replace = false) {
   const whole = $('range').value === 'whole';
   const selection = $('range').value === 'selection' ? targetRange : null;
   const first = whole ? 0 : (selection?.startBar ?? bar);
-  const end = whole ? count() : (selection?.endBar ?? Math.min(count(), bar + num('range'))),
-    solo = num('solo') || null;
+  const end = whole ? count() : (selection?.endBar ?? Math.min(count(), bar + num('range')));
   const start = whole ? 0 : Math.max(0, song.bars[first]);
   const current =
     !audio.ended && (whole || replace) && position < Math.min(song.seconds, song.bars[end])
       ? Math.max(0, position - start)
       : 0;
-  const selected = { draft, first, end, solo };
+  const selected = { draft, first, end };
   if (whole && versionId && !edited.has(draft)) {
-    const url = 'api/versions/' + enc(versionId) + '/mix.mp3' + (solo ? '?solo=' + solo : '');
+    const url = 'api/versions/' + enc(versionId) + '/mix.mp3';
     await startAudio('mix', { url, start, first, end }, current);
-  } else if (whole && !solo && draft.previewAudio) {
+  } else if (whole && draft.previewAudio) {
     await startAudio('mix', { url: draft.previewAudio, start, first, end }, current);
   } else {
     await startAudio(
@@ -1333,7 +1268,6 @@ async function playFromSection(section) {
   focusTarget('section', section.id);
   displayTime(section.start);
   $('range').value = 'whole';
-  $('solo').value = '';
   await playMix();
 }
 async function chooseMatch() {
@@ -1362,7 +1296,8 @@ async function chooseMatch() {
       if (controller.signal.aborted) return;
       if (baseSources.get(base.song)?.revision !== row.leadRevision)
         throw Error('This saved grid has changed. Open the current song to match this mic.');
-      const keep = base.parts.filter(p => p.mic !== reference.mic);
+      const keep = base.parts;
+      placeRange(keep, { mic: reference.mic }, reference.firstBar ?? 0, reference.endBar ?? count(), true);
       const keptIds = new Set(keep.map(p => p.sourceSong));
       if (keptIds.has(donor) && base.sourceRevisions?.[donor] && base.sourceRevisions[donor] !== row.sourceRevision)
         throw Error('Another mic uses an older edition of this recording.');
@@ -1415,7 +1350,6 @@ $('favorite').onclick = action(async () => {
   try {
     await request('favorites', { song: current.id, favorite: !current.favorite });
     current.favorite = !current.favorite;
-    if ($('source-filter').value === 'favorites') refreshSections();
   } finally {
     favorites();
   }
@@ -1463,7 +1397,7 @@ addEventListener('resize', () => {
     drawTimeline();
   }
 });
-$('lyrics-search').oninput = $('source-filter').onchange = refreshSections;
+$('lyrics-search').oninput = refreshSections;
 $('seek').oninput = () => {
   const seek = num('seek');
   if (audioState && audioState.kind !== 'phrase') {
@@ -1488,14 +1422,9 @@ $('stop').onclick = () => {
 };
 $('audition').onclick = action(() => playPhrase());
 $('hear-guide').onclick = action(() => playPhrase(true));
-$('save-tags').onclick = action(() => saveReview(false));
-$('reset-tags').onclick = action(() => saveReview(true));
 $('loop').onchange = () => {
   if (audioState?.kind === 'mix') audio.loop = $('loop').checked;
 };
-$('solo').onchange = action(async () => {
-  if (audioState?.kind === 'mix') await playMix(true);
-});
 $('range').onchange = action(async () => {
   if (audioState?.kind === 'mix') await playMix();
 });
@@ -1692,17 +1621,12 @@ function renderLeadLayout() {
   }
   for (const option of $('mic').options) option.disabled = leads.includes(Number(option.value));
 }
-function populateTargets() {
+function populateTargets(groups) {
   targets.section.clear();
   targets.pattern.clear();
   for (const s of song.sections) targets.section.set(s.id, s);
-  const names = new Map(song.parts.map((p) => [p.id, p.label]));
-  (song.patterns || []).forEach((pattern, i) => {
-    const label = pattern.instruments.map((id) => names.get(id) || id).join(' + ') || 'Pattern ' + (i + 1);
-    for (const hit of pattern.hits)
-      if (hit >= 0 && hit + pattern.length <= count())
-        targets.pattern.set(i + '-' + hit, { label, startBar: hit, endBar: hit + pattern.length });
-  });
+  for (const group of groups)
+    for (const run of group.runs) targets.pattern.set(run.id, run);
   clearTarget();
 }
 function markTarget(kind, id) {

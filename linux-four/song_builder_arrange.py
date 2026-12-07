@@ -1,7 +1,10 @@
 """Build full performances from rhythm-ranked vocal donors on the lead recording's bar clock."""
 
 from collections import Counter
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from math import ceil, floor
+
+from song_builder_passages import section_index
 
 from song_builder_match import _groups, coverage, musical_regions
 from song_builder_rhythm import rank_donors, rank_phrases, singer_window
@@ -63,24 +66,43 @@ def regions(song, instruments):
     yield from musical_regions(song, set(instruments), preferred=8)
 
 
-def rank_mic_donors(target, profiles, ids, pace_scale):
+def rank_mic_donors(target, profiles, ids, pace_scale, first_bar=0, end_bar=None):
     # A recording that suits the chorus can still be unusable in the intro.
     # Audition typical, sparse and busy passages. The chosen donor is then
     # tested again in every actual region, with singer timing across seams.
     starts = sorted({n[0] for t in target["parts"] if t["id"] in ids for n in t["notes"] if n[3] > 0})
     grid = target["bars"]
     passages = []
+    stop = len(grid)-1 if end_bar is None else end_bar
     for first, end in regions(target, ids):
-        n = bisect_left(starts, grid[end]) - bisect_left(starts, grid[first])
-        if n:
-            passages.append((n/(end-first), first, end))
+        first, end = max(first_bar, first), min(stop, end)
+        if first >= end:
+            continue
+        lo, hi = bisect_left(starts, grid[first]), bisect_left(starts, grid[end])
+        if lo < hi:
+            first = max(first, bisect_right(grid, starts[lo]) - 1)
+            end = min(end, bisect_right(grid, starts[hi-1]))
+            passages.append(((hi-lo)/(end-first), first, end))
     if not passages:
         return []
     passages.sort()
     samples = {passages[i][1:] for i in (len(passages)//4, len(passages)//2, 3*len(passages)//4)}
     best, totals = {}, Counter()
     for first, end in sorted(samples):
-        for row in rank_donors(target, profiles, None, ids, first, end, pace_scale):
+        rows = rank_donors(target, profiles, None, ids, first, end, pace_scale, placement=True)
+        # Try the complete verse or chorus across the next pattern marker
+        # before scoring a recording solely on its short fallback.
+        extended = min(stop, first+32)
+        if extended > end:
+            whole = {row["id"] for row in rows if row["passageKind"] != "fragment"}
+            longer = rank_donors(target, [p for p in profiles if p["id"] not in whole], None,
+                                 ids, first, extended, pace_scale, placement=True)
+            by_id = {r["id"]: r for r in rows}
+            for row in longer:
+                if row["id"] not in by_id or row["passageKind"] != "fragment":
+                    by_id[row["id"]] = row
+            rows = by_id.values()
+        for row in rows:
             key = row["id"]
             totals[key] += row["score"]
             if key not in best or row["score"] > best[key]["score"]:
@@ -89,13 +111,13 @@ def rank_mic_donors(target, profiles, ids, pace_scale):
                    for key,row in best.items()), key=lambda row: -row["score"])
 
 
-def matched_lane(target, donor, profile, mic, tracks, focus=None, pace_scale=1):
+def matched_lane(target, donor, profile, mic, tracks, focus=None, pace_scale=1, first_bar=0, end_bar=None):
     ids = [t["id"] for t in tracks]
-    sections = {s["id"]: s for s in donor["sections"]}
+    sections = section_index(donor)
     remembered = {}
     previous = None
     last_attacks = None
-    attacks = {(p["section"], p["voice"]): p["attacks"] for p in profile["phrases"]}
+    phrases = {(p["section"], p["voice"]): p for p in profile["phrases"]}
     parts = []
     total = len(target["bars"]) - 1
     windows = list(regions(target, ids))
@@ -110,12 +132,31 @@ def matched_lane(target, donor, profile, mic, tracks, focus=None, pace_scale=1):
             windows = list(zip(ordered, ordered[1:]))
             forced = (lo, hi)
     def timing(row, first, end, previous):
-        pattern = attacks.get((row["section"], row["voice"]))
-        if pattern is None:
+        phrase = phrases.get((row["section"], row["voice"]))
+        if phrase is None:
             return None
-        return singer_window(target, pattern, first, end, row["rate"], row["phaseBeats"], True, previous)
+        return singer_window(target, phrase["attacks"], first, end, row["rate"], row["phaseBeats"], True, previous)
 
-    for first, end in windows:
+    grid = target["bars"]
+    active = set()
+    for track in tracks:
+        for a,b,_,velocity in track["notes"]:
+            if velocity and b > a:
+                active.update(range(max(0, bisect_right(grid,a)-1), min(total,bisect_left(grid,b))))
+    edges = sorted({end for _,end in windows})
+    first = first_bar
+    limit = total if end_bar is None else end_bar
+    while first < limit:
+        if first not in active:
+            first += 1
+            continue
+        stop = first+1
+        while stop < limit and stop in active:
+            stop += 1
+        # A source can end between target markers. Keep the next singer on the
+        # same pattern through at least four bars if the carrier continues.
+        pivot = first if forced and first < forced[1] else min(stop-1, first+3)
+        end = min(stop, edges[bisect_right(edges, pivot)])
         target_section = max(
             target["sections"],
             key=lambda s: min(s["endBar"], end) - max(s["startBar"], first),
@@ -144,17 +185,45 @@ def matched_lane(target, donor, profile, mic, tracks, focus=None, pace_scale=1):
                 score += 0.10
             if pattern == previous:
                 score += 0.065
-            return score - 0.055 * abs(source_position - first / total)
+            return (row["passageKind"] != "fragment", score - 0.055 * abs(source_position - first / total))
 
         best = focus["match"] if (first, end) == forced else None
+        if best is not None:
+            source_phrase = phrases.get((best["section"], best["voice"]))
+            if source_phrase is None or (source_phrase["sungBounds"][1]/best["rate"] + best["phaseBeats"]/4 > end-first+1e-7
+                    or (best["passageKind"] == "fragment" and end-first < max(4,2*best["sourceBars"]/best["rate"]))):
+                best = None
         if best is None or timing(best, first, end, last_attacks) is None:
-            options = rank_phrases(target, profile, limit=None, instrument_ids=scored_ids,
-                                   first_bar=first, end_bar=end, previous=last_attacks, pace_scale=pace_scale)
-            best = max(options, key=merit, default=None)
+            def options(limit):
+                return rank_phrases(target, profile, limit=None, instrument_ids=scored_ids,
+                                    first_bar=first, end_bar=limit, previous=last_attacks,
+                                    pace_scale=pace_scale, placement=True)
+            best = max(options(end), key=merit, default=None)
+            # A complete verse may cross an eight-bar pattern marker. Allow the
+            # source to finish before falling back to a shorter loop.
+            if (best is None or best["passageKind"] == "fragment") and end < stop:
+                extended = min(first + 32, stop)
+                if forced and first < forced[0]:
+                    extended = min(extended, forced[0])
+                if extended > end:
+                    longer = max(options(extended), key=merit, default=None)
+                    if longer and (best is None or longer["passageKind"] != "fragment"):
+                        best, end = longer, extended
         if best is None:
+            first = end
             continue
+        # End after complete passes. The next choice can begin on the next bar
+        # even when a source verse is shorter than the target pattern.
+        phrase = phrases[best["section"], best["voice"]]
+        period = best["sourceBars"]/best["rate"]
+        release = phrase["sungBounds"][1]/best["rate"] + best["phaseBeats"]/4
+        passes = max(1, 1 + floor((end-first-release+1e-7)/period))
+        if (first, end) != forced:
+            sung_bars = ceil(release + (passes-1)*period - 1e-7)
+            end = min(end, first + max(4 if best["passageKind"] == "fragment" else 1, sung_bars))
         checked = timing(best, first, end, last_attacks)
         if checked is None or checked[0][1] is None:
+            first = end
             continue
         last_attacks = checked[1]
         key = best["section"]
@@ -171,7 +240,8 @@ def matched_lane(target, donor, profile, mic, tracks, focus=None, pace_scale=1):
                 voice=best["voice"],
                 instruments=ids,
                 mode="gated",
-                repeat=True,
+                repeat=passes > 1,
+                sourcePasses=passes,
                 rate=best["rate"],
                 offsetBeats=best["phaseBeats"],
                 singerFit={k: best[k] for k in ("originalSpeed", "meterFit", "wordsPerBar", "repetition", "leadConflict")},
@@ -181,6 +251,7 @@ def matched_lane(target, donor, profile, mic, tracks, focus=None, pace_scale=1):
                 delay={"beats": 0, "decay": 0},
             )
         )
+        first = end
     if not parts:
         raise NoPlayableMatch(f"No singable passage for mic {mic}.")
     return parts

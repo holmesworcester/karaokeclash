@@ -13,7 +13,7 @@ import zlib
 from song_builder_audio import render_preview
 
 # A ranking change should not re-encode an identical mix or re-index its MIDI.
-MATCH_REVISION = "per-mic-singer-fit-2"
+MATCH_REVISION = "vocal-passages-2"
 MIX_REVISION = PATTERN_REVISION = "musical-phrases-3"
 
 
