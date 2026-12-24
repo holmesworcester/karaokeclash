@@ -83,6 +83,14 @@ def tap(widget, serial, held=0):
 
 
 class PlaylistDesk(unittest.TestCase):
+    def setUp(self):
+        # Window destruction flushes session data. Catch writes outside a
+        # test's own state patch, even when run directly without the launcher.
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        guard = folder / "outside-session.json"
+        self.enterContext(patch("desk.STATE", guard))
+        self.addCleanup(lambda: self.assertFalse(guard.exists(), "Leaked a test session on close"))
+
     def fader_pixels(self, fader):
         width, height = fader.get_allocated_width(), fader.get_allocated_height()
         image = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
@@ -311,7 +319,6 @@ class PlaylistDesk(unittest.TestCase):
 
     def test_previous_restarts_then_steps_back_and_next_always_advances(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.windows = self.enterContext(ExitStack())
         songs = {}
         for name, level in (("Alpha", 400), ("Bravo", 800)):
             songs[name] = dict(id=name, title=name, label=name, track=name, bpm=120,
@@ -325,6 +332,7 @@ class PlaylistDesk(unittest.TestCase):
         self.enterContext(patch("desk.catalog", return_value=songs))
         self.enterContext(patch("desk.playback_files", side_effect=lambda s: (root/(s["id"]+".wav"),)*2))
         self.enterContext(patch.object(DeskAudio, "resources"))
+        self.windows = self.enterContext(ExitStack())
         d = self.desk()
         d.tempo.set_value(120)
         q = d.playlist
