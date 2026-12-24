@@ -117,6 +117,7 @@ def arrange(desk, outer, header, import_button):
     desk.vocal_modes[3].bind_property("active", lead, "active",
                                       GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
     for widget in (desk.now, desk.time, desk.seek, Gtk.Label(label="Lead vocal"), lead,
+                   desk.harmony_mixes[3].button("desk.harmony_mix"),
                    desk.midi_map.toggle, desk.settings_menu):
         header.pack_start(widget, widget is desk.seek, True, 2)
     outer.pack_start(header, False, False, 0)

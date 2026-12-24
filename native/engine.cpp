@@ -563,6 +563,9 @@ void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int 
     d.maxLiftDB = v[12];
     d.floorDB = v[13];
 }
+void desk_harmony_mix(Engine *e, int lane, float db, float pan, float width) {
+    if (lane >= 0 && lane < int(lanes)) e->mix.lane[lane].harmonyMix.set(db, pan, width);
+}
 void desk_live_vocals(Engine *e,int i,float ms,int harmonize,unsigned scale) {
     auto &lane=e->mix.lane[i];
     lane.retuneMs=std::clamp(ms,0.f,400.f);

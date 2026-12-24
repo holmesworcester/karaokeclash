@@ -4,6 +4,7 @@
 #include "ScoredVoiceEffect.h"
 #include "Singer.h"
 #include "BackingHarmony.h"
+#include "HarmonyMix.h"
 #include "VocalDelay.h"
 #include <array>
 #include <map>
@@ -34,6 +35,7 @@ struct Lane {
     std::atomic<bool> addHarmony{true};
     bool wasTuned=false;
     BackingHarmony backingHarmony;
+    HarmonyMix harmonyMix;
     TechnologicVoice shifter;
     bool shifting = false, strict = false;
     ScoredVoiceEffect effect;
@@ -51,6 +53,7 @@ struct Lane {
     void prepare(double rate) {
         tuner.reset(lead_tuner_new(rate));
         backingHarmony.prepare(rate);
+        harmonyMix.prepare(rate);
         shifter.prepare(rate);
         effect.prepare(rate);
         compressor.prepare(rate);
@@ -143,6 +146,7 @@ struct FourMixer {
                 l.peak = 0;
                 l.wasTuned=false;
                 l.backingHarmony.stop();
+                l.harmonyMix.reset();
                 l.sourceGain = 0;
                 l.outputGain = l.volume.load();
                 continue;
@@ -251,7 +255,8 @@ struct FourMixer {
                 std::copy_n(audition.begin(), auditionFrames, l.signal.begin());
                 std::fill_n(side.begin(), auditionFrames, 0.f);
             }
-            for (unsigned i=0;i<n;++i) l.signal[i]+=backingVoice[i];
+            if (harmonize) l.harmonyMix.add(backingVoice.data(), l.signal.data(), side.data(), n);
+            else l.harmonyMix.reset();
             if (l.pulse) {
                 const float depth = l.knobs[0] * .01f, width = std::max(.02f, l.knobs[1] * .01f);
                 const float blend = l.knobs[2] * .01f;

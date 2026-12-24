@@ -111,7 +111,7 @@ class BuiltDesk(unittest.TestCase):
         mic = vowel(np.full(2 * RATE, 60.29))
         inputs = (FP * 4)()
         inputs[3] = mic.ctypes.data_as(FP)
-        def render():
+        def render(stereo=False):
             desk.audio.call("backing_enabled", False)
             desk.audio.call("live", 3, True)
             desk.audio.call("transport", 1, 0)
@@ -119,11 +119,27 @@ class BuiltDesk(unittest.TestCase):
             out = np.zeros((2, len(mic)), "f4")
             desk.audio.call("render", inputs, *(x.ctypes.data_as(FP) for x in out), len(mic))
             desk.audio.call("transport", 0, 0)
-            return out.mean(axis=0)
+            return out if stereo else out.mean(axis=0)
         def level(block, note):
             spectrum = abs(np.fft.rfft(block * np.hanning(len(block))))
             return max(spectrum[abs(np.fft.rfftfreq(len(block), 1 / RATE) - hz(note)) < 4])
         harmony = render()
+        targets = desk.midi_map.maps.controls
+        targets["desk.harmony_mix"].w.clicked()
+        pan = targets["mic.4.harmony_pan"].w
+        level_db = targets["mic.4.harmony_level_db"].w
+        self.assertTrue(pan.get_mapped())
+        pan.set_value(-100)
+        left, right = render(stereo=True)
+        section = slice(RATE//2, 3*RATE//4)
+        self.assertGreater(level(left[section], 64), 15 * level(right[section], 64))
+        level_db.set_value(-60)
+        muted, _ = render(stereo=True)
+        self.assertLess(level(muted[section], 64), .05 * level(left[section], 64))
+        self.assertAlmostEqual(pitch(muted[section]), 60, delta=.07)
+        pan.set_value(0)
+        level_db.set_value(0)
+        desk.harmony_mixes[3].popdown()
         control.set_active_id("autotune")
         self.assertEqual(desk.vocal_modes[3].get_active_id(), "autotune")
         tuned = render()

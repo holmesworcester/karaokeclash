@@ -68,6 +68,30 @@ class VoiceState(unittest.TestCase):
 
         return {w.get_name(): w for w in controls(self.desk.mic_setup)}
 
+    def test_lead_harmony_mix_opens_the_mapped_mic_controls_and_recalls_values(self):
+        desk = self.desk
+        controls = desk.midi_map.maps.controls
+        button = controls["desk.harmony_mix"].w
+        self.assertTrue(button.get_mapped())
+        button.clicked()
+        popup = desk.harmony_mixes[3]
+        self.assertIs(popup.get_relative_to(), button)
+        keys = ("harmony_level_db", "harmony_pan", "harmony_width")
+        for key, value in zip(keys, (4, -25, 65)):
+            slider = controls["mic.4." + key].w
+            self.assertTrue(slider.get_mapped())
+            self.assertEqual(slider.get_value(), 0)
+            slider.set_value(value)
+            self.assertEqual(desk.strips[3][key], value)
+            self.assertEqual(desk.strips[0][key], 0)
+        popup.popdown()
+        mic_button = controls["mic.4.harmony_mix"].w
+        mic_button.clicked()
+        self.assertIs(popup.get_relative_to(), mic_button)
+        desk.flush()
+        restored = self.open_desk()
+        self.assertEqual([restored.strips[3][key] for key in keys], [4, -25, 65])
+
     def test_live_vocal_defaults_and_per_mic_choices_survive_relaunch(self):
         widgets = self.vocal_widgets()
         for i in range(1, 5):

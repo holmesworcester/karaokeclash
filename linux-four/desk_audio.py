@@ -73,6 +73,7 @@ class DeskAudio(Audio):
             "chorale_ready": (I, (P, I)),
             "tal_ready": (I, (P, I)),
             "has_carrier": (I, (P, S)),
+            "harmony_mix": (None, (P, I, F, F, F)),
             "live_vocals": (None, (P, I, F, I, U)),
             "config": (None, (P, I, I, S, I, I, FP)),
             "live": (None, (P, I, I)),

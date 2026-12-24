@@ -28,6 +28,8 @@ def mic_render(
     lane=0,
     key_change=None,
     key_fields=None,
+    harmony_mix=None,
+    return_stereo=False,
 ):
     duration = len(mic) / RATE
     clip = dict(start=0.0, end=duration, bpm=120, track="recording", backingHarmonyMs=events)
@@ -43,6 +45,8 @@ def mic_render(
         values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
         audio.call("config", lane, 0, b"", mask if tune else 0, 0, values)
         audio.call("live_vocals", lane, ms, harmonize, mask)
+        if harmony_mix is not None:
+            audio.call("harmony_mix", lane, *harmony_mix)
         audio.call("master", 0.0, 0)
         stereo = np.zeros((2, len(mic)), "f4")
         mic = np.ascontiguousarray(mic, dtype="f4")
@@ -57,7 +61,7 @@ def mic_render(
                 audio.call("live_vocals", lane, ms, harmonize, mask)
             inputs[lane] = mic[a:].ctypes.data_as(FP)
             audio.call("render", inputs, *(x[a:].ctypes.data_as(FP) for x in stereo), b - a)
-        return stereo.mean(axis=0)
+        return stereo if return_stereo else stereo.mean(axis=0)
     finally:
         audio.close()
 
@@ -94,6 +98,32 @@ class LiveHarmonies(unittest.TestCase):
             self.assertAlmostEqual(pitch(wet[int(a * RATE) : int(b * RATE)]), expected, delta=0.35)
         for a, b in ((0.02, 0.18), (0.865, 0.94), (1.57, 1.95)):
             self.assertLess(np.max(abs(wet[int(a * RATE) : int(b * RATE)])), 0.0001)
+
+    def test_harmony_level_pan_and_width_on_the_stereo_return(self):
+        # A lead with a changing recorded interval and silence at both ends.
+        mic = .45 * vowel(np.full(RATE, 60.12))
+        events = [[120, 460, [4]], [460, 850, [7]]]
+        def render(mix, enabled=True):
+            return mic_render(mic, events, lane=2, harmonize=enabled, harmony_mix=mix, return_stereo=True)
+
+        dry = render((0, 0, 0), False)
+        center = render(None) - dry
+        np.testing.assert_allclose(center[0], center[1], atol=1e-7)
+        self.assertGreater(np.max(abs(center)), .005)
+        for db in (-12, 6, 12):
+            np.testing.assert_allclose(render((db, 0, 0)) - dry, center * 10**(db/20), atol=2e-6)
+        np.testing.assert_allclose(render((-60, .5, 1)), dry, atol=1e-7)
+        np.testing.assert_allclose(render((12, 1, 1), False), dry, atol=1e-7)
+        for position, audible in ((-1, 0), (1, 1)):
+            wet = render((0, position, 1)) - dry
+            np.testing.assert_allclose(wet[1-audible], 0, atol=1e-7)
+            np.testing.assert_allclose(wet[audible], np.sqrt(2) * center[0], atol=2e-6)
+        wide = render((0, 0, 1)) - dry
+        np.testing.assert_allclose(wide.mean(axis=0), center[0], atol=2e-7)
+        self.assertGreater(np.linalg.norm(wide[1] - wide[0]), .3 * np.linalg.norm(center[0]))
+        for channel in wide:
+            np.testing.assert_allclose(channel[:RATE//10], 0, atol=1e-7)
+            np.testing.assert_allclose(channel[-RATE//10:], 0, atol=1e-7)
 
     def test_consonant_keeps_its_backing_note_and_quiet_breath_keeps_its_rest(self):
         from tempfile import TemporaryDirectory

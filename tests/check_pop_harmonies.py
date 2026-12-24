@@ -64,6 +64,17 @@ def main():
     tuned = mic_render(mic, chart, key="Gb major", harmonize=False)
     together = mic_render(mic, chart, key="Gb major")
     harmony = together - tuned
+    # Render the recorded lead through the stereo mix. Measure the isolated
+    # return against the original center setting at the same backing notes.
+    wide = mic_render(mic, chart, key="Gb major", harmony_mix=(3, 0, .8), return_stereo=True) - tuned
+    folded = wide.mean(axis=0)
+    side = (wide[1] - wide[0]) / 2
+    gain_db = float(20 * np.log10(np.linalg.norm(folded) / np.linalg.norm(harmony)))
+    side_db = float(20 * np.log10(np.linalg.norm(side) / np.linalg.norm(folded)))
+    mono_error = float(np.max(abs(folded - harmony * 10**(3/20))))
+    save(out / "pop-stereo-mix.json", dict(measuredGainDb=gain_db, sideToMidDb=side_db,
+                                            peakMonoError=mono_error))
+    assert abs(gain_db - 3) < .05 and side_db > -20 and mono_error < .001, (gain_db, side_db, mono_error)
     results = [
         dict(seconds=t, target=target,
              recorded=measured_note(takes["backing"], t), rendered=measured_note(harmony, t))

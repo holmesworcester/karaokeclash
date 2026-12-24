@@ -35,6 +35,7 @@ from song_builder_store import DEFAULT_VOCAL_MODE, VOCAL_MODES
 import song_builder_desk
 from test_mode import TestMode, VOCAL_SOURCES
 from dial import Dial
+from harmony_mix import HarmonyMix, mix_values
 from dj_controls import DjControls
 from mic_mix import COMPRESSOR_FIELDS
 from tal_controls import TalControls, TITLES
@@ -115,6 +116,7 @@ def strip(lyrics):
         anchor="autotune",
         vocal_mode=DEFAULT_VOCAL_MODE,
         retune_ms=40,
+        **mix_values({}),
         playback_mode="full",
         midi_version="all",
         midi_hold=False,
@@ -177,6 +179,7 @@ def settings():
                                    "autotune" if s.get("harmonize") is False else DEFAULT_VOCAL_MODE)
             s.pop("autotune", None)
             s.pop("harmonize", None)
+            s.update(mix_values(s))
             ms = s.get("retune_ms", 40)
             s["retune_ms"] = max(0, min(400, ms)) if isinstance(ms, (float, int)) else 40
             s["anchor"] = "autotune" if s["vocal_mode"] != "off" else "natural"
@@ -308,6 +311,7 @@ class Desk:
         self.bar_pairs = {}
         self.hear_modes = []
         self.vocal_modes = []
+        self.harmony_mixes = []
         self.pair_controls = []
         self.source_buttons = {}
         self.mix_controls = {}
@@ -1081,6 +1085,9 @@ class Desk:
         presets.attach_control("retune_ms", retune)
         vocals.add(Gtk.Label(label="Retune"))
         vocals.add(retune)
+        harmony_mix = HarmonyMix(self, i, presets)
+        self.harmony_mixes.append(harmony_mix)
+        vocals.add(harmony_mix.button(f"mic.{i+1}.harmony_mix"))
         rack.pack_start(vocals, False, False, 0)
         vocoder = VocoderControls(MIC_NAMES[i], i, s, self.audio, presets, self.save)
         self.vocoder_panels.append(vocoder)
