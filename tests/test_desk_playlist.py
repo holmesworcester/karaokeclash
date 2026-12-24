@@ -83,8 +83,15 @@ def tap(widget, serial, held=0):
 
 
 class PlaylistDesk(unittest.TestCase):
-    def test_volume_faders_show_the_mic_color_and_level(self):
-        from audience import MIC_COLORS
+    def fader_pixels(self, fader):
+        width, height = fader.get_allocated_width(), fader.get_allocated_height()
+        image = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+        fader.draw(cairo.Context(image))
+        image.flush()
+        return np.frombuffer(image.get_data(), dtype=np.uint8).reshape(height, width, 4)[..., 2::-1] / 255
+
+    def test_fader_tracks_meter_each_input_under_the_volume_handle(self):
+        from mic_fader import FLOOR, ZONES
 
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
@@ -92,24 +99,98 @@ class PlaylistDesk(unittest.TestCase):
         self.enterContext(patch.object(DeskAudio, "resources"))
         self.windows = self.enterContext(ExitStack())
         desk = self.desk()
+        faders = desk.mic_mix.volumes
+        for lane in range(3):
+            desk.audio.call("live", lane, 1)
+        # The fourth mic hears a loud singer with Live off.
+        levels, shown = (-50, -20, -1, -6), (-50, -20, -1, FLOOR)
+        frames = 4800
+        tone = np.sin(2 * np.pi * 480 * np.arange(frames) / 48000)
+        signals = np.array([10**(level / 20) * tone for level in levels], "f4")
 
-        for level in (0, 100, 200):
-            for fader in desk.mic_mix.volumes:
-                fader.set_value(level)
+        def feed(signals):
+            inputs = (FP * 4)(*(lane.ctypes.data_as(FP) for lane in signals))
+            left, right = np.zeros((2, frames), "f4")
+            desk.audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), frames)
+            desk.tick()
+
+        for volume in (0, 100, 200):
+            for fader in faders:
+                fader.set_value(volume)
             pump()
-            for color, fader in zip(MIC_COLORS, desk.mic_mix.volumes):
-                width, height = fader.get_allocated_width(), fader.get_allocated_height()
-                image = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
-                fader.draw(cairo.Context(image))
-                image.flush()
-                pixels = np.frombuffer(image.get_data(), dtype=np.uint32).reshape(height, -1) & 0xffffff
-                self.assertGreater(np.count_nonzero(pixels == color), width * height / 3)
-                base = np.array([(color >> shift) & 255 for shift in (16, 8, 0)])
-                for y, filled in ((height // 4, level == 200), (height * 3 // 4, level >= 100)):
-                    value = int(pixels[y, width // 2])
-                    actual = [(value >> shift) & 255 for shift in (16, 8, 0)]
-                    expected = base + (255 - base) * .48 if filled else base * .55
-                    np.testing.assert_allclose(actual, expected, atol=1)
+            feed(signals)
+            for fader, level in zip(faders, shown):
+                with self.subTest(fader=fader.get_name(), volume=volume):
+                    self.assertAlmostEqual(fader.level, level, delta=.1)
+                    pixels = self.fader_pixels(fader)
+                    np.testing.assert_allclose(pixels[1, 1], fader.color, atol=.01)
+                    x, top, width, height = fader.track()
+                    # The track's edge column is covered only by the handle.
+                    # At either end the handle sits partly beyond the track.
+                    column = pixels[top:top + height, x + 1]
+                    white = column.min(axis=1) > .9
+                    handle = np.flatnonzero(white)
+                    self.assertTrue(2 <= len(handle) <= 8, handle)
+                    self.assertAlmostEqual(handle.mean() / height, 1 - volume / 200, delta=.06)
+                    clear = np.ones(height, bool)
+                    clear[max(0, handle[0] - 2):handle[-1] + 3] = False
+                    y = np.arange(height) + .5
+                    lit = y > height * level / FLOOR
+                    edge = abs(y - height * level / FLOOR) < 3
+                    np.testing.assert_array_equal((column.max(axis=1) > .5)[clear & ~edge], lit[clear & ~edge])
+                    if level > FLOOR:
+                        color = [color for start, color in ZONES if start <= level][-1]
+                        peak = np.flatnonzero(lit & clear)[0]
+                        if peak < height * level / FLOOR + 3:
+                            np.testing.assert_allclose(column[peak + 1], color, atol=.01)
+        # A pause drops the bar while its peak line stays, then the line follows.
+        for _ in range(200):
+            feed(np.zeros_like(signals))
+        self.assertEqual(faders[1].level, FLOOR)
+        self.assertAlmostEqual(faders[1].held, -20, delta=.1)
+        faders[1].show_level(0, faders[1].held_at + 2)
+        self.assertEqual(faders[1].held, FLOOR)
+
+    def test_lead_selector_changes_the_rendered_harmony_while_the_fader_meters_input(self):
+        from clip_clock import ClipClock
+        from test_backing_harmonies import RATE, hz, vowel
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
+        self.enterContext(patch("desk.catalog", return_value={}))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        self.windows = self.enterContext(ExitStack())
+        desk = self.desk()
+        lead = desk.midi_map.maps.controls["desk.lead_vocal_mode"].w
+        self.assertTrue(lead.get_mapped())
+        self.assertEqual(lead.get_active_id(), "autoharmony")
+        mic = vowel(np.full(RATE, 60.0))
+        clip = dict(start=0., end=1., bpm=120, track="recording", key="C major",
+                    backingHarmonyMs=[[0, 1000, [4]]])
+        gold = 3
+        inputs = (FP * 4)()
+        inputs[gold] = mic.ctypes.data_as(FP)
+        levels = {}
+        for mode in ("autoharmony", "autotune", "off"):
+            lead.set_active_id(mode)
+            self.assertEqual(desk.vocal_modes[gold].get_active_id(), mode)
+            desk.audio.prepare_track(np.zeros(2 * RATE, "i2"), None, clip)
+            desk.audio.call("stage_clock", *desk.audio.clock_args(ClipClock(clip)))
+            desk.audio.call("launch_at", -1, 0)
+            desk.audio.call("transport", 0, 1)
+            desk.audio.call("live", gold, 1)
+            left, right = np.zeros((2, RATE), "f4")
+            desk.audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), RATE)
+            desk.tick()
+            self.assertAlmostEqual(desk.mic_mix.volumes[gold].level, 20*np.log10(abs(mic).max()), delta=.2)
+            # Measure the extracted major third apart from the lead and its overtones.
+            settled = (left + right)[RATE // 2:] * np.hanning(RATE // 2)
+            freq = np.fft.rfftfreq(len(settled), 1/RATE)
+            spectrum = abs(np.fft.rfft(settled))
+            self.assertGreater(spectrum[abs(freq - hz(60)) < 4].max(), 5.)
+            levels[mode] = spectrum[abs(freq - hz(64)) < 4].max()
+        self.assertGreater(levels["autoharmony"], 5.)
+        self.assertLess(max(levels["off"], levels["autotune"]), levels["autoharmony"] * .02)
 
     def test_default_knobs_fit_under_playlist_as_window_resizes(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())

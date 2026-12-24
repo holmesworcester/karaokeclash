@@ -1893,7 +1893,9 @@ class Desk:
             update_label(
                 hear, "Stop sample" if self.audio.call("hearing", i) else "Hear"
             )
-            meter.set_value(10 * min(1.0, self.audio.call("peak", i)))
+            peak = self.audio.call("peak", i)
+            meter.set_value(10 * min(1.0, peak))
+            self.mic_mix.volumes[i].show_level(peak)
             status = self.worker_status[i]
             if self.strips[i]["voice"] == CHORD_TUNE and not self.audio.call("chorale_ready", i):
                 status = "Chorale VST3 unavailable · muted"

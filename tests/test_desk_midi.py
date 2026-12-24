@@ -251,6 +251,8 @@ class VirtualDesk(unittest.TestCase):
         keyboard = Controller(lib, "Virtual keyboard", sound=True)
         self.addCleanup(keyboard.close)
         desk.voice(0, TAL_VOCODER)
+        # The sample-by-sample gain check uses the keyboard tone as its phase reference.
+        desk.vocal_modes[0].set_active_id("off")
         desk.ceiling.set_value(-1)
         ui.maps.controls["mic.1.compressor.enabled"].w.set_active(False)
         gain = desk.vocoder_panels[0].source

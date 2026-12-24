@@ -35,6 +35,8 @@ The desk reads the Song Builder SQLite store at `KARAOKE_SONG_BUILDER_DB`, defau
 
 Below the playlist, the output ceiling, tempo and master mute stay on the left. The default knobs control backing-track DJ EQ and filter, the primary lead mic, and the backing mics together. A version with authored knobs displays those controls in its saved order. In MIDI Zone’s Song Builder, open **Performance knobs & MIDI** to set their starting values and controller assignments. **MIDI Map** on the desk also learns hardware keys, CC and pitch bend. Global mappings and mic levels stay with the desk when the song changes. F11 toggles fullscreen.
 
+Each fader’s track is also that mic’s level meter. It shows the input peak from −60 to 0 dBFS, before the fader and effects, and holds the last peak for about a second. It needs **Live** or **Hear** on that mic. Set the interface gain so singing fills more than half the track: yellow starts at −9 dBFS and red at −3 dBFS.
+
 The four mic faders use `mic.1.volume` through `mic.4.volume` (0–200%, unity at 100%). Linked backing controls use `mic.backing.reverb` and `mic.backing.compressor.{threshold,ratio,attack,release,max_lift,room_floor}`. A linked dial reads **Mixed** when its mics differ. The existing `mic.all.compressor.*` controls in Mic setup apply to all four mics.
 
 Run `mise run test-desk-playlist` for GTK gestures and native output on synthetic recordings. `mise run test-installed-playlist` exercises the same desk and its separate audience window on the installed library. The provisioned Song Builder library test saves a version in the browser with a desk already open, plays its mic parts and measures the rendered output.
