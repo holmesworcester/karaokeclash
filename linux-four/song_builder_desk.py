@@ -114,6 +114,7 @@ def prepare_version(path, version):
                           builderNotes=notes, builderEffects=effects, builderMic=mic or 4, builderLead=is_lead)
     first = next(iter(songs.values()))
     first["leadVocalMode"] = vocal_mode(draft)
+    first["leadVocalEngine"] = draft.get("vocalEngine")
     first["builderVersionName"] = draft["name"]
     first["performanceControls"] = draft.get("performanceControls", [])
     return songs
@@ -163,12 +164,15 @@ def activate(desk, songs, *, playlist=False, play=False):
             desk.songs.pop(key, None)
     desk.builder_songs.update(songs)
     desk.songs.update(songs)
-    lead_mode = next(iter(songs.values()))["leadVocalMode"]
+    version = next(iter(songs.values()))
+    lead_mode = version["leadVocalMode"]
     for key, song in songs.items():
         lane = song["builderMic"] - 1
         desk.strips[lane].update(lyrics=key, anchor="natural", voice=0 if song["builderLead"] else 1,
                                  midi_version="all", playback_mode="full", muted=False)
         if song["builderLead"]:
+            if version.get("leadVocalEngine"):
+                desk.vocal_engines[lane].set_active_id(version["leadVocalEngine"])
             desk.vocal_modes[lane].set_active_id(lead_mode)
             desk.strips[lane]["anchor"] = "natural" if lead_mode == "off" else "autotune"
     desk.refresh_lists()

@@ -161,6 +161,7 @@ class MicControls(unittest.TestCase):
         desk.bar_pairs = {}
         desk.hear_modes = []
         desk.vocal_modes = []
+        desk.vocal_engines = []
         desk.harmony_mixes = []
         desk.pitch_panels = []
         desk.midi_map = Mock()

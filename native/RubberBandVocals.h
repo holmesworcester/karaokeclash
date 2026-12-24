@@ -1,0 +1,109 @@
+#pragma once
+#include "LivePitch.h"
+#include "VocalPitch.h"
+
+// A reader owns its phase history until that singer takes a rest. Allocate all
+// readers before the audio callback, including those needed by later chords.
+class RubberBandVoice {
+    karaoke_four::LivePitch shifter;
+    bool active = false;
+public:
+    explicit RubberBandVoice(unsigned rate) : shifter(rate, 0, true) {}
+    void stop() { active = false; }
+    void render(const float *input, float *output, unsigned count, float steps) {
+        if (!active) shifter.reset();
+        active = true;
+        // Keep extreme instrumental parts within two octaves of the singer.
+        while (steps > 24) steps -= 12;
+        while (steps < -24) steps += 12;
+        // Half-cent resolution avoids resampling for inaudible tracker jitter.
+        const float quantized = std::round(steps * 200) / 200;
+        shifter.process(input, output, count, quantized, true);
+    }
+};
+
+class RubberBandTuning {
+    VocalPitch tracker;
+    RubberBandVoice lead;
+    std::array<RubberBandVoice,4> backing;
+    float rate;
+    int held = -1;
+    float correction = 0;
+    std::array<float,4> offsets{};
+
+    static int nearest(float pitch, unsigned mask) {
+        const int center = std::lround(pitch);
+        int best = center;
+        float distance = 128;
+        for (int note = center - 6; note <= center + 6; ++note) {
+            if (note < 0 || note > 127 || !(mask & (1u << (note % 12)))) continue;
+            float delta = std::abs(note - pitch);
+            if (delta < distance) {
+                best = note;
+                distance = delta;
+            }
+        }
+        return best;
+    }
+
+public:
+    explicit RubberBandTuning(unsigned hz)
+        : lead(hz), backing{RubberBandVoice(hz), RubberBandVoice(hz),
+                            RubberBandVoice(hz), RubberBandVoice(hz)}, rate(hz) {
+        tracker.prepare(hz);
+    }
+    void reset() {
+        tracker.reset();
+        lead.stop();
+        for (auto &voice : backing) voice.stop();
+        held = -1;
+        correction = 0;
+        offsets.fill(0);
+    }
+
+    // Read the uncorrected mic once for both the lead and all chart intervals.
+    void render(float *mic, float *mix, unsigned count, const std::array<int,4> &intervals,
+                unsigned mask, float retuneMs, bool tuneLead, float gain) {
+        tracker.observe(mic, count);
+        const float pitch = tracker.pitch();
+        const unsigned scale = tuneLead ? mask : 0xfff;
+        const float amount = retuneMs > 0 ? 1 - std::exp2(-1000.f * count / (rate * retuneMs)) : 1;
+        if (pitch >= 0) {
+            const int note = nearest(pitch, scale);
+            // Match the live chart reader's hysteresis through shallow vibrato.
+            if (held < 0 || !(scale & (1u << (held % 12))) ||
+                std::abs(pitch - held) >= std::abs(pitch - note) + .44f)
+                held = note;
+        } else {
+            held = -1;
+        }
+        float wet[64];
+        std::fill_n(mix, count, 0.f);
+        for (unsigned i = 0; i < backing.size(); ++i) {
+            const int interval = intervals[i];
+            if (interval == 128) {
+                backing[i].stop();
+                offsets[i] = 0;
+                continue;
+            }
+            float target = 0;
+            if (held >= 0) {
+                const float bend = tuneLead ? std::clamp(pitch - held, -.25f, .25f) : 0.f;
+                target = nearest(held + interval + bend, mask) - pitch - interval;
+            }
+            // A written interval changes immediately. Retune only its deviation.
+            offsets[i] += amount * (target - offsets[i]);
+            backing[i].render(mic, wet, count, interval + offsets[i]);
+            for (unsigned j = 0; j < count; ++j) mix[j] += gain * wet[j];
+        }
+        if (tuneLead) {
+            const float target = held >= 0 ? held - pitch : 0;
+            correction += amount * (target - correction);
+            lead.render(mic, wet, count, correction);
+            std::copy_n(wet, count, mic);
+        } else {
+            lead.stop();
+            correction = 0;
+        }
+    }
+};

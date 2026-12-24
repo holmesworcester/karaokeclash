@@ -33,7 +33,7 @@ struct Lane {
     std::unique_ptr<LeadTuner, decltype(&lead_tuner_free)> tuner{nullptr, lead_tuner_free};
     std::atomic<float> retuneMs{40};
     std::atomic<unsigned> harmonyMask{0xfff};
-    std::atomic<bool> addHarmony{true};
+    std::atomic<bool> addHarmony{true}, rubberBandTuning{false};
     bool wasTuned=false;
     BackingHarmony backingHarmony;
     HarmonyMix harmonyMix;
@@ -184,10 +184,13 @@ struct FourMixer {
             l.peak = std::max(peak, l.peak.load() * .95f);
             Block backingVoice{};
             const auto *line=clipHarmony[source];
-            const bool harmonize=l.addHarmony && line && !line->empty() && (live || id==0);
-            const bool tune=l.tuned && !tunesChord(voice) && l.tuner;
-            if (!harmonize) l.backingHarmony.stop();
-            if (tune && !l.wasTuned) lead_tuner_reset(l.tuner.get());
+            const bool harmonize=voice!=rubberChord && l.addHarmony && line && !line->empty() && (live || id==0);
+            const bool rubber=l.rubberBandTuning.load();
+            const bool tune=l.tuned && !tunesChord(voice) && (rubber || l.tuner);
+            const bool tuneletLead=tune && !rubber;
+            const bool runChart=harmonize || (rubber && tune);
+            if (!runChart) l.backingHarmony.stop();
+            if (tuneletLead && !l.wasTuned) lead_tuner_reset(l.tuner.get());
             double step=clipSpeed[source]/rate;
             for (unsigned pos=0; (harmonize || tune) && pos<n;) {
                 double at=clipTime[source]+pos*step, end=INFINITY;
@@ -196,14 +199,20 @@ struct FourMixer {
                 unsigned count=n-pos;
                 if (std::isfinite(end) && step>0)
                     count=unsigned(std::clamp(std::ceil((end-at)/step-1e-7),1.,double(count)));
-                if (harmonize)
-                    l.backingHarmony.render(l.signal.data()+pos,backingVoice.data()+pos,count,*line,
-                                            at,step,key ? key : l.harmonyMask.load(),l.retuneMs,tune);
-                if (tune) lead_tuner_render(l.tuner.get(),key ? key : l.mask.load(),l.retuneMs,
-                                            l.signal.data()+pos,count);
+                if (runChart) {
+                    // With no backing chart the same Rubber Band reader tunes just the lead.
+                    static const BackingLine empty;
+                    unsigned mask = tune && rubber ? l.mask.load() : l.harmonyMask.load();
+                    l.backingHarmony.render(l.signal.data()+pos,backingVoice.data()+pos,count,
+                                            harmonize ? *line : empty,at,step,key ? key : mask,
+                                            l.retuneMs,tune,rubber);
+                }
+                if (tuneletLead)
+                    lead_tuner_render(l.tuner.get(),key ? key : l.mask.load(),l.retuneMs,
+                                      l.signal.data()+pos,count);
                 pos+=count;
             }
-            l.wasTuned=tune;
+            l.wasTuned=tuneletLead;
             if (live && voice >= 3)
                 transform(j, l.signal.data(), n);
             const int steps = l.semitones.load();

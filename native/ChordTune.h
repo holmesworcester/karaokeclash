@@ -1,6 +1,7 @@
 #pragma once
 #include "Score.h"
 #include "ChoraleHarmony.h"
+#include "RubberBandChord.h"
 #include <memory>
 
 struct ScoreHarmony;
@@ -12,10 +13,15 @@ void score_harmony_render(ScoreHarmony *, const int notes[4], const float levels
                           float glideMs, float *mid, float *side, size_t frames);
 }
 
+constexpr int tunelet = -2, chorale = -4, rubberChord = -6;
+inline bool tunesChord(int voice) { return voice == tunelet || voice == chorale || voice == rubberChord; }
+
 class ChordTune {
     std::unique_ptr<ScoreHarmony, decltype(&score_harmony_free)> dsp{nullptr, score_harmony_free};
     std::array<int,4> assigned{};
-    ChoraleHarmony chorale;
+    ChoraleHarmony vstHarmony;
+    std::unique_ptr<RubberBandChord> rubber;
+    VocalPitch pitchTracker;
     size_t leadIndex=0, bassIndex=0;
 
     static int sounding(const std::vector<Note> &line, double time, size_t &index) {
@@ -23,18 +29,24 @@ class ChordTune {
         return n && time<n->end ? n->pitch : -1;
     }
 public:
-    void prepare(double rate) { dsp.reset(score_harmony_new(unsigned(rate))); }
-    void prepareChorale(unsigned rate) { chorale.prepare(rate); }
-    bool choraleReady() const { return chorale.ready(); }
-    void reset(bool vst) {
-        if (vst) chorale.reset();
+    void prepare(double hz) {
+        pitchTracker.prepare(hz);
+        dsp.reset(score_harmony_new(unsigned(hz)));
+        rubber = std::make_unique<RubberBandChord>(unsigned(hz));
+    }
+    void prepareChorale(unsigned rate) { vstHarmony.prepare(rate); }
+    bool choraleReady() const { return vstHarmony.ready(); }
+    void reset(int mode) {
+        if (mode == chorale) vstHarmony.reset();
+        else if (mode == rubberChord) rubber->reset();
         else if (dsp) score_harmony_reset(dsp.get());
+        pitchTracker.reset();
         assigned.fill(-1);
         leadIndex=bassIndex=0;
     }
 
     void render(float *mic, float *side, unsigned frames, const Score &score, double time,
-                double step, int octave, float lead, float width, float glideMs, bool vst) {
+                double step, int octave, float lead, float width, float glideMs, int mode, bool jumped) {
         // Limit note-control quantization to 1.3 ms even for long offline blocks.
         for (unsigned pos=0; pos<frames; pos+=64) {
             const unsigned count=std::min(64u,frames-pos);
@@ -69,8 +81,8 @@ public:
             float scale=.85f/std::sqrt(float(std::max(1u,used)));
             // Keep tied notes on the same Tunelet reader when another part moves.
             for (unsigned k=0;k<used;++k) keys[k]+=12*octave;
-            if (vst) {
-                chorale.render(mic+pos,side+pos,count,keys,gains,pans,used);
+            if (mode == chorale) {
+                vstHarmony.render(mic+pos,side+pos,count,keys,gains,pans,used);
                 continue;
             }
             for (unsigned k=0;k<used;++k) {
@@ -86,6 +98,12 @@ public:
                 pair[1]=scale*gains[k]*(1+pans[k]);
             }
             assigned=next;
+            if (mode == rubberChord) {
+                pitchTracker.observe(mic+pos,count);
+                const float pitch = pitchTracker.pitch() < 0 ? pitchTracker.speechRegister() : pitchTracker.pitch();
+                rubber->render(mic+pos,side+pos,count,pitch,assigned,levels,glideMs,jumped && pos==0,false);
+                continue;
+            }
             if (dsp) score_harmony_render(dsp.get(),assigned.data(),levels,glideMs,mic+pos,side+pos,count);
             if (!dsp || !used) {
                 std::fill_n(mic+pos,count,0.f);

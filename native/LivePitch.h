@@ -11,13 +11,15 @@ class LivePitch {
     static constexpr unsigned feedFrames = 32;
     static constexpr int options = RubberBandOptionProcessRealTime | RubberBandOptionEngineFaster |
         RubberBandOptionThreadingNever | RubberBandOptionWindowShort | RubberBandOptionFormantPreserved |
-        RubberBandOptionPitchHighQuality | RubberBandOptionTransientsSmooth;
+        RubberBandOptionTransientsSmooth;
     std::unique_ptr<RubberBandState_, decltype(&rubberband_delete)> state;
     double interval;
     bool preserved = true;
 public:
-    explicit LivePitch(unsigned rate, double steps = 3)
-        : state(rubberband_new(rate, 1, options, 1., std::exp2(steps / 12.)), rubberband_delete),
+    explicit LivePitch(unsigned rate, double steps = 3, bool variable = false)
+        : state(rubberband_new(rate, 1, options | (variable ? RubberBandOptionPitchHighConsistency
+                                                          : RubberBandOptionPitchHighQuality),
+                               1., std::exp2(steps / 12.)), rubberband_delete),
           interval(steps) {
         if (state) rubberband_set_max_process_size(state.get(), feedFrames);
     }

@@ -7,8 +7,7 @@
 #include "Score.h"
 #include "VocalBass.h"
 
-constexpr int vocoderHold = -1, tunelet = -2, talVocoder = -3, chorale = -4;
-inline bool tunesChord(int voice) { return voice == tunelet || voice == chorale; }
+constexpr int vocoderHold = -1, talVocoder = -3;
 inline bool fullyWet(int voice) { return tunesChord(voice) || voice == talVocoder; }
 inline bool usesCarrier(int voice) { return voice == 1 || voice == vocoderHold || fullyWet(voice); }
 
@@ -83,10 +82,11 @@ public:
         // Let the mic or Hear sample audition the new score from its first attack.
         if (preview) time=changed ? score.chords.front().start : nextTime;
         previewing=preview;
-        if (changed || (mode!=vocoderHold && std::abs(time-nextTime)>.02)) {
+        const bool jumped = std::abs(time-nextTime)>.02;
+        if (changed || (mode!=vocoderHold && mode!=rubberChord && jumped)) {
             previous=nullptr; previousRiff=-1; gate=0; chord.reset(); leadLevel=targetLead.load();
             vocoder.reset(); bass.reset(); talStereo.reset();
-            if (tunesChord(mode)) harmony.reset(mode==chorale);
+            if (tunesChord(mode)) harmony.reset(mode);
             if (fullyWet(mode)) { mix=targetMix.load(); quietFrames=quietHold; }
         }
         updateEnvelope();
@@ -106,7 +106,7 @@ public:
         const float targetWidth=stereoWidth.load();
         if (changed) width=targetWidth;
         if (tunesChord(mode)) {
-            harmony.render(signal,voiceSide,n,score,time,speed/rate,octave,leadTarget,targetWidth,glideMs.load(),mode==chorale);
+            harmony.render(signal,voiceSide,n,score,time,speed/rate,octave,leadTarget,targetWidth,glideMs.load(),mode,jumped && !changed);
             for (unsigned i=0;i<n;++i) {
                 mix+=std::clamp(blend-mix,-.005f,.005f);
                 signal[i]*=mix;

@@ -375,6 +375,7 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(code, 201)
             self.assertEqual(self.req("api/versions/" + take["id"])[1]["vocalMode"], mode)
         self.assertEqual(self.req("api/versions", dict(draft, vocalMode="invalid"))[0], 400)
+        self.assertEqual(self.req("api/versions", dict(draft, vocalEngine="invalid"))[0], 400)
         self.assertEqual(self.req("api/favorites", {"song": self.song, "favorite": True})[0], 200)
         catalog = self.req("api/songs")[1]
         self.assertEqual(catalog[0]["id"], self.song)

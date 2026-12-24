@@ -1,5 +1,6 @@
 #pragma once
 #include "ChordTune.h"
+#include "RubberBandVocals.h"
 
 struct LeadTuner;
 extern "C" {
@@ -36,22 +37,27 @@ struct VocalKey {
 
 class BackingHarmony {
     std::unique_ptr<ScoreHarmony, decltype(&score_harmony_free)> dsp{nullptr, score_harmony_free};
-    bool running=false;
+    std::unique_ptr<RubberBandTuning> rubber;
+    bool running=false, usingRubber=false;
 public:
     void prepare(unsigned rate) {
         dsp.reset(score_harmony_new(rate));
+        rubber = std::make_unique<RubberBandTuning>(rate);
     }
 
     void stop() {
         if (running) {
-            score_harmony_reset(dsp.get());
+            if (usingRubber) rubber->reset();
+            else score_harmony_reset(dsp.get());
             running=false;
         }
     }
 
-    void render(const float *input, float *out, unsigned n, const BackingLine &line,
-                double at, double step, unsigned mask, float retuneMs, bool tuneLead) {
-        if (!dsp) return;
+    void render(float *input, float *out, unsigned n, const BackingLine &line,
+                double at, double step, unsigned mask, float retuneMs, bool tuneLead, bool useRubber) {
+        if (usingRubber != useRubber) stop();
+        usingRubber = useRubber;
+        if (!useRubber && !dsp) return;
         running=true;
         auto row=std::lower_bound(line.begin(),line.end(),at,
             [](const BackingInterval &r, double t){return r.end<=t;});
@@ -65,15 +71,20 @@ public:
             }
             constexpr std::array<int,4> rest{128,128,128,128};
             const auto &intervals=active ? row->intervals : rest;
-            score_backing_intervals(dsp.get(), intervals.data(), mask, retuneMs, tuneLead);
             const unsigned voices=4-std::count(intervals.begin(),intervals.end(),128);
-            const int keys[4]={-1,-1,-1,-1};
-            float levels[4][2]{};
-            float gain=.52f/std::sqrt(float(std::max(1u,voices)));
-            for (unsigned k=0;k<voices;++k) levels[k][0]=levels[k][1]=gain;
-            float mid[64],side[64]{};
-            std::copy_n(input+i,count,mid);
-            score_harmony_render(dsp.get(),keys,levels,0,mid,side,count);
+            const float gain=.52f/std::sqrt(float(std::max(1u,voices)));
+            float mid[64];
+            if (useRubber) {
+                rubber->render(input+i,mid,count,intervals,mask,retuneMs,tuneLead,gain);
+            } else {
+                score_backing_intervals(dsp.get(), intervals.data(), mask, retuneMs, tuneLead);
+                const int keys[4]={-1,-1,-1,-1};
+                float levels[4][2]{};
+                for (unsigned k=0;k<voices;++k) levels[k][0]=levels[k][1]=gain;
+                float side[64]{};
+                std::copy_n(input+i,count,mid);
+                score_harmony_render(dsp.get(),keys,levels,0,mid,side,count);
+            }
             if (voices) {
                 // Fade only at the outside edges of a sung phrase. Consecutive
                 // interval changes share the same envelope, even in a fast run.

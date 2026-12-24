@@ -173,7 +173,10 @@ async function run() {
     await page.click('#desk-controls summary');
     await page.waitForSelector('#desk-target option');
     assert.equal(await value('#lead-vocal-mode'), 'autoharmony');
+    assert.equal(await value('#lead-vocal-engine'), '');
+    await page.select('#lead-vocal-engine', 'rubberband');
     await page.select('#lead-vocal-mode', 'off');
+    assert.equal(await page.$eval('#lead-vocal-engine', el => el.disabled), true);
     await page.select('#desk-target', 'dj.eq.low');
     await page.click('#desk-add');
     await page.select('#desk-knobs select', 'note');
@@ -186,6 +189,7 @@ async function run() {
     const id = await value('#version'),
       saved = await (await fetch(base + 'api/versions/' + encodeURIComponent(id))).json();
     assert.equal(saved.vocalMode, 'off');
+    assert.equal(saved.vocalEngine, 'rubberband');
     assert.deepEqual(saved.performanceControls, [{id:'dj.eq.low',value:42,
       mapping:{source:['*',1,'note',0],mode:'toggle',min:0,max:1}}]);
     const lane = saved.parts.sort((a, b) => a.startBar - b.startBar);
@@ -226,6 +230,7 @@ async function run() {
     await page.select('#version', id);
     await page.waitForFunction(() => document.querySelectorAll('.block').length === 2);
     assert.equal(await value('#lead-vocal-mode'), 'off');
+    assert.equal(await value('#lead-vocal-engine'), 'rubberband');
     await input('#jump', 5);
     await page.select('#mic', '2');
     assert.equal(await value('#glide'), '145');

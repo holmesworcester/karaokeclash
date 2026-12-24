@@ -15,6 +15,7 @@ import zlib
 
 VOCAL_MODES = {"autoharmony": "Autoharmony", "autotune": "Autotune", "off": "Off"}
 DEFAULT_VOCAL_MODE = "autoharmony"
+VOCAL_ENGINES = {"tunelet": "Tunelet", "rubberband": "Rubber Band"}
 
 
 def vocal_mode(draft):
@@ -119,6 +120,9 @@ class VersionStore:
 
     def save(self, draft, sources):
         created = datetime.now(timezone.utc).isoformat()
+        engine = draft.get("vocalEngine")
+        if engine is not None and (not isinstance(engine, str) or engine not in VOCAL_ENGINES):
+            raise ValueError("Choose a supported lead vocal engine")
         saved = {**draft, "vocalMode": vocal_mode(draft), "id": uuid4().hex, "created": created, "final": bool(draft.get("final"))}
         with closing(self.connect()) as db, db:
             db.execute("INSERT INTO versions VALUES (?,?,?,?,?,?)",

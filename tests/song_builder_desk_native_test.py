@@ -169,13 +169,15 @@ class BuiltDesk(unittest.TestCase):
         song["otherLeads"] = [dict(words=[dict(song["leadWords"][0], text="Answer")],
                                    backingHarmonyMs=[[0, 2000, [-4]]])]
         self.version = self.store.save(dict(self.version, leadLayout="duet", keyChanges=[],
-                                            vocalMode="autoharmony"), sources)
+                                            vocalMode="autoharmony", vocalEngine="rubberband"), sources)
         for lane, mode in enumerate(("off", "autotune", "autotune", "off")):
             desk.vocal_modes[lane].set_active_id(mode)
         self.choose()
         def modes():
             return [widget.get_active_id() for widget in desk.vocal_modes]
         self.assertEqual(modes(), ["off", "autotune", "autoharmony", "autoharmony"])
+        self.assertEqual([w.get_active_id() for w in desk.vocal_engines],
+                         ["tunelet", "tunelet", "rubberband", "rubberband"])
         for mic, pan in ((4, -100), (3, 100)):
             desk.midi_map.maps.controls[f"mic.{mic}.harmony_pan"].w.set_value(pan)
 
@@ -207,6 +209,7 @@ class BuiltDesk(unittest.TestCase):
             desk.vocal_modes[lane].set_active_id("autoharmony")
         desk.restore_builder_mix()
         self.assertEqual(modes(), ["off", "autotune", "autotune", "off"])
+        self.assertEqual([w.get_active_id() for w in desk.vocal_engines], ["tunelet"] * 4)
 
     def test_a_spare_dry_mic_can_double_the_lead_in_a_shared_arrangement(self):
         from test_backing_harmonies import RATE, hz, vowel

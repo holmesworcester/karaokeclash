@@ -398,6 +398,8 @@ function selectDraft(value, savedId = null) {
   }
   $('save-status').textContent = edited.has(draft) ? 'Unsaved edits' : '';
   $('lead-vocal-mode').value = draft.vocalMode ?? 'autoharmony';
+  $('lead-vocal-engine').value = draft.vocalEngine ?? '';
+  $('lead-vocal-engine').disabled = draft.vocalMode === 'off';
   $('final').checked = !!draft.final;
   $('name').value = draft.name || song.title;
   drawChoices();
@@ -1467,6 +1469,13 @@ $('name').oninput = () => {
 };
 $('lead-vocal-mode').onchange = () => {
   draft.vocalMode = $('lead-vocal-mode').value;
+  $('lead-vocal-engine').disabled = draft.vocalMode === 'off';
+  dirty(false);
+};
+$('lead-vocal-engine').onchange = () => {
+  const engine = $('lead-vocal-engine').value;
+  if (engine) draft.vocalEngine = engine;
+  else delete draft.vocalEngine;
   dirty(false);
 };
 $('final').onchange = () => {

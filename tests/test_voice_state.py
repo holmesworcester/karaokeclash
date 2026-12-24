@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import VOICES
-from desk import PITCH_SHIFT, CHORD_TUNE, TUNELET, TAL_VOCODER, VOCODER_HOLD, VOCODER_PRESETS, Desk, Gtk, strip
+from desk import RUBBER_CHORD, PITCH_SHIFT, CHORD_TUNE, TUNELET, TAL_VOCODER, VOCODER_HOLD, VOCODER_PRESETS, Desk, Gtk, strip
 from dial import Dial
 from desk_audio import DeskAudio
 
@@ -110,6 +110,32 @@ class VoiceState(unittest.TestCase):
         for mic, values in settings.items():
             self.assertEqual(tuple(restored.strips[mic - 1][key] for key in keys), values)
 
+    def test_rubber_band_engines_follow_the_selected_mic_and_preset(self):
+        desk = self.desk
+        controls = desk.midi_map.maps.controls
+        engine = controls["mic.2.vocal_engine"].w
+        desk.rack_picker.set_active_id("1")
+        self.assertEqual(engine.get_active_id(), "tunelet")
+        self.assertTrue(engine.get_mapped())
+        engine.set_active_id("rubberband")
+        self.assertEqual(desk.preset_controls[1].bindings["vocal_engine"][2](), "rubberband")
+        desk.preset_controls[1].set_control("vocal_engine", "tunelet")
+        self.assertEqual(engine.get_active_id(), "tunelet")
+        desk.preset_controls[1].set_control("vocal_engine", "rubberband")
+        desk.rack_picker.set_active_id("0")
+        choose(desk.cells[0][2], RUBBER_CHORD)
+        self.assertEqual(desk.cells[0][2].get_label(), "Chord Tune (Rubber Band)")
+        self.assertFalse(desk.vocal_engines[0].get_sensitive())
+        self.assertTrue(desk.vocoder_panels[0].menu.get_visible())
+        self.assertFalse(desk.pitch_panels[0].get_visible())
+        desk.flush()
+        restored = self.open_desk()
+        self.assertEqual(restored.strips[0]["voice"], RUBBER_CHORD)
+        self.assertEqual([s["vocal_engine"] for s in restored.strips],
+                         ["tunelet", "rubberband", "tunelet", "tunelet"])
+        choose(restored.cells[0][2], 0)
+        self.assertTrue(restored.vocal_engines[0].get_sensitive())
+
     def test_live_vocal_defaults_and_per_mic_choices_survive_relaunch(self):
         widgets = self.vocal_widgets()
         for i in range(1, 5):
@@ -132,9 +158,9 @@ class VoiceState(unittest.TestCase):
 
         audio = self.desk.audio
         clip = dict(
-            start=0.0, end=4.0, track="notes", bpm=120, key="C major", backingHarmonyMs=[[0, 4000, [4]]]
+            start=0.0, end=6.0, track="notes", bpm=120, key="C major", backingHarmonyMs=[[0, 6000, [4]]]
         )
-        audio.prepare_track(np.zeros(8 * RATE, "i2"), None, clip)
+        audio.prepare_track(np.zeros(12 * RATE, "i2"), None, clip)
         audio.call("stage_clock", *audio.clock_args(ClipClock(clip)))
         audio.call("launch_at", -1, 0)
         audio.call("transport", 0, 1)
@@ -149,7 +175,11 @@ class VoiceState(unittest.TestCase):
             return stereo.mean(axis=0)[RATE // 2 :]
 
         defaults = render()
+        widgets["mic.1.vocal_engine"].set_active_id("rubberband")
+        rubber_harmony = render()
         widgets["mic.1.vocal_mode"].set_active_id("autotune")
+        rubber_lead = render()
+        widgets["mic.1.vocal_engine"].set_active_id("tunelet")
         tuned = render()
         widgets["mic.1.vocal_mode"].set_active_id("off")
         dry = render()
@@ -158,6 +188,9 @@ class VoiceState(unittest.TestCase):
         def harmony_energy(pcm):
             return np.max(np.abs(np.fft.rfft(pcm * np.hanning(len(pcm))))[band])
 
+        self.assertGreater(harmony_energy(rubber_harmony), 20 * harmony_energy(rubber_lead))
+        self.assertAlmostEqual(pitch(rubber_lead), 60.0, delta=.06)
+        self.assertGreater(np.std(rubber_lead - tuned), .005)
         self.assertGreater(harmony_energy(defaults), 20 * harmony_energy(tuned))
         self.assertAlmostEqual(pitch(tuned), 60.0, delta=0.06)
         self.assertAlmostEqual(pitch(dry), 60.29, delta=0.06)

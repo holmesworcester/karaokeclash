@@ -553,6 +553,7 @@ void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int 
     l.pulse = flags & 1;
     l.delayOn = flags & 2;
     l.dynamics.compressor = flags & 4;
+    l.rubberBandTuning = flags & 16;
     for (int j = 0; j < 8; j++)
         l.knobs[j] = v[j];
     auto &d = l.dynamics;

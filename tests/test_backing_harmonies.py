@@ -30,6 +30,7 @@ def mic_render(
     key_fields=None,
     harmony_mix=None,
     return_stereo=False,
+    rubber=False,
 ):
     duration = len(mic) / RATE
     clip = dict(start=0.0, end=duration, bpm=120, track="recording", backingHarmonyMs=events)
@@ -43,7 +44,7 @@ def mic_render(
         audio.call("live", lane, 1)
         mask = vocal_scale_mask(key)
         values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
-        audio.call("config", lane, 0, b"", mask if tune else 0, 0, values)
+        audio.call("config", lane, 0, b"", mask if tune else 0, 16 if rubber else 0, values)
         audio.call("live_vocals", lane, ms, harmonize, mask)
         if harmony_mix is not None:
             audio.call("harmony_mix", lane, *harmony_mix)
@@ -57,7 +58,7 @@ def mic_render(
                 continue
             if a:
                 mask = vocal_scale_mask(key_change[1])
-                audio.call("config", lane, 0, b"", mask if tune else 0, 0, values)
+                audio.call("config", lane, 0, b"", mask if tune else 0, 16 if rubber else 0, values)
                 audio.call("live_vocals", lane, ms, harmonize, mask)
             inputs[lane] = mic[a:].ctypes.data_as(FP)
             audio.call("render", inputs, *(x[a:].ctypes.data_as(FP) for x in stereo), b - a)
@@ -98,6 +99,22 @@ class LiveHarmonies(unittest.TestCase):
             self.assertAlmostEqual(pitch(wet[int(a * RATE) : int(b * RATE)]), expected, delta=0.35)
         for a, b in ((0.02, 0.18), (0.865, 0.94), (1.57, 1.95)):
             self.assertLess(np.max(abs(wet[int(a * RATE) : int(b * RATE)])), 0.0001)
+
+    def test_rubber_band_follows_section_keys_retune_and_chart_rests(self):
+        # One flat D. The key change moves the correction target from C# to D.
+        mic = vowel(np.full(2 * RATE, 61.35))
+        song = dict(rubber=True, key="D major", key_change=(1.0, "C major"), lane=2)
+        snap = mic_render(mic, [], ms=0, **song)
+        slow = mic_render(mic, [], ms=100, **song)
+        self.assertAlmostEqual(pitch(snap[24000:42000]), 61, delta=.12)
+        self.assertAlmostEqual(pitch(snap[50000:52500]), 62, delta=.15)
+        self.assertLess(pitch(slow[50000:52500]), 61.65)
+        self.assertAlmostEqual(pitch(slow[-12000:]), 62, delta=.12)
+        chart = [[150, 750, [3]], [1100, 1750, [7]]]
+        backing = mic_render(mic, chart, ms=0, **song) - snap
+        self.assertAlmostEqual(pitch(backing[12000:30000]), 64, delta=.15)
+        self.assertAlmostEqual(pitch(backing[60000:78000]), 69, delta=.15)
+        self.assertLess(np.max(abs(backing[38000:47000])), .0001)
 
     def test_harmony_level_pan_and_width_on_the_stereo_return(self):
         # A lead with a changing recorded interval and silence at both ends.
@@ -269,10 +286,15 @@ class LiveHarmonies(unittest.TestCase):
             self.assertGreater(np.max(abs(window)), .12 * peak)
 
     def test_glide_half_life_from_rendered_pitch(self):
+        for rubber in (False, True):
+            with self.subTest(rubber=rubber):
+                self.check_glide_half_life(rubber)
+
+    def check_glide_half_life(self, rubber):
         mic = vowel(np.full(RATE * 2, 61.35))
         crossings = {}
         for ms in (0, 15, 40, 80):
-            y = mic_render(mic, [], ms=ms, key="D major", key_change=(1.0, "C major"))
+            y = mic_render(mic, [], ms=ms, key="D major", key_change=(1.0, "C major"), rubber=rubber)
             ts = np.arange(0.995, 1.34, 0.001)
             pitches = np.asarray(
                 [pitch(y[round((t - 0.010) * RATE) : round((t + 0.010) * RATE)]) for t in ts]

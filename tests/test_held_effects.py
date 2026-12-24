@@ -14,7 +14,7 @@ from scipy import signal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import FP, PARAMS, SP
-from desk import CHORD_TUNE, TUNELET, TAL_VOCODER, VOCODER_HOLD
+from desk import RUBBER_CHORD, CHORD_TUNE, TUNELET, TAL_VOCODER, VOCODER_HOLD
 from desk_audio import DeskAudio
 
 
@@ -313,14 +313,15 @@ finally:
             self.assertGreater(self.level(hold, start, end, 261.626), .00025)
         self.assertLess(self.level(hold,.8,.98,440), .00006)
 
-    def test_both_harmonizers_sing_the_scored_chord_and_preserve_a_single_sibilant(self):
+    def test_harmonizers_sing_the_scored_chord_and_preserve_a_single_sibilant(self):
         t = np.arange(round(self.rate*1.5))/self.rate
         noise = np.random.default_rng(2).normal(size=len(t))
         hiss = .11*signal.sosfilt(signal.butter(3, (4900, 9200), fs=self.rate,
                                                btype="bandpass", output="sos"), noise)
         syllable = self.sung_vowel(t)*(t < .65) + hiss*((t > .66) & (t < .84))
         chord = [(0, 1, key) for key in (62, 65, 69)]
-        for mode, rehearsal in ((TUNELET,False), (TUNELET,True), (CHORD_TUNE,False), (CHORD_TUNE,True)):
+        for mode, rehearsal in ((TUNELET,False), (TUNELET,True), (CHORD_TUNE,False), (CHORD_TUNE,True),
+                                (RUBBER_CHORD,False), (RUBBER_CHORD,True)):
             args = dict(score_notes=chord, input_signal=lambda _: syllable, rehearsal=rehearsal)
             wet = self.render(mode, **args)
             for hz in (293.665, 349.228, 440):
@@ -335,6 +336,19 @@ finally:
             self.assertLess(np.max(abs(wet[45000:47500])), .00002)
             np.testing.assert_array_equal(self.render(mode, controls={0:(0,50,5,40)}, **args), 0)
             np.testing.assert_array_equal(self.render(mode, score_notes=[], rehearsal=rehearsal), 0)
+
+    def test_rubber_band_changes_scored_voices_while_the_singer_moves(self):
+        notes = [(0, .5, k) for k in (55, 60, 64, 67)] + [(.5, 1., k) for k in (57, 60, 65)]
+        def singer(t):
+            return self.sung_vowel(np.where(t < .5, t, .5 + (t - .5) * 1.2))
+        pcm = self.render(RUBBER_CHORD, input_signal=singer, score_notes=notes)
+        for start, stop, keys in ((.20, .47, (55, 60, 64, 67)), (.72, .99, (57, 60, 65))):
+            for key in keys:
+                hz = 440 * 2**((key - 69)/12)
+                fundamental = self.level(pcm, start, stop, hz)
+                self.assertGreater(fundamental, .0005, key)
+                self.assertGreater(fundamental + self.level(pcm, start, stop, 2 * hz), .002, key)
+        self.assertLess(self.level(pcm, .72, .99, 329.628), .0005)
 
     def test_chorale_releases_old_notes_through_a_fast_chord_progression(self):
         progression = [(0, .30, (52, 59, 64)), (.30, .56, (55, 62, 67)), (.56, .84, (57, 61, 69))]

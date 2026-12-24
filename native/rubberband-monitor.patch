@@ -9,3 +9,77 @@
              m_log.log(1, "setting baseFftSize", m_baseFftSize);
          } else if (options & RubberBandStretcher::OptionWindowLong) {
              m_baseFftSize = m_baseFftSize * 2;
+@@ -410 +410,6 @@
+-        if (r < 1) {
++        if (m_options & RubberBandStretcher::OptionPitchHighConsistency) {
++            // A moving singer crosses unity repeatedly. Keep the FFT and hop
++            // stable for small corrections, retaining at least 4x overlap.
++            inputIncrement = size_t(max(1.0, min(113.0, windowSize / (4.0 * r))));
++            outputIncrement = size_t(floor(inputIncrement * r));
++        } else if (r < 1) {
+@@ -543,3 +548,7 @@
+         // the pitch scale changes
++        if (m_options & RubberBandStretcher::OptionPitchHighConsistency) {
++            // Preallocate for the desk's maximum two-octave downward shift.
++            m_outbufSize = max(m_outbufSize, size_t(m_maxProcessSize * 4));
++        }
+         m_outbufSize = m_outbufSize * 16;
+     } else {
+--- a/src/common/BQResampler.cpp
++++ b/src/common/BQResampler.cpp
+@@ -74,2 +74,2 @@
+-    int phase_reserve = 2 * int(round(m_initial_rate));
++    int phase_reserve = m_dynamism == RatioMostlyFixed ? 2 * int(round(m_initial_rate)) : 0;
+     int buffer_reserve = 1000 * m_channels;
+@@ -514,9 +514,2 @@
+                        parameters.denominator);
+-    } else {
+-        phase_data_for(target_state.phase_info,
+-                       target_state.phase_sorted_filter,
+-                       target_state.filter_length, 0,
+-                       target_state.initial_phase,
+-                       input_spacing,
+-                       parameters.denominator);
+     }
+@@ -540 +533 @@
+-    int n_phases = int(target_state.phase_info.size());
++    int n_phases = input_spacing;
+@@ -558,3 +551,3 @@
+         } else {
+-            target_state.buffer = floatbuf(buffer_length, 0.0);
++            target_state.buffer.assign(buffer_length, 0.0);
+             for (int i = 0; i < prev_state.fill; ++i) {
+@@ -570,2 +563,2 @@
+-        int phases_then = int(prev_state.phase_info.size());
++        int phases_then = prev_state.parameters.numerator;
+         double distance_through =
+@@ -577,3 +570,3 @@
+     } else {
+-        target_state.buffer = floatbuf(buffer_length, 0.0);
++        target_state.buffer.assign(buffer_length, 0.0);
+     }
+@@ -584,3 +577,14 @@
+ {
+-    const phase_rec &pr = s->phase_info[s->current_phase];
++    // Variable vocal pitch can change every block. Compute just this phase
++    // instead of rebuilding up to 96,000 entries on each new ratio.
++    phase_rec pr;
++    if (m_dynamism == RatioMostlyFixed) {
++        pr = s->phase_info[s->current_phase];
++    } else {
++        const int spacing = s->parameters.numerator;
++        const int delta = s->parameters.denominator - s->current_phase;
++        pr.drop = delta > 0 ? (delta + spacing - 1) / spacing : 0;
++        pr.next_phase = pr.drop * spacing - delta;
++        pr.length = (s->filter_length - s->current_phase + spacing - 1) / spacing;
++    }
+     int phase_length = pr.length;
+--- a/src/faster/StretcherProcess.cpp
++++ b/src/faster/StretcherProcess.cpp
+@@ -770,3 +770,5 @@
+-    bool unity = (fabsf(r - 1.f) < 1.e-6f);
++    // Preserve phase when a continuous correction glides through zero.
++    bool unity = !(m_options & RubberBandStretcher::OptionPitchHighConsistency)
++        && (fabsf(r - 1.f) < 1.e-6f);
+     if (unity) {
+         if (!phaseReset) {

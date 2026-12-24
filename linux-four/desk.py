@@ -31,7 +31,7 @@ from playlist_versions import VersionPane
 from version_rack import VersionRack
 from performance_playlist import PerformancePlaylist
 from song_import import SongImport
-from song_builder_store import DEFAULT_VOCAL_MODE, VOCAL_MODES
+from song_builder_store import DEFAULT_VOCAL_MODE, VOCAL_ENGINES, VOCAL_MODES
 import song_builder_desk
 from test_mode import TestMode, VOCAL_SOURCES
 from dial import Dial
@@ -115,6 +115,7 @@ def strip(lyrics):
         lyrics=lyrics,
         anchor="autotune",
         vocal_mode=DEFAULT_VOCAL_MODE,
+        vocal_engine="tunelet",
         retune_ms=40,
         **mix_values({}),
         playback_mode="full",
@@ -146,11 +147,14 @@ VOCODER_HOLD = -1
 TUNELET = -2  # Keep saved Tunelet selections on their original engine.
 CHORD_TUNE = -4
 PITCH_SHIFT = -5
+RUBBER_CHORD = -6
+CHORD_ENGINES = {CHORD_TUNE: "Chorale VST3", TUNELET: "Tunelet", RUBBER_CHORD: "Rubber Band"}
 TAL_VOCODER = -3
 VOICE_OPTIONS = dict(enumerate(VOICES))
 VOICE_OPTIONS[PITCH_SHIFT] = "Pitch Shift (Rubber Band)"
-VOICE_OPTIONS.update({VOCODER_HOLD: "Vocoder Hold", CHORD_TUNE: "Chord Tune (Chorale VST3)", TUNELET: "Chord Tune (Tunelet)", TAL_VOCODER: "TAL Vocoder"})
-SCORE_VOICES = (1, VOCODER_HOLD, TAL_VOCODER, CHORD_TUNE, TUNELET)
+VOICE_OPTIONS.update({VOCODER_HOLD: "Vocoder Hold", TAL_VOCODER: "TAL Vocoder"})
+VOICE_OPTIONS.update({key: f"Chord Tune ({label})" for key, label in CHORD_ENGINES.items()})
+SCORE_VOICES = (1, VOCODER_HOLD, TAL_VOCODER, *CHORD_ENGINES)
 
 
 def carrier_id(source, audio):
@@ -179,6 +183,8 @@ def settings():
             if s["voice"] not in VOICE_OPTIONS:
                 raise ValueError()
             s["lyrics"] = None
+            if not isinstance(s.get("vocal_engine"), str) or s["vocal_engine"] not in VOCAL_ENGINES:
+                s["vocal_engine"] = "tunelet"
             if s.get("vocal_mode") not in VOCAL_MODES:
                 s["vocal_mode"] = ("off" if s.get("autotune") is False else
                                    "autotune" if s.get("harmonize") is False else DEFAULT_VOCAL_MODE)
@@ -323,6 +329,7 @@ class Desk:
         self.bar_pairs = {}
         self.hear_modes = []
         self.vocal_modes = []
+        self.vocal_engines = []
         self.harmony_mixes = []
         self.pair_controls = []
         self.source_buttons = {}
@@ -926,15 +933,17 @@ class Desk:
                 self.version_rack.select()
                 self.restore_builder_mix()
                 controls = ("pulse.enabled", "delay.enabled", "reverb", "voice", "midi_version", "mix")
+                take = next(iter(songs.values()))
                 lead_mics = {song["builderMic"] for song in songs.values() if song["builderLead"]}
                 lanes = [{key: rack.bindings[key][2]() for key in controls} for rack in self.preset_controls]
                 for mic in lead_mics:
                     lanes[mic - 1]["vocal_mode"] = self.vocal_modes[mic - 1].get_active_id()
+                    if take.get("leadVocalEngine"):
+                        lanes[mic - 1]["vocal_engine"] = self.vocal_engines[mic - 1].get_active_id()
                 self.session["builder_previous_mix"] = dict(
                     lanes=lanes,
                     tempo=self.tempo.get_value(), slot=next(i for i,w in self.source_buttons.items() if w.get_active()))
                 song_builder_desk.activate(self, songs, playlist=playlist, play=self.version_autoplay)
-                take = next(iter(songs.values()))
                 backing_mics = tuple(s["builderMic"] for s in songs.values() if not s["builderLead"])
                 self.version_rack.select(version, take["performanceControls"], title=take["builderVersionName"],
                                          backing_mics=backing_mics)
@@ -1094,6 +1103,18 @@ class Desk:
         self.vocal_modes.append(mode_select)
         presets.bind("vocal_mode", "Vocal mode", None, mode_select.get_active_id, mode_select.set_active_id)
         vocals.add(mode_select)
+        engine = Gtk.ComboBoxText()
+        engine.set_name(f"mic.{i+1}.vocal_engine")
+        engine.get_accessible().set_name(MIC_NAMES[i] + " tuning engine")
+        engine.set_tooltip_text("Tunes the lead and its automatic harmonies before the voice effect. Choose Dry to hear them alone.")
+        for value, label in VOCAL_ENGINES.items():
+            engine.append(value, label)
+        engine.set_active_id(s["vocal_engine"])
+        engine.connect("changed", lambda w: change("vocal_engine", w.get_active_id()))
+        self.vocal_engines.append(engine)
+        presets.bind("vocal_engine", "Tuning engine", None, engine.get_active_id, engine.set_active_id)
+        vocals.add(Gtk.Label(label="Engine"))
+        vocals.add(engine)
         retune = Dial(MIC_NAMES[i] + " retune time", 0, 400, s["retune_ms"], 40, " ms")
         retune.set_name(f"mic.{i+1}.retune_ms")
         retune.connect("value-changed", lambda w: change("retune_ms", round(w.get_value())))
@@ -1366,7 +1387,8 @@ class Desk:
         use_chart = chart_source.get("builderLead", True) or strip["voice"] == 0
         self.audio.call("live_vocals", lane, strip["retune_ms"], strip["vocal_mode"] == "autoharmony" and use_chart, scale)
         flags = (int(strip["pulse"]) | int(strip["delay"]) << 1 |
-                 int(strip["compressor"]) << 2 | int(strip["midi_hold"]) << 3)
+                 int(strip["compressor"]) << 2 | int(strip["midi_hold"]) << 3 |
+                 int(strip["vocal_engine"] == "rubberband") << 4)
         self.audio.call("config", lane, strip["voice"], carrier.encode(), mask, flags,
                         (C.c_float * 14)(*strip["values"]))
         self.tuning[lane] = (carrier, key)
@@ -1395,7 +1417,7 @@ class Desk:
         voice = strip["voice"]
         self.vocoder_panels[lane].show_for(
             inline=voice in (1, VOCODER_HOLD, TAL_VOCODER),
-            harmony=voice in (CHORD_TUNE, TUNELET), tal=voice == TAL_VOCODER,
+            harmony=voice in CHORD_ENGINES, tal=voice == TAL_VOCODER,
             glide=voice != CHORD_TUNE,
             monitor=not strip["muted"] and strip["playback_mode"] in MIDI_MIXES)
 
@@ -1455,7 +1477,10 @@ class Desk:
                 hint = (f"Vocoder notes from {carrier}" if has_carrier
                         else "No vocoder score for this assignment. Passing the voice through.")
             vst_harmony = s["voice"] == CHORD_TUNE
-            harmony = vst_harmony or s["voice"] == TUNELET
+            harmony = s["voice"] in CHORD_ENGINES
+            # The scored Rubber Band voice takes over the complete mic return.
+            self.vocal_modes[i].get_parent().set_sensitive(s["voice"] != RUBBER_CHORD)
+            self.vocal_engines[i].set_sensitive(s["vocal_mode"] != "off" and s["voice"] != RUBBER_CHORD)
             tal = s["voice"] == TAL_VOCODER
             self.pitch_panels[i].set_visible(s["voice"] == PITCH_SHIFT)
             if s["voice"] == PITCH_SHIFT:
@@ -1463,7 +1488,7 @@ class Desk:
             self.tal_panels[i].set_visible(tal)
             self.show_vocoder_controls(i)
             if harmony:
-                engine = "Chorale VST3" if vst_harmony else "Tunelet"
+                engine = CHORD_ENGINES[s["voice"]]
                 hint = (f"{engine} · singer harmonized to notes from {carrier}" if has_carrier
                         else "Chord Tune is silent until a score is assigned.")
                 if vst_harmony and not self.audio.call("chorale_ready", i):
