@@ -309,6 +309,61 @@ class PlaylistDesk(unittest.TestCase):
         GLib.idle_add(choose)
         desk.playlist.controls["save" if save else "load"].clicked()
 
+    def test_previous_restarts_then_steps_back_and_next_always_advances(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.windows = self.enterContext(ExitStack())
+        songs = {}
+        for name, level in (("Alpha", 400), ("Bravo", 800)):
+            songs[name] = dict(id=name, title=name, label=name, track=name, bpm=120,
+                               start=0, end=6, loop=False, rows={})
+            with wave.open(str(root / (name + ".wav")), "wb") as wav:
+                wav.setparams((2, 2, 48000, 0, "NONE", ""))
+                samples = np.full((6*48000, 2), level, dtype="<i2")
+                samples[:1000] //= 2
+                wav.writeframes(samples.tobytes())
+        self.enterContext(patch("desk.STATE", root / "session.json"))
+        self.enterContext(patch("desk.catalog", return_value=songs))
+        self.enterContext(patch("desk.playback_files", side_effect=lambda s: (root/(s["id"]+".wav"),)*2))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        d = self.desk()
+        d.tempo.set_value(120)
+        q = d.playlist
+        for key in songs:
+            q.enqueue(key)
+        q.activate(q.entries[1]["id"], True)
+        d.install()
+        prev = q.controls["previous"]
+        # The display still shows zero when the audio clock reaches 3 seconds.
+        self.assertAlmostEqual(render(d, 3*48000)[0,-1]*32768, 800)
+        prev.clicked()
+        self.assertEqual(q.current["song"], "Bravo")
+        self.assertEqual(d.elapsed(), 0)
+        self.assertAlmostEqual(render(d, 128)[0,-1]*32768, 400)
+        prev.clicked()
+        d.install()
+        self.assertEqual(q.current["song"], "Alpha")
+        self.assertAlmostEqual(render(d, 128)[0,-1]*32768, 200)
+        prev.clicked()
+        self.assertEqual(d.elapsed(), 0)
+        d.play.clicked()
+        d.seek.set_value(4)
+        q.controls["next"].clicked()
+        d.install()
+        self.assertEqual(q.current["song"], "Bravo")
+        self.assertFalse(d.audio.call("playing"))
+        d.tick()  # Refresh the seek slider for the newly loaded track.
+        d.seek.set_value(4)
+        self.assertEqual(d.elapsed(), 4)
+        prev.clicked()
+        self.assertEqual(q.current["song"], "Bravo")
+        self.assertEqual(d.elapsed(), 0)
+        self.assertFalse(d.audio.call("playing"))
+        d.seek.set_value(2.99)
+        prev.clicked()
+        d.install()
+        self.assertEqual(q.current["song"], "Alpha")
+        self.assertFalse(d.audio.call("playing"))
+
     def test_gestures_audio_targets_end_behavior_and_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

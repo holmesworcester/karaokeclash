@@ -390,7 +390,8 @@ class Desk:
             button.playing {background-image:none;background-color:#c5dfbf;color:#18371d;}
             button.queued {background-image:none;background-color:#ffde98;color:#382808;}
         """)
-        self.playlist.add_button(header, "previous", "Previous song", lambda: self.playlist.step(-1),
+        self.playlist.add_button(header, "previous", "Restart song or go back within the first 3 seconds",
+                                 lambda: self.playlist.step(-1),
                                  "media-skip-backward-symbolic")
         header.pack_start(self.play, False, False, 0)
         self.playlist.add_button(header, "next", "Next song", lambda: self.playlist.step(1),
@@ -1805,13 +1806,22 @@ class Desk:
         on = not self.audio.call("playing")
         self.audio.call("transport", 0, on)
 
+    def playhead_position(self):
+        pos = self.elapsed()
+        if self.duration and self.backing["loop"]:
+            pos %= self.duration
+        if self.seek_on_load is not None:
+            pos = self.seek_on_load
+        return pos
+
     def seek_change(self, w):
-        if not self.ready or self.updating:
-            return
+        if self.ready and not self.updating:
+            self.seek_to(w.get_value())
+
+    def seek_to(self, pos):
         self.builder_request += 1
         self.sync_launch()
         self.actions.clear()
-        pos = w.get_value()
         self.playlist.ended = False
         if self.shown_source == (self.playing_slot, self.active_assignment) and (self.pending or self.loading):
             # Scrubbing the current pane supersedes its queued loop or bar move.
@@ -1945,11 +1955,7 @@ class Desk:
         self.test.refresh()
         self.audio.call("collect")
         self.updating = True
-        pos = self.elapsed()
-        if self.duration and self.backing["loop"]:
-            pos %= self.duration
-        if self.seek_on_load is not None:
-            pos = self.seek_on_load
+        pos = self.playhead_position()
         self.seek.set_value(pos)
         self.updating = False
         duration = max(0, int(self.duration))
@@ -1964,6 +1970,7 @@ class Desk:
             self.play.set_tooltip_text(action + " (Space)")
             self.play_icon.set_from_icon_name("media-playback-pause-symbolic" if playing else
                                              "media-playback-start-symbolic", Gtk.IconSize.BUTTON)
+        self.backing_volume.show_level(self.audio.call("backing_peak"))
         for i, (_, _, _, live, hear, meter, label) in enumerate(self.cells):
             if self.ready and self.carrier_names[i] in self.songs:
                 source = resolve(self.strips, i)

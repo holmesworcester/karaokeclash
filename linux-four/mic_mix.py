@@ -4,7 +4,7 @@ from gi.repository import Gtk
 from audio import PARAMS
 from audience import MIC_NAMES, mic_panel
 from dial import Dial
-from mic_fader import MicFader
+from mic_fader import LevelFader, MicFader
 from performance_controls import CONTROLS
 
 
@@ -12,6 +12,48 @@ COMPRESSOR_FIELDS = (
     ("threshold", " dB"), ("ratio", ":1"), ("attack", " ms"),
     ("release", " ms"), ("max_lift", " dB"), ("room_floor", " dB"),
 )
+
+
+def backing_strip(desk):
+    """One instrumental return for all backing sources and song changes."""
+    color = 0x24716F
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_end=3)
+    style = Gtk.CssProvider()
+    style.load_from_data(f"""
+        box {{ background-color: #{color:06x}; border-top: 7px solid #{color:06x}; }}
+        button {{ background: #164947; color: white; padding: 0 3px; border: 0; }}
+        button:hover {{ background: #113e3d; }}
+        button:checked {{ background: #a73131; color: white; }}
+    """.encode())
+    volume = desk.backing_volume = LevelFader(color, "backing.volume", "Backing volume")
+    value = desk.session.get("backing_volume", 100)
+    volume.set_value(value if isinstance(value, (int, float)) and 0 <= value <= 200 else 100)
+    volume.set_tooltip_text("Instrumental volume for all songs. 100% plays at the original level.")
+    mute = desk.backing_mute = Gtk.ToggleButton(margin_top=2, margin_bottom=2, margin_start=3, margin_end=3)
+    mute.set_name("backing.mute")
+    mute.get_accessible().set_name("Mute backing")
+    mute.set_tooltip_text("Mute just the instrumental. The song and singers keep going.")
+    mute.set_active(desk.session.get("backing_muted") is True)
+    for widget in (box, mute):
+        widget.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+
+    def update(widget=None):
+        muted = mute.get_active()
+        level = volume.get_value()
+        volume.show_muted(muted)
+        mute.set_label("Muted" if muted else "Mute")
+        desk.audio.call("backing_volume", 0 if muted else level / 100)
+        if widget is not None:
+            desk.session.update(backing_volume=level, backing_muted=muted)
+            desk.save()
+
+    update()
+    volume.connect("value-changed", update)
+    mute.connect("toggled", update)
+    box.pack_start(volume, True, True, 0)
+    box.pack_start(mute, False, False, 0)
+    box.pack_start(Gtk.Label(label="Backing", height_request=30, margin_start=5, margin_end=5), False, False, 0)
+    return box
 
 
 class MicMix(Gtk.Box):

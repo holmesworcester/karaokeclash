@@ -1,4 +1,4 @@
-"""A mic volume fader whose track is the microphone's level meter."""
+"""Desk volume faders with a signal meter under each handle."""
 import math
 import time
 
@@ -17,21 +17,22 @@ def decibels(peak):
     return max(FLOOR, 20 * math.log10(peak)) if peak > 0 else FLOOR
 
 
-class MicFader(Gtk.Scale):
-    def __init__(self, lane):
+class LevelFader(Gtk.Scale):
+    def __init__(self, rgb, ident, title):
         super().__init__(orientation=Gtk.Orientation.VERTICAL,
                          adjustment=Gtk.Adjustment(lower=0, upper=200, step_increment=1, page_increment=10))
         self.level = self.held = FLOOR
         self.held_at = 0
-        self.color = [(MIC_COLORS[lane] >> shift & 255) / 255 for shift in (16, 8, 0)]
-        self.set_name(f"mic.{lane + 1}.volume")
-        self.get_accessible().set_name(MIC_NAMES[lane] + " mic volume")
+        self.muted = False
+        self.color = [(rgb >> shift & 255) / 255 for shift in (16, 8, 0)]
+        self.set_name(ident)
+        self.get_accessible().set_name(title)
         self.set_digits(0)
         self.connect("format-value", lambda _, value: f"{value:.0f}%")
         self.set_value_pos(Gtk.PositionType.BOTTOM)
         self.set_inverted(True)
         self.set_size_request(38, 74)
-        color = f"#{MIC_COLORS[lane]:06x}"
+        color = f"#{rgb:06x}"
         style = Gtk.CssProvider()
         # GTK draws the handle and value over the track painted in do_draw.
         style.load_from_data(f"""
@@ -54,6 +55,10 @@ class MicFader(Gtk.Scale):
             self.level, self.held = level, held
             self.queue_draw()
 
+    def show_muted(self, muted):
+        self.muted = muted
+        self.queue_draw()
+
     def track(self):
         """Left, top, width and height of the slot behind the handle."""
         area = self.get_range_rect()
@@ -72,7 +77,7 @@ class MicFader(Gtk.Scale):
         ctx.fill()
         ends = [start for start, _ in ZONES[1:]] + [math.inf]
         for (start, color), end in zip(ZONES, ends):
-            ctx.set_source_rgb(*color)
+            ctx.set_source_rgb(*((.45,) * 3 if self.muted else color))
             if self.level > start:
                 ctx.rectangle(x, y(min(self.level, end)), width, y(start) - y(min(self.level, end)))
                 ctx.fill()
@@ -80,3 +85,8 @@ class MicFader(Gtk.Scale):
                 ctx.rectangle(x, y(self.held), width, 2)
                 ctx.fill()
         return Gtk.Scale.do_draw(self, ctx)
+
+
+class MicFader(LevelFader):
+    def __init__(self, lane):
+        super().__init__(MIC_COLORS[lane], f"mic.{lane + 1}.volume", MIC_NAMES[lane] + " mic volume")

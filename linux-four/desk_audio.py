@@ -85,6 +85,8 @@ class DeskAudio(Audio):
             "hear": (I, (P, I, I)),
             "hearing": (I, (P, I)),
             "peak": (F, (P, I)),
+            "backing_volume": (None, (P, F)),
+            "backing_peak": (F, (P,)),
             "mic_volume": (None, (P, I, F)),
             "dj": (None, (P, I, F)),
             "master": (None, (P, F, I)),

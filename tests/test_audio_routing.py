@@ -270,6 +270,61 @@ class AudioRouting(unittest.TestCase):
         self.assertEqual(d.backing["id"], "blue")
         self.assertEqual(d.strips[1]["anchor"], "mic:0")
 
+    def test_backing_fader_keeps_test_vocals_and_follows_the_queued_song(self):
+        d = self.desk
+        controls = d.midi_map.maps.controls
+        volume, mute = (controls["backing." + name].w for name in ("volume", "mute"))
+        self.assertTrue(volume.get_mapped() and mute.get_mapped())
+        self.assertEqual(volume.get_value(), 100)
+        self.assertFalse(mute.get_active())
+        d.test.buttons[1].clicked()
+        deadline = time.monotonic() + 3
+        while d.test.pending[1] and time.monotonic() < deadline:
+            d.test.refresh()
+            time.sleep(.002)
+        singer = self.STEMS["blue"][2]
+        self.assert_output(self.render(256), (100, 220), singer)
+        volume.set_value(50)
+        self.assert_output(self.render(512)[-64:], (50, 110), singer)
+        mute.clicked()
+        self.assertEqual(volume.get_value(), 50)
+        self.assert_output(self.render(512)[-64:], (0, 0), singer)
+        d.tick()
+        self.assertTrue(volume.muted)
+        self.assertGreater(volume.level, -60)
+        d.source_buttons[2].clicked()
+        d.install()
+        self.assert_output(self.render(12000), (0, 0), singer)
+        d.tick()
+        self.assertEqual(d.playing_slot, 2)
+        volume.set_value(150)
+        self.assert_output(self.render(128), (0, 0), singer)
+        d.flush()
+        restored = Desk()
+        self.addCleanup(restored.window.destroy)
+        self.assertTrue(restored.backing_mute.get_active())
+        self.assertEqual(restored.backing_volume.get_value(), 150)
+        mute.clicked()
+        self.assert_output(self.render(512)[-64:], (765, 945), singer)
+        self.assertFalse(d.mute.get_active())
+
+    def test_backing_fader_mutes_drums_and_midi_without_stopping_the_clock(self):
+        d = self.desk
+        d.songs["red"]["score"] = {"duration": 1, "events": [[0, [57]]]}
+        d.audio.import_scores(d.songs)
+        d.cells[0][0].assign("red")
+        d.mix_controls[1].set_active_id("stripped_midi")
+        d.install()
+        d.play.clicked()
+        self.assertGreater(self.render(4800)[:, 0].std(), 500)
+        before = d.audio.call("clock")
+        d.backing_mute.clicked()
+        self.assert_output(self.render(4800)[512:], (0, 0))
+        self.assertEqual(d.audio.call("clock"), before + 4800)
+        d.backing_mute.clicked()
+        self.assertGreater(self.render(4800)[512:, 0].std(), 500)
+        self.assertEqual(d.mix_controls[1].get_active_id(), "stripped_midi")
+
     def test_backing_and_test_vocal_stems_can_be_muted_independently(self):
         d = self.desk
         d.test.buttons[1].clicked()

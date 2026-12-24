@@ -83,6 +83,31 @@ class DeskDJ(unittest.TestCase):
         self.desk.flush()
         self.assertEqual(settings()["dj"]["dj.eq.high"], 200)
 
+    def test_instrumental_fader_ramps_both_channels_without_touching_guide_or_live_mic(self):
+        bed = np.tile([.125, -.0625], (RATE, 1))
+        guide = np.tile([.03125, -.03125], (RATE, 1))
+        self.play(bed, guide)
+        self.audio.call("transport", 2, 1)
+        values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
+        self.audio.call("config", 0, 0, b"", 0, 0, values)
+        self.audio.call("live", 0, 1)
+        mic = np.linspace(-.04, .04, 1024, dtype="f4")
+        voices = mic + .8 * guide[:len(mic)].T
+
+        def instrumental():
+            return self.render(len(mic), mic) - voices
+
+        original = bed[:len(mic)].T
+        np.testing.assert_allclose(instrumental(), original, atol=1e-7)
+        self.desk.backing_volume.set_value(25)
+        quiet = instrumental()
+        np.testing.assert_allclose(quiet[:, 256:], .25 * original[:, 256:], atol=1e-7)
+        self.assertLess(np.max(abs(np.diff(quiet))), .001)
+        self.desk.backing_mute.clicked()
+        np.testing.assert_allclose(instrumental()[:, 256:], 0, atol=1e-7)
+        self.desk.backing_mute.clicked()
+        np.testing.assert_allclose(instrumental()[:, 256:], .25 * original[:, 256:], atol=1e-7)
+
     def test_all_band_kill_leaves_live_mic_and_recorded_guide(self):
         t = np.arange(RATE)/RATE
         bed = np.stack((.17*np.sin(2*np.pi*137*t), .12*np.cos(2*np.pi*700*t)), axis=1)

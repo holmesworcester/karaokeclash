@@ -109,6 +109,9 @@ struct Timeline {
 struct Engine {
     FourMixer mix;
     DjEffects dj;
+    // One post-DJ stereo fader for the whole desk, including queued songs.
+    std::atomic<float> backingVolume{1}, backingPeak{0};
+    float backingGain = -1;  // Owned by the audio thread.
     CharacterLane characters[4];
     jack_client_t *client = nullptr;
     jack_port_t *in[4]{}, *out[2]{};
@@ -165,6 +168,7 @@ struct Engine {
         unsigned rev = revision.load();
         if (rev != lastRevision.load())
             clock = seek.load();
+        float musicPeak = 0;
         for (unsigned at = 0; at < frames;) {
             bool launched = plan && plan->launched(clock);
             auto *t = plan ? (launched ? plan->next : plan->current).get() : nullptr;
@@ -291,15 +295,25 @@ struct Engine {
             }
             dj.process(musicLeft.data(), musicRight.data(), size);
             if (audibleBed) {
+                // Meter before gain. Muting keeps the DJ and MIDI clocks moving
+                // and leaves the separate guide, live and test vocal paths alone.
+                const float target = backingVolume.load();
+                if (backingGain < 0) backingGain = target;
+                constexpr float stepGain = 1.f / 240;  // 5 ms per unity at 48 kHz
                 for (unsigned i = 0; i < size; ++i) {
-                    left[at+i] += musicLeft[i];
-                    right[at+i] += musicRight[i];
+                    backingGain += std::clamp(target - backingGain, -stepGain, stepGain);
+                    musicPeak = std::max({musicPeak, std::abs(musicLeft[i]), std::abs(musicRight[i])});
+                    left[at+i] += backingGain * musicLeft[i];
+                    right[at+i] += backingGain * musicRight[i];
                 }
+            } else {
+                backingGain = -1;
             }
             if (run) clock += size * step;
             mix.limiter.finishMix(left + at, right + at, size, mix.master);
             at += size;
         }
+        backingPeak.store(std::max(musicPeak, backingPeak.load() * .95f));
         elapsed.store(clock);
         lastRevision.store(rev);
         readers.fetch_sub(1);
@@ -538,6 +552,10 @@ int desk_export_notes(Engine *e, const char *anchor, int version, int *out, int 
     return count;
 }
 int desk_has_carrier(Engine *e, const char *anchor) { return e->carrier(anchor) != nullptr; }
+void desk_backing_volume(Engine *e, float gain) {
+    if (std::isfinite(gain)) e->backingVolume = std::clamp(gain, 0.f, 2.f);
+}
+float desk_backing_peak(Engine *e) { return e->backingPeak.load(); }
 void desk_mic_volume(Engine *e, int lane, float gain) {
     if (lane >= 0 && lane < int(lanes) && std::isfinite(gain))
         e->mix.lane[lane].volume = std::clamp(gain, 0.f, 2.f);

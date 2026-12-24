@@ -328,6 +328,10 @@ class PerformancePlaylist(Gtk.Box):
 
     def step(self, direction, play=None):
         i = self.index(self.state["current"])
+        # Read the audio clock directly so a second press works before the UI ticks.
+        if direction < 0 and self.desk.ready and (i in (None, 0) or self.desk.playhead_position() >= 3):
+            self.desk.seek_to(0)
+            return
         i = (0 if direction > 0 else len(self.entries)-1) if i is None else i + direction
         if 0 <= i < len(self.entries):
             if play is None:

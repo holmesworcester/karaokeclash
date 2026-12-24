@@ -1,6 +1,6 @@
 """Full-window performance desk, with detailed routing and effects in setup."""
 from gi.repository import Gtk, Pango
-from mic_mix import MicMix
+from mic_mix import MicMix, backing_strip
 
 VERTICAL = Gtk.Orientation.VERTICAL
 
@@ -143,6 +143,7 @@ def arrange(desk, outer, header, import_button):
     lists = split(desk.library, split(desk.playlist, desk.versions, .635), .29)
     top.pack_start(lists, True, True, 0)
     top.pack_end(desk.mic_mix, False, False, 0)
+    top.pack_end(backing_strip(desk), False, False, 0)
     def fit_browser(height):
         top.set_size_request(-1, max(150, min(340, round(height * .31))))
     fit_browser(desk.window.get_default_size()[1])
