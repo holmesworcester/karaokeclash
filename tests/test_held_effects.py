@@ -337,6 +337,53 @@ finally:
             np.testing.assert_array_equal(self.render(mode, controls={0:(0,50,5,40)}, **args), 0)
             np.testing.assert_array_equal(self.render(mode, score_notes=[], rehearsal=rehearsal), 0)
 
+    def test_rubber_chord_compare_and_blend_work_on_live_and_test_vocals(self):
+        def render(mix, rehearsal, lane=0, score=True):
+            def setup(audio):
+                if score:
+                    self.load_fixture(audio, b"chords", [(0, 1, k) for k in (55, 60, 64)], False)
+                audio.call("rubber_chord", lane, mix, 3, 2, 10, 12, True)
+            return np.asarray(self.render(RUBBER_CHORD, load_score=setup, rehearsal=rehearsal,
+                                          input_signal=self.sung_vowel, stereo=True))[:, 12000:42000]
+
+        for rehearsal in (False, True):
+            with self.subTest(rehearsal=rehearsal):
+                dry = render(0, rehearsal)
+                original = self.render(0, rehearsal=rehearsal, input_signal=self.sung_vowel)[12000:42000]
+                np.testing.assert_allclose(dry, np.stack((original, original)), atol=1e-6)
+                wet = render(100, rehearsal)
+                self.assertGreater(np.std(wet[0] - wet[1]), .005)
+                np.testing.assert_allclose(render(35, rehearsal), .65*dry + .35*wet, atol=2e-6)
+                np.testing.assert_array_equal(render(100, rehearsal, score=False), 0)
+                np.testing.assert_allclose(render(0, rehearsal, score=False), dry, atol=1e-6)
+        np.testing.assert_array_equal(render(0, False, lane=1), render(100, False, lane=1))
+
+    def test_rubber_chord_voice_count_tone_spread_drive_and_formants_reach_audio(self):
+        def output(voices=4, tone=0, spread=0, drive=0, preserve=True):
+            def setup(audio):
+                self.load_fixture(audio, b"chords", [(0, 1, k) for k in (55, 60, 64, 67)], False)
+                audio.call("rubber_chord", 0, 100, voices, tone, spread, drive, preserve)
+            return np.asarray(self.render(RUBBER_CHORD, input_signal=self.sung_vowel,
+                                          load_score=setup, stereo=True))[:, 12000:42000]
+
+        def treble(pair):
+            x = pair.mean(axis=0)
+            return np.linalg.norm(np.fft.rfft(np.hanning(len(x))*x, n=48000)[2250:])
+
+        default = output()
+        np.testing.assert_array_equal(default[0], default[1])
+        solo = output(voices=1)
+        self.assertGreater(self.level(solo[0], .1, .5, 196), .003)
+        self.assertLess(self.level(solo[0], .1, .5, 329.63),
+                        self.level(default[0], .1, .5, 329.63) / 10)
+        self.assertGreater(treble(output(tone=9)), 2*treble(output(tone=-12)))
+        wide = output(spread=15)
+        self.assertGreater(np.std(wide[0] - wide[1]), .01)
+        driven = output(drive=24)
+        self.assertLess(np.max(abs(driven)), np.max(abs(default)))
+        self.assertGreater(treble(driven), 2*treble(default))
+        self.assertGreater(np.std(output(preserve=False) - default), .005)
+
     def test_rubber_band_changes_scored_voices_while_the_singer_moves(self):
         notes = [(0, .5, k) for k in (55, 60, 64, 67)] + [(.5, 1., k) for k in (57, 60, 65)]
         def singer(t):

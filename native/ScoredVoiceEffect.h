@@ -30,6 +30,7 @@ class ScoredVoiceEffect {
     double rate=0, nextTime=0;
     float gate=0, mix=1.f, clarity=.5f, harmonics=.55f, lastAttack=5, lastRelease=40, lastFormant=0;
 public:
+    RubberChordSound chordSound;
     std::atomic<float> stereoWidth{1.f};
     float width=1.f;
     std::atomic<int> synthRegister{0};
@@ -106,7 +107,7 @@ public:
         const float targetWidth=stereoWidth.load();
         if (changed) width=targetWidth;
         if (tunesChord(mode)) {
-            harmony.render(signal,voiceSide,n,score,time,speed/rate,octave,leadTarget,targetWidth,glideMs.load(),mode,jumped && !changed);
+            harmony.render(signal,voiceSide,n,score,time,speed/rate,octave,leadTarget,targetWidth,glideMs.load(),mode,jumped && !changed,chordSound);
             for (unsigned i=0;i<n;++i) {
                 mix+=std::clamp(blend-mix,-.005f,.005f);
                 signal[i]*=mix;

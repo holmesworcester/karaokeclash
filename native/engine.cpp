@@ -596,6 +596,15 @@ void desk_vocoder_shape(Engine *e, int i, float formant, float harmonics, int re
 void desk_stereo_width(Engine *e, int lane, float percent) {
     e->mix.lane[lane].effect.stereoWidth = std::clamp(percent * .01f, 0.f, 1.f);
 }
+void desk_rubber_chord(Engine *e, int lane, int wet, int voices, int toneDB, int cents, int driveDB, int preserve) {
+    auto &sound = e->mix.lane[lane].effect.chordSound;
+    sound.wet = std::clamp(wet, 0, 100) * .01f;
+    sound.voices = std::clamp(voices, 1, 4);
+    sound.treble = std::pow(10.f, std::clamp(toneDB, -12, 9) / 20.f);
+    sound.detune = std::clamp(cents, 0, 25) * .01f;
+    sound.drive = std::pow(10.f, std::clamp(driveDB, 0, 24) / 20.f) - 1;
+    sound.preserve = preserve != 0;
+}
 void desk_tal_source_level(Engine *e, int lane, float percent) {
     e->mix.lane[lane].talSourceLevel = std::clamp(percent * .01f, 0.f, 1.f);
 }

@@ -10,7 +10,7 @@ class RubberBandVoice {
 public:
     explicit RubberBandVoice(unsigned rate) : shifter(rate, 0, true) {}
     void stop() { active = false; }
-    void render(const float *input, float *output, unsigned count, float steps) {
+    void render(const float *input, float *output, unsigned count, float steps, bool keepFormants = true) {
         if (!active) shifter.reset();
         active = true;
         // Keep extreme instrumental parts within two octaves of the singer.
@@ -18,7 +18,7 @@ public:
         while (steps < -24) steps += 12;
         // Half-cent resolution avoids resampling for inaudible tracker jitter.
         const float quantized = std::round(steps * 200) / 200;
-        shifter.process(input, output, count, quantized, true);
+        shifter.process(input, output, count, quantized, keepFormants);
     }
 };
 

@@ -1,6 +1,7 @@
 """The built-in vocoder controls shared by the mic strip and its carrier settings menu."""
 from gi.repository import Gtk
 
+from chord_controls import ChordControls
 from dial import Dial
 
 
@@ -106,6 +107,7 @@ class VocoderControls(Gtk.Box):
         presets.attach_control("tal_source_level", self.source)
         audio.call("tal_source_level", lane, self.source.get_value())
 
+        self.chord = ChordControls(self, header, rows, presets)
         self.reset = Gtk.Button(label="Reset")
         self.reset.set_name(f"mic.{lane+1}.vocoder.reset")
         self.reset.get_accessible().set_name(f"{mic} reset vocoder controls")
@@ -175,7 +177,8 @@ class VocoderControls(Gtk.Box):
         self.audio.call("tal_source_level", self.lane, value)
         self.save()
 
-    def show_for(self, *, inline, harmony, tal, glide, monitor):
+    def show_for(self, *, inline, harmony, tal, glide, monitor, rubber=False):
+        self.chord.show(rubber)
         parent = self.inline if inline else self.popover
         if self.get_parent() != parent:
             self.popover.popdown()
@@ -188,7 +191,7 @@ class VocoderControls(Gtk.Box):
         self.menu.set_label(group + "…")
         self.menu.get_accessible().set_name(f"{self.mic} {group.lower()} settings")
         self.menu.set_tooltip_text("Adjust the scored singing harmony" if harmony else "Adjust the vocoder and its scored carrier")
-        mix = "Harmony level" if harmony else "Wet level" if tal else "Dry / Wet"
+        mix = "Chord level" if rubber else "Harmony level" if harmony else "Wet level" if tal else "Dry / Wet"
         self.labels[0].set_text(mix)
         self.controls[0].get_accessible().set_name(f"{self.mic} {group.lower()} {mix.lower()}")
         self.controls[0].set_tooltip_text("Level of the tuned voices." if harmony else

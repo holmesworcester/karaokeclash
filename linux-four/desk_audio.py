@@ -61,6 +61,7 @@ class DeskAudio(Audio):
             "lead_note": (None, (P, S, D, D, I)),
             "score_unison": (None, (P, S, F)),
             "stereo_width": (None, (P, I, F)),
+            "rubber_chord": (None, (P, I, I, I, I, I, I, I)),
             "tal_source_level": (None, (P, I, F)),
             "glide": (None, (P, I, F)),
             "lead_level": (None, (P, I, F)),

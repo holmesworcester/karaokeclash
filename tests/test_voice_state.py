@@ -126,7 +126,9 @@ class VoiceState(unittest.TestCase):
         choose(desk.cells[0][2], RUBBER_CHORD)
         self.assertEqual(desk.cells[0][2].get_label(), "Chord Tune (Rubber Band)")
         self.assertFalse(desk.vocal_engines[0].get_sensitive())
-        self.assertTrue(desk.vocoder_panels[0].menu.get_visible())
+        self.assertFalse(desk.vocoder_panels[0].menu.get_visible())
+        self.assertTrue(desk.vocoder_panels[0].inline.get_mapped())
+        self.assertFalse(desk.vocal_modes[0].get_mapped())
         self.assertFalse(desk.pitch_panels[0].get_visible())
         desk.flush()
         restored = self.open_desk()
@@ -135,6 +137,53 @@ class VoiceState(unittest.TestCase):
                          ["tunelet", "rubberband", "tunelet", "tunelet"])
         choose(restored.cells[0][2], 0)
         self.assertTrue(restored.vocal_engines[0].get_sensitive())
+
+    def test_rubber_chord_sounds_are_inline_and_compare_is_temporary(self):
+        from chord_controls import SOUNDS
+
+        desk = self.desk
+        panel = desk.vocoder_panels[0]
+        chord = panel.chord
+        other = desk.vocoder_panels[1].chord
+        controls = desk.midi_map.maps.controls
+        self.assertFalse(chord.sound.get_mapped())
+        choose(desk.cells[0][2], RUBBER_CHORD)
+        for key in ("wet", "voices", "tone", "detune", "drive", "sound", "formants", "compare"):
+            self.assertTrue(controls["mic.1.chord." + key].w.get_mapped(), key)
+        self.assertTrue(panel.controls[7].get_mapped())
+        self.assertTrue(panel.width.get_mapped())
+        self.assertEqual(chord.sound.get_active_id(), "Original")
+        original = deepcopy(desk.strips[0]["vocoder"])
+        with patch.object(desk.audio, "call", wraps=desk.audio.call) as call:
+            for name, values in SOUNDS.items():
+                if name == "Original":
+                    continue
+                chord.sound.set_active_id(name)
+                call.assert_any_call("rubber_chord", 0, *values)
+            controls["mic.1.chord.wet"].w.set_value(42)
+            self.assertEqual(chord.sound.get_active_id(), "Custom")
+            chord.compare.clicked()
+            call.assert_any_call("rubber_chord", 0, 0, *SOUNDS["Overdrive"][1:])
+            chord.compare.clicked()
+            call.assert_any_call("rubber_chord", 0, 42, *SOUNDS["Overdrive"][1:])
+        self.assertEqual(other.sound.get_active_id(), "Original")
+        self.assertEqual(desk.strips[0]["vocoder"], original)
+        chord.compare.clicked()
+        choose(desk.cells[0][2], 0)
+        self.assertFalse(chord.compare.get_active())
+        self.assertFalse(chord.sound.get_mapped())
+        self.assertTrue(desk.vocal_modes[0].get_mapped())
+        choose(desk.cells[0][2], RUBBER_CHORD)
+        chord.sound.set_active_id("Soft backing")
+        chord.compare.clicked()
+        desk.flush()
+        restored = self.open_desk()
+        recalled = restored.vocoder_panels[0].chord
+        self.assertEqual(recalled.sound.get_active_id(), "Soft backing")
+        self.assertFalse(recalled.compare.get_active())
+        restored.preset_controls[0].set_control("chord.wet", 80)
+        self.assertEqual(recalled.dials[0].get_value(), 80)
+        self.assertEqual(recalled.sound.get_active_id(), "Custom")
 
     def test_live_vocal_defaults_and_per_mic_choices_survive_relaunch(self):
         widgets = self.vocal_widgets()

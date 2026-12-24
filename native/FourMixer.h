@@ -154,6 +154,7 @@ struct FourMixer {
                 l.backingHarmony.stop();
                 l.harmonyMix.reset();
                 l.sourceGain = 0;
+                l.effect.chordSound.clear();
                 l.outputGain = l.volume.load();
                 continue;
             }
@@ -234,8 +235,8 @@ struct FourMixer {
                     l.signal[i] = limitVoice(l.shifter.process(l.signal[i]));
             }
             l.shifting = shift;
-            // Preserve this pane's selected vocal before the TAL return replaces it.
-            if (voice == talVocoder)
+            // Preserve this mic after its gate, before the scored effect.
+            if (voice == talVocoder || voice == rubberChord)
                 std::copy_n(l.signal.begin(), n, l.wet.begin());
             const bool preview = !std::isfinite(roomBar);
             const bool vocode = (id <= 0 || l.strict) && usesCarrier(voice);
@@ -276,6 +277,9 @@ struct FourMixer {
                     l.signal[i] += l.sourceGain * l.wet[i];
                 }
             } else l.sourceGain = 0;
+            if (voice == rubberChord)
+                l.effect.chordSound.blend(l.wet.data(), l.signal.data(), side.data(), n, rate);
+            else l.effect.chordSound.clear();
             // Recorded character examples already contain the voice conversion.
             if (!l.strict) {
                 std::copy_n(audition.begin(), auditionFrames, l.signal.begin());

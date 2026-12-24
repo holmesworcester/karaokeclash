@@ -27,11 +27,22 @@ Open **Desk settings → Mic setup…** and choose a mic. The voice selector bes
 
 - For **Autotune**, choose **Dry** beside **Hear**, then **Autotune → Engine → Rubber Band**. Sing a sustained vowel. **Retune** at 0 ms snaps to the nearest note in the active key. At 40 ms it keeps some natural movement. Unknown keys use the chromatic scale.
 - For **Autoharmony**, choose **Dry**, then **Autoharmony → Engine → Rubber Band**. Play a recording with a backing harmony chart. Written intervals and rests follow the song. **Harmony mix** controls level, pan and width. Sections without backing voices keep the tuned lead.
-- For a MIDI chord, choose **Chord Tune (Rubber Band)** beside **Hear**. Select a scored arrangement and sing or press **Hear**. **Harmony…** adjusts the chord level, register and glide. This voice takes over automatic tuning and harmony until you select another voice. A missing score gives silence.
+- For a MIDI chord, choose **Chord Tune (Rubber Band)** beside **Hear**. Select a scored arrangement and sing or press **Hear**. The chord controls replace the automatic tuning row until you switch voices. Choose **Sound → Clear stack** to start.
 
 The engine for automatic vocals defaults to Tunelet. The desk saves it per mic, including in presets and MIDI mapping under `mic.1.vocal_engine` through `mic.4.vocal_engine`. Song Builder’s **Lead tuning engine** can set an engine for the lead mics on version load. **Use each mic’s setting** respects individual choices and is the default for older versions.
 
-Rubber Band follows the singer’s measured pitch using the short analysis window. It keeps formants and renders up to four harmony voices per mic. Shifts beyond two octaves fold by whole octaves. Pitch detection and the chosen retune time affect how quickly a new note settles.
+Rubber Band follows the singer’s measured pitch using the short analysis window. By default it keeps formants and renders up to four harmony voices per mic. Shifts beyond two octaves fold by whole octaves. Pitch detection and the chosen retune time affect how quickly a new note settles.
+
+### Listening to Chord Tune (Rubber Band)
+
+With the song stopped, press **Hear** to try the assigned notes without the backing. Toggle **Compare dry** while singing or using **Test vocal**. This bypasses just Chord Tune with a 6 ms crossfade. The mic gate, limiter and other effects stay in place. Click **Dry only** to return. Switching voice or reopening the desk clears the comparison.
+
+**Sound** offers ten starting points. **Original** keeps the previous chord sound. Try **Clear stack** or **Close duet** for distinct words, **Soft backing** for a prominent natural lead, **Warm choir** or **Wide shimmer** for a spread chord, and **Robot solo**, **Bright robot**, **Dark robot** or **Overdrive** for stronger coloration.
+
+- **Dry / Wet** blends the gated mic and the tuned chord. **Chord level** adjusts the chord alone. At 100% wet a missing score gives silence.
+- **Voices** limits the stack to the nearest one to four available notes. **Detune** separates them by up to 25 cents either side of the score and spreads centered voices across the stereo field. The score and register determine which notes are available.
+- **Chord tone** cuts or boosts treble. **Drive** adds soft saturation. Clearing **Keep formants** lets the vowel resonances move with the notes.
+- The desk remembers these settings per mic. The **Rubber Band chord** preset group stores the six sound controls. MIDI targets use `mic.N.chord.` followed by `sound`, `compare`, `wet`, `voices`, `tone`, `detune`, `drive` or `formants`.
 
 ### Fixed pitch shift
 

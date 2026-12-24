@@ -1125,6 +1125,8 @@ class Desk:
         harmony_mix = HarmonyMix(self, i, presets)
         self.harmony_mixes.append(harmony_mix)
         vocals.add(harmony_mix.button(f"mic.{i+1}.harmony_mix"))
+        vocals.show_all()
+        vocals.set_no_show_all(True)
         rack.pack_start(vocals, False, False, 0)
         vocoder = VocoderControls(MIC_NAMES[i], i, s, self.audio, presets, self.save)
         self.vocoder_panels.append(vocoder)
@@ -1416,7 +1418,7 @@ class Desk:
         strip = self.strips[lane]
         voice = strip["voice"]
         self.vocoder_panels[lane].show_for(
-            inline=voice in (1, VOCODER_HOLD, TAL_VOCODER),
+            inline=voice in (1, VOCODER_HOLD, TAL_VOCODER, RUBBER_CHORD), rubber=voice == RUBBER_CHORD,
             harmony=voice in CHORD_ENGINES, tal=voice == TAL_VOCODER,
             glide=voice != CHORD_TUNE,
             monitor=not strip["muted"] and strip["playback_mode"] in MIDI_MIXES)
@@ -1479,7 +1481,7 @@ class Desk:
             vst_harmony = s["voice"] == CHORD_TUNE
             harmony = s["voice"] in CHORD_ENGINES
             # The scored Rubber Band voice takes over the complete mic return.
-            self.vocal_modes[i].get_parent().set_sensitive(s["voice"] != RUBBER_CHORD)
+            self.vocal_modes[i].get_parent().set_visible(s["voice"] != RUBBER_CHORD)
             self.vocal_engines[i].set_sensitive(s["vocal_mode"] != "off" and s["voice"] != RUBBER_CHORD)
             tal = s["voice"] == TAL_VOCODER
             self.pitch_panels[i].set_visible(s["voice"] == PITCH_SHIFT)
@@ -1490,7 +1492,7 @@ class Desk:
             if harmony:
                 engine = CHORD_ENGINES[s["voice"]]
                 hint = (f"{engine} · singer harmonized to notes from {carrier}" if has_carrier
-                        else "Chord Tune is silent until a score is assigned.")
+                        else "Assign a MIDI score to hear the chord.")
                 if vst_harmony and not self.audio.call("chorale_ready", i):
                     hint = "Chorale unavailable. Run scripts/install-chorale-vst3 and reopen the desk."
             if tal:

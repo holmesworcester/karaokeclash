@@ -46,7 +46,8 @@ public:
     }
 
     void render(float *mic, float *side, unsigned frames, const Score &score, double time,
-                double step, int octave, float lead, float width, float glideMs, int mode, bool jumped) {
+                double step, int octave, float lead, float width, float glideMs, int mode, bool jumped,
+                const RubberChordSound &sound) {
         // Limit note-control quantization to 1.3 ms even for long offline blocks.
         for (unsigned pos=0; pos<frames; pos+=64) {
             const unsigned count=std::min(64u,frames-pos);
@@ -101,7 +102,8 @@ public:
             if (mode == rubberChord) {
                 pitchTracker.observe(mic+pos,count);
                 const float pitch = pitchTracker.pitch() < 0 ? pitchTracker.speechRegister() : pitchTracker.pitch();
-                rubber->render(mic+pos,side+pos,count,pitch,assigned,levels,glideMs,jumped && pos==0,false);
+                rubber->render(mic+pos,side+pos,count,pitch,assigned,levels,glideMs,jumped && pos==0,false,
+                               sound,pitchTracker.speechRegister(),width);
                 continue;
             }
             if (dsp) score_harmony_render(dsp.get(),assigned.data(),levels,glideMs,mic+pos,side+pos,count);
