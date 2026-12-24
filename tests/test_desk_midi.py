@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from threading import Event as ThreadEvent
 import subprocess
+import tempfile
 import time
 import unittest
 import warnings
@@ -226,6 +227,40 @@ class MidiMapping(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("PIPEWIRE_RUNTIME_DIR") and os.environ.get("KARAOKE_TEST_MIDI"),
                      "requires the private test-desk-midi graph")
 class VirtualDesk(unittest.TestCase):
+    def test_mics_open_with_the_desk_and_return_after_the_interface_is_replugged(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
+        with patch("desk.catalog", return_value={}), patch.object(DeskAudio, "resources"):
+            desk = Desk()
+        self.addCleanup(desk.window.destroy)
+        lib = C.CDLL(desk.audio.lib._name)
+        desk.keep_mics_connected()
+        self.assertTrue(desk.audio.opened, desk.info)
+        self.assertFalse(desk.routes[0])
+
+        def plugged():
+            desk.keep_mics_connected()
+            pump(.05)
+            return desk.routes[0] and desk.audio.call("peak", 0) > .01
+
+        # The interface name is what the desk recognizes as an M-series MOTU.
+        interface = Controller(lib, "MOTU M4 In", sound=True)
+        until(lambda: desk.keep_mics_connected() and desk.routes[0], "MOTU did not connect")
+        self.assertFalse(desk.live[0])
+        desk.monitor(0)
+        until(plugged, "a late interface did not reach the mic")
+        interface.close()
+        until(lambda: desk.audio.call("peak", 0) < .001, "an unplugged mic kept its level")
+        desk.keep_mics_connected()
+        self.assertFalse(desk.routes[0])
+        # PipeWire may assign a new node name after the power cycle.
+        interface = Controller(lib, "MOTU M4 In 2", sound=True)
+        self.addCleanup(interface.close)
+        until(plugged, "a replugged interface stayed silent")
+        self.assertEqual(desk.routes[0], "MOTU M4 In 2:tone")
+        desk.mic_mix.mutes[0].set_active(True)
+        self.assertGreater(desk.audio.call("peak", 0), .01, "mute hid the input level")
+
     def test_new_port_begins_delivery_when_the_desk_admits_it(self):
         lib = C.CDLL(os.environ["KARAOKE_DESK_ENGINE"])
         keyboard = Controller(lib, "Startup keys")

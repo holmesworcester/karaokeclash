@@ -59,10 +59,12 @@ def main():
         run(args.workers, args.audit_carriers, report)
         return
 
-    from desk import Desk, Gtk
+    from desk import Desk, GLib, Gtk
 
     app = Desk()
     present_desk(app)
+    app.keep_mics_connected()
+    GLib.timeout_add_seconds(2, app.keep_mics_connected)
     Gtk.main()
 
 

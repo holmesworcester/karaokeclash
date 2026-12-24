@@ -14,6 +14,27 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class InstalledDesk(unittest.TestCase):
+    def test_remote_desktop_uses_host_audio_unless_overridden(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tmp / "linux-four").mkdir()
+        (tmp / "linux-four/audio.py").touch()
+        jack = tmp / "pw-jack"
+        jack.write_text('#!/bin/sh\nprintf "%s|%s|%s" "$PIPEWIRE_REMOTE" "$PULSE_SINK" "$PULSE_RUNTIME_PATH"\n')
+        jack.chmod(0o755)
+        env = dict(os.environ, HOME=str(tmp), KARAOKE_RUNTIME=str(tmp),
+                   PATH=str(tmp) + os.pathsep + os.environ["PATH"],
+                   PIPEWIRE_REMOTE="crd_audio#session/pipewire", PULSE_SINK="chrome_remote_desktop_session",
+                   PULSE_RUNTIME_PATH="/run/user/1000/crd_audio#session")
+        env.pop("KARAOKE_PIPEWIRE_REMOTE", None)
+
+        def launch(**changes):
+            return subprocess.check_output([ROOT / "scripts/karaoke-playground-4"],
+                                           env={**env, **changes}, text=True)
+
+        self.assertEqual(launch(), "pipewire-0||")
+        self.assertEqual(launch(PIPEWIRE_REMOTE="studio").split("|")[0], "studio")
+        self.assertEqual(launch(KARAOKE_PIPEWIRE_REMOTE="rehearsal").split("|")[0], "rehearsal")
+
     def test_menu_and_shell_launch_the_shared_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)

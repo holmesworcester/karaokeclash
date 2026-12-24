@@ -255,6 +255,45 @@ class MicControls(unittest.TestCase):
             finally:
                 desk.close()
 
+    def test_motu_order_and_manual_input_choices_survive_relaunch_and_replug(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("desk.STATE", tmp / "session.json"))
+        self.enterContext(patch("desk.subprocess.run", return_value=Mock(stdout="")))
+        m4 = [f"MOTU M4 In:capture_AUX{i}" for i in range(4)]
+        other = "USB mic:capture_FL"
+        ports = [other, "MOTU M4 Out:monitor_AUX0", m4[3], m4[1], m4[0], m4[2]]
+
+        def launch():
+            d = Desk.__new__(Desk)
+            d.session = settings()
+            d.routes = [""] * 6
+            d.audio = Mock()
+            d.audio.ports.side_effect = lambda capture: ports if capture else []
+            d.audio.call.return_value = 0
+            d.save = d.flush
+            d.autoroute()
+            return d
+
+        desk = launch()
+        self.assertEqual(desk.routes[:4], m4)
+        desk.choose_route(1, other)
+        desk.choose_route(2, "")
+        ports.remove(other)
+        desk = launch()
+        self.assertEqual(desk.routes[:4], [m4[0], "", "", m4[3]])
+        ports[:] = [other]
+        desk.autoroute()
+        self.assertEqual(desk.routes[:4], ["", other, "", ""])
+        ports.extend([m4[3], m4[2]])
+        desk.autoroute()
+        self.assertEqual(desk.routes[:4], ["", other, "", m4[3]])
+        ports.extend([m4[1], m4[0]])
+        desk.autoroute()
+        self.assertEqual(desk.routes[:4], [m4[0], other, "", m4[3]])
+        desk.choose_route(1, "auto")
+        desk.choose_route(2, "auto")
+        self.assertEqual(launch().routes[:4], m4)
+
     def test_output_selection_and_preferences_across_launches(self):
         ports = ["Dummy Output:playback_FL", "Dummy Output:playback_FR",
                  "Speakers:playback_FR", "Speakers:playback_FL", "recorder:input_FL"]

@@ -10,6 +10,14 @@ if [[ ! -f "$runtime/linux-four/audio.py" ]]; then
     echo 'Set KARAOKE_RUNTIME to an extracted Linux runtime or run scripts/install-linux-four with its path.' >&2
     exit 1
 fi
+# Chrome Remote Desktop's private graph has no physical mic inputs.
+# Stay on the host graph even when the M4 is off at launch.
+if [[ -n ${KARAOKE_PIPEWIRE_REMOTE:-} ]]; then
+    export PIPEWIRE_REMOTE="$KARAOKE_PIPEWIRE_REMOTE"
+elif [[ ${PIPEWIRE_REMOTE:-} == crd_audio#*/pipewire ]]; then
+    export PIPEWIRE_REMOTE=pipewire-0
+    unset PULSE_SINK PULSE_RUNTIME_PATH
+fi
 export OPENBLAS_NUM_THREADS=1
 export PIPEWIRE_LATENCY="${KARAOKE_PERIOD:-64}/48000"
 export PIPEWIRE_RATE=1/48000

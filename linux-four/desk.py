@@ -252,6 +252,19 @@ def settings():
     return result
 
 
+def motu_mic_ports(ports):
+    # The M4 pro-audio profile can publish ports out of order, including
+    # after a power cycle. Keep each analog input on its own fader.
+    channels = [""] * 4
+    for port in ports:
+        match = re.search(r":capture_AUX([0-3])$", port, re.I)
+        if match:
+            index = int(match[1])
+            if not channels[index]:
+                channels[index] = port
+    return channels if any(channels) else ports[:4]
+
+
 def default_output_ports(ports):
     try:
         sink = subprocess.run(
@@ -307,6 +320,7 @@ class Desk:
         self.worker_status = [""] * 4
         self.routes = [""] * 6
         self.ports_known = False
+        self.known_ports = None
         self.loading = None
         self.ready = False
         self.backing = None
@@ -1627,6 +1641,20 @@ class Desk:
             self.info = str(error)
             return False
 
+    def keep_mics_connected(self):
+        """Open the audio with the desk, and again whenever an interface appears."""
+        if self.closed:
+            return False
+        if not self.audio.opened and self.open_audio():
+            self.info = ""
+        if self.audio.opened and not self.audio.call("status", 2):
+            ports = self.audio.ports(True), self.audio.ports(False)
+            if ports != self.known_ports:
+                self.autoroute()
+                self.refresh_devices()
+            self.known_ports = ports
+        return True
+
     def autoroute(self):
         self.ports_known = True
         for cap in (True, False):
@@ -1637,13 +1665,23 @@ class Desk:
                 if re.search(r"motu|\bM4\b", p, re.I)
                 and "monitor" not in p.lower().split(":")[-1]
             ]
-            choices = motu if cap else (default_output_ports(ports) or motu)
+            choices = motu_mic_ports(motu) if cap else (default_output_ports(ports) or motu)
             for i in range(4 if cap else 2):
                 idx = i if cap else i + 4
                 preferred = self.session["routes"][idx]
+                if preferred is None:
+                    continue  # Explicitly disconnected.
                 fallback = choices[i] if i < len(choices) else ""
-                name = preferred if preferred in ports else fallback
-                if preferred is not None and name:
+                if cap:
+                    # Only Automatic can select another source. A missing manual
+                    # mic stays silent until its own port returns.
+                    name = preferred or fallback
+                    if name not in ports:
+                        self.routes[idx] = ""
+                        continue
+                else:
+                    name = preferred if preferred in ports else fallback
+                if name and name in ports:
                     self.route(idx, name, remember=False)
 
     def route(self, idx, name, remember=True):
@@ -1691,15 +1729,14 @@ class Desk:
         with choices.handler_block(choices.route_handler):
             if choices.route_signature != signature:
                 choices.remove_all()
-                choices.append("auto", "Automatic")
+                choices.append("auto", "Automatic · MOTU" if i < 4 else "Automatic")
                 choices.append("", "Disconnected")
                 for name in ports:
                     choices.append(name, name)
                 if missing:
                     choices.append("missing", f"{missing} (unavailable)")
                 choices.route_signature = signature
-            # Auto is a policy. A manual route displays the actual connected port,
-            # including a fallback when a saved interface briefly disappears.
+            # Outputs may use a fallback while the saved device is unavailable.
             active = self.routes[i]
             selected = "auto" if preferred == "" else active if active in ports else "missing" if missing else ""
             if choices.get_active_id() != selected:
