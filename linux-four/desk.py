@@ -123,6 +123,7 @@ def strip(lyrics):
         midi_hold=False,
         test_source="auto",
         muted=False,
+        mic_muted=False,
         voice=0,
         semitones=3,
         pitch_wet=100,

@@ -90,3 +90,23 @@ class LevelFader(Gtk.Scale):
 class MicFader(LevelFader):
     def __init__(self, lane):
         super().__init__(MIC_COLORS[lane], f"mic.{lane + 1}.volume", MIC_NAMES[lane] + " mic volume")
+
+
+class MuteButton(Gtk.ToggleButton):
+    """A lit square while the channel is on and a dark one while muted."""
+
+    def __init__(self, rgb, ident, title):
+        super().__init__(halign=Gtk.Align.CENTER, margin_top=4, margin_bottom=5)
+        self.set_name(ident)
+        self.get_accessible().set_name(title)
+        color = f"#{rgb:06x}"
+        style = Gtk.CssProvider()
+        style.load_from_data(f"""
+            button {{min-width: 18px; min-height: 18px; padding: 0; border-radius: 2px; box-shadow: none; transition: none;
+                background: mix({color}, white, 0.85); border: 1px solid mix({color}, black, 0.80);}}
+            button:hover {{background: white;}}
+            button:checked {{background: mix({color}, black, 0.75);}}
+            button:checked:hover {{background: mix({color}, black, 0.60);}}
+            button:focus {{outline: 1px dashed white; outline-offset: 1px;}}
+        """.encode())
+        self.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)

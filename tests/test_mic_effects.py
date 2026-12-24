@@ -74,6 +74,61 @@ class MicEffects(unittest.TestCase):
             finally:
                 desk.window.destroy()
 
+    def test_mute_buttons_silence_their_mic_keep_the_fader_and_survive_a_restart(self):
+        import cairo
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("desk.STATE", Path(tmp) / "session"))
+        self.enterContext(patch("desk.catalog", return_value={}))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        desk = Desk()
+        self.addCleanup(lambda: desk.window.destroy())
+        frames, pitches = 48000, np.array([134, 326, 562, 874])
+        waves = (.05 * np.sin(2*np.pi*pitches[:, None]*np.arange(frames)/frames)).astype("f4")
+        inputs = (FP * 4)(*(lane.ctypes.data_as(FP) for lane in waves))
+
+        def heard():
+            for lane in range(4):
+                desk.audio.call("live", lane, 1)
+            left, right = np.zeros((2, frames), "f4")
+            desk.audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), frames)
+            # Autotune can move each singer half a semitone. Measure the peak in
+            # that band's settled audio, suppressing leakage from the other mics.
+            settled = left[frames//2:]
+            window = np.hanning(len(settled))
+            spectrum = 2 * abs(np.fft.rfft(settled * window)) / window.sum()
+            hz = np.fft.rfftfreq(len(settled), 1/48000)
+            return [spectrum[abs(hz - pitch) < .04 * pitch].max() > .008 for pitch in pitches]
+
+        def middle(widget):
+            width, height = widget.get_allocated_width(), widget.get_allocated_height()
+            image = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+            widget.draw(cairo.Context(image))
+            image.flush()
+            return np.frombuffer(image.get_data(), "u1").reshape(height, width, 4)[height//2, width//2, :3].mean()
+
+        mix = desk.mic_mix
+        self.assertEqual([w.get_name() for w in mix.mutes], [f"mic.{n}.mute" for n in range(1, 5)])
+        for button in mix.mutes:
+            self.assertEqual(button.get_allocated_width(), button.get_allocated_height())
+        self.assertEqual(heard(), [True]*4)
+        lit = middle(mix.mutes[1])
+        mix.volumes[1].set_value(140)
+        mix.mutes[1].clicked()
+        self.assertLess(middle(mix.mutes[1]), lit * .5)
+        self.assertEqual(heard(), [True, False, True, True])
+        self.assertAlmostEqual(desk.audio.call("peak", 1), .05, delta=.001)
+        # Moving a muted fader sets the level for later without letting it through.
+        mix.volumes[1].set_value(90)
+        self.assertEqual(heard(), [True, False, True, True])
+        desk.window.destroy()
+        desk = Desk()
+        mix = desk.mic_mix
+        self.assertEqual([w.get_active() for w in mix.mutes], [False, True, False, False])
+        self.assertEqual(mix.volumes[1].get_value(), 90)
+        self.assertEqual(heard(), [True, False, True, True])
+        mix.mutes[1].clicked()
+        self.assertEqual(heard(), [True]*4)
+
     def test_version_backing_knob_changes_three_rendered_mics_and_recalls_mixed_room(self):
         from desk_midi import decode
         from performance_controls import validate_controls

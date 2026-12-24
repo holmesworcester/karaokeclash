@@ -202,6 +202,24 @@ class PlaylistDesk(unittest.TestCase):
         self.assertGreater(levels["autoharmony"], 5.)
         self.assertLess(max(levels["off"], levels["autotune"]), levels["autoharmony"] * .02)
 
+    def assert_mixer_alignment(self, desk):
+        mix = desk.mic_mix
+        volumes = [desk.backing_volume, *mix.volumes]
+        mutes = [desk.backing_mute, *mix.mutes]
+        for row in (volumes, mutes):
+            rects = [(*w.translate_coordinates(mix, 0, 0), w.get_allocated_width(),
+                      w.get_allocated_height()) for w in row]
+            self.assertEqual(len({r[1:] for r in rects}), 1, rects)
+            self.assertEqual(len({b[0] - a[0] for a, b in zip(rects, rects[1:])}), 1, rects)
+            self.assertLess(rects[0][0], rects[1][0])
+        self.assertTrue(all(f.track() == volumes[0].track() for f in volumes))
+        self.assertEqual(mutes[0].get_allocated_width(), mutes[0].get_allocated_height())
+        self.assertFalse(mutes[0].get_label())
+        self.assertFalse(any(isinstance(w, Gtk.Label) for w in volumes[0].get_parent().get_children()))
+        color = self.fader_pixels(volumes[0])[2, 2]
+        self.assertLess(np.ptp(color), .01)
+        self.assertTrue(.3 < color.mean() < .8)
+
     def test_default_knobs_fit_under_playlist_as_window_resizes(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
@@ -215,6 +233,16 @@ class PlaylistDesk(unittest.TestCase):
                 desk.window.resize(width, height)
                 pump(.2)
                 self.assertEqual(desk.window.get_size(), (width, height))
+                self.assert_mixer_alignment(desk)
+                mute = desk.backing_mute
+                lit = self.fader_pixels(mute).mean()
+                mute.clicked()
+                pump()
+                self.assertFalse(mute.get_label())
+                self.assertLess(self.fader_pixels(mute).mean(), lit * .5)
+                self.assertFalse(any(button.get_active() for button in desk.mic_mix.mutes))
+                self.assert_mixer_alignment(desk)
+                mute.clicked()
                 browser = desk.mic_mix.get_parent()
                 self.assertLess(browser.get_allocated_height(), height * .39)
                 faces = desk.version_rack.visible_dials

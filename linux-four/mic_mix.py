@@ -2,9 +2,9 @@
 from gi.repository import Gtk
 
 from audio import PARAMS
-from audience import MIC_NAMES, mic_panel
+from audience import MIC_COLORS, MIC_NAMES
 from dial import Dial
-from mic_fader import LevelFader, MicFader
+from mic_fader import LevelFader, MicFader, MuteButton
 from performance_controls import CONTROLS
 
 
@@ -14,34 +14,34 @@ COMPRESSOR_FIELDS = (
 )
 
 
+BACKING_COLOR = 0x808080
+
+
+def fader_strip(name, color, volume, mute):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.get_accessible().set_name(name)
+    style = Gtk.CssProvider()
+    style.load_from_data(f"box {{ background-color: #{color:06x}; border-top: 7px solid #{color:06x}; }}".encode())
+    box.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+    box.pack_start(volume, True, True, 0)
+    box.pack_start(mute, False, False, 0)
+    return box
+
+
 def backing_strip(desk):
     """One instrumental return for all backing sources and song changes."""
-    color = 0x24716F
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_end=3)
-    style = Gtk.CssProvider()
-    style.load_from_data(f"""
-        box {{ background-color: #{color:06x}; border-top: 7px solid #{color:06x}; }}
-        button {{ background: #164947; color: white; padding: 0 3px; border: 0; }}
-        button:hover {{ background: #113e3d; }}
-        button:checked {{ background: #a73131; color: white; }}
-    """.encode())
-    volume = desk.backing_volume = LevelFader(color, "backing.volume", "Backing volume")
+    volume = desk.backing_volume = LevelFader(BACKING_COLOR, "backing.volume", "Backing volume")
     value = desk.session.get("backing_volume", 100)
     volume.set_value(value if isinstance(value, (int, float)) and 0 <= value <= 200 else 100)
     volume.set_tooltip_text("Instrumental volume for all songs. 100% plays at the original level.")
-    mute = desk.backing_mute = Gtk.ToggleButton(margin_top=2, margin_bottom=2, margin_start=3, margin_end=3)
-    mute.set_name("backing.mute")
-    mute.get_accessible().set_name("Mute backing")
+    mute = desk.backing_mute = MuteButton(BACKING_COLOR, "backing.mute", "Mute backing")
     mute.set_tooltip_text("Mute just the instrumental. The song and singers keep going.")
     mute.set_active(desk.session.get("backing_muted") is True)
-    for widget in (box, mute):
-        widget.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
 
     def update(widget=None):
         muted = mute.get_active()
         level = volume.get_value()
         volume.show_muted(muted)
-        mute.set_label("Muted" if muted else "Mute")
         desk.audio.call("backing_volume", 0 if muted else level / 100)
         if widget is not None:
             desk.session.update(backing_volume=level, backing_muted=muted)
@@ -50,36 +50,41 @@ def backing_strip(desk):
     update()
     volume.connect("value-changed", update)
     mute.connect("toggled", update)
-    box.pack_start(volume, True, True, 0)
-    box.pack_start(mute, False, False, 0)
-    box.pack_start(Gtk.Label(label="Backing", height_request=30, margin_start=5, margin_end=5), False, False, 0)
-    return box
+    return fader_strip("Backing", BACKING_COLOR, volume, mute)
 
 
 class MicMix(Gtk.Box):
     def __init__(self, desk):
-        super().__init__(spacing=1)
+        super().__init__(spacing=1, homogeneous=True)
+        self.pack_start(backing_strip(desk), False, True, 0)
         self.volumes = []
+        self.mutes = []
         for lane, name in enumerate(MIC_NAMES):
             strip = desk.strips[lane]
             fader = MicFader(lane)
             fader.set_value(strip["volume"])
-            desk.audio.call("mic_volume", lane, strip["volume"] / 100)
+            mute = MuteButton(MIC_COLORS[lane], f"mic.{lane + 1}.mute", name + " mic mute")
+            mute.set_active(strip["mic_muted"])
 
-            def change(widget, i=lane):
-                value = widget.get_value()
-                desk.strips[i]["volume"] = value
-                desk.audio.call("mic_volume", i, value / 100)
+            def apply(i=lane, fader=fader, mute=mute):
+                muted = mute.get_active()
+                fader.show_muted(muted)
+                desk.strips[i].update(volume=fader.get_value(), mic_muted=muted)
+                desk.audio.call("mic_volume", i, 0 if muted else fader.get_value() / 100)
+
+            def change(_, apply=apply):
+                apply()
                 desk.save()
 
+            apply()
             fader.connect("value-changed", change)
-            strip_box = Gtk.Box()
-            strip_box.pack_start(fader, True, True, 0)
-            panel = mic_panel(lane, strip_box)
-            panel.get_accessible().set_description(name + " microphone volume")
+            mute.connect("toggled", change)
+            panel = fader_strip(name, MIC_COLORS[lane], fader, mute)
             panel.set_tooltip_text(name + " mic volume · 100% is unity\nThe track shows the input level before the fader. It needs Live or Hear.")
+            panel.get_accessible().set_description(name + " microphone volume")
             self.pack_start(panel, False, True, 0)
             self.volumes.append(fader)
+            self.mutes.append(mute)
 
         self.shared = grid = Gtk.Grid(column_spacing=5, row_spacing=1, column_homogeneous=True)
         self.compression = {}
