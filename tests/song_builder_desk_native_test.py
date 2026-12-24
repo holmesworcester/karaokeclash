@@ -105,7 +105,9 @@ class BuiltDesk(unittest.TestCase):
         self.version = self.store.save(dict(self.version, vocalMode="autoharmony"), sources)
         self.choose()
         desk = self.desk
-        control = desk.midi_map.maps.controls["desk.lead_vocal_mode"].w
+        desk.mic_setup.present()
+        desk.rack_picker.set_active(3)
+        control = desk.midi_map.maps.controls["mic.4.vocal_mode"].w
         self.assertTrue(control.get_mapped())
         self.assertEqual(control.get_active_id(), "autoharmony")
         mic = vowel(np.full(2 * RATE, 60.29))
@@ -125,7 +127,7 @@ class BuiltDesk(unittest.TestCase):
             return max(spectrum[abs(np.fft.rfftfreq(len(block), 1 / RATE) - hz(note)) < 4])
         harmony = render()
         targets = desk.midi_map.maps.controls
-        targets["desk.harmony_mix"].w.clicked()
+        targets["mic.4.harmony_mix"].w.clicked()
         pan = targets["mic.4.harmony_pan"].w
         level_db = targets["mic.4.harmony_level_db"].w
         self.assertTrue(pan.get_mapped())
@@ -155,6 +157,106 @@ class BuiltDesk(unittest.TestCase):
             desk.load_built_version(version["id"], playlist=True)
             self.wait_for(lambda: desk.preparing_version is None)
             self.assertEqual(control.get_active_id(), version["vocalMode"])
+
+    def test_two_singers_render_independent_harmony_charts_and_controls(self):
+        from test_backing_harmonies import RATE, hz, vowel
+        desk = self.desk
+        sources = self.store.sources(self.version["id"])
+        song = sources["fixture"]
+        song["detectedKeys"] = [dict(startMs=0, endMs=4000, key="C major", source="provided")]
+        song["leadWords"] = [dict(text="Together", start=0., end=2., mic=0, line=0)]
+        song["backingHarmonyMs"] = [[0, 2000, [4]]]
+        song["otherLeads"] = [dict(words=[dict(song["leadWords"][0], text="Answer")],
+                                   backingHarmonyMs=[[0, 2000, [-4]]])]
+        self.version = self.store.save(dict(self.version, leadLayout="duet", keyChanges=[],
+                                            vocalMode="autoharmony"), sources)
+        for lane, mode in enumerate(("off", "autotune", "autotune", "off")):
+            desk.vocal_modes[lane].set_active_id(mode)
+        self.choose()
+        def modes():
+            return [widget.get_active_id() for widget in desk.vocal_modes]
+        self.assertEqual(modes(), ["off", "autotune", "autoharmony", "autoharmony"])
+        for mic, pan in ((4, -100), (3, 100)):
+            desk.midi_map.maps.controls[f"mic.{mic}.harmony_pan"].w.set_value(pan)
+
+        inputs = (FP * 4)()
+        voices = [vowel(np.full(2 * RATE, note)) for note in (60., 69.)]
+        for lane, voice in zip((3, 2), voices):
+            inputs[lane] = voice.ctypes.data_as(FP)
+            desk.audio.call("live", lane, True)
+        def measure():
+            desk.audio.call("backing_enabled", False)
+            desk.audio.call("transport", 1, 0)
+            desk.audio.call("transport", 0, 1)
+            out = np.zeros((2, 2 * RATE), "f4")
+            desk.audio.call("render", inputs, *(x.ctypes.data_as(FP) for x in out), out.shape[1])
+            desk.audio.call("transport", 0, 0)
+            section = out[:, RATE:3 * RATE // 2]
+            spectrum = abs(np.fft.rfft(section * np.hanning(section.shape[1])))
+            freq = np.fft.rfftfreq(section.shape[1], 1 / RATE)
+            return np.array([spectrum[:, abs(freq - hz(note)) < 4].max(axis=1) for note in (64, 65)])
+        both = measure()
+        self.assertGreater(both[0, 0], 15 * both[0, 1])
+        self.assertGreater(both[1, 1], 15 * both[1, 0])
+        self.assertGreater(min(both[0, 0], both[1, 1]), 5.)
+        for lane, muted, active in ((3, 0, 1), (2, 1, 0)):
+            desk.vocal_modes[lane].set_active_id("autotune")
+            levels = measure()
+            self.assertLess(levels[muted, muted], both[muted, muted] * .04)
+            self.assertAlmostEqual(levels[active, active] / both[active, active], 1., delta=.12)
+            desk.vocal_modes[lane].set_active_id("autoharmony")
+        desk.restore_builder_mix()
+        self.assertEqual(modes(), ["off", "autotune", "autotune", "off"])
+
+    def test_a_spare_dry_mic_can_double_the_lead_in_a_shared_arrangement(self):
+        from test_backing_harmonies import RATE, hz, vowel
+        sources = self.store.sources(self.version["id"])
+        sources["fixture"]["backingHarmonyMs"] = [[0, 2000, [4]]]
+        sources["fixture"]["detectedKeys"] = [dict(startMs=0, endMs=4000, key="C major")]
+        self.version = self.store.save(dict(self.version, parts=[], keyChanges=[]), sources)
+        self.choose()
+        desk = self.desk
+        lane = 1
+        mic = vowel(np.full(RATE, 60.))
+        inputs = (FP * 4)()
+        inputs[lane] = mic.ctypes.data_as(FP)
+        def render():
+            desk.audio.call("backing_enabled", False)
+            desk.audio.call("live", lane, True)
+            desk.audio.call("transport", 1, 0)
+            desk.audio.call("transport", 0, 1)
+            left, right = np.zeros((2, RATE), "f4")
+            desk.audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), RATE)
+            desk.audio.call("transport", 0, 0)
+            return left[RATE // 2:]
+        self.assertLess(np.max(abs(render())), .0001)
+        desk.preset_controls[lane].set_control("voice", 0)
+        self.assertEqual(desk.strips[lane]["voice"], 0)
+        def harmony():
+            output = render()
+            spectrum = abs(np.fft.rfft(output * np.hanning(len(output))))
+            return spectrum[abs(np.fft.rfftfreq(len(output), 1 / RATE) - hz(64)) < 4].max()
+        generated = harmony()
+        self.assertGreater(generated, 5.)
+        desk.vocal_modes[lane].set_active_id("autotune")
+        self.assertLess(harmony(), .04 * generated)
+
+    def test_duet_without_a_second_sheet_shares_chart_but_an_uncharted_answer_stays_dry(self):
+        from song_builder_desk import prepare_version
+        sources = self.store.sources(self.version["id"])
+        lead = sources["fixture"]
+        lead["leadWords"] = [dict(text="Together", start=.1, end=.8, mic=0, line=0)]
+        lead["backingHarmonyMs"] = [[100, 800, [7]]]
+        for sheets, expected in (([], lead["backingHarmonyMs"]),
+                                 ([dict(words=[dict(lead["leadWords"][0], text="Answer")])], [])):
+            lead["otherLeads"] = sheets
+            version = self.store.save(dict(self.version, leadLayout="duet"), sources)
+            songs = prepare_version(database_path(), version["id"])
+            tracks = {song["builderMic"]: song for song in songs.values()}
+            self.assertEqual(tracks[3]["backingHarmonyMs"], expected)
+            self.assertEqual(tracks[4]["backingHarmonyMs"], lead["backingHarmonyMs"])
+            self.assertFalse(tracks[1]["backingHarmonyMs"])
+            self.assertEqual(tracks[3]["rows"]["lead"][0][0], ["Answer" if sheets else "Together"])
 
     def test_saved_version_to_three_native_mics_and_song_clock(self):
         d=self.desk

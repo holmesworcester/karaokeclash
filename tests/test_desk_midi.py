@@ -188,6 +188,15 @@ class MidiMapping(unittest.TestCase):
         self.assertFalse(lost)
         self.assertFalse(finish.is_set())
 
+    def test_transport_harmony_bindings_move_to_the_original_mic(self):
+        entry = dict(source=["Pedal", 1, "note", 44], mode="toggle", min=0, max=1)
+        session = dict(midi_mappings={"desk.harmony_mix": entry, "desk.lead_vocal_mode": entry,
+                                      "mic.4.vocal_mode": dict(entry, source=["Pedal", 1, "note", 52])})
+        maps = Mappings(session, lambda: None)
+        self.assertEqual(set(maps.entries), {"mic.4.harmony_mix", "mic.4.vocal_mode"})
+        self.assertEqual(maps.entries["mic.4.harmony_mix"]["source"][-1], 44)
+        self.assertEqual(maps.entries["mic.4.vocal_mode"]["source"][-1], 52)
+
     def test_relative_encodings_reverse_range_and_saved_data(self):
         fader = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 127, 1)
         session = {"midi_mappings": {"bad": {"source": []}}}

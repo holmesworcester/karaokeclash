@@ -161,7 +161,9 @@ class PlaylistDesk(unittest.TestCase):
         self.enterContext(patch.object(DeskAudio, "resources"))
         self.windows = self.enterContext(ExitStack())
         desk = self.desk()
-        lead = desk.midi_map.maps.controls["desk.lead_vocal_mode"].w
+        desk.mic_setup.present()
+        desk.rack_picker.set_active(3)
+        lead = desk.midi_map.maps.controls["mic.4.vocal_mode"].w
         self.assertTrue(lead.get_mapped())
         self.assertEqual(lead.get_active_id(), "autoharmony")
         mic = vowel(np.full(RATE, 60.0))

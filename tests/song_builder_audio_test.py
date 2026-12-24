@@ -116,6 +116,28 @@ class Audio(unittest.TestCase):
         self.assertGreater(np.max(abs(self.segment(sustained,.53,.58))),.005)
         self.assertEqual(np.max(abs(self.segment(sustained,.635,.685))),0)
 
+    def test_distinct_singer_snapshot_reads_its_own_cut_chart(self):
+        from song_builder_audio import _other_leads
+        root = Path(self.folder.name)
+        zone, imports = root / "zone", root / "songs"
+        (zone / "songs").mkdir(parents=True)
+        master = imports / "primary/audio"
+        other = imports / "answer/audio"
+        master.mkdir(parents=True)
+        other.mkdir(parents=True)
+        (master / "backing.wav").touch()
+        os.link(master / "backing.wav", other / "backing.wav")
+        (zone / "library.json").write_text(json.dumps([dict(key="answer/full", id="answer")]))
+        cut = dict(id="full", start=1., seconds=2., lyricLines=[[["Answer", 10, 900]]])
+        (zone / "songs/answer.json").write_text(json.dumps(dict(title="Second singer", cuts=[cut])))
+        manifest = dict(cuts=[dict(id="full", audio="audio", backingHarmonyMs=[[900, 1500, [-4]]])])
+        (other.parent / "song.json").write_text(json.dumps(manifest))
+        with patch.dict(os.environ, KARAOKE_DATA=str(root), KARAOKE_IMPORTS=str(imports)):
+            sheets = _other_leads(zone, "primary/full", dict(cut, lyricLines=[]),
+                                  dict(drums=str(master / "drums.wav")))
+        self.assertEqual([s["backingHarmonyMs"] for s in sheets], [[[0, 500, [-4]]]])
+        self.assertEqual(sheets[0]["words"][0]["text"], "Answer")
+
     def test_imported_vocal_score_uses_the_cut_clock_and_the_provided_key(self):
         from song_builder_audio import _find_stems
         root = Path(self.folder.name)

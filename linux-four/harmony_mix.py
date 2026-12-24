@@ -38,6 +38,7 @@ class HarmonyMix(Gtk.Popover):
         strip = desk.strips[lane]
         grid = Gtk.Grid(margin=12, row_spacing=8, column_spacing=10)
         self.add(grid)
+        self.select_mic = lambda: desk.rack_picker.set_active(lane)
 
         def apply():
             desk.audio.call("harmony_mix", lane, strip["harmony_level_db"],
@@ -73,6 +74,9 @@ class HarmonyMix(Gtk.Popover):
         button.set_tooltip_text("Adjust the level, pan and stereo width of the generated backing vocals")
 
         def open_mix(anchor):
+            if not anchor.get_mapped():
+                self.select_mic()
+                anchor.get_toplevel().present()
             self.set_relative_to(anchor)
             self.popup()
 

@@ -926,9 +926,12 @@ class Desk:
                 self.version_rack.select()
                 self.restore_builder_mix()
                 controls = ("pulse.enabled", "delay.enabled", "reverb", "voice", "midi_version", "mix")
+                lead_mics = {song["builderMic"] for song in songs.values() if song["builderLead"]}
+                lanes = [{key: rack.bindings[key][2]() for key in controls} for rack in self.preset_controls]
+                for mic in lead_mics:
+                    lanes[mic - 1]["vocal_mode"] = self.vocal_modes[mic - 1].get_active_id()
                 self.session["builder_previous_mix"] = dict(
-                    leadVocalMode=self.vocal_modes[3].get_active_id(),
-                    lanes=[{key: rack.bindings[key][2]() for key in controls} for rack in self.preset_controls],
+                    lanes=lanes,
                     tempo=self.tempo.get_value(), slot=next(i for i,w in self.source_buttons.items() if w.get_active()))
                 song_builder_desk.activate(self, songs, playlist=playlist, play=self.version_autoplay)
                 take = next(iter(songs.values()))
@@ -1359,7 +1362,9 @@ class Desk:
         mask = scale if strip["vocal_mode"] != "off" else 0
         if strip["voice"] == PITCH_SHIFT:
             self.audio.call("pitch_shift", lane, strip["semitones"], strip["pitch_wet"], strip["preserve_formants"])
-        self.audio.call("live_vocals", lane, strip["retune_ms"], strip["vocal_mode"] == "autoharmony", scale)
+        chart_source = self.songs.get(resolve(self.strips, lane)["lyrics"], {})
+        use_chart = chart_source.get("builderLead", True) or strip["voice"] == 0
+        self.audio.call("live_vocals", lane, strip["retune_ms"], strip["vocal_mode"] == "autoharmony" and use_chart, scale)
         flags = (int(strip["pulse"]) | int(strip["delay"]) << 1 |
                  int(strip["compressor"]) << 2 | int(strip["midi_hold"]) << 3)
         self.audio.call("config", lane, strip["voice"], carrier.encode(), mask, flags,

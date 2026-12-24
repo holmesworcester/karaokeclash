@@ -74,14 +74,21 @@ def prepare_version(path, version):
     bed = _bed(path, lead)
     songs = {}
     lead_slots = lead_lanes(draft.get("leadLayout", "shared"))
-    sheets = [saved_lead_words(lead), *(sheet["words"] for sheet in lead.get("otherLeads", []))]
+    primary = dict(words=saved_lead_words(lead), backingHarmonyMs=lead.get("backingHarmonyMs", []))
+    sheets = [primary, *lead.get("otherLeads", [])]
+    assigned = {part["mic"] for part in draft["parts"]}
     timeline = draft.get("keyTimeline") or lead.get("detectedKeys", [])
     for mic in (1, 2, 3, 0):
         is_lead = mic in lead_slots
         words = cues["words"]
+        # A spare mic switched to dry voice can double the primary singer. An
+        # authored accompaniment keeps its own score and a distinct lead its own chart.
+        chart = primary["backingHarmonyMs"] if mic not in assigned else []
         if is_lead:
             index = lead_slots.index(mic)
-            words = [dict(w, mic=mic) for w in sheets[index]] if index < len(sheets) else []
+            sheet = sheets[index] if index < len(sheets) else primary
+            words = [dict(w, mic=mic) for w in sheet["words"]]
+            chart = sheet.get("backingHarmonyMs", [])
         key = f'built-{version}-mic-{mic}'
         if mic == 0 and "leadLayout" not in draft:
             key = f"built-{version}-lead"
@@ -103,7 +110,7 @@ def prepare_version(path, version):
                           cuts=True, bed=bed, guide=None, start=0.,end=lead['seconds'],loop=False,
                           bpm=bpm, beat_zero=bars[0],downbeats=bars,rows={'lead':_rows(words,mic)},
                           cue=[],key=timeline[0]['key'] if timeline else '',keyChanges=timeline,scoreId=key,backingScoreId=key, builderVersion=version,
-                          backingHarmonyMs=lead.get("backingHarmonyMs", []) if mic == 0 else [],
+                          backingHarmonyMs=chart,
                           builderNotes=notes, builderEffects=effects, builderMic=mic or 4, builderLead=is_lead)
     first = next(iter(songs.values()))
     first["leadVocalMode"] = vocal_mode(draft)
@@ -161,8 +168,9 @@ def activate(desk, songs, *, playlist=False, play=False):
         lane = song["builderMic"] - 1
         desk.strips[lane].update(lyrics=key, anchor="natural", voice=0 if song["builderLead"] else 1,
                                  midi_version="all", playback_mode="full", muted=False)
-    desk.vocal_modes[3].set_active_id(lead_mode)
-    desk.strips[3]["anchor"] = "natural" if lead_mode == "off" else "autotune"
+        if song["builderLead"]:
+            desk.vocal_modes[lane].set_active_id(lead_mode)
+            desk.strips[lane]["anchor"] = "natural" if lead_mode == "off" else "autotune"
     desk.refresh_lists()
     for lane, mic in enumerate(desk.strips):
         desk.slot_clock(lane + 1, mic["lyrics"])

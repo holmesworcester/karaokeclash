@@ -211,6 +211,38 @@ def _find_stems(root, key, cut):
     return stems, vocal_score(record, cut.get("start", 0), cut["seconds"])
 
 
+def _other_leads(zone, key, cut, stems):
+    """Pair singer editions only when their backing file and cut clock are identical."""
+    if "/" not in key or "drums" not in stems:
+        return []
+    group, cut_id = key.split("/", 1)
+    root = Path(os.environ.get("KARAOKE_DATA", zone.parent.parent))
+    imports = Path(os.environ.get("KARAOKE_IMPORTS", root / "private/linux-four/songs"))
+    folder = Path(stems["drums"]).parent
+    master = folder / "backing.wav"
+    if not master.is_file() or master.stat().st_nlink < 2:
+        return []
+    matches = {}
+    for other in imports.glob("*/" + folder.name + "/backing.wav"):
+        if other.parent == folder or not other.samefile(master):
+            continue
+        matches[other.parent.parent.name + "/" + cut_id] = other
+    sheets = []
+    if matches:
+        for entry in catalog(zone):
+            if entry.get("key") not in matches:
+                continue
+            data, sibling = _edition(zone, entry["id"])
+            if abs(sibling.get("start",0)-cut.get("start",0)) > .002 or abs(sibling["seconds"]-cut["seconds"]) > .002:
+                continue
+            lines = sibling.get("lyricLines", [])
+            if lines and lines != cut.get("lyricLines"):
+                _, score = _find_stems(root, entry["key"], sibling)
+                sheets.append(dict(label=data["title"], words=lead_words(lines, cut["seconds"]),
+                                   backingHarmonyMs=score.get("backingHarmonyMs", [])))
+    return sheets
+
+
 def _tracks(zone, version):
     return json.loads((zone / 'assets' / (version['asset'] + '.json')).read_text())['tracks']
 
@@ -272,6 +304,7 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
                 firstBar=cut.get('firstBar', 1), seconds=cut['seconds'], cutStart=cut.get('start', 0),
                 parts=parts, voices=voices, percussion=percussion, sections=sections_from_cut(cut), patterns=patterns,
                 leadWords=lead_words(cut.get("lyricLines", []), cut["seconds"]),
+                otherLeads=_other_leads(zone, data.get("key", song_id), cut, stems),
                 stemStatus={k: k in stems for k in ('guide', 'drums')}, _stems=stems,
                 _soundfont=str(zone / 'soundfont.sf2'))
 

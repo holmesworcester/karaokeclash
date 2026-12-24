@@ -87,29 +87,28 @@ class VoiceState(unittest.TestCase):
         choose(restored.cells[1][2], 0)
         self.assertFalse(restored.pitch_panels[1].get_visible())
 
-    def test_lead_harmony_mix_opens_the_mapped_mic_controls_and_recalls_values(self):
+    def test_each_mic_opens_and_remembers_its_own_harmony_mix(self):
         desk = self.desk
         controls = desk.midi_map.maps.controls
-        button = controls["desk.harmony_mix"].w
-        self.assertTrue(button.get_mapped())
-        button.clicked()
-        popup = desk.harmony_mixes[3]
-        self.assertIs(popup.get_relative_to(), button)
+        self.assertNotIn("desk.lead_vocal_mode", controls)
+        self.assertNotIn("desk.harmony_mix", controls)
         keys = ("harmony_level_db", "harmony_pan", "harmony_width")
-        for key, value in zip(keys, (4, -25, 65)):
-            slider = controls["mic.4." + key].w
-            self.assertTrue(slider.get_mapped())
-            self.assertEqual(slider.get_value(), 0)
-            slider.set_value(value)
-            self.assertEqual(desk.strips[3][key], value)
-            self.assertEqual(desk.strips[0][key], 0)
-        popup.popdown()
-        mic_button = controls["mic.4.harmony_mix"].w
-        mic_button.clicked()
-        self.assertIs(popup.get_relative_to(), mic_button)
+        settings = {2: (4, -25, 65), 4: (-3, 50, 20)}
+        for mic, values in settings.items():
+            button = controls[f"mic.{mic}.harmony_mix"].w
+            # A mapped hardware button also works while its mic window is closed.
+            button.get_toplevel().hide()
+            button.clicked()
+            self.assertTrue(button.get_mapped())
+            for key, value in zip(keys, values):
+                slider = controls[f"mic.{mic}.{key}"].w
+                self.assertTrue(slider.get_mapped())
+                slider.set_value(value)
+            desk.harmony_mixes[mic - 1].popdown()
         desk.flush()
         restored = self.open_desk()
-        self.assertEqual([restored.strips[3][key] for key in keys], [4, -25, 65])
+        for mic, values in settings.items():
+            self.assertEqual(tuple(restored.strips[mic - 1][key] for key in keys), values)
 
     def test_live_vocal_defaults_and_per_mic_choices_survive_relaunch(self):
         widgets = self.vocal_widgets()

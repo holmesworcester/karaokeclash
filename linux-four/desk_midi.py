@@ -171,6 +171,10 @@ class Mappings:
         self.entries = session["midi_mappings"] = {
             k: v for k, v in entries.items() if valid(v)
         } if isinstance(entries, dict) else {}
+        # The former transport shortcuts controlled the fourth microphone.
+        for old, current in (("desk.lead_vocal_mode", "mic.4.vocal_mode"), ("desk.harmony_mix", "mic.4.harmony_mix")):
+            if old in self.entries:
+                self.entries.setdefault(current, self.entries.pop(old))
         self.save = save
         self.room = self.entries
         self.version_keys = set()
