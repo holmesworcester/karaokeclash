@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Build the isolated live JACK monitor and expose its two ports.
+set -euo pipefail
+repo=$(dirname "$(dirname "$(realpath "$0")")")
+build="$repo/build/live-pitch"
+mkdir -p "$build"
+exec 9>"$build/build.lock"
+flock 9
+source_file="$repo/native/LivePitch.cpp"
+object=$("$repo/scripts/build-rubberband")
+binary="$build/karaoke-live-pitch"
+if [[ ! -x "$binary" || "$repo/native/LivePitch.h" -nt "$binary" || "$source_file" -nt "$binary" || "$object" -nt "$binary" || "$0" -nt "$binary" ]]; then
+    stage=$(mktemp -d "$build/client.XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    runtime=${KARAOKE_RUNTIME:-}
+    config=${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime
+    if [[ -z $runtime && -s $config ]]; then IFS= read -r runtime < "$config"; fi
+    sdk="$runtime/build/linux-four/pkg/root/usr"
+    lib="$sdk/lib/$(gcc -print-multiarch)/pipewire-0.3/jack"
+    flags=()
+    if [[ -n $runtime && -f "$sdk/include/jack/jack.h" && -f "$lib/libjack.so" ]]; then
+        flags=(-I"$sdk/include" -L"$lib" "-Wl,-rpath,$lib")
+    fi
+    g++ -std=c++17 -O2 -pthread -I"$build" "${flags[@]}" "$source_file" "$object" -ljack -o "$stage/live-pitch"
+    mv "$stage/live-pitch" "$binary"
+    rm -rf "$stage"
+    trap - EXIT
+fi
+exec 9>&-
+if [[ ${1:-} == --build ]]; then
+    echo "$binary"
+else
+    exec "$binary" "$@"
+fi

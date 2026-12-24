@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+work=$(mktemp -d)
+server=
+cleanup() {
+    if [[ -n $server ]]; then kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+binary=$(scripts/karaoke-live-pitch --build)
+if [[ ${1:-} == --desk ]]; then
+    if [[ -z ${KARAOKE_RUNTIME:-} ]]; then IFS= read -r KARAOKE_RUNTIME < "${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime"; fi
+    export KARAOKE_RUNTIME KARAOKE_PITCH_TEST_DESK_ENGINE
+    KARAOKE_PITCH_TEST_DESK_ENGINE=$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")
+fi
+export PIPEWIRE_RUNTIME_DIR="$work" PIPEWIRE_REMOTE=pipewire-0 OPENBLAS_NUM_THREADS=1
+export PIPEWIRE_QUANTUM="${KARAOKE_PITCH_TEST_PERIOD:-128}/48000" PIPEWIRE_LATENCY="${KARAOKE_PITCH_TEST_PERIOD:-128}/48000"
+mkdir -p build/evidence/live-pitch
+pipewire >build/evidence/live-pitch/pipewire.log 2>&1 &
+server=$!
+for _ in {1..100}; do [[ -S "$work/pipewire-0" ]] && break; sleep .05; done
+[[ -S "$work/pipewire-0" ]]
+# Load the same JACK implementation as the monitor in the measurement clients.
+export KARAOKE_TEST_JACK
+KARAOKE_TEST_JACK=$(ldd "$binary" | awk '/libjack.so.0/ {print $3}')
+launch=()
+if command -v pw-jack >/dev/null; then launch=(pw-jack); unset KARAOKE_TEST_JACK; fi
+"${launch[@]}" /usr/bin/python3 tests/live_pitch_graph.py "$binary" \
+    "${KARAOKE_PITCH_TEST_VOICE:-/usr/share/sounds/alsa/Front_Center.wav}" build/evidence/live-pitch/measurements.json

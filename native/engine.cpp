@@ -563,6 +563,13 @@ void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int 
     d.maxLiftDB = v[12];
     d.floorDB = v[13];
 }
+void desk_pitch_shift(Engine *e, int lane, int steps, int wet, int preserve) {
+    if (lane < 0 || lane >= int(lanes)) return;
+    auto &l = e->mix.lane[lane];
+    l.semitones = std::clamp(steps, -12, 12);
+    l.pitchWet = std::clamp(wet, 0, 100);
+    l.preserveFormants = preserve != 0;
+}
 void desk_harmony_mix(Engine *e, int lane, float db, float pan, float width) {
     if (lane >= 0 && lane < int(lanes)) e->mix.lane[lane].harmonyMix.set(db, pan, width);
 }

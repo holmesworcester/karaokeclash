@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import VOICES
-from desk import CHORD_TUNE, TUNELET, TAL_VOCODER, VOCODER_HOLD, VOCODER_PRESETS, Desk, Gtk, strip
+from desk import PITCH_SHIFT, CHORD_TUNE, TUNELET, TAL_VOCODER, VOCODER_HOLD, VOCODER_PRESETS, Desk, Gtk, strip
 from dial import Dial
 from desk_audio import DeskAudio
 
@@ -67,6 +67,25 @@ class VoiceState(unittest.TestCase):
                     yield from controls(child)
 
         return {w.get_name(): w for w in controls(self.desk.mic_setup)}
+
+    def test_pitch_shift_is_local_to_the_mic_and_survives_relaunch(self):
+        desk = self.desk
+        routes = list(desk.session["routes"])
+        choose(desk.cells[1][2], PITCH_SHIFT)
+        self.assertEqual([panel.get_visible() for panel in desk.pitch_panels], [False, True, False, False])
+        controls = desk.midi_map.maps.controls
+        controls["mic.2.semitones"].w.set_value(-4)
+        controls["mic.2.pitch_wet"].w.set_value(70)
+        controls["mic.2.preserve_formants"].w.set_active(False)
+        desk.flush()
+        restored = self.open_desk()
+        self.assertEqual(restored.session["routes"], routes)
+        self.assertEqual([s["semitones"] for s in restored.strips], [3, -4, 3, 3])
+        self.assertEqual(restored.strips[1]["pitch_wet"], 70)
+        self.assertFalse(restored.strips[1]["preserve_formants"])
+        self.assertTrue(restored.pitch_panels[1].get_visible())
+        choose(restored.cells[1][2], 0)
+        self.assertFalse(restored.pitch_panels[1].get_visible())
 
     def test_lead_harmony_mix_opens_the_mapped_mic_controls_and_recalls_values(self):
         desk = self.desk

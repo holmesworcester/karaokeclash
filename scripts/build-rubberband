@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Share the pinned short-window engine between the mixer and JACK client.
+set -euo pipefail
+repo=$(dirname "$(dirname "$(realpath "$0")")")
+build="$repo/build/live-pitch"
+mkdir -p "$build"
+exec 9>"$build/rubberband.lock"
+flock 9
+patch_file="$repo/native/rubberband-monitor.patch"
+object="$build/rubberband.o"
+if [[ ! -f "$object" || ! -f "$build/rubberband/rubberband-c.h" || "$patch_file" -nt "$object" || "$0" -nt "$object" ]]; then
+    stage=$(mktemp -d "$build/build.XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    release=rubberband-4.0.0
+    digest=af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9
+    archive="$build/$release.tar.bz2"
+    if ! echo "$digest  $archive" | sha256sum --check --status 2>/dev/null; then
+        curl -fsSL --retry 3 "https://breakfastquay.com/files/releases/$release.tar.bz2" -o "$stage/source.tar.bz2"
+        echo "$digest  $stage/source.tar.bz2" | sha256sum --check --status
+        mv "$stage/source.tar.bz2" "$archive"
+    fi
+    tar -xjf "$archive" -C "$stage"
+    src="$stage/$release"
+    patch -s -d "$src" -p1 < "$patch_file"
+    g++ -std=c++17 -O2 -fPIC -pthread -I"$src" -c "$src/single/RubberBandSingle.cpp" -o "$stage/rubberband.o"
+    mkdir -p "$build/rubberband"
+    cp "$src/rubberband/rubberband-c.h" "$build/rubberband/"
+    mv "$stage/rubberband.o" "$object"
+fi
+echo "$object"

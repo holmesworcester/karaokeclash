@@ -1,5 +1,6 @@
 #pragma once
 #include "LiveDynamics.h"
+#include "LivePitch.h"
 #include "RoomReverb.h"
 #include "ScoredVoiceEffect.h"
 #include "Singer.h"
@@ -36,6 +37,10 @@ struct Lane {
     bool wasTuned=false;
     BackingHarmony backingHarmony;
     HarmonyMix harmonyMix;
+    LivePitch pitch{48000};
+    std::atomic<int> semitones{3}, pitchWet{100};
+    std::atomic<bool> preserveFormants{true};
+    bool pitchActive = false;
     TechnologicVoice shifter;
     bool shifting = false, strict = false;
     ScoredVoiceEffect effect;
@@ -145,6 +150,7 @@ struct FourMixer {
                 l.effect.deselect();
                 l.peak = 0;
                 l.wasTuned=false;
+                l.pitchActive=false;
                 l.backingHarmony.stop();
                 l.harmonyMix.reset();
                 l.sourceGain = 0;
@@ -200,6 +206,17 @@ struct FourMixer {
             l.wasTuned=tune;
             if (live && voice >= 3)
                 transform(j, l.signal.data(), n);
+            const int steps = l.semitones.load();
+            const float mix = l.pitchWet.load() * .01f;
+            const bool pitchActive = voice == pitchShift && steps && mix > 0;
+            if (pitchActive) {
+                if (!l.pitchActive) l.pitch.reset();
+                Block wet;
+                l.pitch.process(l.signal.data(), wet.data(), n, steps, l.preserveFormants.load());
+                for (unsigned i = 0; i < n; ++i)
+                    l.signal[i] = (1 - mix) * l.signal[i] + mix * wet[i];
+            }
+            l.pitchActive = pitchActive;
             bool shift = id <= 0 && voice == 2;
             if (shift) {
                 if (!l.shifting)

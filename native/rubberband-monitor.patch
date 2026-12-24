@@ -1,0 +1,11 @@
+--- a/src/faster/R2Stretcher.cpp
++++ b/src/faster/R2Stretcher.cpp
+@@ -119,7 +119,7 @@
+             (options & RubberBandStretcher::OptionWindowLong)) {
+             m_log.log(0, "R2Stretcher::R2Stretcher: Cannot specify OptionWindowLong and OptionWindowShort together; falling back to OptionWindowStandard");
+         } else if (options & RubberBandStretcher::OptionWindowShort) {
+-            m_baseFftSize = m_baseFftSize / 2;
++            m_baseFftSize = m_baseFftSize / 4;
+             m_log.log(1, "setting baseFftSize", m_baseFftSize);
+         } else if (options & RubberBandStretcher::OptionWindowLong) {
+             m_baseFftSize = m_baseFftSize * 2;

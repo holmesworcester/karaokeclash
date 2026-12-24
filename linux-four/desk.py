@@ -123,6 +123,9 @@ def strip(lyrics):
         test_source="auto",
         muted=False,
         voice=0,
+        semitones=3,
+        pitch_wet=100,
+        preserve_formants=True,
         pulse=False,
         delay=False,
         compressor=True,
@@ -142,8 +145,10 @@ def strip(lyrics):
 VOCODER_HOLD = -1
 TUNELET = -2  # Keep saved Tunelet selections on their original engine.
 CHORD_TUNE = -4
+PITCH_SHIFT = -5
 TAL_VOCODER = -3
 VOICE_OPTIONS = dict(enumerate(VOICES))
+VOICE_OPTIONS[PITCH_SHIFT] = "Pitch Shift (Rubber Band)"
 VOICE_OPTIONS.update({VOCODER_HOLD: "Vocoder Hold", CHORD_TUNE: "Chord Tune (Chorale VST3)", TUNELET: "Chord Tune (Tunelet)", TAL_VOCODER: "TAL Vocoder"})
 SCORE_VOICES = (1, VOCODER_HOLD, TAL_VOCODER, CHORD_TUNE, TUNELET)
 
@@ -180,6 +185,13 @@ def settings():
             s.pop("autotune", None)
             s.pop("harmonize", None)
             s.update(mix_values(s))
+            for name, low, high in (("semitones", -12, 12), ("pitch_wet", 0, 100)):
+                value = s.get(name)
+                if isinstance(value, (int, float)) and np.isfinite(value):
+                    s[name] = max(low, min(high, round(value)))
+                else:
+                    s.pop(name, None)
+            s["preserve_formants"] = s.get("preserve_formants") is not False
             ms = s.get("retune_ms", 40)
             s["retune_ms"] = max(0, min(400, ms)) if isinstance(ms, (float, int)) else 40
             s["anchor"] = "autotune" if s["vocal_mode"] != "off" else "natural"
@@ -326,6 +338,7 @@ class Desk:
         self.cells = []
         self.vocoder_panels = []
         self.tal_panels = []
+        self.pitch_panels = []
         self.window = Gtk.Window(title="Karaoke Playground 4")
         display = self.window.get_display()
         work = (display.get_primary_monitor() or display.get_monitor(0)).get_workarea()
@@ -1018,7 +1031,7 @@ class Desk:
 
         controls = Gtk.Box(spacing=5)
         effects = picker(
-            "", lambda: [(v, VOICE_OPTIONS[v]) for v in (0, *SCORE_VOICES, *range(2, len(VOICES)))], lambda v: self.voice(i, v),
+            "", lambda: [(v, VOICE_OPTIONS[v]) for v in (0, *SCORE_VOICES, *range(2, len(VOICES)), PITCH_SHIFT)], lambda v: self.voice(i, v),
             lambda: s["voice"])
         mode.set_name(f"mic.{i+1}.hear_mode")
         pairing.set_name(f"mic.{i+1}.alternate_bars")
@@ -1092,6 +1105,31 @@ class Desk:
         vocoder = VocoderControls(MIC_NAMES[i], i, s, self.audio, presets, self.save)
         self.vocoder_panels.append(vocoder)
         rack.pack_start(vocoder.inline, False, False, 0)
+        pitch = Gtk.Box(spacing=8)
+        for key, label, low, high in (("semitones", "Semitones", -12, 12), ("pitch_wet", "Wet %", 0, 100)):
+            control = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, 1)
+            control.set_value(s[key])
+            control.set_digits(0)
+            control.set_size_request(165, -1)
+            control.set_name(f"mic.{i+1}.{key}")
+            control.get_accessible().set_name(f"{MIC_NAMES[i]} pitch shift {label}")
+            control.connect("value-changed", lambda w, k=key: change(k, round(w.get_value())))
+            presets.bind(key, label, "pitch_shift", control.get_value, control.set_value, group_label="Pitch Shift")
+            presets.attach_control(key, control)
+            pitch.add(Gtk.Label(label=label))
+            pitch.pack_start(control, True, True, 0)
+        preserve = Gtk.CheckButton(label="Preserve formants")
+        preserve.set_name(f"mic.{i+1}.preserve_formants")
+        preserve.set_active(s["preserve_formants"])
+        preserve.connect("toggled", lambda w: change("preserve_formants", w.get_active()))
+        presets.bind("preserve_formants", "Preserve formants", "pitch_shift",
+                     preserve.get_active, preserve.set_active, group_label="Pitch Shift")
+        presets.attach_control("preserve_formants", preserve)
+        pitch.add(preserve)
+        pitch.show_all()
+        pitch.set_no_show_all(True)
+        self.pitch_panels.append(pitch)
+        rack.pack_start(pitch, False, False, 0)
         knobs = Gtk.Grid(column_homogeneous=True, column_spacing=3, row_spacing=1)
         rack.pack_start(knobs, False, False, 0)
         names = (
@@ -1319,6 +1357,8 @@ class Desk:
         strip = self.strips[lane]
         scale = vocal_scale_mask(key)
         mask = scale if strip["vocal_mode"] != "off" else 0
+        if strip["voice"] == PITCH_SHIFT:
+            self.audio.call("pitch_shift", lane, strip["semitones"], strip["pitch_wet"], strip["preserve_formants"])
         self.audio.call("live_vocals", lane, strip["retune_ms"], strip["vocal_mode"] == "autoharmony", scale)
         flags = (int(strip["pulse"]) | int(strip["delay"]) << 1 |
                  int(strip["compressor"]) << 2 | int(strip["midi_hold"]) << 3)
@@ -1412,6 +1452,9 @@ class Desk:
             vst_harmony = s["voice"] == CHORD_TUNE
             harmony = vst_harmony or s["voice"] == TUNELET
             tal = s["voice"] == TAL_VOCODER
+            self.pitch_panels[i].set_visible(s["voice"] == PITCH_SHIFT)
+            if s["voice"] == PITCH_SHIFT:
+                hint = "Shift this voice by a fixed interval. Zero semitones bypasses the shift."
             self.tal_panels[i].set_visible(tal)
             self.show_vocoder_controls(i)
             if harmony:

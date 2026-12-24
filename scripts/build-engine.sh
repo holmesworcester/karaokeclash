@@ -11,7 +11,8 @@ engine="$build/transport.so"
 exec 9>"$build/build.lock"
 flock 9
 harmony=$("$repo/scripts/build-tunelet-harmony")
-if [[ "$harmony" -nt "$engine" || ! -f "$engine" || "$0" -nt "$engine" || "$runtime/desk.so" -nt "$engine" || "$workers/character.h" -nt "$engine" ]] ||
+pitch=$("$repo/scripts/build-rubberband")
+if [[ "$pitch" -nt "$engine" || "$harmony" -nt "$engine" || ! -f "$engine" || "$0" -nt "$engine" || "$runtime/desk.so" -nt "$engine" || "$workers/character.h" -nt "$engine" ]] ||
     [[ -n $(find "$repo/native" -type f -newer "$engine" -print -quit 2>/dev/null) ]]; then
     sdk=$("$repo/scripts/install-tal-vst3" --headers)
     tal="$repo/build/tal-vst3/TAL-Vocoder-2.vst3/Contents/x86_64-linux/TAL-Vocoder-2.so"
@@ -25,9 +26,9 @@ if [[ "$harmony" -nt "$engine" || ! -f "$engine" || "$0" -nt "$engine" || "$runt
     if [[ -d "$includedir" ]]; then flags+=("-I$includedir"); fi
     if [[ -d "$libdir" ]]; then flags+=("-L$libdir" "-Wl,-rpath,$libdir"); fi
     g++ -std=c++17 -O3 -fPIC -shared -Wl,-z,defs -Wl,-Bsymbolic-functions \
-        "${flags[@]}" "-I$workers" "-I$repo/native" -I"$sdk" "-DKARAOKE_TAL_PATH=\"$tal\"" \
+        "${flags[@]}" "-I$workers" "-I$repo/native" "-I$repo/build/live-pitch" -I"$sdk" "-DKARAOKE_TAL_PATH=\"$tal\"" \
         "-DKARAOKE_CHORALE_PATH=\"$chorale\"" \
-        "$repo/native/engine.cpp" "$repo/native/DeskMidi.cpp" "$repo/native/ScoredVst.cpp" "$harmony" "$runtime/desk.so" -ldl -ljack -o "$output"
+        "$repo/native/engine.cpp" "$repo/native/DeskMidi.cpp" "$repo/native/ScoredVst.cpp" "$harmony" "$pitch" "$runtime/desk.so" -ldl -ljack -o "$output"
     mv "$output" "$engine"
 fi
 realpath "$engine"

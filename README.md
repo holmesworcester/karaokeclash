@@ -21,6 +21,18 @@ karaoke-playground-4
 
 The desktop application and command use the same checkout. Its mixer builds on first launch. The runtime supplies audio preparation, worker support and the pitch processor. The old eight-list control desk is deprecated. On the Framework, keep the provisioned runtime and media in place. A clean runtime starts with an empty library; use **Add song** or set `KARAOKE_IMPORTS` to existing prepared songs. Scripted preparation uses the local song-analysis environment. Custom preparation also uses a signed-in Codex CLI. Character voices require their local models.
 
+## Live pitch monitor
+
+Open **Desk settings → Mic setup…** and choose a mic. In the voice selector beside **Hear**, choose **Pitch Shift (Rubber Band)**. Each mic starts at +3 semitones, 100% wet with formants preserved. Adjust **Semitones** from −12 to +12. Reduce **Wet %** to add the original voice. Clear **Preserve formants** to shift the vowel resonances too. Choose **Dry** to exit the effect. The desk saves these controls per mic and exposes them to MIDI and presets. Pitch Shift works with live input, Hear and Test vocal. It uses a fixed interval independent of the score.
+
+### Standalone JACK client
+
+Run `scripts/karaoke-live-pitch 3` to shift one microphone up three semitones, or use `-3` to shift down. The command prints two JACK port names. In the PipeWire patchbay, route your microphone to `KaraokePitch:mic` and route `KaraokePitch:shifted` to the desk mic input you want. Disconnect the direct connection from that microphone to that desk input if you want to hear only the shifted voice. Ctrl+C closes the monitor. Each instance has its own ports.
+
+The desk and standalone client share a private build of Rubber Band 4.0.0 using curl, tar, patch, g++ and JACK headers. The monitor uses the R2 engine with formant preservation and a 512-sample analysis window at 48 kHz. It can run alongside an open desk. The short window trades low-frequency resolution for faster vocal attacks.
+
+Run `mise run test-live-pitch` to measure the pitch shift and the delay of word envelopes between two synchronized JACK inputs. The test uses PipeWire, pw-link, the ALSA spoken channel check from alsa-utils, FFmpeg and system Python with NumPy and SciPy. Set `KARAOKE_PITCH_TEST_VOICE` to use a local recording and `KARAOKE_PITCH_TEST_PERIOD` to select the audio period in frames. On a provisioned desk, `mise run test-live-pitch -- --desk` measures the built-in Pitch Shift voice against the same desk mic in bypass. Measurements and server logs are in `build/evidence/live-pitch/`. With the desk mixer in both paths, shifting speech up and down three semitones added 10.0–10.25 ms at a 128-frame period. A recorded sung vowel measured 11.25 ms in both directions at a 256-frame period. These are digital signal delays. Measuring microphone-to-headphone latency additionally requires a hardware loopback.
+
 ## Operator desk
 
 On one display the operator desk opens first. Choose **Audience** to open the singer window. With a second display connected, the singer window opens fullscreen there. **F11** toggles fullscreen.
