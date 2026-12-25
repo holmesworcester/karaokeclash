@@ -159,6 +159,31 @@ class Timing(unittest.TestCase):
         with self.assertRaises(ValueError):
             analyze(8.,t["bars"],"mix",{"beats":[]},[],review=dict(bars=t["bars"],meters={"0":"0/0"}))
 
+    def test_even_spacing_only_overrides_the_reviewed_interior_beats(self):
+        # A steady outro with a plausible but displaced beat sequence. Both
+        # measures still pass the detector's beat-count and timing checks.
+        period = 60 / 87
+        bars = [i * 4 * period for i in range(3)]
+        detected = [i * period + (0, .081, .052, .082)[i % 4] for i in range(9)]
+        review = dict(bars=bars, meters={"0":"4/4", "1":"4/4"})
+        def measured(**options):
+            return analyze(bars[-1], bars, "mix", {"beats":detected}, detected,
+                           legacy=True, review=dict(review, **options))
+
+        self.assertEqual(measured()["pulses"], detected)
+        t = measured(evenBars=[1])
+        self.assertEqual(t["pulses"][:5], detected[:5])
+        np.testing.assert_allclose(t["pulses"][4:], np.arange(4, 9) * period)
+        song = attach(dict(bars=bars, seconds=bars[-1]), t)
+        np.testing.assert_allclose(song["eighths"][8:], np.arange(8, 17) * period / 2)
+        section = dict(startBar=0, endBar=1, start=0, end=2)
+        word, = _project(dict(bars=[0,2]), song, dict(startBar=1, endBar=2), section,
+                         [(.5, 1.5, "word")])
+        np.testing.assert_allclose(word[:2], [5 * period, 7 * period])
+        for invalid in ([True], ["1"], [0], [2], "1", None):
+            with self.subTest(evenBars=invalid), self.assertRaisesRegex(ValueError, "reviewed meter"):
+                measured(evenBars=invalid, meters={"1":"4/4"})
+
     def test_review_preview_conflict_undo_and_meter_are_scoped_to_the_recording(self):
         from timing_review import Library, revision
         with tempfile.TemporaryDirectory() as tmp:
@@ -166,7 +191,10 @@ class Timing(unittest.TestCase):
             zone=root/"tracks/midi-zone"
             key="playlist-test"
             folder=FinishedRecordings.for_zone(zone).folder(key)
-            t,obs=fixture([4,4,2,2,4,4])
+            _,obs=fixture([4,4,2,2,4,4])
+            obs["beats"][1] = .54
+            t = analyze(10., obs["downbeats"], "test", obs, obs["beats"])
+            self.assertEqual(t["pulses"][1],.54)
             t.update(seconds=10.,source="demo",offset=0,evidence=obs["beats"],detected=obs["beats"])
             data=dict(title="Example",artist="Singer",bpm=120,rows=[],downbeats=obs["downbeats"],
                       extraction=dict(detectedGrid=obs))
@@ -184,17 +212,23 @@ class Timing(unittest.TestCase):
             self.assertTrue(blocked["unavailable"])
             self.assertEqual(blocked["safe"],0)
             publish(path,t)
-            edit=dict(revision=revision(original),review=dict(bars=t["accepted"],meters={"2":"3/4"}))
+            edit=dict(revision=revision(original),
+                      review=dict(bars=t["accepted"],meters={"0":"4/4","2":"3/4"},evenBars=[0]))
             preview=library.update(key,dict(edit,preview=True))
             self.assertEqual(path.read_bytes(),original)
             self.assertEqual(preview["meter"][2],"3/4")
+            self.assertEqual(preview["pulses"][1],.5)
             result=library.update(key,edit)
             self.assertEqual(result["status"][2],"verified")
+            self.assertEqual(result["pulses"][1],.5)
+            self.assertEqual(result["detected"],t["detected"])
+            self.assertEqual(json.loads(path.read_bytes())["review"]["evenBars"],[0])
             with self.assertRaisesRegex(ValueError,"revision"):
                 library.update(key,edit)
             restored=library.update(key,dict(undo=True,revision=result["revision"]))
             self.assertEqual(restored["meter"],t["meter"])
             self.assertEqual(restored["bars"],t["bars"])
+            self.assertEqual(restored["pulses"],t["pulses"])
 
     def test_rank_a_stable_passage_and_resume_after_an_uncertain_bar(self):
         from song_builder_rhythm_test import make_song
@@ -299,6 +333,56 @@ class OkeTiming(unittest.TestCase):
 
 
 class NativeClock(unittest.TestCase):
+    def test_section_with_an_opening_pickup_repeats_on_the_bar_before_and_after_export(self):
+        import wave
+        from backing_loops import Loop
+        from desk_audio import DeskAudio, FP
+        from desk_catalog import DeskCatalog
+
+        rate = 48000
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root/"backing.wav"
+        bed = np.zeros((5*rate, 2), dtype="i2")
+        guide = np.zeros_like(bed)
+        # The recording starts halfway through a bar. A pickup on the
+        # right must precede the first recorded downbeat on the left.
+        guide[rate//2:rate//2+4800, 1] = 5000
+        bed[rate:rate+4800, 0] = 5000
+        with wave.open(str(path), "wb") as out:
+            out.setparams((2, 2, rate, 0, "NONE", ""))
+            out.writeframes(bed.tobytes())
+        song = dict(id="new", track="new", start=0., end=5., loop=False, bpm=120.,
+                    downbeats=[1.,3.,5.], carrierBacking=path, loopScheme="song-sections-v1",
+                    rows={"lead": [(["Up"], [[500,600]])]},
+                    lyricRegions=[dict(kind="chorus", startMs=500, endMs=2600)])
+        for published, tempo in [(False, 120.), (True, 150.)]:
+            if published:
+                cut = dict(start=0., seconds=5., opening=1., versions=[],
+                           sections=[dict(label="Chorus 1", start=0., end=3.)])
+                publish(root/"desk-library.json", {"new": {"full": cut}})
+            choices = {"full": Loop("Full", "new")}
+            DeskCatalog(root).bind({"new": song}, {"new": choices})
+            self.assertEqual(choices["full"].begin, -1.)
+            region = choices["section/-1000-3000"].region(song, 5.)
+            clock = ClipClock(region)
+            self.assertEqual(clock.bar(400), 200)
+            audio = DeskAudio()
+            self.addCleanup(audio.close)
+            self.assertTrue(audio.prepare_track(bed.ravel(), guide.ravel(), region))
+            audio.call("stage_clock", *audio.clock_args(clock))
+            self.assertTrue(audio.call("launch_at", -1, 0))
+            audio.call("tempo", tempo)
+            audio.call("transport", 2, 1)
+            audio.call("transport", 0, 1)
+            for lap in range(2):
+                frames = round(4 * rate * 120 / tempo)
+                left, right = np.zeros((2, frames), dtype="f4")
+                audio.call("render", None, left.ctypes.data_as(FP), right.ctypes.data_as(FP), frames)
+                for signal, onset in [(right, 1.5), (left, 2.)]:
+                    hit = np.flatnonzero(np.abs(signal) > .02)[0]
+                    self.assertAlmostEqual(hit / rate, onset * 120 / tempo, delta=.025)
+                self.assertAlmostEqual(audio.call("clock")/rate, (lap+1)*4, delta=1/rate)
+
     def test_measured_pulse_variable_meter_and_original_speed(self):
         from desk_audio import DeskAudio, FP
         audio=DeskAudio()

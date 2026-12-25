@@ -1,0 +1,293 @@
+"""Named parts of one recording: the singers, harmonies and robots you can hear in it.
+
+A part uses the vocabulary in extraction.md: role, label, audio, midi, word-timed rows and
+the lead it follows. Reviewed parts live in `parts/<recording>/parts.json` beside the
+recordings folder, so a new extraction never replaces them. They win over an automatic
+part of the same name.
+
+A `lead-harmony` part does two jobs. A singer can take it on their own mic, and its
+`intervalsMs` stay the autoharmony targets of the lead it follows.
+"""
+from itertools import groupby
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+
+from backing_harmonies import partition_rows, shared_words
+from extraction import check_rows
+from import_queue import save
+from performance_midi import write_parts
+from song_builder_audio import bar_phase, lead_words
+from song_voice_presets import SOUNDS
+
+ROLES = ("lead-vocal", "lead-harmony", "backing-vocal", "backing-vocal-loop")
+MICS = "ABCD"
+
+
+def reviewed_path(recordings, name):
+    return Path(recordings).with_name("parts") / name / "parts.json"
+
+
+def primary(ext):
+    """The part that sings the recording's main karaoke sheet."""
+    return ext.get("lyricPart", "lead")
+
+
+def key(ext, name):
+    """`lead` and `harmony` name the usual parts of a song with one singer."""
+    parts = ext.get("parts", {})
+    if name in parts:
+        return name
+    return {"lead": primary(ext), "harmony": "recorded-lead-harmony"}.get(name, name)
+
+
+def overlay(data, path, sha256):
+    """Put reviewed parts and their harmony targets over one recording's analysis."""
+    if not path.is_file():
+        return data
+    reviewed = json.loads(path.read_bytes())
+    if reviewed["sha256"] != sha256():
+        raise ValueError(f"The reviewed parts in {path.parent.name} belong to another recording")
+    ext = dict(data["extraction"], parts=dict(data["extraction"].get("parts", {})))
+    data = dict(data, extraction=ext)
+    for name, part in reviewed["parts"].items():
+        if not re.fullmatch(r"[a-z][\w-]*", name) or part["role"] not in ROLES:
+            raise ValueError(f"Invalid part {name!r}")
+        files = {k: str(path.parent / part[k]) for k in ("audio", "midi", "backing") if k in part}
+        ext["parts"][name] = {"label": name, **part, **files}
+    for part in reviewed["parts"].values():
+        if part["role"] != "lead-harmony" or "intervalsMs" not in part:
+            continue
+        lead, chart = key(ext, part["follows"]), part["intervalsMs"]
+        charts = dict(data.get("backingHarmonyByLead", {}))
+        if lead == primary(ext):
+            # An isolated copy of the same singer uses the same targets.
+            charts = {k: chart if k in (lead, "recorded-lead") else v for k, v in charts.items()}
+            data["backingHarmonyMs"] = chart
+        data["backingHarmonyByLead"] = {**charts, lead: chart}
+    return data
+
+
+def singable(ext):
+    names = [k for k, p in ext.get("parts", {}).items() if p.get("role") in ROLES
+             and (p.get("rows") or p.get("phraseSpansMs"))]
+    return sorted({"lead", *names})
+
+
+def resolve(data, clock, stems, folder, name):
+    """One singer's words, guide recording and tuning targets on the recording clock."""
+    ext = data["extraction"]
+    ident = key(ext, name)
+    part = ext["parts"].get(ident, {})
+    lead = primary(ext)
+    audio = part.get("audio")
+    if part.get("rows"):
+        lines = [[[w, a, b] for w, (a, b) in zip(ws, spans)] for ws, spans in part["rows"]]
+        words = lead_words(lines, clock["seconds"])
+    elif ident == lead:
+        words = clock["leadWords"]
+        audio = ext["parts"].get("recorded-lead", {}).get("audio")
+    elif part.get("role") == "lead-harmony" and part.get("phraseSpansMs"):
+        # It sings the lead's own words, so show only the phrases it joins.
+        sung = resolve(data, clock, stems, folder, part.get("follows", "lead"))["words"]
+        words = [w for w in sung if any(1000*w["start"] < b and a < 1000*w["end"]
+                                        for a, b in part["phraseSpansMs"])]
+    else:
+        raise ValueError(f"No sung part named {name!r}. Choose {', '.join(singable(ext))}")
+    charts = data.get("backingHarmonyByLead", {})
+    chart = data.get("backingHarmonyMs", []) if ident == lead else charts.get(ident, [])
+    return dict(id=ident, primary=ident == lead, label=part.get("label", name),
+                words=words, backingHarmonyMs=chart,
+                backing=part.get("backing"),
+                audio=str(folder / audio) if audio else stems.get("guide") if ident in (lead, "lead") else None)
+
+
+def passages(bars, seconds, words):
+    """Bars in which a part sings, split wherever it rests for a complete bar."""
+    runs = []
+    for word in words:
+        a = max(0, math.floor(bar_phase(bars, word["start"]) + 1e-6))
+        b = min(len(bars)-1, math.ceil(bar_phase(bars, word["end"]) - 1e-6))
+        if runs and a <= runs[-1][1]:
+            runs[-1][1] = max(b, runs[-1][1])
+            runs[-1][2].append(word)
+        elif a < b:
+            runs.append([a, b, [word]])
+    for a, b, sung in runs:
+        yield dict(startBar=a, endBar=b, start=max(0., bars[a]), end=min(seconds, bars[b]),
+                   words=[[w["text"], w["start"], w["end"]] for w in sung],
+                   lineStarts=[i for i, w in enumerate(sung) if not i or w["line"] != sung[i-1]["line"]])
+
+
+def together(finished, song, names):
+    """One window for these singers, with a line for each. Shared words stay with the first."""
+    parts = [finished.part(song["id"], name) for name in names]
+    if len({p["id"] for p in parts}) != len(parts):
+        raise ValueError(f"{' + '.join(names)} names the same part twice")
+    singers, sung, chart = [], [], []
+    for part in parts:
+        lines = [list(line) for _, line in groupby(part["words"], lambda w: w["line"])]
+        rows = [[[w["text"] for w in line], [[round(1000*w["start"]), round(1000*w["end"])] for w in line]]
+                for line in lines]
+        words = part["words"]
+        if singers:
+            _, rows = partition_rows(rows, shared_words(sung, rows))
+            words = lead_words([[[w, *span] for w, span in zip(*row)] for row in rows], song["seconds"])
+        if words:
+            singers.append(dict(id=part["id"], label=part["label"], words=words))
+        sung = sorted(sung + rows, key=lambda row: row[1][0][0])
+        # One mic has one chart, so an earlier singer's targets win where two overlap.
+        chart += [[lo, hi, chord] for a, b, chord in part["backingHarmonyMs"]
+                  for lo, hi in gaps(a, b, list(chart))]
+    return dict(parts[0], label=" + ".join(p["label"] for p in parts), words=singers[0]["words"], singers=singers,
+                backingHarmonyMs=sorted(chart, key=lambda row: row[0]), audio=[p["audio"] for p in parts if p["audio"]],
+                backing=[p["backing"] for p in parts if p["backing"]])
+
+
+def gaps(start, end, taken):
+    """What is left of a span outside the ones already taken."""
+    for a, b, _ in sorted(taken, key=lambda row: row[0]):
+        if start < a < end:
+            yield start, a
+        if a < end and b > start:
+            start = max(start, b)
+    if start < end:
+        yield start, end
+
+
+def cast(finished, song, lead_parts, singers):
+    """Give each mic its own parts. A natural voice gets a lead sheet, a robot gets a carrier."""
+    mics = [0]
+    guides, labels, placed = {}, {}, []
+    song["otherLeads"], song["_mix"] = [], {}
+
+    def take(mic, names, stem):
+        part = together(finished, song, names)
+        for backing in part["backing"]:
+            # The live singer replaces this voice in the accompaniment.
+            if "backing" in song["_stems"]:
+                raise ValueError("Only one part can be taken out of the backing")
+            song["_stems"]["backing"] = backing
+        labels[str(mic)] = part["label"]
+        if len(part["audio"]) < len(names) and (mic == 0 or len(names) > 1):
+            raise ValueError(f"{' + '.join(names)} needs a recorded vocal guide")
+        if part["audio"]:
+            song["_stems"][stem] = part["audio"][0]
+            if mic:
+                guides[str(mic)] = stem
+        if len(part["audio"]) > 1:
+            song["_mix"][stem] = part["audio"]
+        return part
+
+    if lead_parts:
+        part = take(0, lead_parts, "guide")
+        song.update(leadWords=part["words"], leadSingers=part["singers"], backingHarmonyMs=part["backingHarmonyMs"])
+    for singer in singers:
+        mic, names = singer["mic"], singer["parts"]
+        part = take(mic, names, "part-" + "-".join(names))
+        if not singer.get("sound"):
+            mics.append(mic)
+            song["otherLeads"].append({k: part[k] for k in ("label", "words", "singers", "backingHarmonyMs")})
+            continue
+        if singer["sound"] not in SOUNDS:
+            raise ValueError(f"Unknown sound {singer['sound']!r}. Choose {', '.join(SOUNDS)}")
+        if len(names) > 1:
+            raise ValueError("A vocoder plays the notes of one part. Give each part its own mic")
+        if not any(voice["id"] == part["id"] for voice in song["voices"]):
+            raise ValueError(f"{names[0]} needs written notes before a vocoder can play it")
+        for section in passages(song["bars"], song["seconds"], part["words"]):
+            section.update(id=f"part-{part['id']}-{section['startBar']+1}", label=part["label"])
+            song["sections"].append(section)
+            # The part's own notes are the carrier. Its words follow the recording.
+            placed.append(dict(mic=mic, sourceSong=song["id"], section=section["id"], voice=part["id"],
+                               startBar=section["startBar"], endBar=section["endBar"], repeat=False, rate=1,
+                               mode="singer", instruments=[], voicePreset=singer["sound"], robotVocal=0.,
+                               partLabel=part["label"]))
+    return placed, dict(leadMics=mics, partGuides=guides, micLabels=labels)
+
+
+def mix_guides(song, output):
+    """Test vocals for one window plays everybody who sings in it."""
+    for stem, paths in song.pop("_mix", {}).items():
+        target = output / (stem + ".flac")
+        inputs = [arg for path in paths for arg in ("-i", path)]
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *inputs, "-filter_complex",
+                        f"amix=inputs={len(paths)}:normalize=0", "-c:a", "flac", str(target)], check=True)
+        song["_stems"][stem] = str(target)
+
+
+def moved(spans, clock, limit):
+    """Move [start, end, ...] rows onto the recording clock and drop what falls outside it."""
+    scale, offset = clock
+    rows = [[max(0, round(a*scale+offset)), min(limit, round(b*scale+offset)), *rest] for a, b, *rest in spans]
+    return [row for row in rows if row[0] < row[1]]
+
+
+def place_audio(source, target, clock, seconds, *, channels=1, tail=None):
+    """Put a stem at sample zero of the recording. `tail` continues a copy that ends early."""
+    scale, offset = clock
+    if abs(scale-1) > .005:
+        raise ValueError("Copies of one master differ by less than half a percent in tempo")
+    # Resampling keeps every attack in place. A real correction is under one cent of pitch.
+    filters = ["aresample=48000", f"asetrate={round(48000/scale)}", "aresample=48000",
+               f"adelay={round(offset)}:all=1" if offset > 0 else f"atrim=start={-offset/1000}",
+               "asetpts=PTS-STARTPTS"]
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(source)]
+    graph = f"[0:a]{','.join(filters)}"
+    if tail:
+        ends = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                              "-of", "csv=p=0", str(source)], text=True))
+        length = ends*scale + offset/1000
+        command += ["-i", str(tail)]
+        graph += (f"[copy];[1:a]aresample=48000,atrim=start={length-1},asetpts=PTS-STARTPTS[tail];"
+                  "[copy][tail]acrossfade=d=1")
+    draft = target.with_suffix(".next.wv")
+    subprocess.run([*command, "-filter_complex", f"{graph},apad,atrim=end={seconds}",
+                    "-ac", str(channels), "-c:a", "wavpack", str(draft)], check=True)
+    draft.replace(target)
+
+
+def write_reviewed(recordings, name, parts, clock=(1, 0)):
+    """Save parts measured on another copy of the same master.
+
+    `clock` is (scale, offset in ms) from the older copy to this recording.
+    """
+    recording = Path(recordings) / name
+    source = json.loads((recording / "source.json").read_bytes())
+    bpm = json.loads((recording / "analysis.json").read_bytes())["bpm"]
+    seconds, limit = source["seconds"], round(source["seconds"]*1000)
+    target = reviewed_path(recordings, name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    result = {}
+    for ident, part in parts.items():
+        part = dict(part)
+        for field in ("intervalsMs", "phraseSpansMs"):
+            if field in part:
+                part[field] = moved(part[field], clock, limit)
+        if "rows" in part:
+            rows = []
+            for words, spans in part["rows"]:
+                kept = [(w, s) for w, span in zip(words, spans, strict=True) for s in moved([span], clock, limit)]
+                if kept:
+                    rows.append([[w for w, _ in kept], [s for _, s in kept]])
+            check_rows(rows, seconds)
+            part["rows"] = rows
+        if notes := part.pop("notesMs", None):
+            part["midi"] = ident + ".mid"
+            write_parts(target.with_name(part["midi"]), part.get("label", ident),
+                        [(part.get("label", ident), 52, 64, moved(notes, clock, limit))], seconds, bpm)
+        if "audio" in part:
+            stem = target.with_name(ident + ".wv")
+            place_audio(part["audio"], stem, clock, seconds)
+            part["audio"] = stem.name
+        if "backing" in part:
+            # Cut from the master itself, so it has its own constant offset.
+            older, offset = part["backing"]
+            stem = target.with_name(ident + "-backing.wv")
+            place_audio(older, stem, (1, offset), seconds, channels=2, tail=recording / "backing.wv")
+            part["backing"] = stem.name
+        result[ident] = part
+    save(target, dict(sha256=source["sha256"], parts=result))
+    return target

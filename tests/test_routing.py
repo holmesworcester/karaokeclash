@@ -153,72 +153,45 @@ class MicControls(unittest.TestCase):
             self.assertEqual(mic["anchor"], "autotune")
             self.assertEqual(mic["reverb"], 37)
 
-    def test_mic_racks_expose_effects_and_leave_song_assignment_to_the_playlist(self):
+    def test_mic_controls_expose_dynamics_and_reverb_without_legacy_windows(self):
         desk = Desk.__new__(Desk)
         desk.library = SongLibrary()
         desk.library.refill([("café", "Café", "Chorus", "Test")])
         desk.songs = {"café": {"label": "Café"}}
         desk.strips = [strip(None) for _ in range(4)]
-        desk.bar_pairs = {}
-        desk.hear_modes = []
         desk.vocal_modes = []
         desk.vocal_engines = []
         desk.harmony_mixes = []
-        desk.pitch_panels = []
         desk.midi_map = Mock()
-        desk.pair_controls = []
-        desk.cells = []
         desk.vocoder_panels = []
         desk.tal_panels = []
-        desk.loop_controls = {}
-        desk.loop_style = Gtk.CssProvider()
-        desk.source_buttons = {}
-        desk.mix_controls = {}
-        desk.session = {"presets": {}}
-        desk.midi_controls = []
+        desk.session = {}
         desk.vocal_controls = []
-        desk.preset_controls = []
         desk.compressor_controls = []
         desk.lane_controls = []
         desk.dynamics_controls = []
-        from test_mode import TestMode
         desk.audio = Mock()
-        desk.test = TestMode(desk)
         desk.audio.tal_parameters.return_value = []
-        desk.audio.call.return_value = 0  # This fixture has no carrier.
+        desk.audio.call.return_value = 0
         desk.assignment_changed = Mock()
         desk.configure = Mock()
         desk.save = Mock()
         for index in range(4):
-            window = Gtk.Window()
-            pane = desk.cell(index)
-            window.add(pane)
-            window.show_all()
-            self.assertFalse(any(isinstance(w, SongTarget) for w in descendants(pane)))
-            dials = [w for w in descendants(pane) if isinstance(w, Dial)]
-            self.assertEqual(len(dials), 20)
-            desk.test.levels[index].set_value(50)
-            desk.audio.call.assert_called_with("test_level", index, .5)
-            self.assertEqual(desk.strips[index]["test_level"], 50)
+            desk.init_mic_controls(index)
             for key, default_text, off_val, value in (
                 ("gate_db", "-68 dB", -80, -44),
                 ("limiter_db", "-1 dB", 0, -12),
             ):
-                control = next(w for w in dials if w.get_name() == f"mic.{index+1}.{key}")
+                control = desk.dynamics_controls[index][key]
                 self.assertEqual(control.value_text(control.get_value()), default_text)
                 self.assertEqual(control.value_text(off_val), "Off")
                 control.set_value(value)
                 self.assertEqual(desk.strips[index][key], value)
-            lead = next(w for w in dials if "vocal lead" in w.get_accessible().get_name())
-            lead.set_value(35)
-            self.assertEqual(desk.strips[index]["lead"], 35)
-            self.assertTrue(all(dial.get_mapped() for dial in dials))
-            room = next(w for w in dials if "reverb" in w.get_accessible().get_name())
+            room = desk.lane_controls[index]["reverb"]
             room.set_value(37)
             self.assertEqual(desk.strips[index]["reverb"], 37)
-            window.destroy()
 
-    def test_pair_reassign_and_unbind_keep_independent_mics(self):
+    def test_dock_colors_and_independent_mics(self):
         from copy import deepcopy
         song = dict(id="hook", track="hook", title="Hook", label="Hook")
         songs = {s["id"]: s for s in (song, dict(song, id="verse", label="Verse"))}
@@ -226,7 +199,7 @@ class MicControls(unittest.TestCase):
             "desk.STATE", Path(directory) / "state"
         ), patch("desk.Audio") as audio:
             audio.return_value.zone = DeskCatalog(Path(directory) / "tracks/midi-zone")
-            audio.return_value.call.return_value = 0  # No MIDI score on either lyric sheet.
+            audio.return_value.call.return_value = 0
             audio.return_value.tal_parameters.return_value = []
             desk = Desk()
             self.addCleanup(desk.window.destroy)
@@ -235,10 +208,7 @@ class MicControls(unittest.TestCase):
                 desk.strips[2].update(lyrics="verse", reverb=35)
                 before = deepcopy(desk.strips)
                 for window in (desk.window, desk.stage):
-                    # The rehearsal toolbar has named setup buttons. Check
-                    # that the actual singer panes still use just their borders.
-                    labels = [w.get_text() for w in descendants(window)
-                              if isinstance(w, Gtk.Label) and not w.is_ancestor(desk.check)]
+                    labels = [w.get_text() for w in descendants(window) if isinstance(w, Gtk.Label)]
                     for name in ("Red", "Gold", "Green", "Blue"):
                         self.assertNotIn(name, labels)
                         panel = next(w for w in descendants(window) if isinstance(w, Gtk.Box)
@@ -261,28 +231,9 @@ class MicControls(unittest.TestCase):
                     [child.get_accessible().get_name() for child in desk.mic_mix.get_children()],
                     ["Backing", "Red", "Gold", "Green", "Blue"],
                 )
-                desk.midi_map.maps.controls["mic.1.setup"].w.clicked()
-                menu = desk.pair_controls[0].get_popover()
-                menu.popup()
-                rows = next(w for w in descendants(menu) if isinstance(w, Gtk.ListBox))
-                partner = next(r for r in rows if r.key == 2)
-                self.assertEqual(partner.get_child().get_text(), "Alternate with Green")
-                rows.emit("row-activated", partner)
-                self.assertEqual(desk.bar_pairs[2]["lyrics"], "hook")
-                self.assertEqual(desk.strips, before)
-                self.assertIn("Red", desk.pair_controls[2].get_label())
-                with patch.object(desk, "assignment_changed"):
-                    desk.cells[2][0].assign("verse")
-                self.assertEqual(desk.bar_pairs[0]["lyrics"], "verse")
-                room = next(w for w in descendants(desk.mic_setups[2]) if isinstance(w, Dial)
-                            and w.get_accessible().get_name() == "Green room reverb")
-                room.set_value(40)
+                desk.lane_controls[2]["reverb"].set_value(40)
                 audio.return_value.call.assert_any_call("reverb", 2, .4)
                 audio.return_value.call.assert_any_call("reverb", 0, .12)
-                desk.pair_panes(1, 2)
-                self.assertNotIn(0, desk.bar_pairs)
-                desk.pair_panes(2, None)
-                self.assertFalse(desk.bar_pairs)
                 before[2]["reverb"] = 40
                 self.assertEqual(desk.strips, before)
             finally:
@@ -312,8 +263,6 @@ class MicControls(unittest.TestCase):
             self.assertEqual(desk.routes[4:], ["Speakers:playback_FL", "Speakers:playback_FR"])
             desk.choose_route(4, ports[0])
             desk.choose_route(5, "")
-            desk.mute = Mock()
-            desk.mute.get_active.return_value = True
             desk.ceiling = Mock()
             desk.ceiling.get_value.return_value = -12
             desk.master()
@@ -322,7 +271,7 @@ class MicControls(unittest.TestCase):
             self.assertEqual(desk.routes[4:], ["Speakers:playback_FL", ""])
             self.assertEqual(desk.session["routes"][4:], [disconnected, None])
             self.assertEqual(desk.session["ceiling"], -12)
-            self.assertTrue(desk.session["muted"])
+            self.assertFalse(desk.session["muted"])
             ports.append(disconnected)
             self.assertEqual(launch().routes[4:], [disconnected, ""])
             desk.choose_route(5, "auto")

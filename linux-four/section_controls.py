@@ -8,27 +8,30 @@ from clip_clock import ClipClock, grid_position
 
 
 def _draw_loop_icon(ctx, w, h):
-    ctx.set_line_width(1.35)
-    ctx.set_line_cap(1)
-    ctx.set_line_join(1)
-    # Upper forward track + right arrow
-    ctx.move_to(2.0, h * 0.56)
-    ctx.line_to(2.0, h * 0.28)
-    ctx.line_to(w - 3.6, h * 0.28)
+    # Ableton-style crisp square loop switch (flat rectangular loop with square corners).
+    ctx.set_line_width(1.4)
+    ctx.set_line_cap(0)
+    ctx.set_line_join(0)
+    x0, x1 = 2.0, w - 2.0
+    y0, y1 = 2.5, h - 2.5
+    # Left vertical + top horizontal -> right-pointing square loop arrow
+    ctx.move_to(x0, y1 - 3.2)
+    ctx.line_to(x0, y0)
+    ctx.line_to(x1 - 3.2, y0)
     ctx.stroke()
-    ctx.move_to(w - 5.2, h * 0.12)
-    ctx.line_to(w - 1.5, h * 0.28)
-    ctx.line_to(w - 5.2, h * 0.45)
+    ctx.move_to(x1 - 4.4, y0 - 2.0)
+    ctx.line_to(x1 - 1.2, y0)
+    ctx.line_to(x1 - 4.4, y0 + 2.0)
     ctx.close_path()
     ctx.fill()
-    # Lower return track + left arrow
-    ctx.move_to(w - 2.0, h * 0.44)
-    ctx.line_to(w - 2.0, h * 0.72)
-    ctx.line_to(3.6, h * 0.72)
+    # Right vertical + bottom horizontal -> left-pointing square loop arrow
+    ctx.move_to(x1, y0 + 3.2)
+    ctx.line_to(x1, y1)
+    ctx.line_to(x0 + 3.2, y1)
     ctx.stroke()
-    ctx.move_to(5.2, h * 0.55)
-    ctx.line_to(1.5, h * 0.72)
-    ctx.line_to(5.2, h * 0.88)
+    ctx.move_to(x0 + 4.4, y1 - 2.0)
+    ctx.line_to(x0 + 1.2, y1)
+    ctx.line_to(x0 + 4.4, y1 + 2.0)
     ctx.close_path()
     ctx.fill()
 
@@ -46,20 +49,10 @@ class SectionControls(Gtk.Box):
         sep.set_margin_start(3)
         sep.set_margin_end(3)
         self.pack_start(sep, False, False, 0)
-        self.unit = Gtk.ComboBoxText()
-        self.unit.set_name("transport.section_unit")
-        self.unit.get_style_context().add_class("sec-unit")
-        self.unit.get_cells()[0].set_property("width-chars", 3)
-        self.unit.append("section", "Sec")
-        self.unit.append("repeat", "1×")
-        self.unit.set_active(0)
-        self.unit.set_tooltip_text("Step by section or one repeat")
-        self.unit.connect("changed", self.change_unit)
-        self.pack_start(self.unit, False, False, 0)
         self.previous = self.arrow(-1, "previous", "◀")
         self.choice = Gtk.ComboBoxText()
         self.choice.set_name("transport.section")
-        self.choice.get_accessible().set_name("Current section")
+        self.choice.get_accessible().set_name("Current loop")
         self.choice.get_style_context().add_class("sec-counter")
         self.choice.get_cells()[0].set_property("width-chars", 5)
         self.choice.get_cells()[0].set_property("xalign", 0.5)
@@ -82,7 +75,6 @@ class SectionControls(Gtk.Box):
         self.loop.add(area)
         self.loop.connect("toggled", self.toggle)
         self.pack_start(self.loop, False, False, 0)
-        self.pack_start(desk.check.button, False, False, 0)
         self.show_all()
         self.hide()
         self.set_no_show_all(True)
@@ -104,7 +96,6 @@ class SectionControls(Gtk.Box):
         self.repeats = song.get("okeRepeats", ())
         self.window_span = song.get("repeatForever")
         self.syncing = True
-        self.unit.set_active(0)
         self.loop.set_active(bool(self.window_span))
         self.syncing = False
         self.fill()
@@ -113,7 +104,7 @@ class SectionControls(Gtk.Box):
 
     def fill(self):
         self.syncing = True
-        self.stops = self.sections if self.unit.get_active() == 0 else self.repeats
+        self.stops = self.sections
         self.choice.remove_all()
         details = []
         total = len(self.stops)
@@ -124,7 +115,7 @@ class SectionControls(Gtk.Box):
         self._stop_details = tuple(details)
         if total:
             self.choice.set_active(0)
-        self.choice.set_tooltip_text(details[0] if details else "Current section")
+        self.choice.set_tooltip_text(details[0] if details else "Current loop")
         self.syncing = False
 
     def available(self):
@@ -153,12 +144,8 @@ class SectionControls(Gtk.Box):
         self.set_sensitive(ready)
         if not ready:
             return
-        if not self.desk.check.running and self.desk.check.get_visible() != bool(self.window_span):
-            self.desk.check.controls(bool(self.window_span))
-        for widget in (self.previous, self.next, self.loop, self.unit, self.choice):
-            widget.set_sensitive(not self.desk.check.running)
-        if self.desk.check.running:
-            return
+        for widget in (self.previous, self.next, self.loop, self.choice):
+            widget.set_sensitive(True)
         index = min(self.locate(self.position()), len(self.stops)-1)
         if self.choice.get_active() != index:
             self.syncing = True
@@ -168,7 +155,7 @@ class SectionControls(Gtk.Box):
             self.choice.set_tooltip_text(self._stop_details[index])
 
     def step(self, direction):
-        if not self.available() or self.desk.check.running:
+        if not self.available():
             return
         pos = self.position()
         i = self.locate(pos)
@@ -189,13 +176,6 @@ class SectionControls(Gtk.Box):
             self.desk.seek_to(span.entry)
         self.refresh()
 
-    def change_unit(self, widget):
-        if not self.syncing:
-            self.fill()
-            if self.available() and self.loop.get_active():
-                self.toggle(self.loop)
-            self.refresh()
-
     def set_repeats(self, repeats, handoff):
         if handoff is not None:
             # A shorter replacement can enter during the old pass's final rest.
@@ -204,11 +184,6 @@ class SectionControls(Gtk.Box):
                       for s in self.repeats if s.start < edge]
             repeats = before + [s for s in repeats if s.start >= edge]
         self.repeats = repeats
-        if self.unit.get_active_id() == "repeat":
-            self.fill()
-            if self.loop.get_active() and not self.desk.check.running:
-                self.toggle(self.loop)
-            self.refresh()
 
     def toggle(self, button):
         if self.syncing or not self.available():

@@ -3,6 +3,7 @@ __pycache__/
 
 # Private material provisioned alongside a source-only GitHub checkout.
 linux-four/*.json
+!linux-four/mic-defaults.json
 linux-four/*.flac
 linux-four/basic-pitch/*.onnx
 linux-four/recording-parts/*.json

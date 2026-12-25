@@ -1,0 +1,14 @@
+{
+  "ceiling_db": -1,
+  "gate_db": -68,
+  "limiter_db": -1,
+  "compressor": {
+    "enabled": true,
+    "threshold": -8,
+    "ratio": 8,
+    "attack": 8,
+    "release": 100,
+    "max_lift": 45,
+    "room_floor": -66
+  }
+}

@@ -12,6 +12,7 @@ import backing_midi as bed
 from recording_timing import timing_path, timing_stamp, read_timing, clock_bpm
 from lyric_sections import karaoke_data
 from midi_reference import read_parts
+import song_parts
 from song_builder_audio import catalog as original_catalog, lead_words, sections_from_cut, vocal_score
 
 PREFIX = "playlist-"
@@ -147,7 +148,35 @@ class FinishedRecordings:
 
     def stamp(self, song):
         # The batch and lyric recovery workers publish their completion/analysis files atomically.
-        return max(self.media_stamp(song), timing_stamp(self.zone, song))
+        return max(self.media_stamp(song), timing_stamp(self.zone, song), self.parts_stamp(song))
+
+    def parts_stamp(self, song):
+        try:
+            return song_parts.reviewed_path(self.root, self.folder(song).name).stat().st_mtime_ns
+        except FileNotFoundError:
+            return 0
+
+    def analysis(self, song):
+        """The extractor's estimates with this recording's reviewed parts over them."""
+        folder = self.folder(song)
+        return song_parts.overlay(read(folder / "analysis.json"), song_parts.reviewed_path(self.root, folder.name),
+                                  lambda: read(folder / "source.json").get("sha256"))
+
+    def part(self, song, name):
+        folder = self.folder(song)
+        stems = {"guide": str(folder / "guide.wv")}
+        return song_parts.resolve(self.analysis(song), self.sections(song, self.stamp(song)), stems, folder, name)
+
+    def find(self, title):
+        """The one finished recording with this ID or title."""
+        if title.startswith(PREFIX):
+            return title
+        def plain(text):
+            return "".join(re.findall(r"\w+", text.casefold()))
+        ids = [row["id"] for row in self.catalog() if plain(row["title"]) == plain(title)]
+        if len(ids) != 1:
+            raise ValueError(f"Use the full recording ID for {title}. Found {', '.join(sorted(ids)) or 'none'}")
+        return ids[0]
 
     def media_stamp(self, song):
         folder = self.folder(song)
@@ -193,7 +222,7 @@ class FinishedRecordings:
 
     def recording_cut(self, song):
         folder = self.folder(song)
-        data = read(folder / "analysis.json")
+        data = self.analysis(song)
         seconds = float(read(folder / "source.json")["seconds"])
         if not (math.isfinite(seconds) and seconds > 0 and math.isfinite(data["bpm"]) and data["bpm"] > 0):
             raise ValueError("Recording needs positive duration and tempo")
@@ -275,7 +304,7 @@ class FinishedRecordings:
         if arrangement not in {v["id"] for v in choices}:
             raise ValueError("Unknown playlist arrangement")
         stamp = self.stamp(song)
-        data = read(folder / "analysis.json")
+        data = self.analysis(song)
         ext = data["extraction"]
         parts, voices, percussion = [], [], []
         for ident, source in ext["parts"].items():
@@ -301,7 +330,7 @@ class FinishedRecordings:
         clock = self.sections(song, stamp)
         if arrangement == bed.OPTION and not vocals_only:
             parts, percussion = bed.lanes(path, 0, clock["seconds"])
-        media = self.media_stamp(song) if clock.get('timing') else stamp
+        media = self.media_stamp(song) if clock.get('timing') or self.parts_stamp(song) else stamp
         media_revision = f"{media}-word-form-v1" if self._infer_word_form(data) else str(media)
         return dict(**self.metadata(song, stamp), mediaRevision=media_revision, **clock, **vocal_score(data, 0, clock["seconds"]),
                     arrangement=arrangement, arrangements=choices,

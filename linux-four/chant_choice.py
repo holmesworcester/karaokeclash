@@ -78,19 +78,17 @@ class ChantChoice(Gtk.Box):
             nonlocal job
             if d.closed or cancel.is_set() or d.songs.get(self.key) is not song:
                 return False
-            key = self.key, d.strips[lane]["test_source"]
+            key = self.key
             active = test.active[lane] and test.song_key(lane) == self.key
             try:
                 if active:
-                    if key[1] == "computer":
-                        raise ValueError("Select Auto or Extracted to swap recorded chants")
                     if job is None:
                         job = test.pool.submit(prepare_vocal, dict(song, **take), cancel)
                     if not job.done() or test.pending[lane]:
                         return True
                 # A queued switch later in the song is unreachable in a short
                 # rehearsal loop. Replace the take there as we do when paused.
-                playing = d.ready and d.audio.call("playing") and not (d.check.running or d.sections.window_span)
+                playing = d.ready and d.audio.call("playing") and not d.sections.window_span
                 change, end, start = splice(song, take, d.pane_transport(lane)[1] if playing else None)
                 updated = dict(song, **change)
                 updated["checkBars"] = take["chantWindows"][start] if playing else take["checkBars"]
@@ -110,8 +108,6 @@ class ChantChoice(Gtk.Box):
                 self.selected = name
                 handoff = updated["checkBars"][0] if playing else None
                 d.sections.set_repeats(take["okeRepeats"], handoff)
-                if d.check.running:
-                    d.check.restart()
                 d.info = f"{name} enters at {start:.1f}s" if playing else name
             except Exception as error:
                 d.info = f"Chant unchanged · {error}"

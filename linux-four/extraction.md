@@ -30,6 +30,29 @@ For example, two overlapping lyric parts can share one recording clock.
 }
 ```
 
+### Reviewed parts
+
+The extractor rewrites `analysis.json`. Keep parts that a person made or checked in `parts/<recording>/parts.json`, beside the `recordings` folder. The desk and Song Builder read them over the automatic parts, and a new extraction leaves them alone.
+
+```json
+{
+  "sha256": "the sha256 in this recording's source.json",
+  "parts": {
+    "nate": {"role": "lead-vocal", "label": "Nate Ruess", "rows": [[["I'm"], [[74048, 74213]]]], "audio": "nate.wv"},
+    "nate-harmony": {"role": "lead-harmony", "follows": "nate", "phraseSpansMs": [[125860, 126869]], "intervalsMs": [[125860, 126100, [4]]]},
+    "robot": {"role": "backing-vocal-loop", "label": "Robot", "rows": [[["Doing"], [[337, 694]]]], "midi": "robot.mid", "audio": "robot.wv"}
+  }
+}
+```
+
+* Times are milliseconds on this recording's clock. Media files sit in the same folder and start at audio sample zero.
+* A `lead-harmony` part needs `follows`. Its `intervalsMs` rows hold up to four semitone offsets from that lead. They remain the autoharmony targets for the lead even when another singer takes the part. `lead` means the main singer.
+* A part needs `rows` or, for a harmony, `phraseSpansMs` before a singer can take it. It needs `midi` before a vocoder can play it.
+* `backing` is optional. It names the accompaniment without this part, for a voice that the separator left in the instruments. `.oke` uses it when somebody sings the part.
+* The desk refuses parts whose `sha256` differs from the recording.
+
+`linux-four/copy_song_parts.py` copies the parts of older desk songs. It measures the offset between the two copies first and stops if they disagree.
+
 ## Reviewing a possible bridge
 
 1. Map the recurring verse, pre-chorus and chorus passages on the full recording. Use timed lyrics to find repeated phrases and the bar grid to locate their entrances. For an instrumental passage, follow the melody, chords and groove.

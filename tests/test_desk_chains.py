@@ -90,10 +90,13 @@ class DeskChainsAndCompose(unittest.TestCase):
                     ]},
                 ),
             }
+        imports_dir = directory / "imports"
+        imports_dir.mkdir()
         self.enterContext(patch.dict(os.environ, KARAOKE_MIDI_ZONE=str(directory / "zone"),
                                      KARAOKE_SONG_BUILDER_DB=str(directory / "takes.sqlite3")))
         self.enterContext(patch("desk.STATE", state))
         self.enterContext(patch("desk.catalog", return_value=songs))
+        self.enterContext(patch("song_import.IMPORTS", imports_dir))
         self.enterContext(patch.object(DeskAudio, "resources"))
         desk = Desk()
         self.addCleanup(desk.window.destroy)
@@ -111,29 +114,40 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(desk.mic_mix.translate_coordinates(desk.window, 0, 0)[1], 0)
         self.assertTrue(desk.audio_io_button.get_mapped())
         self.assertTrue(desk.audience_button.get_mapped())
-        self.assertTrue(desk.all_mics_button.get_mapped())
         self.assertEqual(desk.audio_io_button.get_tooltip_text(), "Audio I/O")
         self.assertEqual(desk.audience_button.get_tooltip_text(), "Audience window")
-        self.assertEqual(desk.all_mics_button.get_tooltip_text(), "All mics")
         self.assertEqual(desk.tab_compose.get_tooltip_text(), "Playlist")
         self.assertEqual(desk.tab_audio.get_tooltip_text(), "Audio chains")
         self.assertEqual(desk.midi_map.toggle.get_tooltip_text(), "MIDI map")
-        # MIDI map toggle, New, and Save are icon-only (no text labels).
+        # MIDI map toggle, New, and Save are icon-only (no text labels); Save as is keyboard-only.
         self.assertIsNone(desk.midi_map.toggle.get_label())
         self.assertIsNone(desk.compose_view.new_btn.get_label())
         self.assertIsNone(desk.compose_view.save_btn.get_label())
+        self.assertFalse(hasattr(desk.compose_view, "save_as_btn"))
         self.assertEqual(desk.compose_view.new_btn.get_tooltip_text(), "New")
-        self.assertEqual(desk.compose_view.save_btn.get_tooltip_text(), "Save")
+        self.assertEqual(desk.compose_view.save_btn.get_tooltip_text(), "Save (Ctrl+S) · Save as (Ctrl+Shift+S)")
         # Playlist/Chains toggle sits at the far top-right, to the right of tempo and other icons.
         win_w = desk.window.get_allocated_width()
         tempo_x = desk.tempo.translate_coordinates(desk.window, 0, 0)[0]
         toggle_x = desk.tab_audio.translate_coordinates(desk.window, 0, 0)[0]
         self.assertGreater(tempo_x, win_w * 0.5)
         self.assertGreater(toggle_x, tempo_x)
-        # No "BPM" text label and no "Mute all" on the main window.
+        # No "BPM" text label, no "Mute all", no "All mics", no legacy mic_setups windows, no hidden widgets.
         labels = [w.get_text() for w in walk(desk.corner_tools) if isinstance(w, Gtk.Label)]
         self.assertNotIn("BPM", labels)
-        self.assertFalse(desk.mute.get_mapped())
+        for removed in (
+            "_aux_window", "take_controls", "quant", "room_back", "room_forward",
+            "all_mics", "all_mics_button", "mic_setups", "mute", "check",
+            "preset_controls", "audition", "source_buttons", "mix_controls",
+            "loop_controls", "hear_modes", "pair_controls", "midi_controls",
+        ):
+            self.assertFalse(hasattr(desk, removed), removed)
+        self.assertFalse(hasattr(desk.mic_mix, "setup_buttons"))
+        self.assertFalse(hasattr(desk.mic_mix, "shared"))
+        self.assertFalse(hasattr(desk.library, "open_actions"))
+        self.assertNotIsInstance(desk.playlist, Gtk.Widget)
+        self.assertNotIsInstance(desk.versions, Gtk.Widget)
+        self.assertNotIsInstance(desk.version_rack, Gtk.Widget)
 
         # Audience window icon toggles the real stage window.
         self.assertFalse(desk.audience_button.get_active())
@@ -221,13 +235,32 @@ class DeskChainsAndCompose(unittest.TestCase):
                 atol=0.01,
             )
 
-        # Persistent dock stays mapped across both screens.
+        # Backing preview shows the backing song's lead lyrics (not mic 1's loop chant) in .oke arrangements.
+        desk.songs["built-v1-mic-1"] = dict(
+            id="built-v1-mic-1", label="Technologic", track="built-v1", builderVersion="v1",
+            builderMic=1, builderLead=False, rows={"lead": [(["Buy", "it"], [(0, 400), (400, 800)])]},
+        )
+        desk.songs["built-v1-mic-0"] = dict(
+            id="built-v1-mic-0", label="Sweet Dreams", track="built-v1", builderVersion="v1",
+            builderMic=4, builderLead=True, rows={"lead": [(["Sweet", "dreams"], [(0, 500), (500, 1000)])]},
+        )
+        self.assertIs(
+            backing_pane.song_for(desk.songs["built-v1-mic-1"], None),
+            desk.songs["built-v1-mic-0"],
+        )
+
+        # Persistent dock stays mapped across both screens and volume faders ignore scroll events.
         for screen in ("audio", "compose"):
             desk.set_screen(screen)
             pump(0.05)
             self.assertTrue(desk.mic_mix.get_mapped())
             for fader in (desk.backing_volume, *desk.mic_mix.volumes):
                 self.assertTrue(fader.get_mapped())
+        for fader in (desk.backing_volume, desk.mic_mix.volumes[0]):
+            before = fader.get_value()
+            x, y = point(fader, fader.get_allocated_width() // 2, fader.get_allocated_height() // 2)
+            pointer("mousemove", x, y, "click", 4, "click", 5)
+            self.assertEqual(fader.get_value(), before)
 
     def test_device_chain_fold_reorder_add_power_bypass_and_persistence(self):
         desk, state = self._make_desk()
@@ -319,15 +352,19 @@ class DeskChainsAndCompose(unittest.TestCase):
         chain.dials["mic.2.semitones"].set_value(7)
         self.assertEqual(desk.strips[1]["semitones"], 7)
 
-        # TAL Vocoder renders the compact flat TalPad when TAL VST3 is installed.
+        # TAL Vocoder renders the compact flat TalPad & 11-band EQ at full body height when TAL VST3 is installed.
         _select_voice_plugin(desk, 1, "tal")
         pump(0.05)
         self.assertEqual(desk.strips[1]["voice"], TAL_VOCODER)
         if desk.tal_panels[1].params:
+            from device_chain import TalEqStrip
             pads = [w for w in walk(chain.strip) if isinstance(w, TalPad)]
+            eqs = [w for w in walk(chain.strip) if isinstance(w, TalEqStrip)]
             self.assertEqual(len(pads), 1)
+            self.assertEqual(len(eqs), 1)
             self.assertLessEqual(pads[0].get_allocated_width(), 120)
-            self.assertLessEqual(pads[0].get_allocated_height(), 60)
+            self.assertGreaterEqual(pads[0].get_allocated_height(), 64)
+            self.assertLessEqual(abs(pads[0].get_allocated_height() - eqs[0].get_allocated_height()), 2)
 
         # Dry voice renders as a slim vertical trigger (no empty box).
         _select_voice_plugin(desk, 1, "dry")
@@ -354,9 +391,12 @@ class DeskChainsAndCompose(unittest.TestCase):
         pump(0.1)
         comp = desk.compose_view
 
-        # Search entry has icon only and empty placeholder text, with sortable Song | Artist | BPM columns.
+        # Search entry has icon only and empty placeholder text, with sortable Song | Artist | BPM columns
+        # and auto-hiding overlay scrolling (no permanent white scrollbar).
         self.assertEqual(comp.search.get_placeholder_text() or "", "")
         self.assertEqual([c.get_title() for c in desk.library.header.get_columns()], ["Song", "Artist", "BPM"])
+        self.assertTrue(desk.library.scroll.get_overlay_scrolling())
+        self.assertEqual(desk.library.scroll.get_policy()[1], Gtk.PolicyType.AUTOMATIC)
 
         # Filtering narrows Column 1 visible rows cleanly.
         comp.search.set_text("New Order")
@@ -386,10 +426,13 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(blocks, ["A leads DoinItRight.full"])
         from test_desk_playlist import drag
         comp.piece_name.set_text("Friday mix")
-        pump()
+        desk.window.get_window().raise_()
+        pump(0.08)
         drag(point(desk.library.items["doin"].get_child(), 26, 8), point(comp.editor, 45, 50))
+        pump(0.08)
         self.assertEqual(comp.editor_text(), "A leads DoinItRight.full\n")
         drag(point(comp.oke_view_box.get_children()[0], 56, 6), point(comp.editor, 48, 90))
+        pump(0.08)
         self.assertEqual(comp.editor_text(), 'A leads DoinItRight.full\n\n"If you do it right" in DoinItRight\n')
         comp.editor.get_buffer().set_text(blocks[0] + "\n")
         comp.sync_playhead()
@@ -465,6 +508,7 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(desk.playlist.current["version"], "")
         self.assertEqual(comp.editor_text(), "A leads BlueMonday.full\n")
         comp.arrangements_btn.clicked()
+        self.assertEqual([c.get_title() for c in desk.library.header.get_columns()], ["Source", "Arrangement", "BPM"])
         self.assertEqual(comp.search.get_text(), "midnight mix")
         self.assertEqual(desk.library.selected_key(), chosen)
         self.assertEqual(comp.editor_text(), "A leads BlueMonday.full\n")
@@ -485,6 +529,14 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertIn("Unsupported instruction", desk.info)
         self.assertEqual(desk.playlist.current["version"], works["Midnight"]["id"])
         self.assertEqual(store.read(works["Midnight"]["id"])["oke"], expected)
+        # An unsaved piece belongs to its song when a singer leads a named part,
+        # showing the Source song in column 1 and the Arrangement name in column 2.
+        desk.session.setdefault("oke_pieces", {})["duet"] = dict(
+            title="Two singers", version=None, text="A leads BlueMonday.pink + BlueMonday.nate\n")
+        refreshed = comp.catalog.refresh()["duet"]
+        self.assertEqual(refreshed["title"], "Blue Monday")
+        self.assertEqual(refreshed["artist"], "Two singers")
+        self.assertEqual(comp.catalog.works["duet"]["song"], "blue")
 
     def test_import_rows_are_compact_gray_single_line_with_inline_progress_and_context_menu(self):
         from routing import _InlineProgress, _request_display
@@ -569,13 +621,14 @@ class DeskChainsAndCompose(unittest.TestCase):
         pump(0.08)
 
         # Loop controls are consolidated into the lower top bar (editor_transport), never a global top bar.
+        # No "Sec" unit dropdown, no "All loops" button, and no redundant bottom mic-check bar.
         self.assertIs(desk.sections.get_parent(), desk.compose_view.transport_bar)
         self.assertEqual(desk.mic_mix.translate_coordinates(desk.window, 0, 0)[1], 0)
-        # Loop and All-loops buttons are icon-only toggles (no "Loop" or "All loops" text labels).
+        self.assertFalse(hasattr(desk.sections, "unit"))
+        self.assertFalse(hasattr(desk, "check"))
+        # Loop toggle is icon-only (no "Loop" text label).
         self.assertIsNone(desk.sections.loop.get_label())
-        self.assertIsNone(desk.check.button.get_label())
         self.assertEqual(desk.sections.loop.get_accessible().get_name(), "Loop passage")
-        self.assertEqual(desk.check.button.get_accessible().get_name(), "All loops")
 
         sample_oke = (
             "// Stronger — Kanye West\n"
@@ -628,6 +681,139 @@ class DeskChainsAndCompose(unittest.TestCase):
         desk.playhead_position = lambda: 2.5  # stop 1 -> mics (2, 3) -> C + D loop
         desk.compose_view.sync_playhead()
         self.assertEqual(desk.compose_view._active_line, 5)
+
+    def test_v7_mic_defaults_json_inline_tal_voice_changer_spinner_and_audio_io_popover(self):
+        import json
+        from device_chain import TalEqStrip
+        from test_singing import prepare_vocal
+
+        # 1. System-configured mic-defaults.json override + per-mic reset.
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state = directory / "session.json"
+        defaults_file = directory / "mic-defaults.json"
+        defaults_file.write_text(json.dumps({
+            "ceiling_db": -3,
+            "gate_db": -62,
+            "limiter_db": -2,
+            "compressor": {"enabled": True, "threshold": -12, "ratio": 6, "attack": 10,
+                           "release": 120, "max_lift": 30, "room_floor": -60},
+        }))
+        imports_dir = directory / "imports"
+        imports_dir.mkdir()
+        self.enterContext(patch.dict(os.environ, KARAOKE_MIDI_ZONE=str(directory / "zone"),
+                                     KARAOKE_SONG_BUILDER_DB=str(directory / "takes.sqlite3")))
+        self.enterContext(patch("desk.STATE", state))
+        self.enterContext(patch("desk.catalog", return_value={}))
+        self.enterContext(patch("song_import.IMPORTS", imports_dir))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        desk = Desk()
+        self.addCleanup(desk.window.destroy)
+        desk.open_audio = lambda: True
+        desk.window.unmaximize()
+        desk.window.resize(1260, 680)
+        desk.window.present()
+        pump(0.12)
+
+        self.assertEqual(desk.ceiling.get_value(), -3)
+        self.assertEqual(desk.dynamics_controls[0]["gate_db"].get_value(), -62)
+        self.assertEqual(desk.dynamics_controls[0]["limiter_db"].get_value(), -2)
+        self.assertEqual(desk.compressor_controls[0]["threshold"].get_value(), -12)
+
+        # Modify mic 1 & mic 2 gate, update mic-defaults.json on disk, reset ONLY mic 1 gate via header ↺.
+        desk.dynamics_controls[0]["gate_db"].set_value(-40)
+        desk.dynamics_controls[1]["gate_db"].set_value(-45)
+        defaults_file.write_text(json.dumps({"gate_db": -55, "limiter_db": -4, "ceiling_db": -2}))
+        chain0 = desk.chains_view.mic_chains[0]
+        chain0._toggle_fold(0)  # Expand Gate on mic 1
+        pump(0.05)
+        gate_reset = next(w for w in walk(chain0.strip) if w.get_name() == "chain.mic.1.gate.reset")
+        gate_reset.clicked()
+        pump(0.05)
+        self.assertEqual(desk.dynamics_controls[0]["gate_db"].get_value(), -55)
+        self.assertEqual(desk.dynamics_controls[1]["gate_db"].get_value(), -45)  # Mic 2 untouched!
+
+        # Classic Vocoder has NO reset button.
+        _select_voice_plugin(desk, 0, "clear")
+        pump(0.05)
+        self.assertFalse(any(w.get_name() == "chain.mic.1.clear.reset" for w in walk(chain0.strip)))
+        self.assertFalse(any(
+            isinstance(w, Gtk.Button) and w.get_label() == "↺"
+            and w.get_ancestor(Gtk.Box) and "voice" in (w.get_name() or "")
+            for w in walk(chain0.strip)
+        ))
+
+        # 2. TAL Vocoder surfaces ALL editable params + interactive 11-band EQ inline (zero VST button!).
+        _select_voice_plugin(desk, 0, "tal")
+        pump(0.08)
+        self.assertFalse(any(isinstance(w, Gtk.Button) and w.get_label() == "VST" for w in walk(chain0.strip)))
+        self.assertTrue(any(w.get_name() == "chain.mic.1.tal.reset" for w in walk(chain0.strip)))
+        if desk.tal_panels[0].params:
+            eqs = [w for w in walk(chain0.strip) if isinstance(w, TalEqStrip)]
+            self.assertEqual(len(eqs), 1)
+            self.assertEqual(len(eqs[0].bands), 11)
+            # Every editable non-band, non-pill TAL knob is present in chain0.dials!
+            tal = desk.tal_panels[0]
+            for name in (b"volume", b"mod volume", b"carrier volume", b"esserintensity",
+                         b"enveloperelease", b"harmonics", b"compand", b"chorus",
+                         b"sawvolume", b"pulsevolume", b"noisevolume", b"suboscvolume",
+                         b"sawtune", b"pulsetune", b"tune"):
+                if name in tal.by_name:
+                    self.assertIn(tal.by_name[name].get_name(), chain0.dials)
+            # Interactive EQ drag updates band dial; flatten restores default.
+            eqs[0]._apply_xy(10, 8)
+            self.assertGreater(tal.by_name[b"vocoderband00"].get_value(), 0.7)
+            eqs[0].flatten()
+            self.assertAlmostEqual(
+                tal.by_name[b"vocoderband00"].get_value(),
+                tal.by_name[b"vocoderband00"].default,
+                places=3,
+            )
+
+        # 3. GPU Voice Changer collapses characters into one plugin with spinner & red error dot (no Hear).
+        _select_voice_plugin(desk, 0, "changer")
+        pump(0.06)
+        self.assertEqual(_active_voice_spec(desk, 0), ("changer", "Voice Changer"))
+        self.assertFalse(any(isinstance(w, Gtk.Button) and w.get_label() == "Hear" for w in walk(chain0.strip)))
+        char_btn = next(w for w in walk(chain0.strip) if w.get_name() == "chain.mic.1.voice_character")
+        self.assertIn("Homer Simpson", char_btn.get_label())
+        spinner = next(w for w in walk(chain0.strip) if w.get_name() == "chain.mic.1.gpu_spinner")
+        err_dot = next(w for w in walk(chain0.strip) if w.get_name() == "chain.mic.1.gpu_error")
+        self.assertFalse(spinner.get_visible())
+        self.assertFalse(err_dot.get_visible())
+        desk.worker_status[0] = "Warming GPU · direct vocal"
+        desk.chains_view.sync_gpu_status()
+        self.assertTrue(spinner.get_visible())
+        self.assertFalse(err_dot.get_visible())
+        desk.worker_status[0] = "GPU in use · direct vocal"
+        desk.chains_view.sync_gpu_status()
+        self.assertFalse(spinner.get_visible())
+        self.assertTrue(err_dot.get_visible())
+        self.assertIn("GPU in use", err_dot.get_tooltip_text())
+        desk.worker_status[0] = "GPU live"
+        desk.chains_view.sync_gpu_status()
+        self.assertFalse(spinner.get_visible())
+        self.assertFalse(err_dot.get_visible())
+
+        # 4. Audio I/O is a flat dark Gtk.Popover with 6 routes and 40 ms / 80 ms segmented buffer.
+        self.assertIsInstance(desk.audio_io_popover, Gtk.Popover)
+        self.assertEqual(len(desk.device_choices), 6)
+        desk.buffer_buttons[2].set_active(True)
+        self.assertEqual(desk.session["gpu_hops"], 2)
+        desk.buffer_buttons[4].set_active(True)
+        self.assertEqual(desk.session["gpu_hops"], 4)
+
+        # 5. Hover × removes removable expanded devices, while Voice has no remove button.
+        self.assertFalse(any(w.get_name() == "chain.mic.1.voice.remove" for w in walk(chain0.strip)))
+        rm_gate = next(w for w in walk(chain0.strip) if w.get_name() == "chain.mic.1.gate.remove")
+        rm_gate.clicked()
+        pump(0.05)
+        self.assertNotIn("gate", [d["kind"] for d in chain0.devices])
+
+        # 6. Extracted-only test vocals (computer TTS removed).
+        self.assertFalse(hasattr(desk.test, "sources"))
+        self.assertFalse(hasattr(desk.test, "levels"))
+        with self.assertRaises(ValueError):
+            prepare_vocal({"rows": {"lead": [(["Hi"], [(0, 200)])]}}, source="computer")
 
 
 if __name__ == "__main__":

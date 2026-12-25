@@ -17,6 +17,9 @@ struct TempoWarp {
     template<int channels>
     void read(const int16_t *pcm, int64_t first, int64_t end, double frame,
               double speed, float *out) {
+        // An opening pickup can put the first bar line before the file.
+        // Both grain search and direct reads must treat that time as silence.
+        first = std::max<int64_t>(0, first);
         int64_t at = std::llround(frame);
         auto sample = [&](int64_t i, int ch) -> float {
             return i >= first && i < end ? pcm[i*channels+ch] : 0;

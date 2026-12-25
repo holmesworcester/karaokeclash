@@ -112,12 +112,10 @@ class SongLibrary(Playlist):
     def __init__(self, enqueue=None):
         super().__init__("Song library", "", lambda key: None)
         self.enqueue = enqueue
-        self.open_actions = None
         self.search.set_name("library.search")
         self.rows.set_name("library.song")
         self.rows.set_activate_on_single_click(False)
         self.rows.connect("key-press-event", self.result_key)
-        self.rows.connect("popup-menu", lambda *_: self.selected_menu())
         self.search.connect("activate", self.search_activate)
 
         # Keep the list box for draggable song rows and expandable import jobs.
@@ -137,16 +135,13 @@ class SongLibrary(Playlist):
         self.bpm_column.set_min_width(48)
         for index, column in enumerate((self.title_column, self.artist_column, self.bpm_column)):
             sortable_column(self.header, column, index, self.sort_by)
+        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.scroll.set_overlay_scrolling(True)
         self.pack_start(self.header, False, False, 0)
         self.reorder_child(self.header, 1)
-        self.scroll.get_vscrollbar().connect("size-allocate", self.align_header)
         self.sort_column = None
         self.browse_song = None
         self.request_rows = {}
-
-    def align_header(self, scrollbar, rect):
-        if self.header.get_margin_end() != rect.width:
-            self.header.set_margin_end(rect.width)
 
     def align_titles(self, *_):
         # Match the exact column width even when the row's feature icons vary.
@@ -190,15 +185,7 @@ class SongLibrary(Playlist):
     def selected_key(self):
         return getattr(self.rows.get_selected_row(), "key", None)
 
-    def selected_menu(self):
-        row = self.items.get(self.selected_key())
-        if row and row.get_child_visible() and self.open_actions:
-            return self.open_actions(row, row.get_allocated_width() // 2, row.get_allocated_height() // 2)
-        return False
-
     def result_key(self, _, event):
-        if context_key(event):
-            return self.selected_menu()
         if self.enqueue and event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
             return self.enqueue(self.selected_key())
         return False
@@ -414,18 +401,11 @@ class SongLibrary(Playlist):
             source.add(content)
             row.add(source)
             source.show_all()
-            def context(x, y, r=row, widget=source):
-                self.rows.select_row(r)
-                return bool(self.open_actions and self.open_actions(widget, x, y))
-
-            def press(_, event, r=row, show=context):
-                if event.button == Gdk.BUTTON_SECONDARY:
-                    return show(event.x, event.y)
+            def press(_, event, r=row):
                 self.rows.select_row(r)
                 return False
 
             source.connect("button-press-event", press)
-            source.hold = touch_context(source, context)
             if self.enqueue:
                 # Browsing a result is silent, including when it is already selected.
                 gesture = Gtk.GestureMultiPress.new(source)

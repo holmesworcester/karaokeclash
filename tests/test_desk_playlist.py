@@ -56,9 +56,11 @@ def pointer(*args):
 
 
 def drag(start, end):
-    pointer("mousemove", *start, "mousedown", 1)
+    pointer("mousemove", *start)
+    pointer("mousedown", 1)
     for n in range(1, 9):
         pointer("mousemove", *(round(a + (b-a)*n/8) for a, b in zip(start, end)))
+    pump(.05)
     pointer("mouseup", 1)
 
 
@@ -249,9 +251,7 @@ class PlaylistDesk(unittest.TestCase):
         self.enterContext(patch.object(DeskAudio, "resources"))
         self.windows = self.enterContext(ExitStack())
         desk = self.desk()
-        desk.midi_map.maps.controls["mic.4.setup"].w.clicked()
         lead = desk.midi_map.maps.controls["mic.4.vocal_mode"].w
-        self.assertTrue(lead.get_mapped())
         self.assertEqual(lead.get_active_id(), "autoharmony")
         mic = vowel(np.full(RATE, 60.0))
         clip = dict(start=0., end=1., bpm=120, track="recording", key="C major",
@@ -281,13 +281,14 @@ class PlaylistDesk(unittest.TestCase):
         self.assertGreater(levels["autoharmony"], 5.)
         self.assertLess(max(levels["off"], levels["autotune"]), levels["autoharmony"] * .02)
 
-    def test_default_knobs_fit_in_all_mics_as_window_resizes(self):
+    def test_default_knobs_fit_in_chains_as_window_resizes(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
         self.enterContext(patch("desk.catalog", return_value={}))
         self.enterContext(patch.object(DeskAudio, "resources"))
         self.windows = self.enterContext(ExitStack())
         desk = self.desk()
+        desk.set_screen("audio")
         desk.window.unmaximize()
         for width, height in ((1280, 1024), (1024, 768)):
             with self.subTest(width=width, height=height):
@@ -295,77 +296,43 @@ class PlaylistDesk(unittest.TestCase):
                 pump(.2)
                 self.assertEqual(desk.window.get_size(), (width, height))
                 self.assertEqual(desk.mic_mix.get_allocated_height(), height)
-                desk.all_mics_button.clicked()
-                desk.all_mics.resize(width - 120, height - 100)
-                pump(.15)
-                faces = desk.version_rack.visible_dials
-                for prefix in ("mic.4.", "mic.backing."):
-                    row = [w for key, w in faces.items() if key.startswith(prefix)]
-                    points = [w.translate_coordinates(desk.all_mics, 0, 0) for w in row]
-                    self.assertEqual(len(row), 7)
-                    self.assertEqual(len({y for _,y in points}), 1)
-                    for (x,y), dial in zip(points, row):
-                        self.assertTrue(dial.get_mapped())
-                        self.assertLessEqual(y + dial.get_allocated_height(), height - 100)
-                        self.assertLessEqual(x + dial.get_allocated_width(), width - 120)
-                    self.assertEqual(sorted(set(x for x,_ in points)), [x for x,_ in points])
+                for key in ("dj.filter", "dj.eq.low", "dj.eq.mid", "dj.eq.high", "master.ceiling"):
+                    dial = desk.chains_view.backing_chain.dials[key]
+                    self.assertTrue(dial.get_mapped())
+                    x, y = dial.translate_coordinates(desk.window, 0, 0)
+                    self.assertLessEqual(y + dial.get_allocated_height(), height)
+                    self.assertLessEqual(x + dial.get_allocated_width(), width)
 
-    def test_scrolling_over_knobs_scrolls_window_while_dragging_turns_them(self):
+    def test_scrolling_over_knobs_does_not_turn_them_while_dragging_does(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
         self.enterContext(patch("desk.catalog", return_value={}))
         self.enterContext(patch.object(DeskAudio, "resources"))
         self.windows = self.enterContext(ExitStack())
         desk = self.desk()
-        setup = desk.all_mics
-        setup.resize(920, 240)
-        setup.move(0, 100)
-        setup.present()
-        setup.get_window().raise_()
+        desk.set_screen("audio")
+        desk.window.unmaximize()
+        desk.window.resize(1260, 720)
+        desk.window.present()
+        desk.window.get_window().raise_()
         pump(.2)
 
-        dial = desk.mic_mix.compression["ratio"]
-        scroll = dial.get_ancestor(Gtk.ScrolledWindow)
-        self.assertIsNotNone(scroll)
-        vadj = scroll.get_vadjustment()
-        self.assertGreater(vadj.get_upper(), vadj.get_page_size())
-        vadj.set_value(0)
-        pump()
-
+        chain = desk.chains_view.mic_chains[0]
+        chain._toggle_fold(1)  # Expand Comp
+        pump(.08)
+        dial = chain.dials["mic.1.compressor.ratio"]
         before = dial.get_value()
         alloc = dial.get_allocation()
         center = point(dial, alloc.width // 2, alloc.height // 2)
 
-        # Mouse wheel scrolling over a knob scrolls the window without turning the knob.
+        # Mouse wheel scrolling over a knob does not turn it.
         pointer("mousemove", *center, "click", 5)
         self.assertEqual(dial.get_value(), before)
-        self.assertGreater(vadj.get_value(), 0)
         pointer("mousemove", *center, "click", 4)
         self.assertEqual(dial.get_value(), before)
-        self.assertEqual(vadj.get_value(), 0)
 
-        # Touchpad smooth scroll over the knob also scrolls the window freely.
-        event_window = next(
-            child for child in dial.get_window().get_children()
-            if child.get_geometry()[:4] == (alloc.x, alloc.y, alloc.width, alloc.height)
-        )
-        smooth = Gdk.Event.new(Gdk.EventType.SCROLL)
-        smooth.window = event_window
-        smooth.device = setup.get_display().get_default_seat().get_pointer()
-        smooth.x = alloc.width / 2
-        smooth.y = alloc.height / 2
-        smooth.direction = Gdk.ScrollDirection.SMOOTH
-        smooth.delta_x = 0.0
-        smooth.delta_y = 1.0
-        Gtk.main_do_event(smooth)
-        pump()
-        self.assertEqual(dial.get_value(), before)
-        self.assertGreater(vadj.get_value(), 0)
-        vadj.set_value(0)
-        pump(.25)
-
-        # Dragging the knob still turns it, and scrolling mid-drag does not interrupt it.
-        cx, cy = point(dial, alloc.width // 2, alloc.height // 2)
+        # Dragging the knob turns it, and scrolling mid-drag does not interrupt it.
+        cx, cy = center
         self.windows.callback(pointer, "mouseup", 1)
         pointer("mousemove", cx, cy, "mousedown", 1)
         for delta in (5, 10, 15, 20):
@@ -393,15 +360,6 @@ class PlaylistDesk(unittest.TestCase):
         pump()
         return desk
 
-    def mount_queue(self, desk):
-        # The legacy queue still drives saved playlists, previous/next and MIDI.
-        # Mount that component alongside Compose just for its GTK gesture tests.
-        queue = desk.playlist
-        queue.get_parent().remove(queue)
-        desk.window.get_child().pack_end(queue, False, True, 0)
-        queue.show_all()
-        pump(.1)
-
     def result(self, desk, key, query):
         desk.library.search.set_text(query)
         pump()
@@ -415,18 +373,8 @@ class PlaylistDesk(unittest.TestCase):
     def order(self, desk):
         return [row["song"] for row in desk.playlist.entries]
 
-    def bpm_cells(self, playlist):
-        self.assertTrue(playlist.rows.get_headers_visible())
-        column = next(c for c in playlist.rows.get_columns() if c.get_title() == "BPM")
-        self.assertTrue(column.get_button().get_mapped())
-        cells = []
-        for row in playlist.store:
-            column.cell_set_cell_data(playlist.store, row.iter, False, False)
-            cells.append(column.get_cells()[0].get_property("text"))
-        return cells
-
     def test_batch_tempo_uses_longer_beat_this_spans_without_switching_to_double_time(self):
-        from performance_playlist import recording_bpm
+        from clip_clock import recording_bpm
 
         # Beat This! reports timestamps to the nearest 20 ms. At 126 BPM the
         # median interval is 480 ms, which gives a single-beat estimate of 125.
@@ -458,20 +406,13 @@ class PlaylistDesk(unittest.TestCase):
         self.enterContext(patch.object(DeskAudio, "resources"))
         self.windows = self.enterContext(ExitStack())
         desk = self.desk()
-        q = desk.playlist
-        self.mount_queue(desk)
-        q.enqueue("Other")
-        q.enqueue("Hook")
-        self.assertEqual(self.bpm_cells(q), ["98", "97"])
         self.assertEqual(desk.library.items["Hook"].bpm_label.get_text(), "97")
-        next(c for c in q.rows.get_columns() if c.get_title() == "BPM").clicked()
-        self.assertEqual(self.order(desk), ["Hook", "Other"])
+        self.assertEqual(desk.library.items["Other"].bpm_label.get_text(), "98")
         self.assertEqual(desk.songs[desk.loops["Hook"]["main"].source]["bpm"], 126)
         self.assertEqual(desk.songs["studio/full"]["bpm"], 99)
         # A replacement backing invalidates the review. Fall back to the Full edition.
         os.utime(backing, ns=(st.st_atime_ns, st.st_mtime_ns + 1000000000))
         desk.reload_songs()
-        self.assertEqual(self.bpm_cells(q), ["99", "98"])
         self.assertEqual(desk.library.items["Hook"].bpm_label.get_text(), "99")
 
     def test_library_header_sorts_visible_songs_without_reordering_the_queue(self):
@@ -546,10 +487,7 @@ class PlaylistDesk(unittest.TestCase):
         desk.window.unmaximize()
         desk.window.resize(1024, 768)
         desk.window.present()
-        self.mount_queue(desk)
-        library, queue = desk.library, desk.playlist
-        for key in songs:
-            queue.enqueue(key)
+        library = desk.library
         pump(.15)
 
         def geometry(view):
@@ -572,140 +510,8 @@ class PlaylistDesk(unittest.TestCase):
         for expected in (["Middle", "Slow", "Fast", "Missing"], ["Fast", "Middle", "Slow", "Missing"]):
             click(library.header, artist, start)
             self.assertEqual([row.key for row in library.rows.get_children()], expected)
-            self.assertEqual(self.order(desk), list(songs))
         click(library.header, bpm, start)
         click(library.header, title, start)
-
-        start = geometry(queue.rows)
-        for column in queue.rows.get_columns():
-            click(queue.rows, column, start)
-            self.assertEqual([row[0] for row in queue.store], [item["id"] for item in queue.entries])
-        click(queue.rows, queue.rows.get_column(0), start)
-        queue.rows.set_cursor(Gtk.TreePath.new_from_indices([1]))
-        queue.move(-1)
-        pump()
-        self.assertFalse(any(c.get_sort_indicator() for c in queue.rows.get_columns()))
-        self.assertEqual(geometry(queue.rows), start)
-
-    def test_bpm_header_sorts_the_playing_queue_and_keeps_duplicate_occurrences(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        songs = {key: dict(id=key, title=key, track=key, label=key, artist="Band",
-                           bpm=tempo, start=0, end=2, loop=False, rows={"lead": []})
-                 for key, tempo in (("Fast", 125.5), ("Slow", 89.3), ("Middle", 101.2))}
-        audio = root / "silence.wav"
-        with wave.open(str(audio), "wb") as wav:
-            wav.setparams((2, 2, 48000, 0, "NONE", ""))
-            wav.writeframes(bytes(2 * 48000 * 4))
-        self.enterContext(patch("desk.STATE", root / "session.json"))
-        self.enterContext(patch("desk.catalog", return_value=songs))
-        self.enterContext(patch("desk.playback_files", return_value=(audio, audio)))
-        self.enterContext(patch.object(DeskAudio, "resources"))
-        self.windows = self.enterContext(ExitStack())
-        desk = self.desk()
-        desk.stage.hide()
-        desk.window.unmaximize()
-        desk.window.resize(1024, 768)
-        desk.window.present()
-        q = desk.playlist
-        self.mount_queue(desk)
-        for key in ("Fast", "Middle", "Slow", "Slow"):
-            q.enqueue(key)
-        q.entries.insert(1, dict(id="missing", song="Removed", targets={}))
-        fast, missing, current, first, second = q.entries
-        q.activate(current["id"], True)
-        desk.install()
-        desk.tempo.set_value(137)
-        q.rows.set_cursor(Gtk.TreePath.new_from_indices([4]))
-        pump(.1)
-        self.assertEqual(self.bpm_cells(q), ["126", "—", "101", "89", "89"])
-        bpm = next(c for c in q.rows.get_columns() if c.get_title() == "BPM")
-        for direction, expected, values in (
-            (Gtk.SortType.ASCENDING, [first, second, current, fast, missing], ["89", "89", "101", "126", "—"]),
-            (Gtk.SortType.DESCENDING, [fast, current, first, second, missing], ["126", "101", "89", "89", "—"]),
-        ):
-            button = bpm.get_button()
-            pointer("mousemove", *point(button, button.get_allocated_width() // 2, 10), "click", 1)
-            self.assertTrue(bpm.get_sort_indicator())
-            self.assertEqual(bpm.get_sort_order(), direction)
-            self.assertLessEqual(sum(c.get_width() for c in q.rows.get_columns()), q.rows.get_allocated_width())
-            self.assertEqual(q.entries, expected)
-            self.assertEqual(self.bpm_cells(q), values)
-            self.assertEqual([row[0] for row in q.store if row[1]], [current["id"]])
-            self.assertEqual(q.selected(), second["id"])
-            self.assertTrue(desk.audio.call("playing"))
-            self.assertEqual(desk.tempo.get_value(), 137)
-        q.save_named("Tempo order")
-        q.controls["next"].clicked()
-        desk.install()
-        self.assertEqual(q.current, first)
-        q.move(-1)
-        self.assertFalse(bpm.get_sort_indicator())
-        self.assertEqual(self.order(desk), ["Fast", "Slow", "Middle", "Slow", "Removed"])
-        q.load_named("Tempo order")
-        self.assertEqual(self.order(desk), ["Fast", "Middle", "Slow", "Slow", "Removed"])
-
-    def queue_actions(self, desk, a, b, c):
-        self.mount_queue(desk)
-        q = desk.playlist
-        for key in ("enqueue", "play_next", "insert", "up", "down", "remove", "clear", "save", "load"):
-            control = q.controls[key]
-            self.assertIs(desk.midi_map.maps.controls["playlist." + key].w, control)
-            self.assertFalse(control.get_mapped(), key)
-        names = [desk.songs[key]["title"] for key in (a, b, c)]
-        first = self.result(desk, a, names[0])
-        tap(first, 1001)
-        self.assertEqual(desk.library.selected_key(), a)
-        self.assertEqual(self.order(desk), [])
-        tap(first, 1002)
-        self.assertEqual(self.order(desk), [a])
-        third = self.result(desk, c, names[2])
-        pointer("mousemove", *point(third, 12, 12), "click", "--repeat", 2, "--delay", 80, 1)
-        self.assertEqual(self.order(desk), [a, c])
-        self.assertEqual(q.current["song"], c)
-        self.assertTrue(all(s["lyrics"] == c for s in desk.strips))
-        q.rows.row_activated(Gtk.TreePath.new_from_indices([0]), q.rows.get_column(0))
-        desk.install()
-        self.assertTrue(desk.audio.call("playing"))
-        self.assertEqual(q.current["song"], a)
-        self.assertTrue(desk.stage.get_mapped())
-        first_id = q.current["id"]
-        second = self.result(desk, b, names[1])
-        def row_point(i, bottom=False):
-            path = Gtk.TreePath.new_from_indices([i])
-            rect = q.rows.get_background_area(path, q.rows.get_column(0))
-            xy = q.rows.convert_bin_window_to_widget_coords(12, rect.y + (rect.height-2 if bottom else 2))
-            return point(q.rows, *xy)
-        drag(point(second, 12, 12), row_point(1))
-        self.assertEqual(self.order(desk), [a, b, c])
-        drag(row_point(2, True), row_point(0))
-        self.assertEqual(self.order(desk), [c, a, b])
-        self.assertEqual(q.current["id"], first_id)
-        third = self.result(desk, c, names[2])
-        tap(third, 1003, held=.9)
-        self.assertTrue(q.controls["play_next"].get_mapped(), "Long press opens result actions")
-        self.assertFalse(q.controls["save"].get_mapped())
-        pointer("mousemove", *point(q.controls["play_next"], 12, 12), "click", 1)
-        self.assertEqual(self.order(desk), [c, a, c, b])
-        self.assertEqual(q.current["id"], first_id)
-        self.assertEqual(desk.active_assignment, a)
-        self.assertTrue(desk.audio.call("playing"))
-
-    def named_dialog(self, desk, name, save):
-        q = desk.playlist
-        pointer("mousemove", *point(q.menu, 12, 12), "click", 1)
-        self.assertTrue(q.controls["save"].get_mapped())
-        self.assertTrue(q.after.get_mapped())
-        self.assertFalse(q.controls["play_next"].get_mapped())
-
-        def choose():
-            dlg = next(w for w in Gtk.Window.list_toplevels() if isinstance(w, Gtk.Dialog) and w.get_visible())
-            names = dlg.get_content_area().get_children()[0]
-            if save:
-                names.get_child().set_text(name)
-            dlg.response(Gtk.ResponseType.OK)
-            return False
-        GLib.idle_add(choose)
-        desk.playlist.controls["save" if save else "load"].clicked()
 
     def test_previous_restarts_then_steps_back_and_next_always_advances(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -762,116 +568,6 @@ class PlaylistDesk(unittest.TestCase):
         self.assertEqual(q.current["song"], "Alpha")
         self.assertFalse(d.audio.call("playing"))
 
-    def test_gestures_audio_targets_end_behavior_and_restart(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            songs = {}
-            for i, key in enumerate(("Alpha", "Bravo", "Charlie"), 1):
-                song = songs[key] = dict(id=key, title=key, track=key, label=key, artist="Band "+str(i),
-                    bpm=120, start=0, end=2, loop=False, rows={"lead": [([key, "refrain"], [(50, 400), (410, 900)])]})
-                with wave.open(str(root / (key+".wav")), "wb") as wav:
-                    wav.setparams((2, 2, 48000, 0, "NONE", ""))
-                    frames = np.tile([i*700, i*300], (96000, 1)).astype("i2")
-                    wav.writeframes(frames.tobytes())
-            with patch("desk.catalog", return_value=songs), patch("desk.STATE", root/"session.json"), \
-                    patch("desk.playback_files", side_effect=lambda s: (root/(s["id"]+".wav"),)*2), \
-                    patch.object(DeskAudio, "resources"), patch("song_import.IMPORTS", root), ExitStack() as self.windows:
-                desk = self.desk()
-                desk.tempo.set_value(120)
-                self.result(desk, "Alpha", "refrain band 1")
-                desk.set_song_assignment(3, "anchor", "mic:0")
-                desk.source_buttons[2].set_active(True)
-                self.queue_actions(desk, "Alpha", "Bravo", "Charlie")
-                self.assertEqual(desk.playing_slot, 2)
-                self.assertEqual(desk.strips[3]["anchor"], "mic:0")
-                np.testing.assert_allclose(render(desk, 2000)[:, -1]*32768, (700, 300), atol=1)
-                q = desk.playlist
-                self.assertEqual(q.after.get_active_id(), "continue")
-                desk.pair_panes(1, 2)
-                desk.cells[1][0].assign("Bravo")
-                desk.cells[2][1].assign("Charlie")
-                desk.strips[2]["reverb"] = 23
-                q.controls["next"].clicked()
-                desk.install()
-                self.assertTrue(all(s["lyrics"] == "Charlie" for s in desk.strips))
-                self.assertEqual(desk.strips[2]["reverb"], 23)
-                np.testing.assert_allclose(render(desk, 300)[:, -1]*32768, (2100, 900), atol=1)
-                q.controls["previous"].clicked()
-                desk.install()
-                self.assertEqual(desk.strips[2]["anchor"], "Charlie")
-                self.assertEqual(desk.bar_pairs[2]["lyrics"], "Bravo")
-                self.assertEqual(desk.stage.panes[1].song_for(desk.backing, None)["id"], "Bravo")
-                name = "Friday / early set"
-                self.named_dialog(desk, name, True)
-                # The audio callback stops on the exact outgoing boundary.
-                desk.seek.set_value(1.99)
-                ending = render(desk, 2000)
-                np.testing.assert_allclose(ending[:, :480]*32768, [[700]*480, [300]*480], atol=1)
-                np.testing.assert_array_equal(ending[:, 480:], 0)
-                desk.tick()
-                desk.install()
-                self.assertEqual(q.current["song"], "Charlie")
-                self.assertTrue(desk.audio.call("playing"))
-                q.after.set_active_id("stop")
-                desk.seek.set_value(1.99)
-                render(desk, 1000)
-                desk.tick()
-                self.assertEqual(q.current["song"], "Charlie")
-                self.assertFalse(desk.audio.call("playing"))
-                self.named_dialog(desk, name, False)
-                desk.install()
-                self.assertEqual(q.current["song"], "Alpha")
-                self.assertFalse(desk.audio.call("playing"))
-                desk.window.destroy()
-                restored = self.desk()
-                self.mount_queue(restored)
-                restored.install()
-                self.assertEqual(self.order(restored), ["Charlie", "Alpha", "Charlie", "Bravo"])
-                self.assertEqual(restored.playlist.current["song"], "Alpha")
-                self.assertEqual(restored.strips[1]["lyrics"], "Bravo")
-                self.assertEqual(restored.strips[3]["anchor"], "mic:0")
-                self.assertFalse(restored.audio.call("playing"))
-                self.assertEqual(restored.playlist.after.get_active_id(), "stop")
-                self.assertIn(name, restored.playlist.named)
-                # The final occurrence stops without wrapping, even with Continue enabled.
-                rq = restored.playlist
-                rq.after.set_active_id("continue")
-                rq.rows.row_activated(Gtk.TreePath.new_from_indices([3]), rq.rows.get_column(0))
-                restored.install()
-                restored.seek.set_value(1.99)
-                render(restored, 2000)
-                restored.tick()
-                self.assertEqual(rq.current["song"], "Bravo")
-                self.assertFalse(restored.audio.call("playing"))
-                # Keyboard entry enqueues, Alt+Up moves that occurrence, and Delete removes it.
-                restored.library.search.grab_focus()
-                restored.library.search.set_text("refrain band 1")
-                restored.library.search.emit("activate")
-                self.assertEqual(self.order(restored)[-1], "Alpha")
-                restored.install()
-                self.assertTrue(restored.audio.call("playing"))
-                path = Gtk.TreePath.new_from_indices([4])
-                rq.rows.set_cursor(path)
-                rq.rows.grab_focus()
-                restored.window.get_window().focus(Gdk.CURRENT_TIME)
-                pointer("key", "alt+Up")
-                self.assertEqual(self.order(restored)[-2:], ["Alpha", "Bravo"])
-                pointer("key", "Delete")
-                self.assertEqual(self.order(restored)[-1], "Bravo")
-                rq.rows.set_cursor(Gtk.TreePath.new_from_indices([1]))
-                rq.rows.grab_focus()
-                pointer("key", "shift+F10")
-                self.assertTrue(rq.controls["remove"].get_mapped())
-                self.assertFalse(rq.controls["clear"].get_mapped())
-                pointer("mousemove", *point(rq.controls["remove"], 12, 12), "click", 1)
-                self.assertEqual(self.order(restored), ["Charlie", "Charlie", "Bravo"])
-                pointer("mousemove", *point(rq.menu, 12, 12), "click", 1)
-                self.assertTrue(rq.controls["clear"].get_mapped())
-                pointer("mousemove", *point(rq.controls["clear"], 12, 12), "click", 1)
-                self.assertEqual(self.order(restored), [])
-                self.assertFalse(restored.ready)
-                restored.window.destroy()
-
     def test_versions_recall_knobs_midi_and_four_screens_on_the_playing_row(self):
         from desk_midi import decode
         from song_builder_desk_native_test import database
@@ -894,17 +590,11 @@ class PlaylistDesk(unittest.TestCase):
         d.ceiling.set_value(-9)
         d.dj.controls["dj.eq.low"].set_value(112)
         q = d.playlist
-        self.mount_queue(d)
         for take in (bright, dark):
             q.enqueue("fixture")
             item = q.entries[-1]
-            q.rows.get_selection().select_path(Gtk.TreePath.new_from_indices([len(q.entries)-1]))
-            row = next(r for r in d.versions.store if r[0] == take["id"])
-            d.versions.rows.get_selection().select_iter(row.iter)
-            self.assertEqual(item["version"], take["id"])
+            item["version"] = take["id"]
             self.assertFalse(d.audio.call("playing"))
-        self.assertEqual(self.bpm_cells(q), ["120", "120"])
-        q.save_named("Soundcheck")
         def ready(take):
             limit = time.monotonic()+8
             while not (d.ready and d.version_rack.scope == take["id"]) and time.monotonic()<limit:
@@ -918,19 +608,15 @@ class PlaylistDesk(unittest.TestCase):
         for i, pane in enumerate(d.stage.panes):
             self.assertTrue(pane.get_mapped())
             self.assertEqual(pane.song_for(d.backing, None)["builderMic"], i+1)
-        d.all_mics_button.clicked()
-        pump()
-        self.assertTrue(d.version_rack.get_mapped())
-        self.assertEqual(list(d.version_rack.visible_dials), ["dj.eq.low"])
         self.assertEqual(d.version_rack.active["dj.eq.low"].get_value(), 100)
-        # Touching a displayed face arms its persistent target in this
-        # version, even though the advanced control lives in a second window.
-        d.all_mics.present()
-        d.all_mics.get_window().raise_()
+        # Touching a displayed chain dial arms its persistent target in this version.
+        d.set_screen("audio")
+        d.window.present()
+        d.window.get_window().raise_()
         d.midi_map.toggle.set_active(True)
         pump()
-        face = d.version_rack.visible_dials["dj.eq.low"]
-        pointer("mousemove", *point(face, face.get_allocated_width() // 2, 22), "click", 1)
+        face = d.chains_view.backing_chain.dials["dj.eq.low"]
+        pointer("mousemove", *point(face, face.get_allocated_width() // 2, 16), "click", 1)
         self.assertEqual(d.midi_map.maps.armed, "dj.eq.low")
         d.midi_map.maps.event(decode("Actual controller", 0xb1, 21, 64), 0)
         self.assertEqual(d.session["version_midi"][bright["id"]]["dj.eq.low"]["source"][0], "Actual controller")
@@ -959,13 +645,9 @@ class PlaylistDesk(unittest.TestCase):
         self.assertEqual(d.dj.controls["dj.eq.low"].get_value(), 100)
         self.assertEqual(d.mic_mix.volumes[0].get_value(), 83)
         d.playlist.clear()
-        d.all_mics_button.clicked()
         pump()
-        self.assertTrue(d.version_rack.get_mapped())
-        self.assertIn("mic.backing.reverb", d.version_rack.visible_dials)
         self.assertEqual(d.dj.controls["dj.eq.low"].get_value(), 112)
         self.assertNotIn("dj.eq.low", d.midi_map.maps.room)
-        self.assertEqual(d.session["named_playlists"]["Soundcheck"]["entries"][1]["version"], dark["id"])
 
     @unittest.skipUnless(os.environ.get("KARAOKE_TEST_INSTALLED_PLAYLIST"), "requires installed recordings")
     def test_installed_library(self):
@@ -973,17 +655,7 @@ class PlaylistDesk(unittest.TestCase):
         self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
         self.windows = self.enterContext(ExitStack())
         desk = self.desk()
-        a, b, c = ("studio-firework/full", "studio-closing-time/full", "Get Low")
-        self.queue_actions(desk, a, b, c)
-        q = desk.playlist
-        desk.library.search.set_text("")
-        q.enqueue("Blue Monday")
-        q.rows.set_cursor(Gtk.TreePath.new_from_indices([len(q.entries)-1]))
-        q.title.set_text("Friday set")
         desk.library.rows.select_row(desk.library.items["Blue Monday"])
-        q.select_row()
-        pump()
-        q.hide()
         pump(.1)
         width = desk.window.get_allocated_width()
         self.assertLess(desk.mic_mix.get_allocated_width(), width * .2)

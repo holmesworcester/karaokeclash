@@ -42,6 +42,26 @@ def add_sections(options, full, sections):
         options.setdefault(ident, SectionLoop(section["label"], options["full"].source, begin=a, finish=b))
 
 
+def add_recording_cues(options, song, cut):
+    opening = cut.get("opening", 0)
+    sections = cut.get("sections", [])
+    if song.get("loopScheme") == "song-sections-v1" and cut["start"] == 0:
+        # A pickup can begin before the first recorded downbeat. Launch on
+        # the preceding bar line with silence up to sample zero. Clamping
+        # that line to zero loses a fraction of a bar on every repetition.
+        phase = grid_position(song, 0)
+        if abs(phase - round(phase)) > .00005:
+            before = grid_position(song, math.floor(phase), inverse=True)
+            after = grid_position(song, math.ceil(phase), inverse=True)
+            sections = [dict(s, start=before) if s["start"] == 0 else s for s in sections]
+            if any(times and times[0][0] < after * 1000
+                   for rows in song.get("rows", {}).values() for _, times in rows):
+                opening = before
+    add_sections(options, cut, sections)
+    options["full"] = SectionLoop("Full song", song["id"], begin=cut["start"] + opening,
+                                  finish=cut["start"] + cut["seconds"])
+
+
 class DeskCatalog:
     def __init__(self, site):
         self.site = Path(site)
@@ -143,9 +163,7 @@ class DeskCatalog:
                 if mode == "full":
                     if reviewed_cues:
                         cut = dict(cut, **reviewed_cues)
-                    add_sections(options, cut, cut.get("sections", []))
-                    options["full"] = SectionLoop("Full song", song["id"], begin=cut["start"]+cut.get("opening",0),
-                                                   finish=cut["start"]+cut["seconds"])
+                    add_recording_cues(options, song, cut)
                 models = [v for v in cut["versions"] if v["id"] in MODELS]
                 if not models or exempt(songs[family]):
                     continue
@@ -167,11 +185,8 @@ class DeskCatalog:
                     math.floor(grid_position(song, a)), math.ceil(grid_position(song, b))+1)]
                 if len(grid) >= 2:
                     cut = dict(start=a, seconds=b-a, bars=grid, bpm=song["bpm"])
-                    opening = next((t for t in grid if 0 <= t < cut["seconds"]), 0)
-                    options["full"] = SectionLoop("Full song",song["id"],begin=a+opening,finish=b)
-                    sections = karaoke_data(song, cut)["lyricSections"]
-                    add_sections(options, cut, [dict(label=r["label"], start=max(0, grid[r["first"]]),
-                                                     end=min(b-a, grid[r["end"]])) for r in sections])
+                    cut["lyricSections"] = karaoke_data(song, cut)["lyricSections"]
+                    add_recording_cues(options, song, dict(cut, **desk_cues(cut)))
 
     def reference(self, family, mode):
         if mode.startswith("section/"):

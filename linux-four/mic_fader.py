@@ -49,6 +49,10 @@ class LevelFader(Gtk.Scale):
         """.encode())
         self.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
 
+    def do_scroll_event(self, _event):
+        # Click and drag only; ignore wheel/touchpad scrolling on volume faders.
+        return False
+
     def show_level(self, peak, now=None):
         now = time.monotonic() if now is None else now
         level, held = decibels(peak), self.held

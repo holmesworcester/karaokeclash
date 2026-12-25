@@ -95,7 +95,7 @@ class ComposeCatalog:
             lead = self.by_id.get(work.get("lead"), work.get("lead"))
             sources = {self.by_id.get(k, k) for k in work.get("sources", [])}
             if not work.get("version"):
-                for label in re.findall(r"^A leads ([\w-]+)\.full\s*$", text, re.M):
+                for label in re.findall(r"^A leads ([\w-]+)\.", text, re.M):
                     lead = self.resolve(label)
                 for label in re.findall(r'" in ([\w-]+)', text):
                     sources.add(self.resolve(label))
@@ -109,8 +109,14 @@ class ComposeCatalog:
                 self.using[song].add(key)
                 s = d.songs.get(song) or d.versions.extra.get(song, {})
                 words.extend((song, s.get("artist", ""), s.get("title", ""), s.get("words", "")))
-            rows[key] = dict(title=work["title"], artist=source.get("title", ""), bpm=source.get("bpm"),
-                             words=" ".join(words), available=(False, False, False))
+            source_title = source.get("title", "")
+            rows[key] = dict(
+                title=source_title or work["title"],
+                artist=work["title"] if source_title else "",
+                bpm=source.get("bpm"),
+                words=" ".join(words),
+                available=(False, False, False),
+            )
         return rows
 
     def add_lyrics(self, rows):

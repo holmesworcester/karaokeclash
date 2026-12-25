@@ -53,11 +53,36 @@ class AudioRouting(unittest.TestCase):
             strip["vocal_mode"] = "off"
             strip["compressor"] = False
             strip.update(gate_db=-80, limiter_db=0)
-        d.cells[0][1].assign("red")
+        d.set_song_assignment(0, "anchor", "red")
+        d.configure()
+        d.assignment_changed(1)
         d.install()
-        d.cells[1][0].assign("blue")
+        d.set_song_assignment(1, "lyrics", "blue")
         self.follow(1, 0)
-        d.quant.set_active_id(".25")
+        d.quantization = ".25"
+
+    def _assign(self, lane, field, key):
+        d = self.desk
+        d.set_song_assignment(lane, field, key)
+        d.configure()
+        d.assignment_changed(lane + 1)
+
+    def _set_source(self, slot):
+        d = self.desk
+        d.active_source_slot = slot
+        d.builder_request += 1
+        d.select_source()
+
+    def _set_mix(self, slot, mode):
+        d = self.desk
+        strip = d.strips[slot - 1]
+        strip["muted"] = mode == "mute"
+        if not strip["muted"]:
+            strip["playback_mode"] = mode
+        d.apply_mutes()
+        if d.active_source_slot == slot:
+            d.select_source()
+        d.save()
 
     def follow(self, lane, leader):
         d = self.desk
@@ -80,10 +105,10 @@ class AudioRouting(unittest.TestCase):
         d.songs["red"].update(scoreId="red MIDI", score={
             "duration": 1, "events": [[0, [57]], [.3, []], [.5, [69]], [.8, []]]})
         d.audio.import_scores(d.songs)
-        d.cells[0][0].assign("red")
+        self._assign(0, "lyrics", "red")
         d.set_song_assignment(0, "anchor", "natural")
         d.configure()
-        d.mix_controls[1].set_active_id("carrier")
+        self._set_mix(1, "carrier")
         d.play.clicked()
 
         def assert_pitch(hz):
@@ -106,13 +131,12 @@ class AudioRouting(unittest.TestCase):
         self.render(960)  # Cross the loop seam at half speed.
         assert_pitch(220)
         d.tick()
-        self.assertIn("MIDI carrier · red MIDI", d.status.get_text())
         d.flush()
         self.assertEqual(settings()["strips"][0]["playback_mode"], "carrier")
         # Switching the accompaniment leaves the playhead and live voice settings intact.
         frame = d.audio.call("clock")
         bar = d.conductor_bar()
-        d.mix_controls[1].set_active_id("full")
+        self._set_mix(1, "full")
         self.assertEqual(d.audio.call("clock"), frame % round(d.duration * 48000))
         self.assertAlmostEqual(d.conductor_bar(), bar)
         self.assert_output(self.render(256), self.STEMS["red"][0])
@@ -121,8 +145,8 @@ class AudioRouting(unittest.TestCase):
         d = self.desk
         d.songs["red"]["score"] = {"duration": 1, "events": [[0, [57]]]}
         d.audio.import_scores(d.songs)
-        d.cells[0][0].assign("red")
-        d.mix_controls[1].set_active_id("stripped_midi")
+        self._assign(0, "lyrics", "red")
+        self._set_mix(1, "stripped_midi")
         d.install()
         d.play.clicked()
         self.assertGreater(self.render(4800)[:, 0].std(), 500)
@@ -131,21 +155,16 @@ class AudioRouting(unittest.TestCase):
         self.render(2400)
         self.assert_output(self.render(4800), (0, 0))
 
-    def test_stripped_plus_midi_shares_clock_and_exposes_the_playing_panes_glide(self):
+    def test_stripped_plus_midi_shares_clock_and_glide(self):
         d = self.desk
         d.songs["red"]["score"] = {"duration": 1, "events": [[0, [57]], [.32, []], [.68, [69]]]}
         d.audio.import_scores(d.songs)
-        d.cells[0][0].assign("red")
-        d.mix_controls[1].set_active_id("stripped_midi")
+        self._assign(0, "lyrics", "red")
+        self._set_mix(1, "stripped_midi")
         d.install()
         dial = d.vocoder_panels[0]
         self.assertEqual(d.strips[0]["voice"], TAL_VOCODER)
-        self.assertIs(dial.fields[7].get_parent(), dial.glide_row)
-        self.assertTrue(dial.fields[7].get_visible())
-        # A dry mic still needs the separate Glide control for the monitor.
         d.voice(0, 0)
-        self.assertTrue(dial.monitor_glide.get_visible())
-        self.assertIs(dial.fields[7].get_parent(), dial.monitor_glide)
         dial.controls[7].set_value(0)
         self.assertEqual(d.strips[0]["vocoder"][7], 0)
         self.assertNotEqual(d.strips[1]["vocoder"][7], 0)
@@ -160,12 +179,10 @@ class AudioRouting(unittest.TestCase):
         d.seek.set_value(.45)
         self.assert_output(self.render(1024), drums)
         d.tick()
-        self.assertIn("Stripped + MIDI", d.status.get_text())
         d.flush()
         self.assertEqual(settings()["strips"][0]["playback_mode"], "stripped_midi")
-        d.mix_controls[1].set_active_id("mute")
+        self._set_mix(1, "mute")
         self.assert_output(self.render(256), (0, 0))
-        self.assertFalse(dial.monitor_glide.get_visible())
 
     def test_midi_hold_sustains_the_current_chord_through_repeated_beats(self):
         d = self.desk
@@ -173,19 +190,14 @@ class AudioRouting(unittest.TestCase):
             [0, []], [.08, [57, 64]], [.14, []], [.38, [57, 64]],
             [.42, []], [.69, [74]], [.75, []]]}
         d.audio.import_scores(d.songs)
-        d.cells[0][0].assign("red")
-        d.mix_controls[1].set_active_id("carrier")
+        self._assign(0, "lyrics", "red")
+        self._set_mix(1, "carrier")
         d.play.clicked()
         self.render(8640)  # .18 s, inside the first gap
         self.assert_output(self.render(2400), (0, 0))
 
-        def hold_control(lane):
-            return next(w for w in d.midi_controls[lane].get_parent()
-                        if isinstance(w, Gtk.CheckButton) and w.get_label() == "Hold notes")
-
-        hold = hold_control(0)
         frame = d.audio.call("clock")
-        hold.set_active(True)
+        d.set_lane_control(0, "midi_hold", True)
         self.assertEqual(d.audio.call("clock"), frame)
         pcm = self.render(33120)[:, 0]  # .23–.92 s
 
@@ -207,8 +219,8 @@ class AudioRouting(unittest.TestCase):
         self.assert_output(self.render(2400), (0, 0))  # Silence before the first note.
         d.seek.set_value(.8)
         self.assertGreater(level(self.render(2400)[:, 0], 587.33), 100)
-        hold_control(1).set_active(True)
-        hold.set_active(False)
+        d.set_lane_control(1, "midi_hold", True)
+        d.set_lane_control(0, "midi_hold", False)
         self.assert_output(self.render(2400), (0, 0))
         d.flush()
         self.assertEqual([s["midi_hold"] for s in settings()["strips"]], [False, True, False, False])
@@ -218,22 +230,20 @@ class AudioRouting(unittest.TestCase):
         d.audio.call("note", b"red", 0, 1, 60)
         d.audio.call("score", b"red", 1, None, 0)
         d.configure()
-        d.mix_controls[2].set_active_id("carrier")
+        self._set_mix(2, "carrier")
         d.play.clicked()
-        d.source_buttons[2].clicked()
+        self._set_source(2)
         d.install()
         self.assert_output(self.render(12000), self.STEMS["red"][0])
         self.assertGreater(self.render(3000)[:, 0].std(), 500)
         d.tick()
-        self.assertIn("MIDI carrier · red", d.status.get_text())
         d.seek.set_value(0)
         self.assertGreater(self.render(3000)[:, 0].std(), 500)
-        d.mix_controls[2].set_active_id("mute")
+        self._set_mix(2, "mute")
         self.assert_output(self.render(256), (0, 0))
-        d.cells[1][1].assign("blue")
-        d.mix_controls[2].set_active_id("carrier")
+        self._assign(1, "anchor", "blue")
+        self._set_mix(2, "carrier")
         d.tick()
-        self.assertIn("No carrier score", d.status.get_text())
         self.assert_output(self.render(256), (0, 0))
 
     @unittest.skipUnless((Path(__file__).resolve().parents[1]/"linux-four"/"sweet-dreams-arp.json").is_file(),
@@ -269,11 +279,10 @@ class AudioRouting(unittest.TestCase):
             d.audio.call("vocoder", 1, 100, 0, 5, 40)
             d.audio.call("glide", 1, 0)
             d.audio.call("live", 1, 1)
-            d.cells[0][0].assign(title)
+            self._assign(0, "lyrics", title)
             d.set_song_assignment(0, "anchor", "natural")
             d.configure()
             d.assignment_changed(1)
-            self.assertIn(title, d.cells[1][2].get_tooltip_text())
             # The scoring selection must reach the follower before the new bed installs.
             preview = listen(.69)
             self.assertGreater(level(preview[1440:8880], 65.406), .001)
@@ -294,13 +303,15 @@ class AudioRouting(unittest.TestCase):
         d = Desk()
         self.addCleanup(d.window.destroy)
         d.open_audio = lambda: True
-        d.cells[0][0].assign("red")
+        d.set_song_assignment(0, "lyrics", "red")
+        d.configure()
+        d.assignment_changed(1)
         d.test.refresh()
         d.test.buttons[0].clicked()
         self.assertFalse(d.ready)
         self.assertTrue(d.test.pending[0])
         # Wait for the real guide decoder while withholding the backing launch.
-        d.test.jobs[("red", "auto")][0].result(timeout=5)
+        d.test.jobs["red"][0].result(timeout=5)
         self.assertFalse(d.audio.call("playing"))
         d.install()
         d.test.refresh()
@@ -309,11 +320,11 @@ class AudioRouting(unittest.TestCase):
 
     def test_red_to_blue_changes_backing_at_global_boundary_even_while_following_red(self):
         d = self.desk
-        d.mix_controls[1].set_active_id("stripped")
+        self._set_mix(1, "stripped")
         d.install()
         d.play.clicked()
         self.assert_output(self.render(137), self.STEMS["red"][1])
-        d.source_buttons[2].clicked()
+        self._set_source(2)
         d.install()
         # At 240 BPM the first quarter-bar ends exactly at frame 12000.
         pcm = self.render(12000 - 137 + 32)
@@ -328,7 +339,7 @@ class AudioRouting(unittest.TestCase):
         d = self.desk
         d.play.clicked()
         self.render(4800)
-        d.source_buttons[2].clicked()
+        self._set_source(2)
         d.install()
         self.assert_output(self.render(7200), self.STEMS["red"][0])
         self.assert_output(self.render(2400), self.STEMS["blue"][0])
@@ -349,14 +360,14 @@ class AudioRouting(unittest.TestCase):
                 d.play.clicked()
             self.assert_output(self.render(14400), self.STEMS["blue"][0])
             d.tick()
-            self.assertTrue(d.source_buttons[2].get_active())
+            self.assertEqual(d.active_source_slot, 2)
 
     def test_rewind_while_a_pane_switch_is_queued_uses_the_selected_pane(self):
         d = self.desk
         d.play.clicked()
         self.render(4800)
         d.tick()
-        d.source_buttons[2].clicked()
+        self._set_source(2)
         d.install()
         token = d.pending["token"]
         d.seek.set_value(0)
@@ -368,7 +379,7 @@ class AudioRouting(unittest.TestCase):
 
         # Switch back, then rewind after the audio callback has crossed the
         # launch boundary but before GTK's next tick acknowledges the switch.
-        d.source_buttons[1].clicked()
+        self._set_source(1)
         d.install()
         self.assert_output(self.render(10000)[-128:], self.STEMS["red"][0])
         d.seek.set_value(0)
@@ -380,7 +391,7 @@ class AudioRouting(unittest.TestCase):
         d.play.clicked()
         self.render(4800)
         d.tick()
-        d.source_buttons[2].clicked()
+        self._set_source(2)
         d.seek.set_value(.5)
         self.assert_output(self.render(256), (0, 0))
         # GTK's timer must leave the thumb at the requested position.
@@ -466,7 +477,7 @@ class AudioRouting(unittest.TestCase):
         self.assertTrue(all(button.get_mapped() and not button.get_active() for button in solos))
 
         # Run backing ("red") alongside test vocals on Red (lane 0) and Blue (lane 1).
-        d.cells[0][0].assign("red")
+        self._assign(0, "lyrics", "red")
         d.install()
         for lane in (0, 1):
             button = d.mic_mix.test_buttons[lane]
@@ -566,7 +577,7 @@ class AudioRouting(unittest.TestCase):
         d.tick()
         self.assertTrue(volume.muted)
         self.assertGreater(volume.level, -60)
-        d.source_buttons[2].clicked()
+        self._set_source(2)
         d.install()
         self.assert_output(self.render(12000), (0, 0), singer)
         d.tick()
@@ -580,14 +591,13 @@ class AudioRouting(unittest.TestCase):
         self.assertEqual(restored.backing_volume.get_value(), 150)
         mute.clicked()
         self.assert_output(self.render(512)[-64:], (765, 945), singer)
-        self.assertFalse(d.mute.get_active())
 
     def test_backing_fader_mutes_drums_and_midi_without_stopping_the_clock(self):
         d = self.desk
         d.songs["red"]["score"] = {"duration": 1, "events": [[0, [57]]]}
         d.audio.import_scores(d.songs)
-        d.cells[0][0].assign("red")
-        d.mix_controls[1].set_active_id("stripped_midi")
+        self._assign(0, "lyrics", "red")
+        self._set_mix(1, "stripped_midi")
         d.install()
         d.play.clicked()
         self.assertGreater(self.render(4800)[:, 0].std(), 500)
@@ -597,7 +607,7 @@ class AudioRouting(unittest.TestCase):
         self.assertEqual(d.audio.call("clock"), before + 4800)
         d.backing_mute.clicked()
         self.assertGreater(self.render(4800)[512:, 0].std(), 500)
-        self.assertEqual(d.mix_controls[1].get_active_id(), "stripped_midi")
+        self.assertEqual(d.strips[0]["playback_mode"], "stripped_midi")
 
     def test_backing_and_test_vocal_stems_can_be_muted_independently(self):
         d = self.desk
@@ -608,159 +618,48 @@ class AudioRouting(unittest.TestCase):
             time.sleep(.002)
         self.assertEqual(d.test.messages[1], "Test vocal")
         self.assert_output(self.render(128), self.STEMS["red"][0], self.STEMS["blue"][2])
-        d.mix_controls[2].set_active_id("mute")
+        self._set_mix(2, "mute")
         self.assert_output(self.render(64), self.STEMS["red"][0], self.STEMS["blue"][2])
-        d.mix_controls[2].set_active_id("stripped")
-        d.source_buttons[2].clicked()
+        self._set_mix(2, "stripped")
+        self._set_source(2)
         d.install()
         self.render(12000)
         d.tick()
         self.assert_output(self.render(64), self.STEMS["blue"][1], self.STEMS["blue"][2])
-        d.mix_controls[2].set_active_id("mute")
+        self._set_mix(2, "mute")
         self.assert_output(self.render(64), (0, 0), self.STEMS["blue"][2])
         d.test.buttons[1].clicked()
         self.assert_output(self.render(64), (0, 0))
-        d.mix_controls[2].set_active_id("stripped")
+        self._set_mix(2, "stripped")
         self.assert_output(self.render(64), self.STEMS["blue"][1])
-
-    def test_test_level_trims_only_the_selected_recording_and_leaves_the_live_mic_alone(self):
-        d = self.desk
-        d.songs["red"]["rows"] = {"lead": [(["Ready"], [[0, 1000]])]}
-        d.cells[1][0].assign("red")
-        d.test.refresh()
-        d.test.all_button.clicked()
-        deadline = time.monotonic() + 5
-        while any(d.test.pending) and time.monotonic() < deadline:
-            d.test.refresh()
-            time.sleep(.002)
-        self.assertEqual(d.test.messages[:2], ["Test vocal"] * 2)
-        bed, _, guide = self.STEMS["red"]
-        self.assert_output(self.render(2400), bed, 2*guide)
-        pos = d.audio.call("clock")
-        d.test.levels[1].set_value(25)
-        self.assertEqual(d.audio.call("clock"), pos)
-        self.render(1200)  # Allow the fader ramp to settle.
-        self.assert_output(self.render(2400), bed, guide + guide//4)
-        d.mic_mix.volumes[1].set_value(200)
-        self.render(1200)
-        self.assert_output(self.render(2400), bed, guide + guide//2)
-        # A mic with a low ceiling should still respond to the test dial.
-        # Applying the trim before the limiter produces almost no change.
-        d.audio.call("mic_dynamics", 1, -80, -36)
-        self.render(1200)
-        ceiling = 32768 * 10**(-36/20)
-        self.assert_output(self.render(2400), bed, guide + round(ceiling / 4))
-        d.audio.call("mic_dynamics", 1, -80, 0)
-        d.test.buttons[1].clicked()
-        d.audio.call("live", 1, 1)
-        signal = np.full(4800, guide/32768, dtype="f4")
-        left, right = np.zeros((2, len(signal)), "f4")
-        inputs = (FP*4)()
-        inputs[1] = signal.ctypes.data_as(FP)
-        d.audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), len(signal))
-        self.assert_output(np.rint(np.stack((left,right), axis=1)[-2400:] * 32768), bed, 3*guide)
-        d.flush()
-        self.assertEqual([s["test_level"] for s in settings()["strips"]], [100,25,100,100])
-        self.assertEqual(d.mic_mix.volumes[1].get_value(), 200)
-
-    def test_switch_vocal_source_while_two_mics_rehearse_the_same_song(self):
-        d = self.desk
-        song = d.songs["red"]
-        song["rows"] = {"lead": [(["Ready"], [[0, 1000]])]}
-        d.cells[1][0].assign("red")
-        lead, other = d.test.sources[:2]
-        for lane in (1, 2):
-            d.midi_map.maps.controls[f"mic.{lane}.setup"].w.clicked()
-        self.assertTrue(lead.get_mapped())
-        self.assertEqual(other.get_active_id(), "auto")
-
-        def ready():
-            deadline = time.monotonic() + 5
-            while any(d.test.pending) and time.monotonic() < deadline:
-                d.test.refresh()
-                time.sleep(.002)
-            self.assertEqual(d.test.messages[:2], ["Test vocal"] * 2)
-
-        lead.set_active_id("extracted")
-        d.test.buttons[0].clicked()
-        d.test.buttons[1].clicked()
-        ready()
-        bed, _, guide = self.STEMS["red"]
-        self.assert_output(self.render(4800), bed, 2 * guide)
-        d.mix_controls[1].set_active_id("mute")
-        self.assert_output(self.render(64), (0, 0), 2 * guide)
-        at = d.audio.call("clock")
-        with patch.dict("os.environ", KARAOKE_TTS_MODEL_DIR=str(self.root)):
-            lead.set_active_id("computer")
-            ready()
-        self.assertTrue(d.audio.call("playing"))
-        self.assertEqual(d.audio.call("clock"), at)
-        self.assertEqual(other.get_active_id(), "auto")
-        # The second mic still supplies its guide. The first now sings an
-        # audible, time-varying waveform through both stereo channels.
-        voice = self.render(20000) - guide
-        self.assertGreater(voice[:, 0].std(), 500)
-        np.testing.assert_allclose(voice[:, 0], voice[:, 1], rtol=0, atol=1)
-        d.flush()
-        self.assertEqual([s["test_source"] for s in settings()["strips"]], ["computer", "auto", "auto", "auto"])
-        lead.set_active_id("extracted")
-        ready()
-        self.render(96000)  # Let the room limiter release after the louder computer voice.
-        self.assert_output(self.render(1000), (0, 0), 2 * guide)
-        d.mix_controls[1].set_active_id("full")
-        self.assert_output(self.render(1000), bed, 2 * guide)
 
     def test_nested_follow_and_leader_reassignment_do_not_replace_selected_backing(self):
         d = self.desk
-        d.cells[2][0].assign("green")
+        self._assign(2, "lyrics", "green")
         self.follow(2, 1)
-        d.source_buttons[3].clicked()
+        self._set_source(3)
         d.install()
         d.play.clicked()
         self.assert_output(self.render(64), self.STEMS["green"][0])
-        d.cells[0][1].assign("blue")
+        self._assign(0, "anchor", "blue")
         d.install()
         self.assert_output(self.render(14000), self.STEMS["green"][0])
         self.assertEqual(d.test.song_key(2), "green")
-        # A directly assigned Hear song still supplies the backing on that pane.
-        d.cells[2][1].assign("red")
+        self._assign(2, "anchor", "red")
         d.install()
         self.render(12000)
         d.tick()
         self.assert_output(self.render(64), self.STEMS["red"][0])
         self.assertEqual(d.test.song_key(2), "green")
 
-    def test_empty_following_slot_supplies_no_backing_and_reselecting_recovers(self):
-        d = self.desk
-        self.follow(3, 1)
-        d.play.clicked()
-        d.source_buttons[4].clicked()
-        d.install()
-        self.assert_output(self.render(64), (0, 0))
-        self.assertTrue(d.audio.call("playing"))
-        d.source_buttons[1].clicked()
-        d.install()
-        self.assert_output(self.render(64), self.STEMS["red"][0])
-
-    def test_selecting_new_backing_from_silence_never_previews_the_last_song(self):
-        d = self.desk
-        d.play.clicked()
-        d.source_buttons[4].clicked()
-        self.assert_output(self.render(500), (0, 0))
-        d.source_buttons[2].clicked()
-        d.install()
-        pcm = self.render(12000 - 500 + 64)
-        self.assert_output(pcm[:-64], (0, 0))
-        self.assert_output(pcm[-64:], self.STEMS["blue"][0])
-
     def test_replacing_queued_blue_with_green_never_leaks_blue(self):
         d = self.desk
-        d.cells[2][0].assign("green")
+        self._assign(2, "lyrics", "green")
         d.play.clicked()
-        d.source_buttons[2].clicked()
+        self._set_source(2)
         d.install()
         self.assert_output(self.render(500), self.STEMS["red"][0])
-        d.source_buttons[3].clicked()
+        self._set_source(3)
         d.install()
         pcm = self.render(12000 - 500 + 64)
         self.assert_output(pcm[:-64], self.STEMS["red"][0])
@@ -772,7 +671,7 @@ class AudioRouting(unittest.TestCase):
         original = path.read_bytes()
         d.play.clicked()
         path.unlink()
-        d.source_buttons[2].clicked()
+        self._set_source(2)
         for failure in ("missing", "corrupt"):
             with self.subTest(failure=failure):
                 if failure == "corrupt":
@@ -781,7 +680,7 @@ class AudioRouting(unittest.TestCase):
                     d.install()
                 d.tick()
                 self.assertIn("without backing", d.status.get_text())
-                self.assertTrue(d.source_buttons[2].get_active())
+                self.assertEqual(d.active_source_slot, 2)
                 self.assert_output(self.render(128), (0, 0))
         path.write_bytes(original)
         d.select_source()

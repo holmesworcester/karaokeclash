@@ -69,7 +69,7 @@ class VocalToggle(unittest.TestCase):
                 ready()
                 self.assertTrue(desk.audio.call("playing"))
                 for i in range(1, 5):
-                    desk.midi_map.maps.controls[f"mic.{i}.setup"].w.clicked()
+                    desk.mic_setups[i - 1].present()
                     b = desk.source_buttons[i]
                     deadline = time.monotonic() + 1
                     while b.get_allocated_width() <= 1 and time.monotonic() < deadline:

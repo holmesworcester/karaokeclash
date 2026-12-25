@@ -947,7 +947,7 @@ int desk_launch(Engine *e, int64_t boundary) { return desk_launch_at(e, boundary
 int64_t desk_prepare(Engine *e, const int16_t *bed, int frames, const int16_t *guide, int guideFrames,
                      int start, int end, int loop, double bpm, int voiceStart, int voiceEnd) {
     auto t = std::make_shared<Track>();
-    if (frames <= 0 || start < 0 || start >= std::min(frames, end))
+    if (std::max(0, start) >= std::min(frames, end))
         return 0;
     if (bed) {
         auto audio = std::make_shared<Recording>();
@@ -961,7 +961,7 @@ int64_t desk_prepare(Engine *e, const int16_t *bed, int frames, const int16_t *g
             return 0;
         t->audio = current->audio;
         frames = t->audio->bed.size() / 2;
-        if (start >= std::min(frames, end))
+        if (std::max(0, start) >= std::min(frames, end))
             return 0;
     }
     t->start = start;

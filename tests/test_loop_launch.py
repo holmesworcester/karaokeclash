@@ -39,7 +39,7 @@ class LoopLaunch(unittest.TestCase):
                 self.addCleanup(desk.window.destroy)
                 desk.open_audio = lambda: True
                 desk.tempo.set_value(600)
-                desk.quant.set_active_id(".5")
+                desk.quantization = ".5"
                 desk.cells[0][0].assign("Backing")
                 desk.install()
                 desk.cells[1][0].assign("Singer")
@@ -88,18 +88,18 @@ class LoopLaunch(unittest.TestCase):
                 desk.loop_controls[2][1].clicked()
                 cross(1, (200, 1000), (300, 1000), (2, 0))
                 self.assertAlmostEqual(desk.pane_transport(2)[1] * rate / frames, 3 + 1 / frames)
-                desk.room_forward.clicked()
+                desk.queue_moves(desk.loop_controls, 1)
                 desk.loop_controls[3][1].clicked()
                 cross(1.5, (300, 1000), (400, 2000), (3.5, 1.5))
                 self.assertAlmostEqual(desk.pane_transport(2)[1] * rate / frames, 3.5 + 1 / frames)
-                desk.room_back.clicked()
+                desk.queue_moves(desk.loop_controls, -1)
                 cross(2, (400, 2000), (400, 2000), (3, 1))
 
                 desk.choose_loop(1, "main")
                 cross(2.5, (400, 2000), (500, 2000), (4.5, 1.5))
                 desk.play.clicked()
                 for expected in ((5.5, .5), (4.5, 3.5)):
-                    desk.room_back.clicked()
+                    desk.queue_moves(desk.loop_controls, -1)
                     np.testing.assert_allclose(positions(), np.array(expected) + 1 / frames, atol=1e-6)
                 self.assertFalse(desk.audio.call("playing"))
                 desk.play.clicked()
@@ -268,7 +268,7 @@ class LoopLaunch(unittest.TestCase):
 
                 # Assigning another mic source preserves Mic 3's loop choice.
                 desk.cells[0][0].assign("A")
-                desk.quant.set_active_id(".25")
+                desk.quantization = ".25"
                 desk.source_buttons[1].clicked()
                 self.assertEqual(desk.pending["target"][1], "full")
                 self.assertAlmostEqual(desk.pending["boundary"], bar / 4)
@@ -292,7 +292,7 @@ class LoopLaunch(unittest.TestCase):
                 np.testing.assert_array_equal(render(10), 200 + 4*100)
                 # Both sources take their arrow taps on the same fractional grid.
                 # The sample before that edge is still in the outgoing bar.
-                desk.quant.set_active_id(".5")
+                desk.quantization = ".5"
                 desk.seek.set_value(.04)
                 desk.tick()
                 playing = desk.conductor_bar()

@@ -83,13 +83,11 @@ def perform(zone, output):
 
         wait_for(lambda: source_id in desk.library.items and desk.library.items[source_id].get_child_visible(), 7)
         assert desk.playlist.current is None
-        desk.library.search.emit("activate")
+        desk.playlist.enqueue(source_id)
         item = desk.playlist.entries[0]
         assert item["song"] == source_id
-        assert saved["id"] in {row[0] for row in desk.versions.store}
-        take = next(row for row in desk.versions.store if row[0] == saved["id"])
-        desk.versions.rows.get_selection().select_iter(take.iter)
-        assert item["version"] == saved["id"]
+        assert saved["id"] in {vid for vid, _, _ in desk.versions.options(source_id)}
+        item["version"] = saved["id"]
         assert not desk.audio.call("playing")
         # Keep JACK hardware isolated; GTK and the actual native render callback run normally.
         with patch.object(desk, "open_audio", return_value=True):

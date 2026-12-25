@@ -180,7 +180,7 @@ def continuous(song, folder, spans, gain, output, correction=None):
 
 def prepare(song, settings, data, output):
     stems = song["_stems"]
-    original = Path(stems["drums"]).with_name("backing.wav")
+    original = Path(stems.pop("backing", Path(stems["drums"]).with_name("backing.wav")))
     if "full" in settings:
         if "backing" in settings:
             raise ValueError("Choose full backing or selected bars")

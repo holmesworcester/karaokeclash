@@ -326,9 +326,20 @@ class OkeArrangement(unittest.TestCase):
         (data / "guide-timing.json").write_text(json.dumps([[[1100, 1200]], [[2700, 2800]], [[5100, 5200]]]))
         lead = dict(title="Master", seconds=6., bars=[0., 1., 2., 3., 4., 5., 6.], _stems=stems,
                     leadWords=[dict(text="Same", line=i, start=a, end=a+.1) for i,a in enumerate([1.1, 2.7, 5.1])])
+        import oke
+        import oke_sounds
+        _, _, _, levels = oke.parse('A leads Master.full\n  continuous guide 1s at bar 1 to 5s at bar 5\n'
+                                     '  at "Same" #2\n    delay = on\n  at bar 4\n    reverb = 18%')
+        draft = dict(okeLevels=levels, parts=[])
+        draft["micCues"] = oke_sounds.timeline(lead, draft, {}, [])
+        self.assertAlmostEqual(draft["micCues"][0]["time"], 2.7)
         recording.prepare(lead, dict(continuous=[[1., 1, 5., 5]], interpolate=["Same", 2], backing=[1, 5]),
                           folder, folder)
         self.assertAlmostEqual(lead["leadWords"][1]["start"], 3.1)
+        oke_sounds.follow_guide(draft, lead)
+        self.assertEqual(draft["micCues"][0]["time"], 3.)
+        self.assertAlmostEqual(draft["micCues"][1]["time"], 3.1)
+        self.assertTrue(draft["micCues"][1]["values"]["delay.enabled"])
         guide = recording.read(stems["guide"], 1)
         bed = recording.read(stems["performance"], 2)
         for sample in (2, 3, 4):
@@ -372,11 +383,9 @@ class BuiltDesk(unittest.TestCase):
     def choose(self):
         q = self.desk.playlist
         self.assertIn("fixture", self.desk.library.items)
+        self.wait_for(lambda: any(vid == self.version["id"] for vid, _, _ in self.desk.versions.options("fixture")))
         q.enqueue("fixture")
-        self.desk.versions.show_song("fixture", q.entries[-1])
-        self.wait_for(lambda: any(row[0] == self.version["id"] for row in self.desk.versions.store))
-        it = next(row.iter for row in self.desk.versions.store if row[0] == self.version["id"])
-        self.desk.versions.rows.get_selection().select_iter(it)
+        q.entries[-1]["version"] = self.version["id"]
         q.activate(q.entries[-1]["id"], False)
         self.wait_for(lambda: self.desk.ready)
 
@@ -417,9 +426,9 @@ class BuiltDesk(unittest.TestCase):
         self.choose()
         d.audio.call("backing_enabled", False)
         key = "mic.1.vocoder.0"
-        dial = d.version_rack.visible_dials[key]
+        dial = d.chains_view.mic_chains[0].dials[key]
         self.assertEqual(dial.get_value(), 55)
-        d.all_mics_button.clicked()
+        d.tab_audio.clicked()
         self.assertTrue(dial.get_mapped())
         # A noise probe identifies any original mic mixed with the carrier.
         probe = np.random.default_rng(32).normal(0, .05, 48000).astype("f4")
@@ -434,15 +443,15 @@ class BuiltDesk(unittest.TestCase):
         self.assertEqual(d.vocoder_panels[0].controls[0].get_value(), 100)
         self.assertEqual(d.vocoder_panels[1].controls[0].get_value(), 55)
         d.voice(0, TAL_VOCODER)
-        source = d.version_rack.visible_dials["mic.1.tal_source_level"]
+        source = d.chains_view.mic_chains[0].dials["mic.1.tal_source_level"]
         self.assertEqual(source.get_value(), 0)
         source.set_value(15)
         self.assertEqual(d.strips[0]["tal_source_level"], 15)
         d.voice(0, 1)
-        self.assertNotIn("mic.1.tal_source_level", d.version_rack.visible_dials)
+        self.assertNotIn("mic.1.tal_source_level", d.chains_view.mic_chains[0].dials)
         d.load_built_version(self.version["id"])
         self.wait_for(lambda: d.preparing_version is None and d.ready)
-        self.assertEqual(d.version_rack.visible_dials[key].get_value(), 100)
+        self.assertEqual(d.chains_view.mic_chains[0].dials[key].get_value(), 100)
         self.assertEqual(d.strips[0]["tal_source_level"], 15)
 
     def test_robot_mics_load_tal_keep_edits_per_take_and_restore_the_room(self):
@@ -473,14 +482,14 @@ class BuiltDesk(unittest.TestCase):
                          [(73,24),(71,26),(81,17),(100,0)])
         self.assertEqual(red.value(chorus), 1.)
         self.assertAlmostEqual(d.tal_panels[1].value(chorus), .686)
-        d.all_mics_button.clicked()
-        self.assertTrue(d.version_rack.visible_dials["mic.1.tal_source_level"].get_mapped())
+        d.tab_audio.clicked()
+        self.assertTrue(d.chains_view.mic_chains[0].dials["mic.1.tal_source_level"].get_mapped())
         # The native TAL return must be audible with no direct voice or backing.
         d.audio.call("backing_enabled", False)
-        d.version_rack.visible_dials["mic.1.tal_source_level"].set_value(0)
+        d.chains_view.mic_chains[0].dials["mic.1.tal_source_level"].set_value(0)
         self.assertGreater(self.render(0, True, seconds=1)[4800:12000].std(), .0001)
         red.apply_parameter(chorus, .42)
-        d.version_rack.visible_dials["mic.1.vocoder.0"].set_value(0)
+        d.chains_view.mic_chains[0].dials["mic.1.vocoder.0"].set_value(0)
         d.voice(1, 1)
         load(second)
         self.assertEqual(red.value(chorus), 1.)
@@ -537,6 +546,10 @@ B loops $Chant
   carrier = "Arp"
   align downbeat
   wet = 100%
+  tal.source = 27%
+  tal.wet = 66%
+  at bar 5
+    reverb = 34%
 A leads playlist-fixture.full
 """)
         with patch.dict(os.environ, KARAOKE_MIDI_ZONE=str(zone)), \
@@ -561,7 +574,7 @@ A leads playlist-fixture.full
         self.assertTrue(d.chant_choice.get_mapped())
         from desk import TAL_VOCODER
         self.assertEqual([s["voice"] for s in d.strips], [TAL_VOCODER, 1, 1, 0])
-        self.assertEqual(d.strips[0]["tal_source_level"], 24)
+        self.assertEqual(d.strips[0]["tal_source_level"], 27)
         d.audio.call("transport", 0, 0)
         red = d.strips[0]["lyrics"]
         old = d.songs[red]
@@ -581,7 +594,7 @@ A leads playlist-fixture.full
         self.assertEqual((first, last), (start//250, start//250+4))
         self.assertEqual(d.sections.repeats[0].end, .5)
         self.assertEqual(d.sections.repeats[-1].start, 3.)
-        pcm = d.test.dry_sources[red,"auto"]
+        pcm = d.test.dry_sources[red]
         self.assertFalse(np.any(pcm[:start*48]))
         self.assertTrue(np.any(pcm[start*48:]))
         self.assertTrue(d.audio.call("playing"))
@@ -590,17 +603,19 @@ A leads playlist-fixture.full
         self.wait_for(lambda: d.chant_choice.selected == "Call")
         d.seek_to(1.5)
         before = d.backing
-        gold = d.test.dry_sources[d.strips[3]["lyrics"], "auto"]
-        self.assertFalse(np.any(d.test.dry_sources[red,"auto"]))
+        gold = d.test.dry_sources[d.strips[3]["lyrics"]]
+        self.assertFalse(np.any(d.test.dry_sources[red]))
         d.chant_choice.combo.set_active_id("Reply")
         self.wait_for(lambda: d.chant_choice.selected == "Reply")
         self.assertEqual(d.songs[red]["rows"]["lead"][0][0], ["Reply"])
         self.assertEqual(d.songs[red]["builderNotes"], old["builderNotes"])
-        self.assertTrue(np.any(d.test.dry_sources[red,"auto"]))
-        self.assertIs(d.test.dry_sources[d.strips[3]["lyrics"], "auto"], gold)
+        self.assertTrue(np.any(d.test.dry_sources[red]))
+        self.assertIs(d.test.dry_sources[d.strips[3]["lyrics"]], gold)
         self.assertIs(d.backing, before)
         self.assertEqual(d.strips[0]["voice"], TAL_VOCODER)
-        self.assertEqual(d.strips[0]["vocoder"][0], 73)
+        self.assertEqual(d.strips[0]["vocoder"][0], 66)
+        self.assertEqual(d.strips[0]["tal_source_level"], 27)
+        self.assertEqual(d.strips[0]["reverb"], 34)
         self.assertAlmostEqual(d.playhead_position(),1.5,places=3)
         self.assertEqual(d.sections.repeats[0].end, 1.)
         # The four visible replies end halfway through their fourth pass.
@@ -615,17 +630,19 @@ A leads playlist-fixture.full
         d.chant_choice.combo.set_active_id("Reply")
         self.wait_for(lambda: d.chant_choice.selected == "Reply")
         d.seek_to(1.5)
-        d.sections.unit.set_active_id("repeat")
+        # The compact desk loops a whole passage. Switching chants inside a
+        # loop keeps the same section, playhead, live knobs and other singers.
         d.sections.loop.clicked()
-        self.assertAlmostEqual(d.duration, 1.)
-        with patch.object(d, "open_audio", return_value=True):
-            d.check.button.clicked()
-            self.wait_for(lambda: d.check.running and not any(d.test.pending))
-            d.chant_choice.combo.set_active_id("Call")
-            self.wait_for(lambda: d.chant_choice.selected == "Call")
-            self.assertAlmostEqual(d.duration, .5)
-            d.check.button.clicked()
-        self.assertAlmostEqual(d.duration, .5)
+        span = d.sections.window_span
+        d.vocoder_panels[0].source.set_value(19)
+        d.audio.call("transport", 0, 1)
+        d.chant_choice.combo.set_active_id("Call")
+        self.wait_for(lambda: d.chant_choice.selected == "Call")
+        self.assertIs(d.sections.window_span, span)
+        self.assertEqual(d.sections.repeats[0].end, .5)
+        self.assertEqual(d.strips[0]["tal_source_level"], 19)
+        self.assertEqual(d.strips[0]["reverb"], 34)
+        self.assertTrue(d.audio.call("playing"))
         d.sections.loop.clicked()
         self.assertEqual(len(self.store.list_versions("playlist-fixture")),2)
         d.test.buttons[3].set_active(False)
@@ -635,7 +652,7 @@ A leads playlist-fixture.full
         with patch.object(d, "open_audio", return_value=True):
             d.test.buttons[0].clicked()
             self.wait_for(lambda: not d.test.pending[0])
-        self.assertFalse(np.any(d.test.dry_sources[red,"auto"]))
+        self.assertFalse(np.any(d.test.dry_sources[red]))
         d.load_built_version(self.version["id"])
         self.wait_for(lambda: d.ready and d.preparing_version is None)
         self.assertFalse(d.chant_choice.get_visible())
@@ -689,6 +706,9 @@ A leads LibraryMaster.full
         view = d.compose_view
         view.new_btn.clicked()
         view.piece_name.set_text("Two singers")
+        text = path.read_text().replace("  during = bars 1..3", "  during = bars 1..3\n  sound = Space")
+        text = text.replace("  during = bars 7..8", "  during = bars 7..8\n  reverb = off")
+        path.write_text("sound Space\n  reverb = 28%\n\n" + text)
         view.editor.get_buffer().set_text(path.read_text())
         view.save_btn.clicked()
         key = view.selected_key
@@ -705,6 +725,15 @@ A leads LibraryMaster.full
         self.assertEqual([p["mic"] for p in self.store.read(version)["parts"]], [1, 1, 2])
         self.assertEqual(len(self.store.list_versions("fixture")), 1)
         self.assertEqual(set(view.catalog.works), {key, "arr:" + self.version["id"]})
+        self.assertEqual(d.strips[0]["reverb"], 28)
+        d.lane_controls[0]["reverb"].set_value(19)
+        d.flush()
+        self.assertEqual(view.editor_text(), path.read_text())
+        self.assertEqual(d.session["oke_pieces"][key]["text"], path.read_text())
+        d.seek_to(3.1)
+        self.assertEqual(d.strips[0]["reverb"], 0)
+        d.seek_to(.1)
+        self.assertEqual(d.strips[0]["reverb"], 28)
         # Reopening the saved row must work without a live catalog or a second render.
         view.new_btn.clicked()
         Path(songs["fixture"]["_stems"]["guide"]).unlink()
@@ -734,6 +763,201 @@ A leads LibraryMaster.full
         self.desk.refresh_versions()
         self.choose()
         self.desk.tick()
+
+    def test_oke_mic_settings_validate_names_units_and_scope(self):
+        import oke
+        for setting, message in [
+                ("C.tal.wet = 50%", "outside this part"), ("tal.ess = 120%", "100%"),
+                ("tal.eq[12] = +0.1", "unknown mic setting"), ("tal.eq[1] = 20%", "-1 to 1"),
+                ("hold_notes = maybe", "on, off"), ("sound = Missing", "Unknown sound"),
+                ("compressor.threshold = -12ms", "dB"), ("delay.time = 1/3", "1/8"),
+                ("volume = +9dB", "dB"), ("voice = wobble", "choose"),
+                ("at bar 1", "Empty sound cue")]:
+            with self.subTest(setting=setting), self.assertRaisesRegex(ValueError, "Line 2: .*" + message):
+                oke.parse("A leads Fixture.full\n  " + setting)
+        with self.assertRaisesRegex(ValueError, "Line 1"):
+            oke.parse('import Soft from "../wrong.oke"\nA leads Fixture.full')
+        _, _, _, settings = oke.parse('B sings Fixture.second\n  voice = pitch\n  pitch.shift = -3 st\n'
+                                      'A leads Fixture.full\n  autoharmony = off')
+        self.assertEqual(settings["singers"][0]["micSettings"][0]["targets"]["1"]["semitones"], -3)
+        self.assertEqual(settings["micSettings"][0]["targets"]["0"]["vocal_mode"], "autotune")
+
+    def test_oke_tal_duet_uses_imported_patch_per_mic_and_keeps_live_edits_out_of_text(self):
+        import oke
+        from copy import deepcopy
+        from desk import TAL_VOCODER
+        d = self.desk
+        songs, path = self.oke_fixture()
+        songs["donor"].update(bars=[i / 2 for i in range(9)], leadWords=[
+            dict(text="Call", start=.85, end=1.75, line=0),
+            dict(text="Reply", start=2., end=2.99, line=1)])
+        library = path.with_name("sounds.oke")
+        library.write_text("""sound Choir
+  voice = tal
+  tal.ess = 40%
+  tal.chorus = 100%
+  tal.release = 23%
+  tal.pulse = 28%
+  tal.harmonics = 10%
+  tal.pulse_fine = +0.36
+  tal.noise = 8%
+  tal.eq[7] = +0.16
+  tal.eq[8] = +0.36
+  tal.eq[9] = +0.44
+  tal.eq[10] = +0.20
+  hold_notes = on
+  tal.source = 31%
+""")
+        text = """import Choir from "sounds.oke"
+C + D sing "call" ... in donor
+  carrier pad
+  during = bars 3..6
+  D.tal.source = 28%
+  sound = Choir
+  C.tal.wet = 71%
+  D.tal.wet = 74%
+  at bar 2
+    C.tal.source = 0%
+    D.hold_notes = off
+  at "Reply"
+    delay = on
+  after "Reply"
+    delay = off
+A leads LibraryMaster.full
+  voice = autotune
+  engine = rubberband
+  volume = -3dB
+  reverb = 15%
+  at "Lead"
+    reverb = 45%
+"""
+        path.write_text(text)
+        with patch.dict(os.environ, KARAOKE_MIDI_ZONE=str(path.parent)), \
+                patch.object(oke.audio, "catalog", return_value=songs.values()), \
+                patch.object(oke.audio, "load_song", side_effect=lambda _, key: deepcopy(songs[key])):
+            version = oke.save_performance(path, "Choir")
+        library.unlink()
+        original = deepcopy(d.strips)
+        def load():
+            d.load_built_version(version["id"])
+            self.wait_for(lambda: d.ready and d.preparing_version is None)
+            self.assertEqual(d.version_rack.scope, version["id"])
+        call = d.audio.call
+        def offline(name, *args):
+            return 0 if name == "tal_ready" else call(name, *args)
+        with patch.object(d.audio, "call", side_effect=offline):
+            load()
+            self.assertEqual(d.strips[1]["voice"], 1)
+            self.assertEqual(d.strips[1]["vocoder"][0], 100)
+            d.load_playlist_item(None, False)
+        load()
+        expected = {"esserintensity": .40, "chorus": 1., "enveloperelease": .23, "pulsevolume": .28,
+                    "pulsefinetune": .68, "noisevolume": .08, "harmonics": .1, "vocoderband06": .58,
+                    "vocoderband07": .68, "vocoderband08": .72, "vocoderband09": .60}
+        for lane, wet, source in ((1, 71, 31), (2, 74, 28)):
+            strip = d.strips[lane]
+            self.assertEqual((strip["voice"], strip["midi_hold"]), (TAL_VOCODER, True))
+            self.assertEqual((strip["vocoder"][0], strip["tal_source_level"]), (wet, source))
+            panel = d.tal_panels[lane]
+            for i, p in enumerate(panel.params):
+                self.assertAlmostEqual(panel.value(i), expected.get(p.name.decode(), p.initial), places=5,
+                                       msg=p.name.decode())
+        lead = d.strips[3]
+        self.assertEqual((lead["vocal_mode"], lead["vocal_engine"]), ("autotune", "rubberband"))
+        self.assertAlmostEqual(lead["volume"], 100 * 10**(-3/20))
+        self.assertEqual(lead["reverb"], 15)
+        d.vocoder_panels[1].source.set_value(18)
+        d.seek_to(1.49)
+        d.tick()
+        self.assertEqual(d.strips[1]["tal_source_level"], 18)
+        d.seek_to(1.5)
+        self.assertEqual(d.strips[1]["tal_source_level"], 0)
+        self.assertFalse(d.strips[2]["midi_hold"])
+        self.assertFalse(d.strips[1]["delay"])
+        d.seek_to(2.1)
+        self.assertTrue(d.strips[1]["delay"] and d.strips[2]["delay"])
+        d.seek_to(3.25)
+        self.assertEqual(lead["reverb"], 45)
+        self.assertFalse(d.strips[2]["delay"])
+        d.seek_to(0.)
+        self.assertEqual((lead["reverb"], d.strips[1]["tal_source_level"]), (15, 31))
+        self.assertTrue(d.strips[2]["midi_hold"])
+        # A manual adjustment between cues reaches the native mixer, without changing the score.
+        d.audio.call("backing_enabled", False)
+        probe = np.random.default_rng(17).normal(0., .02, 48000).astype("f4")
+        d.vocoder_panels[1].controls[0].set_value(0)
+        d.vocoder_panels[1].source.set_value(80)
+        audible = self.render(1, True, seconds=1, recording=probe)
+        self.assertGreater(audible[8000:20000].std(), .001)
+        d.flush()
+        self.assertEqual(self.store.read(version["id"])["oke"], text)
+        self.assertEqual(path.read_text(), text)
+        load()
+        self.assertEqual(d.strips[1]["tal_source_level"], 31)
+        self.assertEqual(d.strips[1]["vocoder"][0], 71)
+        d.load_playlist_item(None, False)
+        for before, after in zip(original, d.strips):
+            for key in ("volume", "reverb", "midi_hold", "delay", "tal_source_level", "tal_params",
+                        "vocoder", "voice", "vocal_engine", "vocal_mode"):
+                self.assertEqual(before[key], after[key], key)
+
+    def test_oke_mic_controls_drive_the_actual_dials_and_restore_on_exit(self):
+        from copy import deepcopy
+        from oke_sounds import TAL
+        d = self.desk
+        original = deepcopy(d.strips[3])
+        self.open_oke("""  voice = chord
+  chord.sound = "Warm choir"
+  chord.formants = off
+  width = 66%
+  vocoder.preset = "Tight speech"
+  vocoder.glide = 25ms
+  retune = 120 ms
+  harmony_level = +3dB
+  harmony_width = 55%
+  harmony_pan = -10%
+  compressor = off
+  compressor.ratio = 3:1
+  compressor.threshold = -14dB
+  compressor.attack = 30ms
+  compressor.release = 220ms
+  compressor.room_floor = -55dB
+  compressor.max_lift = 21dB
+  delay = on
+  delay.time = 1/8.
+  delay.feedback = 45%
+  delay.mix = 28%
+  pulse = on
+  pulse.length = 70%
+  pulse.depth = 89%
+  pulse.tone = 23%
+  pulse.blend = 76%
+  pulse.echo = 90%
+  gate = off
+  limiter = -8 dB
+  pitch.formants = off
+  pitch.shift = +4 st
+  pitch.wet = 64%
+  at bar 4
+    voice = pitch
+    mute = on
+""")
+        s = d.strips[3]
+        self.assertEqual(s["values"], [89,70,76,23,3,45,28,90, -14,3,30,220,21,-55])
+        self.assertTrue(s["delay"] and s["pulse"] and not s["compressor"])
+        self.assertEqual(s["chord_sound"], dict(wet=95, voices=4, tone=-4, detune=7, drive=12, formants=False))
+        self.assertEqual(s["vocoder"], [100,75,2,20,0,80,0,25])
+        self.assertEqual((s["gate_db"], s["limiter_db"], s["stereo_width"], s["retune_ms"]), (-80,-8,66,120))
+        self.assertEqual((s["harmony_level_db"], s["harmony_pan"], s["harmony_width"]), (3,-10,55))
+        self.assertEqual({name.decode() for name in d.tal_panels[3].by_name} - {"panic"}, set(TAL.values()))
+        d.seek_to(1.6)
+        self.assertTrue(s["mic_muted"])
+        self.assertEqual((s["voice"], s["preserve_formants"], s["pitch_wet"], s["semitones"]), (-5,False,64,4))
+        d.load_playlist_item(None, False)
+        for key in ("voice", "vocal_mode", "vocoder", "chord_sound", "gate_db", "limiter_db", "compressor",
+                    "delay", "pulse", "retune_ms", "values", "harmony_level_db", "harmony_width", "harmony_pan",
+                    "pitch_wet", "semitones", "preserve_formants", "mic_muted", "stereo_width"):
+            self.assertEqual(original[key], s[key], key)
 
     def test_queued_singer_repaint_never_queries_a_closed_transport(self):
         import cairo
@@ -767,15 +991,14 @@ A leads LibraryMaster.full
         self.assertEqual(d.strips[1]["vocal_mode"], "off")
         self.assertEqual(d.strips[1]["tal_source_level"], 26)
         self.assertTrue(all(button.get_mapped() for button in d.mic_mix.test_buttons))
-        d.all_mics_button.clicked()
-        self.assertTrue(d.test.all_button.get_mapped())
+        self.assertTrue(d.backing_test_all.get_mapped())
         with patch.object(d, "open_audio", return_value=True):
             d.test.all_button.clicked()
             self.wait_for(lambda: not any(d.test.pending))
         self.assertEqual(d.test.active, [True, True, False, True])
         self.assertEqual([b.get_active() for b in d.mic_mix.test_buttons], d.test.active)
         self.assertEqual(d.test.messages, ["Test vocal", "Test vocal", "", "Test vocal"])
-        r, b, g = [d.test.dry_sources[(pane["id"], "auto")] for pane in (red, blue, gold)]
+        r, b, g = [d.test.dry_sources[pane["id"]] for pane in (red, blue, gold)]
         from test_singing import prepare_vocal
         for pane, actual in ((red, r), (blue, b), (gold, g)):
             np.testing.assert_array_equal(actual, prepare_vocal(pane, source="extracted"))
@@ -898,17 +1121,23 @@ A leads LibraryMaster.full
         d.mic_mix.solo_mic(None)
         d.audio.call("transport", 0, 0)
         for slot in (1,2,3):
-            d.source_buttons[slot].set_active(True)
+            d.active_source_slot = slot
+            d.select_source()
             self.wait_for(lambda: d.playing_slot == slot and not d.pending)
-            d.check.button.clicked()
+            nav.jump(nav.stops[1])
+            nav.loop.clicked()
+            d.test.buttons[2].clicked()
             self.wait_for(lambda: not any(d.test.pending))
-            self.assertAlmostEqual(d.conductor_bar(), -.3, places=4)
-            d.check.solos[2].clicked()
+            self.assertAlmostEqual(nav.position(), .85, places=4)
+            d.mic_mix.solos[2].clicked()
             signal = self.play_frames(2.2)
             self.assertLess(signal[2400:6000].std(), .0001)
             self.assertGreater(signal[97200:102000].std(), .001)
-            d.check.button.clicked()
-        d.preset_controls[1].set_control("midi_hold", False)
+            d.mic_mix.solos[2].clicked()
+            d.test.buttons[2].clicked()
+            d.audio.call("transport", 0, 0)
+            nav.loop.clicked()
+        d.set_lane_control(1, "midi_hold", False)
         for version, expected in [(original, [False,False]), (self.version["id"], [False,True])]:
             d.load_built_version(version)
             self.wait_for(lambda: d.preparing_version is None and d.ready)
@@ -933,7 +1162,7 @@ A leads LibraryMaster.full
         self.assertFalse(d.audio.call("playing"))
         nav.loop.clicked()
         self.assertTrue(d.backing["loop"])
-        self.assertTrue(d.check.get_visible())
+        self.assertTrue(nav.loop.get_mapped())
         self.assertEqual((d.backing["start"], d.duration), (1.5, 1.5))
         for i in range(4):
             d.audio.call("live", i, 1)
@@ -945,13 +1174,16 @@ A leads LibraryMaster.full
         for t in (.1, 1.6, 3.1):
             self.assertGreater(signal[round(t*48000):round((t+.1)*48000)].std(), .001)
         self.assertAlmostEqual(nav.position(), 1.75, places=4)
-        nav.unit.set_active_id("repeat")
+        # The compact desk steps by section. A single repeat can still be
+        # staged on the native clock using the same saved passage boundaries.
+        section = nav.window_span
+        passes = [p for p in nav.repeats if section.start <= p.start < section.end]
+        nav.apply(passes[0], nav.position())
         self.assertAlmostEqual(d.duration, .5)
         self.assertAlmostEqual(nav.position(), 1.75, places=4)
-        nav.next.clicked()
+        nav.jump(passes[1])
         self.assertEqual(d.backing["start"], 2.)
-        nav.previous.clicked()
-        nav.unit.set_active_id("section")
+        nav.jump(section)
         nav.next.clicked()
         self.assertEqual(d.backing["start"], 3.)
         self.assertTrue(d.audio.call("playing"))
@@ -968,7 +1200,7 @@ A leads LibraryMaster.full
         nav.choice.set_active(0)
         self.assertAlmostEqual(d.playhead_position(), 0.)
 
-    def test_all_loops_isolates_each_real_recording_even_from_a_different_section(self):
+    def test_dock_solos_isolate_each_real_recording_while_stepping_loops(self):
         self.open_oke()
         d = self.desk
         d.open_audio = lambda: True
@@ -978,23 +1210,27 @@ A leads LibraryMaster.full
         d.backing_mute.set_active(True)
         for i in range(4):
             d.audio.call("live", i, 1)
-        d.check.button.clicked()
+        # The dock keeps all four test inputs and solos available while looping.
+        for button in d.mic_mix.test_buttons[:2]:
+            button.clicked()
         self.wait_for(lambda: not any(d.test.pending))
-        self.assertTrue(d.check.running)
         self.assertEqual(d.test.active, [True, True, False, False])
-        self.assertEqual([d.pane_transport(i)[0]["start"] for i in (0,1)], [0., 1.5])
         for i in (0, 1):
-            control = d.midi_map.maps.controls[f"mic.{i+1}.check_solo"]
-            self.assertIs(control.w, d.check.solos[i])
+            d.sections.jump(d.sections.stops[i])
+            control = d.midi_map.maps.controls[f"mic.{i+1}.solo"]
+            self.assertIs(control.w, d.mic_mix.solos[i])
             control.w.clicked()
-            self.assertEqual(d.mic_mix.solo, i)
+            self.assertEqual([s["mic_solo"] for s in d.strips], [j == i for j in range(4)])
             self.assertGreater(self.play_frames(1.).std(), .001)
-        d.check.inputs[1].clicked()
+        d.mic_mix.test_buttons[1].clicked()
         self.assertFalse(d.test.active[1])
         self.assertTrue(d.audio.call("playing"))
         self.assertLess(self.play_frames(1.)[-12000:].std(), .0001)
-        d.check.button.clicked()
-        self.assertIsNone(d.mic_mix.solo)
+        d.mic_mix.solos[1].clicked()
+        d.mic_mix.test_buttons[0].clicked()
+        d.play.clicked()
+        d.seek_to(.4)
+        self.assertFalse(any(s["mic_solo"] for s in d.strips))
         self.assertFalse(any(d.test.active))
         self.assertFalse(d.audio.call("playing"))
         self.assertTrue(d.sections.loop.get_active())
@@ -1035,9 +1271,9 @@ A leads LibraryMaster.full
         self.version = self.store.save(dict(self.version, vocalMode="autoharmony"), sources)
         self.choose()
         desk = self.desk
-        desk.midi_map.maps.controls["mic.4.setup"].w.clicked()
+        desk.tab_audio.clicked()
         control = desk.midi_map.maps.controls["mic.4.vocal_mode"].w
-        self.assertTrue(control.get_mapped())
+        self.assertTrue(desk.chains_view.mic_chains[3].get_mapped())
         self.assertEqual(control.get_active_id(), "autoharmony")
         mic = vowel(np.full(2 * RATE, 60.29))
         inputs = (FP * 4)()
@@ -1055,10 +1291,9 @@ A leads LibraryMaster.full
             spectrum = abs(np.fft.rfft(block * np.hanning(len(block))))
             return max(spectrum[abs(np.fft.rfftfreq(len(block), 1 / RATE) - hz(note)) < 4])
         harmony = render()
-        targets = desk.midi_map.maps.controls
-        targets["mic.4.harmony_mix"].w.clicked()
-        pan = targets["mic.4.harmony_pan"].w
-        level_db = targets["mic.4.harmony_level_db"].w
+        targets = desk.chains_view.mic_chains[3].dials
+        pan = targets["mic.4.harmony_pan"]
+        level_db = targets["mic.4.harmony_level_db"]
         self.assertTrue(pan.get_mapped())
         pan.set_value(-100)
         left, right = render(stereo=True)
@@ -1070,7 +1305,6 @@ A leads LibraryMaster.full
         self.assertAlmostEqual(pitch(muted[section]), 60, delta=.07)
         pan.set_value(0)
         level_db.set_value(0)
-        desk.harmony_mixes[3].popdown()
         control.set_active_id("autotune")
         self.assertEqual(desk.vocal_modes[3].get_active_id(), "autotune")
         tuned = render()
@@ -1164,7 +1398,7 @@ A leads LibraryMaster.full
             desk.audio.call("transport", 0, 0)
             return left[RATE // 2:]
         self.assertLess(np.max(abs(render())), .0001)
-        desk.preset_controls[lane].set_control("voice", 0)
+        desk.set_lane_control(lane, "voice", 0)
         self.assertEqual(desk.strips[lane]["voice"], 0)
         def harmony():
             output = render()
@@ -1195,7 +1429,7 @@ A leads LibraryMaster.full
     def test_saved_version_to_three_native_mics_and_song_clock(self):
         d=self.desk
         for k,v in [('pulse.enabled',True),('delay.enabled',True),('reverb',25)]:
-            d.preset_controls[0].set_control(k,v)
+            d.set_lane_control(0,k,v)
         self.choose()
         self.assertFalse(d.strips[0]['delay'] or d.strips[0]['pulse'] or d.strips[0]['reverb'])
         keys=[s['lyrics'] for s in d.strips[:3]]
@@ -1319,7 +1553,8 @@ A leads LibraryMaster.full
     def test_live_picker_routes_recorded_voice_to_each_mic_and_keeps_the_saved_take(self):
         from subprocess import check_output
         from song_voice_presets import SOUNDS, VOICE_IDS
-        from test_voice_state import choose
+        from device_chain import _active_voice_spec, _select_voice_plugin
+        from test_desk_chains import walk
 
         d = self.desk
         # The rehearsal voice ships in the release runtime. Feed its samples to
@@ -1336,16 +1571,20 @@ A leads LibraryMaster.full
             strip["compressor"] = False
         names = ["doin-it-right", "fragments-of-time", "voice-of-energy", "hide-and-seek"]
         for i, name in enumerate(names):
-            d.midi_map.maps.controls[f"mic.{i+1}.setup"].w.clicked()
-            self.assertTrue(d.mic_setups[i].get_mapped())
-            picker = d.cells[i][2]
-            self.assertEqual(picker.get_name(), f"mic.{i+1}.voice")
-            choose(picker, VOICE_IDS[name])
-            self.assertEqual(picker.get_label(), SOUNDS[name].label)
+            chain = d.chains_view.mic_chains[i]
+            picker = next(w for w in walk(chain.strip) if w.get_name() == f"chain.mic.{i+1}.voice_picker")
+            self.assertTrue(picker.get_mapped())
+            with patch("device_chain._popover_menu") as menu:
+                picker.clicked()
+                _, groups, _, choose = menu.call_args.args
+                ident = f"song:{VOICE_IDS[name]}"
+                self.assertIn(ident, [k for group in groups for k, *_ in group])
+                choose(ident)
+            self.assertEqual(_active_voice_spec(d, i)[1], SOUNDS[name].label)
         def capture(lane, playing=True):
             return self.render(lane, True, recording=recording, playing=playing)
         first, second = capture(0), capture(1)
-        choose(d.cells[0][2], VOICE_IDS["voice-of-energy"])
+        _select_voice_plugin(d, 0, "song:" + str(VOICE_IDS["voice-of-energy"]))
         changed, unchanged = capture(0), capture(1)
         self.assertGreater(np.std(changed-first), .001)
         self.assertGreater(np.std(second), .001)
@@ -1357,8 +1596,8 @@ A leads LibraryMaster.full
         self.assertEqual([s["voice"] for s in settings()["strips"]],
                          [VOICE_IDS[k] for k in ["voice-of-energy", *names[1:]]])
         self.assertNotIn("micVoices", self.store.read(self.version["id"]))
-        choose(d.cells[0][2], 1)
-        self.assertEqual(d.cells[0][2].get_label(), SOUNDS["desk-clear"].label)
+        _select_voice_plugin(d, 0, "clear")
+        self.assertEqual(_active_voice_spec(d, 0)[0], "clear")
 
     def test_saved_global_reaches_physical_mics_and_releases_to_local(self):
         # Two immutable takes share the same scores and local voices.
@@ -1372,9 +1611,9 @@ A leads LibraryMaster.full
             self.wait_for(lambda: self.desk.ready and self.desk.songs.get(
                 self.desk.strips[0]['lyrics'], {}).get("builderVersion") == self.version["id"])
             self.desk.audio.call("backing_enabled",False)
-            self.assertEqual(self.desk.cells[0][2].get_sensitive(), not enabled)
+            self.assertEqual(bool(self.desk.songs[self.desk.strips[0]["lyrics"]]["builderGlobalVoice"]), enabled)
             if enabled:
-                self.desk.voice(0, -104)  # A hardware control can call a disabled picker.
+                self.desk.voice(0, -104)  # A hardware control must respect the global override.
                 self.assertEqual(self.desk.strips[0]["voice"], 1)
             return [self.render(i,True) for i in range(3)]
         overridden,local=load(True),load(False)
@@ -1387,7 +1626,9 @@ A leads LibraryMaster.full
     def test_dry_monitor_and_true_unison_pitch(self):
         self.choose()
         d=self.desk
-        d.mix_controls[1].set_active_id('carrier')
+        d.strips[0]['playback_mode'] = 'carrier'
+        d.select_source()
+        self.wait_for(lambda: d.selected_mix[2] == 'carrier')
         d.strips[0]['voice']=0
         d.configure()
         carrier=self.render(0,False)
@@ -1414,7 +1655,9 @@ A leads LibraryMaster.full
         self.version=self.store.save(take,sources)
         self.choose()
         d=self.desk
-        d.mix_controls[1].set_active_id('carrier')
+        d.strips[0]['playback_mode'] = 'carrier'
+        d.select_source()
+        self.wait_for(lambda: d.selected_mix[2] == 'carrier')
         carrier=self.render(0,False,4)
         def tone_at(a,b):
             clip=carrier[round(48000*a):round(48000*b)]

@@ -116,9 +116,10 @@ class DoinItRight(unittest.TestCase):
             self.assert_parts(at + .02 * 126 / 89, words)
 
         # Hand the backing to the robot mid-song on the next quarter-bar boundary.
-        d.quant.set_active_id(".25")
+        d.quantization = ".25"
         self.seek_recording(67.45)
-        d.source_buttons[2].clicked()
+        d.active_source_slot = 2
+        d.select_source()
         remaining = d.pending["boundary"] - d.elapsed()
         frames = round(remaining * RATE * 89 / 126) + 48
         self.render(frames)
@@ -136,7 +137,7 @@ class DoinItRight(unittest.TestCase):
         self.assign(1, ROBOT)
         d.choose_loop(2, "teaser")
         d.tempo.set_value(89)
-        d.quant.set_active_id(".25")
+        d.quantization = ".25"
         d.play.clicked()
         self.seek_recording(175.18)
         d.choose_loop(2, "full")

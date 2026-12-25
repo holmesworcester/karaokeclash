@@ -180,7 +180,8 @@ class VersionStore:
                 for vid, lead, text in db.execute("SELECT id,song,json_extract(draft,'$.oke') FROM versions"):
                     details[vid] = dict(lead=lead, text=text, sources=[])
                 for vid, song in db.execute("SELECT version,song FROM sources"):
-                    details[vid]["sources"].append(song)
+                    if vid in details:
+                        details[vid]["sources"].append(song)
             rows = db.execute("""SELECT song,id,name,final FROM versions
                                  WHERE json_extract(draft,'$.deskRender') IS NULL
                                  ORDER BY final DESC,created DESC,id""")

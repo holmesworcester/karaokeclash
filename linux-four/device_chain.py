@@ -1,6 +1,4 @@
 """Ableton-style horizontal scrollable, drag-reorderable audio device chains."""
-import math
-
 from gi.repository import Gdk, GLib, GObject, Gtk
 
 from audio import VOICES
@@ -9,10 +7,10 @@ from chord_controls import SOUNDS as CHORD_SOUNDS
 from dial import Dial
 from dj_controls import DJ_CONTROLS
 from mic_mix import COMPRESSOR_FIELDS
-from performance_controls import COMP
 from song_voice_presets import LIVE_VOICES, SOUNDS as SONG_VOICE_SOUNDS
+from tal_controls import TITLES as TAL_TITLES
 from tal_pad import TalPad
-from vocoder_controls import VOCODER_PARAMS, VOCODER_PRESETS
+from vocoder_controls import VOCODER_PRESETS
 
 CHAIN_TARGET = Gtk.TargetEntry.new(
     "application/x-karaoke-chain-device", Gtk.TargetFlags.SAME_APP, 7
@@ -58,8 +56,189 @@ DEVICE_LABELS = {
     "limiter": "Limiter",
 }
 
+TAL_TRANSPOSES = (
+    ("0.0", "−1 oct"),
+    ("0.3333333333", "Score"),
+    ("0.6666666667", "+1 oct"),
+    ("1.0", "+2 oct"),
+)
 
-def mirror_dial(desk, origin, caption, *, unit=None, formatter=None, default=None):
+# Ordered TAL parameter layout: Vocoder (2x6 with host Wet/Source/Glide/Width) + Oscillators (2 rows).
+TAL_VOCODER_ROW1 = (
+    ("host", "wet", "Wet"),
+    ("host", "source", "Source"),
+    ("tal", b"volume", "Out"),
+    ("tal", b"mod volume", "Mod"),
+    ("tal", b"carrier volume", "Carrier"),
+    ("host", "glide", "Glide"),
+)
+TAL_VOCODER_ROW2 = (
+    ("tal", b"esserintensity", "Ess"),
+    ("tal", b"enveloperelease", "Rel"),
+    ("tal", b"harmonics", "Harm"),
+    ("tal", b"compand", "Compand"),
+    ("tal", b"chorus", "Chorus"),
+    ("host", "width", "Width"),
+)
+TAL_OSC_ROW1 = (
+    (b"sawvolume", "Saw"),
+    (b"pulsevolume", "Pulse"),
+    (b"noisevolume", "Noise"),
+    (b"suboscvolume", "Sub"),
+    (b"suboscoctave", "Sub Oct"),
+    (b"_portamento", "Portam"),
+)
+TAL_OSC_ROW2 = (
+    (b"sawtune", "Saw Tune"),
+    (b"sawfinetune", "Saw Fine"),
+    (b"pulsetune", "Pulse Tune"),
+    (b"pulsefinetune", "Pulse Fine"),
+    (b"tune", "Tune"),
+)
+TAL_PILL_PARAMS = {b"polymode", b"oscsync", b"osctranspose", b"panic"}
+TAL_PLACED_PARAMS = (
+    {name for kind, name, _ in (*TAL_VOCODER_ROW1, *TAL_VOCODER_ROW2) if kind == "tal"}
+    | {name for name, _ in (*TAL_OSC_ROW1, *TAL_OSC_ROW2)}
+    | TAL_PILL_PARAMS
+    | {b"Bypass", b"unknown"}
+    | {f"vocoderband{n:02d}".encode() for n in range(11)}
+)
+
+
+class TalEqStrip(Gtk.DrawingArea):
+    """Interactive 11-band TAL Vocoder EQ strip: click/sweep-drag bars, double-click flattens."""
+
+    def __init__(self, mic, band_dials):
+        super().__init__()
+        self.mic = mic
+        self.bands = list(band_dials)  # [(band_num, Dial), ...]
+        self._dragging = False
+        self._hover = -1
+        self._handlers = []
+        self.set_size_request(114, 58)
+        self.set_valign(Gtk.Align.FILL)
+        self.set_vexpand(True)
+        self.get_accessible().set_name(f"{mic} TAL 11-band EQ")
+        self.set_tooltip_text("Drag across bars to shape the 11 vocoder EQ bands. Double-click to flatten.")
+        self.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
+        for _, dial in self.bands:
+            self._handlers.append((dial, dial.connect("value-changed", lambda _: self.queue_draw())))
+        self.connect("destroy", self._unbind)
+
+    def _unbind(self, *_):
+        for dial, hid in self._handlers:
+            if dial.handler_is_connected(hid):
+                dial.disconnect(hid)
+        self._handlers.clear()
+
+    def _bar_at(self, x, y):
+        n = len(self.bands)
+        if not n:
+            return -1, 0.0
+        w = max(4, self.get_allocated_width())
+        h = max(4, self.get_allocated_height())
+        pad = 3.0
+        bw = (w - 2 * pad) / n
+        idx = max(0, min(n - 1, int((x - pad) / max(1e-6, bw))))
+        val = max(0.0, min(1.0, 1.0 - (y - pad) / max(1.0, h - 2 * pad)))
+        return idx, round(val, 3)
+
+    def _apply_xy(self, x, y):
+        idx, val = self._bar_at(x, y)
+        if 0 <= idx < len(self.bands):
+            self._hover = idx
+            band_no, dial = self.bands[idx]
+            dial.set_value(val)
+            self.set_tooltip_text(f"Band {band_no + 1}: {round(val * 100)}% · Double-click to flatten")
+            self.queue_draw()
+
+    def flatten(self):
+        for _, dial in self.bands:
+            dial.set_value(dial.default)
+        self.queue_draw()
+
+    def do_button_press_event(self, event):
+        if event.button != 1:
+            return False
+        if event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+            self._dragging = False
+            self.flatten()
+            return True
+        self._dragging = True
+        self._apply_xy(event.x, event.y)
+        return True
+
+    def do_button_release_event(self, event):
+        if event.button == 1:
+            self._dragging = False
+            return True
+        return False
+
+    def do_motion_notify_event(self, event):
+        if self._dragging:
+            self._apply_xy(event.x, event.y)
+            return True
+        idx, _ = self._bar_at(event.x, event.y)
+        if idx != self._hover:
+            self._hover = idx
+            if 0 <= idx < len(self.bands):
+                band_no, dial = self.bands[idx]
+                self.set_tooltip_text(
+                    f"Band {band_no + 1}: {round(dial.get_value() * 100)}% · Drag across bars · Double-click to flatten"
+                )
+            self.queue_draw()
+        return False
+
+    def do_leave_notify_event(self, _event):
+        if not self._dragging and self._hover != -1:
+            self._hover = -1
+            self.queue_draw()
+        return False
+
+    def do_draw(self, ctx):
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        ctx.set_source_rgb(0x21 / 255, 0x24 / 255, 0x25 / 255)
+        ctx.rectangle(0, 0, w, h)
+        ctx.fill()
+        # Midline reference (50%)
+        mid_y = round(h / 2) + 0.5
+        ctx.set_line_width(1)
+        ctx.set_source_rgba(1, 1, 1, 0.11)
+        ctx.move_to(2, mid_y)
+        ctx.line_to(w - 2, mid_y)
+        ctx.stroke()
+
+        n = len(self.bands)
+        if n:
+            pad = 3.0
+            inner_w = max(2.0, w - 2 * pad)
+            inner_h = max(2.0, h - 2 * pad)
+            slot = inner_w / n
+            bar_w = max(2.0, slot - 2.0)
+            for idx, (_, dial) in enumerate(self.bands):
+                val = max(0.0, min(1.0, dial.get_value()))
+                bh = max(1.5, val * inner_h)
+                x = pad + idx * slot + (slot - bar_w) / 2
+                y = pad + inner_h - bh
+                if idx == self._hover:
+                    ctx.set_source_rgb(0xf4 / 255, 0xb4 / 255, 0x6d / 255)
+                else:
+                    ctx.set_source_rgb(0xb8 / 255, 0xc0 / 255, 0xbe / 255)
+                ctx.rectangle(x, y, bar_w, bh)
+                ctx.fill()
+
+        ctx.set_source_rgb(0x43 / 255, 0x47 / 255, 0x48 / 255)
+        ctx.rectangle(0.5, 0.5, w - 1, h - 1)
+        ctx.stroke()
+        return False
+
+
+def mirror_dial(desk, origin, caption, *, unit=None, formatter=None, default=None, mini=False):
     """Create a compact Ableton dial sharing the canonical widget's Adjustment and MIDI ID."""
     adj = origin.get_adjustment()
     lo, hi = adj.get_lower(), adj.get_upper()
@@ -70,7 +249,7 @@ def mirror_dial(desk, origin, caption, *, unit=None, formatter=None, default=Non
     dial = Dial(
         origin.get_accessible().get_name() or caption,
         lo, hi, origin.get_value(), d_def, d_unit,
-        step=step, formatter=d_fmt,
+        step=step, formatter=d_fmt, mini=mini,
     )
     dial.set_adjustment(adj)
     dial.midi_origin = origin
@@ -85,7 +264,7 @@ def mirror_dial(desk, origin, caption, *, unit=None, formatter=None, default=Non
 
     cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, valign=Gtk.Align.CENTER)
     lbl = Gtk.Label(label=caption)
-    lbl.get_style_context().add_class("knob-cap")
+    lbl.get_style_context().add_class("knob-cap-mini" if mini else "knob-cap")
     cell.pack_start(lbl, False, False, 0)
     cell.pack_start(dial, False, False, 0)
     return cell, dial
@@ -112,12 +291,14 @@ def _active_voice_spec(desk, lane):
         return "pitch", "Pitch Shift"
     if v in LIVE_VOICES:
         return f"song:{v}", SONG_VOICE_SOUNDS[LIVE_VOICES[v]].label
-    if 0 <= v < len(VOICES):
-        return f"char:{v}", VOICES[v]
+    if 3 <= v < len(VOICES):
+        return "changer", "Voice Changer"
+    if v == 2 and len(VOICES) > 2:
+        return "char:2", VOICES[2]
     return "dry", "Dry"
 
 
-def _select_voice_plugin(desk, lane, choice_key):
+def _select_voice_plugin(desk, lane, choice_key, *, last_character=3):
     """Apply a mutually exclusive voice plugin choice to the live desk strip."""
     if choice_key == "autoharmony":
         desk.voice(lane, 0)
@@ -142,6 +323,13 @@ def _select_voice_plugin(desk, lane, choice_key):
     elif choice_key == "pitch":
         desk.vocal_modes[lane].set_active_id("off")
         desk.voice(lane, PITCH_SHIFT)
+    elif choice_key == "changer":
+        desk.vocal_modes[lane].set_active_id("off")
+        cur = desk.strips[lane]["voice"]
+        target = cur if 3 <= cur < len(VOICES) else last_character
+        if not (3 <= target < len(VOICES)):
+            target = 3
+        desk.voice(lane, target)
     elif choice_key.startswith("song:"):
         desk.vocal_modes[lane].set_active_id("off")
         desk.voice(lane, int(choice_key.split(":", 1)[1]))
@@ -159,13 +347,15 @@ def _plugin_menu_groups(desk):
         ("chord", "Chord Tune", "Rubber Band / Chorale / Tunelet"),
         ("pitch", "Pitch Shift", "Rubber Band"),
     ]
+    if len(VOICES) > 3:
+        primary.append(("changer", "Voice Changer", "GPU"))
     curated = [
         (f"song:{vid}", SONG_VOICE_SOUNDS[key].label, SONG_VOICE_SOUNDS[key].engine)
         for vid, key in LIVE_VOICES.items()
     ]
-    others = [("dry", "Dry", "")] + [
-        (f"char:{vid}", VOICES[vid], "GPU") for vid in range(2, len(VOICES))
-    ]
+    if len(VOICES) > 2:
+        curated.append(("char:2", VOICES[2], "Native"))
+    others = [("dry", "Dry", "")]
     return primary, curated, others
 
 
@@ -243,8 +433,13 @@ class ChannelChain(Gtk.ScrolledWindow):
         # Saved non-bypassed values so power-dot bypass can toggle back cleanly.
         self._saved_values = {}
         self._last_voice = None
+        self._last_character = 3
+        self._gpu_spinner = None
+        self._gpu_err = None
+        self._gpu_state = None
         self.devices = self._load_chain_state()
         self.dials = {}
+        self.tal_eq = None
         self._drag_index = None
         self.rebuild()
 
@@ -299,6 +494,7 @@ class ChannelChain(Gtk.ScrolledWindow):
 
     def _set_device_enabled(self, kind, on):
         d = self.desk
+        defs = d.mic_defaults()
         if self.lane is None:
             if kind == "filter":
                 w = d.dj.controls["dj.filter"]
@@ -322,7 +518,7 @@ class ChannelChain(Gtk.ScrolledWindow):
             elif kind == "ceiling":
                 self._saved_values["ceiling_on"] = on
                 if on:
-                    d.ceiling.set_value(self._saved_values.get("ceiling", -6))
+                    d.ceiling.set_value(self._saved_values.get("ceiling", defs["ceiling_db"]))
                 else:
                     self._saved_values["ceiling"] = d.ceiling.get_value()
                     d.ceiling.set_value(-1)
@@ -332,7 +528,7 @@ class ChannelChain(Gtk.ScrolledWindow):
         if kind == "gate":
             w = d.dynamics_controls[i]["gate_db"]
             if on:
-                w.set_value(self._saved_values.get("gate_db", -68))
+                w.set_value(self._saved_values.get("gate_db", defs["gate_db"]))
             else:
                 if w.get_value() > -79.5:
                     self._saved_values["gate_db"] = w.get_value()
@@ -345,11 +541,11 @@ class ChannelChain(Gtk.ScrolledWindow):
                 target = self._last_voice or "autoharmony"
                 if target == "dry":
                     target = "autoharmony"
-                _select_voice_plugin(d, i, target)
+                _select_voice_plugin(d, i, target, last_character=self._last_character)
             else:
                 if cur_key != "dry":
                     self._last_voice = cur_key
-                _select_voice_plugin(d, i, "dry")
+                _select_voice_plugin(d, i, "dry", last_character=self._last_character)
         elif kind == "reverb":
             w = d.lane_controls[i]["reverb"]
             if on:
@@ -361,7 +557,7 @@ class ChannelChain(Gtk.ScrolledWindow):
         elif kind == "limiter":
             w = d.dynamics_controls[i]["limiter_db"]
             if on:
-                w.set_value(self._saved_values.get("limiter_db", -1))
+                w.set_value(self._saved_values.get("limiter_db", defs["limiter_db"]))
             else:
                 if w.get_value() < -0.5:
                     self._saved_values["limiter_db"] = w.get_value()
@@ -497,16 +693,22 @@ class ChannelChain(Gtk.ScrolledWindow):
             self.rebuild()
         return False
 
+    def _make_knob(self, origin, caption, **kw):
+        cell, dial = mirror_dial(self.desk, origin, caption, **kw)
+        key = origin.get_name()
+        if key:
+            self.dials[key] = dial
+        return cell, dial
+
     def _build_device_body(self, kind):
-        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
+        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.FILL)
+        body.set_vexpand(True)
         body.get_style_context().add_class("dev-body")
         d = self.desk
+        defs = d.mic_defaults()
 
         def add_knob(origin, caption, **kw):
-            cell, dial = mirror_dial(d, origin, caption, **kw)
-            key = origin.get_name()
-            if key:
-                self.dials[key] = dial
+            cell, dial = self._make_knob(origin, caption, **kw)
             body.pack_start(cell, False, False, 0)
             return dial
 
@@ -517,22 +719,28 @@ class ChannelChain(Gtk.ScrolledWindow):
                 for key, label, *_ in DJ_CONTROLS[1:]:
                     add_knob(d.dj.controls[key], label)
             elif kind == "ceiling":
-                add_knob(d.ceiling, "Ceiling")
+                add_knob(d.ceiling, "Ceiling", default=defs["ceiling_db"])
             return body
 
         i = self.lane
         lc = d.lane_controls[i]
         if kind == "gate":
-            add_knob(d.dynamics_controls[i]["gate_db"], "Threshold", formatter=_format_db_off(-80))
+            add_knob(
+                d.dynamics_controls[i]["gate_db"], "Threshold",
+                formatter=_format_db_off(-80), default=defs["gate_db"],
+            )
         elif kind == "comp":
             comp = d.compressor_controls[i]
             labels = ("Threshold", "Ratio", "Attack", "Release", "Max Lift", "Floor")
             for (field, _), lbl in zip(COMPRESSOR_FIELDS, labels):
-                add_knob(comp[field], lbl)
+                add_knob(comp[field], lbl, default=defs["compressor"][field])
         elif kind == "reverb":
             add_knob(lc["reverb"], "Dry/Wet")
         elif kind == "limiter":
-            add_knob(d.dynamics_controls[i]["limiter_db"], "Ceiling", formatter=_format_db_off(0))
+            add_knob(
+                d.dynamics_controls[i]["limiter_db"], "Ceiling",
+                formatter=_format_db_off(0), default=defs["limiter_db"],
+            )
         elif kind == "pulse":
             for lbl, dial in lc["pulse_dials"]:
                 add_knob(dial, lbl)
@@ -542,6 +750,145 @@ class ChannelChain(Gtk.ScrolledWindow):
         elif kind == "voice":
             self._populate_voice_body(body, add_knob)
         return body
+
+    def _populate_tal_body(self, body, vocoder, tal):
+        i = self.lane
+        tal.ensure_controls()
+        by_name = tal.by_name
+        host = {
+            "wet": vocoder.controls[0],
+            "source": vocoder.source,
+            "glide": vocoder.controls[7],
+            "width": vocoder.width,
+        }
+
+        # Section 1: Flat XY Pad + 2x6 Blend & Vocoder mini knobs
+        if all(k in by_name for k in (b"pulsevolume", b"noisevolume", b"harmonics")):
+            pad = TalPad(MIC_NAMES[i])
+            pad.bind(by_name, vocoder)
+            pad.set_no_show_all(False)
+            pad.show()
+            body.pack_start(pad, False, False, 0)
+
+        voc_grid = Gtk.Grid(column_spacing=2, row_spacing=1, valign=Gtk.Align.CENTER)
+        for r_idx, row_spec in enumerate((TAL_VOCODER_ROW1, TAL_VOCODER_ROW2)):
+            for c_idx, (src, key, lbl) in enumerate(row_spec):
+                origin = host[key] if src == "host" else by_name.get(key)
+                if origin is not None:
+                    cell, _ = self._make_knob(origin, lbl, mini=True)
+                    voc_grid.attach(cell, c_idx, r_idx, 1, 1)
+        body.pack_start(voc_grid, False, False, 0)
+
+        if not tal.params:
+            note = Gtk.Label(label="TAL-Vocoder-2 unavailable")
+            note.get_style_context().add_class("knob-cap")
+            body.pack_start(note, False, False, 4)
+            return
+
+        # Divider between Blend/Vocoder and Oscillators
+        sep1 = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+        sep1.get_style_context().add_class("tal-sep")
+        body.pack_start(sep1, False, False, 1)
+
+        # Section 2: Oscillator pills (Poly/Mono, Sync, Transp, Panic) + 2-row Oscillator mini knobs
+        pills = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        if b"polymode" in by_name:
+            poly_dial = by_name[b"polymode"]
+            is_poly = poly_dial.get_value() >= 0.5
+            poly_btn = Gtk.ToggleButton(label="Poly" if is_poly else "Mono")
+            poly_btn.set_name(f"chain.mic.{i + 1}.tal.polymode")
+            poly_btn.set_active(not is_poly)
+            poly_btn.get_style_context().add_class("tal-pill")
+            poly_btn.set_tooltip_text("Voices: Poly / Mono (Mono enables Portamento)")
+            def on_poly(btn, dial=poly_dial):
+                mono = btn.get_active()
+                btn.set_label("Mono" if mono else "Poly")
+                dial.set_value(0.0 if mono else 1.0)
+            poly_btn.connect("toggled", on_poly)
+            pills.pack_start(poly_btn, False, False, 0)
+
+        if b"oscsync" in by_name:
+            sync_dial = by_name[b"oscsync"]
+            sync_btn = Gtk.ToggleButton(label="Sync")
+            sync_btn.set_name(f"chain.mic.{i + 1}.tal.oscsync")
+            sync_btn.set_active(sync_dial.get_value() >= 0.5)
+            sync_btn.get_style_context().add_class("tal-pill")
+            sync_btn.set_tooltip_text("Oscillator sync")
+            sync_btn.connect("toggled", lambda btn, dial=sync_dial: dial.set_value(1.0 if btn.get_active() else 0.0))
+            pills.pack_start(sync_btn, False, False, 0)
+
+        if b"osctranspose" in by_name:
+            tr_dial = by_name[b"osctranspose"]
+            idx = max(0, min(3, int(tr_dial.get_value() * 3 + 0.5)))
+            tr_btn = Gtk.Button(label=f"{TAL_TRANSPOSES[idx][1]} ▾")
+            tr_btn.set_name(f"chain.mic.{i + 1}.tal.osctranspose")
+            tr_btn.get_style_context().add_class("tal-pill")
+            tr_btn.set_tooltip_text("Oscillator transpose")
+            def open_tr(btn, dial=tr_dial):
+                cur_idx = max(0, min(3, int(dial.get_value() * 3 + 0.5)))
+                items = [(val_s, lbl, "") for val_s, lbl in TAL_TRANSPOSES]
+                _popover_menu(
+                    btn, [items], TAL_TRANSPOSES[cur_idx][0],
+                    lambda chosen: (
+                        dial.set_value(float(chosen)),
+                        btn.set_label(dict(TAL_TRANSPOSES)[chosen] + " ▾"),
+                    ),
+                )
+            tr_btn.connect("clicked", open_tr)
+            pills.pack_start(tr_btn, False, False, 0)
+
+        if b"panic" in by_name:
+            panic_dial = by_name[b"panic"]
+            panic_btn = Gtk.Button(label="Panic")
+            panic_btn.set_name(f"chain.mic.{i + 1}.tal.panic")
+            panic_btn.get_style_context().add_class("tal-pill")
+            panic_btn.set_tooltip_text("Clear stuck TAL synth voices")
+            def do_panic(_, dial=panic_dial):
+                dial.set_value(1.0)
+                dial.set_value(0.0)
+            panic_btn.connect("clicked", do_panic)
+            pills.pack_start(panic_btn, False, False, 0)
+
+        if pills.get_children():
+            body.pack_start(pills, False, False, 0)
+
+        osc_grid = Gtk.Grid(column_spacing=2, row_spacing=1, valign=Gtk.Align.CENTER)
+        for c_idx, (pname, lbl) in enumerate(TAL_OSC_ROW1):
+            if pname in by_name:
+                cell, _ = self._make_knob(by_name[pname], lbl, mini=True)
+                osc_grid.attach(cell, c_idx, 0, 1, 1)
+        row2_col = 0
+        for pname, lbl in TAL_OSC_ROW2:
+            if pname in by_name:
+                cell, _ = self._make_knob(by_name[pname], lbl, mini=True)
+                osc_grid.attach(cell, row2_col, 1, 1, 1)
+                row2_col += 1
+        # Surface any extra editable non-band parameters TAL may expose.
+        for idx_p, param in enumerate(tal.params):
+            if idx_p in tal.fixed or param.name in TAL_PLACED_PARAMS:
+                continue
+            dial = tal.sliders.get(idx_p)
+            if dial is not None:
+                lbl = TAL_TITLES.get(param.name.decode(), param.name.decode())
+                cell, _ = self._make_knob(dial, lbl[:9], mini=True)
+                osc_grid.attach(cell, row2_col, 1, 1, 1)
+                row2_col += 1
+        body.pack_start(osc_grid, False, False, 0)
+
+        # Section 3: 11-band Vocoder EQ strip
+        band_dials = [
+            (n, by_name[f"vocoderband{n:02d}".encode()])
+            for n in range(11)
+            if f"vocoderband{n:02d}".encode() in by_name
+        ]
+        if band_dials:
+            sep2 = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+            sep2.get_style_context().add_class("tal-sep")
+            body.pack_start(sep2, False, False, 1)
+            eq = TalEqStrip(MIC_NAMES[i], band_dials)
+            eq.set_name(f"chain.mic.{i + 1}.tal.eq")
+            self.tal_eq = eq
+            body.pack_start(eq, False, False, 0)
 
     def _populate_voice_body(self, body, add_knob):
         d = self.desk
@@ -593,41 +940,7 @@ class ChannelChain(Gtk.ScrolledWindow):
             add_knob(vocoder.width, "Width")
 
         elif vkey == "tal":
-            if tal.params and not tal.sliders:
-                tal.build()
-            col = opts_col()
-            pair = Gtk.Box(spacing=2)
-            by_name = {tal.params[j].name: dial for j, dial in tal.sliders.items()}
-            if b"polymode" in by_name:
-                poly_dial = by_name[b"polymode"]
-                is_poly = poly_dial.get_value() >= 0.5
-                poly_btn = Gtk.Button(label="Poly" if is_poly else "Mono")
-                poly_btn.get_style_context().add_class("mini-btn")
-                poly_btn.connect("clicked", lambda _: (
-                    poly_dial.set_value(0.0 if poly_dial.get_value() >= 0.5 else 1.0),
-                    self.rebuild(),
-                ))
-                pair.pack_start(poly_btn, True, True, 0)
-            vst_btn = Gtk.Button(label="VST")
-            vst_btn.get_style_context().add_class("mini-btn")
-            vst_btn.set_tooltip_text("Open full TAL VST3 parameters")
-            vst_btn.connect("clicked", lambda _: d.mic_setups[i].present())
-            pair.pack_start(vst_btn, True, True, 0)
-            col.pack_start(pair, False, False, 0)
-
-            if all(k in by_name for k in (b"pulsevolume", b"noisevolume", b"harmonics")):
-                pad = TalPad(MIC_NAMES[i])
-                pad.bind(by_name, vocoder)
-                pad.set_no_show_all(False)
-                pad.show()
-                body.pack_start(pad, False, False, 2)
-            add_knob(vocoder.controls[0], "Wet")
-            add_knob(vocoder.source, "Source")
-            for pname, lbl in ((b"esserintensity", "Ess"), (b"enveloperelease", "Release"), (b"chorus", "Chorus")):
-                if pname in by_name:
-                    add_knob(by_name[pname], lbl)
-            add_knob(vocoder.controls[7], "Glide")
-            add_knob(vocoder.width, "Width")
+            self._populate_tal_body(body, vocoder, tal)
 
         elif vkey == "chord":
             col = opts_col()
@@ -692,17 +1005,54 @@ class ChannelChain(Gtk.ScrolledWindow):
             fbox.pack_start(fbtn, False, False, 0)
             body.pack_start(fbox, False, False, 0)
 
+        elif vkey == "changer":
+            cur_v = d.strips[i]["voice"]
+            if 3 <= cur_v < len(VOICES):
+                self._last_character = cur_v
+            col = opts_col()
+            char_btn = Gtk.Button(label=f"{VOICES[cur_v]} ▾")
+            char_btn.set_name(f"chain.mic.{i + 1}.voice_character")
+            char_btn.get_style_context().add_class("mini-btn")
+            chars = [(str(vid), VOICES[vid], "") for vid in range(3, len(VOICES))]
+            def pick_char(k):
+                vid = int(k)
+                self._last_character = vid
+                d.voice(i, vid)
+                self.rebuild()
+            char_btn.connect("clicked", lambda b: _popover_menu(b, [chars], str(cur_v), pick_char))
+            col.pack_start(char_btn, False, False, 0)
+            add_knob(vocoder.width, "Width")
+
         elif vkey == "dry":
             lbl = Gtk.Label(label="Dry")
             lbl.get_style_context().add_class("dim-label")
             body.pack_start(lbl, False, False, 4)
 
         else:
-            hear_btn = Gtk.Button(label="Hear")
-            hear_btn.get_style_context().add_class("mini-btn")
-            hear_btn.connect("clicked", lambda _: d.audition(i))
-            body.pack_start(hear_btn, False, False, 0)
             add_knob(vocoder.width, "Width")
+
+    def sync_gpu_status(self):
+        """Update the Voice Changer header spinner / red error dot without rebuilding."""
+        if self.lane is None or self._gpu_spinner is None or self._gpu_err is None:
+            return
+        state, tip = self.desk.gpu_indicator(self.lane)
+        if (state, tip) == self._gpu_state:
+            return
+        self._gpu_state = (state, tip)
+        if state == "warming":
+            self._gpu_err.hide()
+            self._gpu_spinner.set_tooltip_text(tip)
+            self._gpu_spinner.show()
+            self._gpu_spinner.start()
+        elif state == "error":
+            self._gpu_spinner.stop()
+            self._gpu_spinner.hide()
+            self._gpu_err.set_tooltip_text(tip)
+            self._gpu_err.show()
+        else:
+            self._gpu_spinner.stop()
+            self._gpu_spinner.hide()
+            self._gpu_err.hide()
 
     def _build_device_widget(self, index, dev):
         kind = dev["kind"]
@@ -749,7 +1099,10 @@ class ChannelChain(Gtk.ScrolledWindow):
             def open_dry_plugins(b):
                 _popover_menu(
                     b, _plugin_menu_groups(self.desk), "dry",
-                    lambda chosen: (_select_voice_plugin(self.desk, self.lane, chosen), self.rebuild()),
+                    lambda chosen: (
+                        _select_voice_plugin(self.desk, self.lane, chosen, last_character=self._last_character),
+                        self.rebuild(),
+                    ),
                 )
             pick.connect("clicked", open_dry_plugins)
             frame.pack_start(pick, True, True, 0)
@@ -773,14 +1126,15 @@ class ChannelChain(Gtk.ScrolledWindow):
             self._wire_drag_and_fold(ev, frame, index, removable=(kind != "voice"))
             return frame
 
-        # Expanded Ableton device: title bar (amber dot + title/picker, double-click to fold, drag to reorder)
+        # Expanded Ableton device: title bar (amber dot + title/picker, status/reset/hover-remove)
         head_ev = Gtk.EventBox()
         head_ev.get_style_context().add_class("dev-head-ev")
         head_ev.set_tooltip_text("Double-click to fold · Drag to reorder")
-        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         head.get_style_context().add_class("dev-head")
         head.pack_start(self._power_dot(kind, enabled), False, False, 0)
 
+        vkey = None
         if kind == "voice" and self.lane is not None:
             vkey, vlabel = _active_voice_spec(self.desk, self.lane)
             pick = Gtk.Button(label=f"{vlabel} ▾")
@@ -789,16 +1143,70 @@ class ChannelChain(Gtk.ScrolledWindow):
             def open_plugins(b):
                 _popover_menu(
                     b, _plugin_menu_groups(self.desk), vkey,
-                    lambda chosen: (_select_voice_plugin(self.desk, self.lane, chosen), self.rebuild()),
+                    lambda chosen: (
+                        _select_voice_plugin(self.desk, self.lane, chosen, last_character=self._last_character),
+                        self.rebuild(),
+                    ),
                 )
             pick.connect("clicked", open_plugins)
             head.pack_start(pick, False, False, 0)
-            spacer = Gtk.Box()
-            head.pack_start(spacer, True, True, 0)
+            head.pack_start(Gtk.Box(), True, True, 0)
         else:
             tl = Gtk.Label(label=title, xalign=0)
             tl.get_style_context().add_class("dev-title")
             head.pack_start(tl, True, True, 0)
+
+        # GPU spinner / red error dot on Voice Changer header (no text or numbers!)
+        if kind == "voice" and vkey == "changer":
+            spinner = Gtk.Spinner()
+            spinner.set_name(f"chain.mic.{self.lane + 1}.gpu_spinner")
+            spinner.set_size_request(11, 11)
+            spinner.set_valign(Gtk.Align.CENTER)
+            spinner.set_no_show_all(True)
+            err = Gtk.EventBox(valign=Gtk.Align.CENTER)
+            err.set_name(f"chain.mic.{self.lane + 1}.gpu_error")
+            err.set_no_show_all(True)
+            err_dot = Gtk.Box()
+            err_dot.set_size_request(8, 8)
+            err_dot.get_style_context().add_class("gpu-err-dot")
+            err.add(err_dot)
+            err_dot.show()
+            head.pack_end(err, False, False, 1)
+            head.pack_end(spinner, False, False, 1)
+            self._gpu_spinner = spinner
+            self._gpu_err = err
+            self._gpu_state = None
+
+        # Subtle hover-only × remove button on removable devices (pack_end first so it's rightmost)
+        if kind != "voice":
+            rm = Gtk.Button(label="×")
+            rm.set_can_focus(False)
+            rm.set_name(f"chain.{prefix}.{kind}.remove")
+            rm.get_accessible().set_name(f"Remove {title}")
+            rm.set_tooltip_text(f"Remove {title}")
+            rm.get_style_context().add_class("dev-close")
+            rm.connect("clicked", lambda _, idx=index: self._remove_device(idx))
+            head.pack_end(rm, False, False, 0)
+
+        # Reset button on calibrated dynamics (Gate/Comp/Limiter/Ceiling) and TAL Vocoder (NOT Classic Vocoder!)
+        if kind in ("gate", "comp", "limiter", "ceiling"):
+            rst = Gtk.Button(label="↺")
+            rst.set_can_focus(False)
+            rst.set_name(f"chain.{prefix}.{kind}.reset")
+            rst.get_accessible().set_name(f"Reset {title}")
+            rst.set_tooltip_text("Reset to calibrated defaults")
+            rst.get_style_context().add_class("dev-icon-btn")
+            rst.connect("clicked", lambda _, k=kind: (self.desk.reset_mic_dynamics(self.lane, k), self.rebuild()))
+            head.pack_end(rst, False, False, 0)
+        elif kind == "voice" and vkey == "tal":
+            rst = Gtk.Button(label="↺")
+            rst.set_can_focus(False)
+            rst.set_name(f"chain.{prefix}.tal.reset")
+            rst.get_accessible().set_name("Reset TAL Vocoder")
+            rst.set_tooltip_text("Reset TAL Vocoder parameters")
+            rst.get_style_context().add_class("dev-icon-btn")
+            rst.connect("clicked", lambda _: (self.desk.tal_panels[self.lane].reset(), self.rebuild()))
+            head.pack_end(rst, False, False, 0)
 
         head_ev.add(head)
         self._wire_drag_and_fold(head_ev, frame, index, removable=(kind != "voice"))
@@ -810,6 +1218,10 @@ class ChannelChain(Gtk.ScrolledWindow):
         for child in self.strip.get_children():
             child.destroy()
         self.dials.clear()
+        self.tal_eq = None
+        self._gpu_spinner = None
+        self._gpu_err = None
+        self._gpu_state = None
 
         for idx, dev in enumerate(self.devices):
             self.strip.pack_start(self._build_device_widget(idx, dev), False, False, 0)
@@ -829,6 +1241,7 @@ class ChannelChain(Gtk.ScrolledWindow):
         add_btn.connect("clicked", lambda b: _popover_menu(b, [pool], None, self._add_device))
         self.strip.pack_start(add_btn, False, False, 0)
         self.strip.show_all()
+        self.sync_gpu_status()
 
 
 class AudioChainsView(Gtk.Box):
@@ -847,3 +1260,7 @@ class AudioChainsView(Gtk.Box):
     def refresh(self):
         for chain in self.chains:
             chain.rebuild()
+
+    def sync_gpu_status(self):
+        for chain in self.mic_chains:
+            chain.sync_gpu_status()

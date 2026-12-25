@@ -50,23 +50,18 @@ class ATCCarrier(unittest.TestCase):
             self.addCleanup(ctx.stop)
         d = self.desk = Desk()
         self.addCleanup(d.window.destroy)
-        d.midi_map.maps.controls["mic.1.setup"].w.clicked()
         d.open_audio = lambda: True
         d.strips[0].update(voice=1, compressor=False)
-        d.library.rows.select_row(d.library.items[SONG])
-        d.cells[0][0].clicked()
+        d.set_song_assignment(0, "lyrics", SONG)
+        d.configure()
+        d.assignment_changed(1)
         d.install()
         d.audio.call("vocoder", 0, 100, 0, 5, 40)
         d.audio.call("live", 0, 1)
 
-    def control(self, name, root=None):
-        def walk(w):
-            yield w
-            if isinstance(w, Gtk.Container):
-                for child in w.get_children():
-                    yield from walk(child)
-        return next(w for w in walk(root or self.desk.mic_setups[0])
-                    if w.get_accessible().get_name() == "Red " + name)
+    def _set_lead(self, value):
+        self.desk.strips[0]["lead"] = value
+        self.desk.configure()
 
     def chorus(self, mode, bpm, bar=12, singer=None):
         d = self.desk
@@ -90,8 +85,8 @@ class ATCCarrier(unittest.TestCase):
         return left
 
     def test_bass_pedal_and_plucked_riff_follow_album_phase_at_two_tempos(self):
-        self.control("vocoder glide").set_value(0)
-        self.control("vocal lead").set_value(0)
+        self.desk.vocoder_panels[0].controls[7].set_value(0)
+        self._set_lead(0)
         for mode, bpm in (("full", 126), ("main", 110), ("teaser", 126)):
             with self.subTest(mode=mode, bpm=bpm):
                 pcm = self.chorus(mode, bpm)
@@ -111,22 +106,22 @@ class ATCCarrier(unittest.TestCase):
                     # E3 releases at F2. Measure a long window to resolve F2's second harmonic.
                     self.assertGreater(tone(.1, 1.9, 52), 5 * tone(4.1, 5.9, 52))
 
-    def test_inline_stereo_width_is_saved_per_mic_and_resets(self):
+    def test_inline_stereo_width_is_saved_per_mic(self):
         from desk import settings
-        width = self.control("vocoder stereo width")
+        width = self.desk.chains_view.mic_chains[0].dials["mic.1.stereo_width"]
         self.assertTrue(width.get_mapped())
         self.assertEqual(width.get_value(), 100)
         width.set_value(24)
         self.desk.flush()
         saved = settings()["strips"]
         self.assertEqual([s["stereo_width"] for s in saved], [24, 100, 100, 100])
-        self.control("reset vocoder controls").clicked()
+        width.set_value(width.default)
         self.assertEqual(width.get_value(), 100)
 
     def test_glide_knob_bends_riff_through_the_gap_and_preserves_beat(self):
-        knob = self.control("vocoder glide")
+        knob = self.desk.vocoder_panels[0].controls[7]
         self.assertEqual(knob.get_value(), 100)
-        self.control("vocal lead").set_value(0)
+        self._set_lead(0)
         for mode, bpm in (("full", 126), ("main", 110)):
             knob.set_value(100)
             gliding = self.chorus(mode, bpm)
@@ -137,13 +132,12 @@ class ATCCarrier(unittest.TestCase):
             self.assertGreater(level(gliding, beat, .36, .46, 73), 2 * level(stepped, beat, .36, .46, 73))
             self.assertGreater(level(gliding, beat, .05, .23, 76), 2 * level(gliding, beat, .05, .23, 73))
 
-    def test_lead_dial_follows_the_recording_and_ends_with_the_sung_phrase(self):
-        lead = self.control("vocal lead")
-        self.assertEqual(lead.get_value(), 70)
+    def test_lead_level_follows_the_recording_and_ends_with_the_sung_phrase(self):
+        self.assertEqual(self.desk.strips[0]["lead"], 70)
         for bar in (12, 85):
-            lead.set_value(0)
+            self._set_lead(0)
             off = self.chorus("full", 126, bar)
-            lead.set_value(100)
+            self._set_lead(100)
             on = self.chorus("full", 126, bar)
             diff = on-off
             def rms(a,b):
@@ -167,7 +161,7 @@ class ATCCarrier(unittest.TestCase):
                     y += .07*gain*np.sin(2*np.pi*hz*t)
                 return y
             return (t < 15*beat) * np.where(t < 8*beat, vowel(750,1200), vowel(320,2400))
-        self.control("vocoder preset").set_active_id("Vowel stack")
+        self.desk.vocoder_panels[0].preset.set_active_id("Vowel stack")
         pcm = self.chorus("full", 126, singer=singer)
         def formant_ratio(start):
             window = pcm[round(start*beat*RATE):round((start+5)*beat*RATE)]

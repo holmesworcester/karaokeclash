@@ -15,9 +15,9 @@ Press **Tab** to open the Compose screen. Choose the stacked tracks icon beside 
 
 To start from the recording, drag **Sweet Dreams** into a new editor. This inserts `A leads SweetDreams.full`. Use the timed lyrics in the center to drag in a quoted phrase for a loop. Pause and press **Play** to run the edited text, then use **Save** or **Save As** to keep the arrangement.
 
-- Use the microphone-and-play icon next to mute and solo on each mic row to hear that part’s test vocal. Turn it off to sing live. **All mics → Test vocals** switches all four together.
-- Gold sings the lead. Red sings Technologic over the arp. When the arp rests, Blue calls and Green answers over bass, pad and piano. Each singer has a separate pane.
-- **Full** plays the drum stem with a passage of the original instrumental during the break. **Stripped** plays drums throughout. The lead recording follows the Gold mic in either mix.
+- Use the microphone-and-play icon next to mute and solo on each mic row to hear that part’s test vocal. Turn it off to sing live. The test button on **Backing** switches all assigned singers together.
+- Blue sings the lead. Red sings Technologic over the arp. When the arp rests, Gold calls and Green answers over bass, pad and piano. Each singer has a separate pane.
+- **Full** plays the drum stem with a passage of the original instrumental during the break. **Stripped** plays drums throughout. The lead recording follows the Blue mic in either mix.
 
 ### Skip and loop sections on the desk
 
@@ -25,14 +25,10 @@ Open a saved `.oke` arrangement. The section controls appear beside the seek bar
 
 | Control | Action |
 | --- | --- |
-| **Sec** | Move by changes in the active parts. A chant repeating over one continuous carrier counts as one section. The two sides of a duet share one stop. |
-| **1×** | Step through individual repeats at the periods written in the file. A continuous duet remains one passage. |
+| **Sections** | Move by changes in the active parts. A chant repeating over one continuous carrier counts as one section. The two sides of a duet share one stop. |
 | **◀** and **▶** | Jump backward or forward, wrapping at either end. **Ctrl+Left** and **Ctrl+Right** do the same. Playback stays paused if you were paused. |
 | **Section menu** | Jump directly by mic color, MIDI instrument and bar numbers. |
 | **Loop** or **Ctrl+L** | Repeat the current passage. Skipping moves the loop. Turn it off to continue through the song from the current beat. |
-| **All loops** | Start the accompaniment mics together on the loaded beat. Each mic repeats its own first playable pass. Turn it off to return to the previous song position, play state and mic inputs. |
-
-**Loop** and **All loops** expose quick mic controls. Click a color for its effects. Click **Test vocal** to sing live, or click **Live** to hear the test recording. **Solo** keeps the backing and isolates one mic without changing saved mutes or fader levels. **No input** means the mic needs an input in **Audio I/O**. Use **Test vocals** in **All mics** to switch all assigned singers together.
 
 The desk uses the saved carrier runs, `during` ranges, rests and explicit backing breaks. Joins and departures split overlapping parts at their shared bar boundaries. No headings or reimport are required. A chant change during a rehearsal loop replaces the take immediately, so you can hear the new chant without waiting for a later section.
 
@@ -68,15 +64,25 @@ With `sing` and an open-ended `...`, the two singers alternate whole lyric lines
 
 A line belongs to the run if its midpoint falls before the return. The duet stops at the last sung release or the return, whichever comes first. A pickup into the next line can overlap that release in a shared vocal recording.
 
-For continuous duets with the default robot voices, **Hold notes** starts on for both mics. The vocoder uses the first chord of the passage for a pickup, follows each new attack, and releases when the part ends. You can turn it off in either mic window. The desk remembers that choice for this version.
+For continuous duets with the default robot voices, **Hold notes** starts on for both mics. The vocoder uses the first chord of the passage for a pickup, follows each new attack, and releases when the part ends. Use `hold_notes = off` to change this for either singer.
 
-Jumping to the duet includes the pickup. **Loop** keeps the same number of bars, so an answer that runs to the downbeat can overlap the next call. To balance rehearsal against a live mic, open its color and adjust **Test level** beside **Test vocal**.
+Jumping to the duet includes the pickup. **Loop** keeps the same number of bars, so an answer that runs to the downbeat can overlap the next call.
 
 ### Write a loop
 
-Use one `A leads Title.full` and any number of non-overlapping loops on B, C and D. A, B, C and D map to Gold, Red, Blue and Green. Use a unique title without spaces or a recording ID from MIDI Zone. For finished playlist recordings, use the full `playlist-…` ID. The backing needs a drum stem and guide. Each chant needs a recorded guide, timed words and a vocal note track.
+Use one `A leads Title.full` and any number of non-overlapping loops on B, C and D. A, B, C and D map to Blue, Red, Gold and Green. Use a unique title without spaces or a recording ID from MIDI Zone. For finished playlist recordings, use the full `playlist-…` ID. The backing needs a drum stem and guide. Each chant needs a recorded guide, timed words and a vocal note track.
 
 A loop selects the first matching words. Write `"first words" ... "last words"` for a range. Set `every N bars`, name existing carrier tracks with `carrier` and `+`, and optionally exclude bars with `when arp rests`. A chart declaration names a reviewed local chart for the backing. The example uses `linux-four/sweet-dreams-arp.json`.
+
+You can use a vocal MIDI track from A's recording as the carrier. For an a cappella intro, try `carrier = "Backing vocals"`. To add an instrument, use `carrier = "Backing vocals" + piano`. Use the track's unique display name, ignoring case. The track needs notes and can be wordless. The loop still supplies the words and test vocal.
+
+For example, Red can sing a phrase from another recording through the Robot chords in *Doin’ It Right*.
+
+```oke
+A leads DoinItRight.lead
+B loops "buy it" in technologic-cd4715 every 2 bars
+  carrier = robot
+```
 
 A note activates the bar containing its midpoint and each full bar it spans. The loop repeats from the first downbeat of each run of eligible bars and stops when the run ends. A part with no playable bars fails import.
 
@@ -84,6 +90,30 @@ A note activates the bar containing its midpoint and each full bar it spans. The
 - `align first word` puts the first word on the beat and fits the phrase as one clip. Add `fit off` on its own indented line to keep the original speed. Use a longer period if the words cannot fit. Existing saved takes keep their timing. When importing an older text with no alignment setting, add `align first word` to retain that entrance.
 - `C + D loop` alternates the source lines, starting with C. In the example, `align "window" + "wall" every 2 beats` places one accented word per line on the backing and preserves the timing around it. The lines must fill one loop at the chosen spacing. When a held word overlaps a reply in a mono guide, the importer estimates the sustained frequencies from the solo vowel and assigns the remainder to the reply. Some bleed can remain. The caller can hold the vowel until their own next pickup. If necessary the importer shortens its middle while retaining the recorded release.
 - MIDI supplies the notes for robot parts. The desk disables pitch correction on those mics. Omit the blend setting on a new loop to get the default robot sound. The existing `robot 0% vocal` and `wet = 100%` forms use this same default. A written dry blend such as `robot 25% vocal` uses the built-in vocoder at 75% wet. Explicit Song Builder voice presets also keep their selected engine.
+
+### Sing the parts of one recording
+
+Some songs have more than one voice you can hear. A recording can hold each of them as a named part with its own words, test vocal, notes and harmony. Put any of them on a mic.
+
+```oke
+A leads DoinItRight.lead
+B sings DoinItRight.robot
+  sound = "doin-it-right"
+```
+
+| Line | Result |
+| --- | --- |
+| `A leads Title.full` | Blue sings the recording's whole lyric sheet. |
+| `A leads Title.pink` | Blue sings that singer's words. **Test vocal** plays only that singer. |
+| `B sings Title.nate` | Red sings another part in a natural voice, on the same clock. |
+| `A leads Title.pink + Title.nate` | Blue shows both singers in one window, each in their own color. The other mics stay free. |
+| `sound = "doin-it-right"` | The mic goes through a vocoder that plays the part's own notes. |
+
+Each `sings` line takes a second window for its singer. Join parts with `+` to keep a duet in one window, for one person or two people sharing a mic. Lines they sing together appear once, in the first singer's color. **Test vocal** plays both of them, and **Autoharmony** follows whoever has a harmony at that moment.
+
+Every part comes from the recording A leads. To borrow words from a different song, write a loop. A mic that sings a natural part is reserved for the whole song. `lead` is the main singer and `harmony` is the harmony that follows them, unless the recording has a part with that exact name. Use a unique playlist title or the full `playlist-…` ID.
+
+A take with named parts opens with **Autoharmony** on. Each singer is tuned to the song's key and gets the harmony that follows their own part. Giving the harmony to another singer leaves those targets in place, so turn **Autoharmony** down to **Autotune** on the lead's mic if you want only the live voice. See [three examples](examples/parts).
 
 ### Recording timing
 
@@ -107,15 +137,75 @@ On the provisioned Linux desk, `python3 linux-four/timing_library.py` rebuilds t
 
 ### Adjust the default robot sound
 
-The desk opens the default robot parts in **TAL Vocoder**. Red starts with the arp patch. Blue and Green use a brighter response patch. **Wet level** controls the vocoded return and **Source vocal** adds the original singer independently.
+The desk opens the default robot parts in **TAL Vocoder**. Red starts with the arp patch. Gold and Green use a brighter response patch. **Wet level** controls the vocoded return and **Source vocal** adds the original singer independently.
 
 | Mic | Wet level | Source vocal |
 | --- | ---: | ---: |
 | Red | 73% | 24% |
-| Blue | 71% | 26% |
+| Gold | 71% | 26% |
 | Green | 74% | 23% |
 
-For only the vocoded sound, turn **Source vocal** to 0%. Use either the **Robot mics** row or the mic window. The desk saves changes to the voice, TAL patch and levels for that version. The lead keeps its own settings. When TAL is unavailable the desk uses the built-in vocoder at the written blend and retains the TAL settings for later.
+For only the vocoded sound, turn **Source vocal** to 0%. Use the mic row in **Audio chains**. The desk remembers unscored voice, TAL patch and level choices locally for that version. The lead keeps its own settings. When TAL is unavailable the desk uses the built-in vocoder at the written blend and retains the TAL settings for later.
+
+### Give a performer a sound
+
+Put mic settings under `leads`, `sings`, `loops`, `loop` or `sing`. Use a reusable `sound` for several singers. In a duet, both singers get the shared settings. A singer's own settings take priority, even if written first.
+
+```oke
+sound Choir
+  voice = tal
+  hold_notes = on
+  tal.chorus = 100%
+  tal.ess = 40%
+  tal.eq[8] = +0.36
+
+C + D sing "to the window" ... in GetLow
+  carrier = "synth bass" + "synth pad" + "piano"
+  when arp rests
+  sound = Choir
+  C.tal.wet = 71%
+  C.tal.source = 31%
+  D.tal.wet = 74%
+  D.tal.source = 28%
+
+  at bar 3
+    delay = on
+    delay.time = 1/8
+    C.tal.source = 15%
+
+  at bar 5
+    delay = off
+```
+
+The first part's initial settings load before the first note so you can check the mic. Later entrances apply their settings at the pickup or downbeat. A simple assignment changes the control immediately. You can adjust it on **Audio chains** until another written change to that control. Moving a dial never edits the arrangement. Reopening a take reapplies its written settings. Unspecified controls keep their usual desk defaults and version recall.
+
+- `at start` uses the actual entrance. `at bar 3` counts bars from one within each continuous run of the part. Under `A leads` it counts from the start of the recording.
+- `at "words"` uses the first matching onset and `after "words"` uses the release. Add `#2` for the second match. A duet searches both singers' words. Choose bar cues on an interchangeable chant so a change of words can keep the same sound cues.
+- A cue absent in a short run is skipped. A cue missing from every run is an import error. Seeking and looping use the recording clock, independently of the head start on the lyric display. During playback, the desk applies changes on its next control update.
+- To share a sound, put the definition in `sounds.oke` and write `import Choir from "sounds.oke"` in place of the definition. The CLI looks beside the input file. Compose looks in the desk's `pieces` directory beside `session.json`. Import named definitions directly from a local file. A saved version retains the resolved settings even if the library changes.
+
+A named sound with `voice = tal` starts the plug-in from its factory patch. An individual `tal.ess` or EQ change adjusts just that control. TAL's return and source are independent sends. Use `tal.source = 0%` for a completely vocoded voice. The older `wet = 75%` still chooses the built-in blend. A scored voice needs carrier notes. A named singer such as `B sings Title.robot` can supply that part's own notes.
+
+#### Mic setting reference
+
+Use the same names under a sound, a part or a cue. A space before a unit is optional. Switches accept `on` and `off`. The importer checks the desk's ranges and reports errors by line.
+
+| Control | Settings and examples |
+| --- | --- |
+| Output | `volume = -3dB` or `volume = 80%` (0–200%), `mute = on`, `reverb = 20%` (0–65% or `off`), `width = 90%`, `lead = 70%`, `hold_notes = on` |
+| Voice | `voice = dry`, `autotune`, `autoharmony`, `vocoder`, `hold`, `tal`, `pitch`, `chord` (Rubber Band), `chord.tunelet` or `chord.chorale`. Also accepts a desk preset ID or a quoted Voice Changer name. |
+| Tuning | `engine = tunelet` or `rubberband`, `retune = 40ms`, `harmony_level = -4dB`, `harmony_pan = -30%`, `harmony_width = 60%`. `autoharmony = off` keeps tuning. `autotune = off` selects dry. |
+| Pitch shift | `pitch.shift = -3st`, `pitch.wet = 70%`, `pitch.formants = on` |
+| Chord Tune | `chord.sound = "Warm choir"`, `chord.wet = 90%`, `chord.voices = 3`, `chord.tone = +2dB`, `chord.detune = 5ct`, `chord.drive = 4dB`, `chord.formants = on` |
+| Classic vocoder | `vocoder.preset = "Tight speech"`, `vocoder.wet = 90%`, `vocoder.consonants = 60%`, `vocoder.attack = 5ms`, `vocoder.release = 40ms`, `vocoder.formant = -2st`, `vocoder.harmonics = 50%`, `vocoder.glide = 20ms` |
+| TAL levels | `tal.wet`, `tal.source`, `tal.output`, `tal.mod`, `tal.carrier`, `tal.ess`, `tal.release`, `tal.harmonics`, `tal.chorus`, `tal.compand`, `tal.pulse`, `tal.saw`, `tal.noise`, `tal.sub`, `tal.sub_octave`, `tal.portamento` and `tal.unknown` take percentages. |
+| TAL tone | `tal.eq[1]` through `tal.eq[11]`, `tal.pulse_fine`, `tal.saw_fine` and `tal.tune` take −1 to +1. `tal.pulse_tune` and `tal.saw_tune` take −12st to +12st or a raw percentage. |
+| TAL switches | `tal.voices = mono` or `poly`, `tal.sync = on`, `tal.bypass = off`, `tal.transpose = -1`, `0`, `+1` or `+2` octaves |
+| Dynamics | `gate = -60dB`, `limiter = -3dB` (both accept `off`), `compressor = on`, `compressor.threshold = -14dB`, `compressor.ratio = 4:1`, `compressor.attack = 8ms`, `compressor.release = 100ms`, `compressor.max_lift = 12dB`, `compressor.room_floor = -66dB` |
+| Pulse | `pulse = on`, `pulse.depth = 80%`, `pulse.length = 50%`, `pulse.blend = 90%`, `pulse.tone = 45%`, `pulse.echo = 60%` |
+| Delay | `delay = on`, `delay.feedback = 30%`, `delay.mix = 20%`, `delay.time = 1/8`. Time accepts `1/32`, `1/16`, `1/8`, `1/8.`, `1/4` and `1/2`. |
+
+Solo, test inputs, hardware routing and calibration remain local to the desk. Ramps, custom live sliders and recording knob movements remain outside the current importer.
 
 ### Switch chants on the desk
 
@@ -125,7 +215,7 @@ Import [Dreams](examples/arp/fleetwood-mac-dreams.oke) once on a machine with th
 scripts/karaoke-playground-4 --import-oke examples/arp/fleetwood-mac-dreams.oke --name "Arp · Chant"
 ```
 
-Choose **Red chant** beside the tempo. With test vocals on, use **Auto** or **Extracted** for Red to hear the recorded part. With them off, sing the chosen words live. The carrier, Gold lead, other mics and transport stay in place.
+Choose **Red chant**. Switch on Red’s test vocal to hear the recorded part. With them off, sing the chosen words live. The carrier, Blue lead, other mics and transport stay in place.
 
 - While paused, switching changes the whole take, including earlier cues.
 - During playback, Red finishes the passes already cued. The new chant starts at its next complete entrance. There may be a rest. If no entrance remains, pause to change the whole take.
@@ -149,13 +239,13 @@ B loops $Chant
 
 The picker uses `align downbeat` and counts complete periods in active carrier bars. A shorter phrase leaves a rest. If a phrase would run past its next pickup, lengthen the period or specify `overflow = fit_period` to speed up the entire phrase without changing its pitch. The test recording and displayed words follow the same timing. Changing chants keeps the [robot sound](#adjust-the-default-robot-sound).
 
-Use `during = bars 53..60` under a loop to restrict it to those carrier bars. This range counts from **one**, includes both ends and counts an initial partial bar. In Titanium, Blue and Green trade calls over a different carrier in that window. Each accent follows the measured bar, leaving room for the other singer's held vowel.
+Use `during = bars 53..60` under a loop to restrict it to those carrier bars. This range counts from **one**, includes both ends and counts an initial partial bar. In Titanium, Gold and Green trade calls over a different carrier in that window. Each accent follows the measured bar, leaving room for the other singer's held vowel.
 
-For playlist backings, `meter = 4/4` groups the detected beats in fours, interpolating missing beats and following the performed timing. `lyrics = off` leaves Gold silent for an instrumental such as Inspector Norse. For a recording with corrected cues, the importer reads `editions/<recording-id>.json` beside the Song Builder database. It checks the recording ID, revision and timed rows and saves them with the version. Without a correction it uses the library's original cues.
+For playlist backings, `meter = 4/4` groups the detected beats in fours, interpolating missing beats and following the performed timing. `lyrics = off` leaves Blue silent for an instrumental such as Inspector Norse. For a recording with corrected cues, the importer reads `editions/<recording-id>.json` beside the Song Builder database. It checks the recording ID, revision and timed rows and saves them with the version. Without a correction it uses the library's original cues.
 
 ### Keep the backing and lead continuous
 
-Under `A leads`, set `drums` and `guide` gains in dB. In the arp examples, `drums = -10 dB` and `backing = full -16 dB` keep the original accompaniment under the robot mics, with the drums 6 dB louder. **Stripped** keeps only the drums under the singers. The accompaniment level must be at or below the drum level. The isolated lead plays continuously on Gold when test vocals are on.
+Under `A leads`, set `drums` and `guide` gains in dB. In the arp examples, `drums = -10 dB` and `backing = full -16 dB` keep the original accompaniment under the robot mics, with the drums 6 dB louder. **Stripped** keeps only the drums under the singers. The accompaniment level must be at or below the drum level. The isolated lead plays continuously on Blue when test vocals are on.
 
 The older Sweet Dreams file uses three optional instructions for a sparse drum stem and unreliable line edits. Its `backing bars` and `continuous guide` anchors still count from **zero**. Choose either a full accompaniment or selected backing bars.
 

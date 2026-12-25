@@ -118,6 +118,8 @@ class Library:
                         or not isinstance(meters,dict) or not all(isinstance(v,str) for v in meters.values())):
                     raise ValueError("Invalid edit")
                 review = dict(bars=bars, meters=meters)
+                if "evenBars" in edit:
+                    review["evenBars"] = edit["evenBars"]
                 history = [*record.get("history",[]),record["review"]][-12:]
             updated = recompute(record, identity, playlist, review)
             if history:

@@ -185,6 +185,10 @@ def analyze(seconds, accepted, identity, observation, peaks, *, legacy=False, re
     confirmed = set(review.get("approved", []))
     if not set(meters).issubset({str(i) for i in range(len(grid)-1)}) or not confirmed.issubset(range(len(grid)-1)):
         raise ValueError("Invalid bar number")
+    even = review.get("evenBars", [])
+    if not isinstance(even, list) or any(type(i) is not int or not meters.get(str(i)) for i in even):
+        raise ValueError("Even spacing requires a reviewed meter for each bar")
+    even = set(even)
     pulse, starts, status, meter = [grid[0]], [0], [], []
     lengths = np.diff(grid)
     drifts = drifting(grid, beats, peaks) if legacy else []
@@ -198,7 +202,10 @@ def analyze(seconds, accepted, identity, observation, peaks, *, legacy=False, re
         if a < original[0] or b > original[-1]:
             label = "edge"
         elif len(actual) == n-1 and (not len(actual) or max(abs(actual-ideal[1:-1])) <= min(.085, (b-a)/n*.22)):
-            points = np.r_[a, actual, b]
+            # A steady count can outlast the drums. Only an explicit review
+            # overrides plausible detections inside the bar.
+            if i not in even:
+                points = np.r_[a, actual, b]
             if any(e["start"] <= a and b <= e["end"] for e in edits):
                 label = "repaired"
         elif len(actual) in (n-2, n) and i and i+1 < len(lengths) and (

@@ -31,6 +31,9 @@ case ${1:-} in
     --timing)
         suite=(test_recording_timing)
         evidence=build/evidence/recording-timing ;;
+    --song-parts)
+        suite=(test_song_parts)
+        evidence=build/evidence/song-parts ;;
     --vocal-leads)
         scripts/install-pitch-model
         suite=(test_distinct_vocal_leads test_backing_harmonies.LiveHarmonies.test_import_splits_the_actual_backing_stem_at_the_change_of_lyrics)
@@ -40,7 +43,7 @@ case ${1:-} in
         evidence=build/evidence/vocal-leads
         export KARAOKE_VOCAL_LEADS="$work/lead-charts" ;;
     *)
-        suite=(song_builder_desk_native_test song_voice_test test_audio_routing)
+        suite=(song_builder_desk_native_test test_song_parts song_voice_test test_audio_routing)
         evidence=build/evidence/song-builder ;;
 esac
 mkdir -p "$evidence"

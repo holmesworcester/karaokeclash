@@ -145,6 +145,10 @@ run = "bash scripts/test-song-builder-desk --timing"
 description = "Build the native mixer and perform a saved web arrangement in a private GTK desk with synthetic mic input"
 run = "bash scripts/test-song-builder-desk"
 
+[tasks.test-song-parts]
+description = "Sing the named parts of one recording from .oke and measure each mic's harmony, tuning and robot notes"
+run = "bash scripts/test-song-builder-desk --song-parts"
+
 [tasks.test-song-page-mockups]
 description = "Build the Blue picker mockups and exercise their real recording and mic options in Chromium"
 run = "bash scripts/test-song-page-mockups"

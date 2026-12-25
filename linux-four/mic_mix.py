@@ -1,11 +1,8 @@
-"""Performance faders and linked controls for the four independent compressors."""
+"""Five-channel performance dock: Backing + 4 mics with previews, faders, mutes, solos and test vocals."""
 from gi.repository import Gdk, GObject, Gtk
 
-from audio import PARAMS
 from audience import BACKING_BACKGROUND, BackingPane, MIC_COLORS, MIC_NAMES, PANE_BACKGROUNDS, Pane
-from dial import Dial
 from mic_fader import LevelFader, MicFader, MuteButton, SoloButton
-from performance_controls import COMP, CONTROLS, DYNAMICS
 
 
 COMPRESSOR_FIELDS = (
@@ -18,37 +15,25 @@ BACKING_COLOR = 0x808080
 
 
 def test_vocal_button(lane, control):
-    """A persistent shortcut for the same test input as the mic setup window."""
+    """Compact 5-bar waveform toggle for extracted test vocals on a mic or all mics."""
     button = Gtk.ToggleButton(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
     button.set_name(control.get_name())
     button.midi_origin = control
-    title = f"{MIC_NAMES[lane]} mic · Test vocal"
+    title = "All test vocals" if lane is None else f"{MIC_NAMES[lane]} mic · Test vocal"
     button.get_accessible().set_name(title)
     button.set_tooltip_text(title)
     icon = Gtk.DrawingArea()
-    icon.set_size_request(15, 13)
+    icon.set_size_request(14, 13)
 
     def draw(widget, cr):
         color = button.get_style_context().get_color(button.get_state_flags())
         cr.set_source_rgba(color.red, color.green, color.blue, color.alpha)
-        cr.set_line_width(1.25)
-        cr.move_to(4.5, 10)
-        cr.line_to(4.5, 12)
-        cr.move_to(2.5, 12)
-        cr.line_to(6.5, 12)
-        cr.move_to(1, 5.5)
-        cr.curve_to(1, 11.5, 8, 11.5, 8, 5.5)
-        cr.stroke()
-        cr.set_line_width(3.6)
+        cr.set_line_width(1.5)
         cr.set_line_cap(1)
-        cr.move_to(4.5, 2.5)
-        cr.line_to(4.5, 5.7)
+        for x, y0, y1 in ((2.0, 5.1, 7.9), (4.6, 2.7, 10.3), (7.1, 4.2, 8.8), (9.6, 2.0, 11.0), (12.1, 4.9, 8.1)):
+            cr.move_to(x, y0)
+            cr.line_to(x, y1)
         cr.stroke()
-        cr.move_to(10, 3)
-        cr.line_to(15, 6.5)
-        cr.line_to(10, 10)
-        cr.close_path()
-        cr.fill()
 
     icon.connect("draw", draw)
     button.add(icon)
@@ -113,7 +98,8 @@ def backing_strip(desk):
     solo = desk.backing_solo = SoloButton(BACKING_COLOR, "backing.solo", "Solo backing")
     solo.set_tooltip_text("Solo the instrumental. Hold Ctrl or Shift to solo more than one.")
     solo.set_active(desk.session.get("backing_solo") is True)
-    return fader_strip("Backing", BACKING_COLOR, volume, mute, solo, bg=BACKING_BACKGROUND)
+    test_all = desk.backing_test_all = test_vocal_button(None, desk.test.all_button)
+    return fader_strip("Backing", BACKING_COLOR, volume, mute, solo, bg=BACKING_BACKGROUND, test=test_all)
 
 
 class MicMix(Gtk.Box):
@@ -133,7 +119,6 @@ class MicMix(Gtk.Box):
         self.mutes = []
         self.solos = []
         self.solo = None
-        self.setup_buttons = []
         self.test_buttons = []
         for lane, name in enumerate(MIC_NAMES):
             strip = desk.strips[lane]
@@ -144,12 +129,6 @@ class MicMix(Gtk.Box):
             solo = SoloButton(MIC_COLORS[lane], f"mic.{lane + 1}.solo", name + " mic solo")
             solo.set_tooltip_text(f"Solo {name} mic. Hold Ctrl or Shift to solo more than one.")
             solo.set_active(strip.get("mic_solo") is True)
-            # Keep the mic.<n>.setup MIDI/automation action available cleanly.
-            setup = Gtk.Button(label="…")
-            setup.set_name(f"mic.{lane + 1}.setup")
-            setup.get_accessible().set_name(name + " mic setup")
-            setup.connect("clicked", lambda _, i=lane: desk.mic_setups[i].present())
-            self.setup_buttons.append(setup)
             preview = Pane(desk, lane)
             self.previews.append(preview)
             test = test_vocal_button(lane, desk.test.buttons[lane])
@@ -170,58 +149,6 @@ class MicMix(Gtk.Box):
             mute.connect("toggled", lambda _: self.apply_mix(save=True))
         for solo in (desk.backing_solo, *self.solos):
             solo.connect("toggled", self.on_solo)
-
-        self.shared = grid = Gtk.Grid(column_spacing=5, row_spacing=1, column_homogeneous=True)
-        self.compression = {}
-        self.dynamics = {}
-        enable = Gtk.CheckButton(label="Compress all mics")
-        grid.attach(enable, 0, 0, 3, 1)
-        grid.attach(desk.test.all_button, 3, 0, 2, 1)
-        enable.set_name("mic.all.compressor.enabled")
-        self.compression["enabled"] = enable
-        link_mics(enable, [strip["enabled"] for strip in desk.compressor_controls])
-        reset = Gtk.Button(label="Calibrated defaults")
-        reset.set_name("mic.all.reset_dynamics")
-        reset.set_tooltip_text("Reset compressor, room floor, gate and limiter on all four mics to calibrated 100% defaults.")
-        reset.connect("clicked", lambda _: self.reset_dynamics())
-        grid.attach(reset, 5, 0, 3, 1)
-
-        # These dials are the persistent MIDI targets. The performance bank displays
-        # a face on the same adjustment for each control the version calls for.
-        reverb = [rack.bindings["reverb"][2].__self__ for rack in desk.preset_controls[:3]]
-        self.backing = {}
-        self.backing_mics = (1, 2, 3)
-        self.backing_refresh = []
-        for pos, ((key, unit), (_, _, lo, hi, neutral)) in enumerate(zip(COMPRESSOR_FIELDS, COMP)):
-            label = PARAMS[8 + pos][0]
-            dial = Dial("All mics compressor " + label, lo, hi, neutral, neutral, unit)
-            dial.set_name("mic.all.compressor." + key)
-            grid.attach(Gtk.Label(label=label), pos, 1, 1, 1)
-            grid.attach(dial, pos, 2, 1, 1)
-            widgets = [strip[key] for strip in desk.compressor_controls]
-            self.compression[key] = dial
-            link_mics(dial, widgets)
-            self.add_backing("compressor." + key, widgets[:3], unit, pos + 1)
-        for offset, (key, title, lo, hi, neutral, off) in enumerate(DYNAMICS):
-            col = len(COMPRESSOR_FIELDS) + offset
-            short = title.removesuffix(" dB")
-            dial = Dial("All mics " + short.lower(), lo, hi, neutral, neutral, " dB",
-                        formatter=lambda v, off=off: "Off" if v == off else f"{v:.0f} dB")
-            dial.set_name("mic.all." + key)
-            grid.attach(Gtk.Label(label=short), col, 1, 1, 1)
-            grid.attach(dial, col, 2, 1, 1)
-            widgets = [strip[key] for strip in desk.dynamics_controls]
-            self.dynamics[key] = dial
-            link_mics(dial, widgets)
-        self.add_backing("reverb", reverb, "%", 0)
-        grid.show_all()
-
-    def reset_dynamics(self):
-        self.compression["enabled"].set_active(True)
-        for key, _, _, _, default in COMP:
-            self.compression[key].set_value(default)
-        for key, _, _, _, default, _ in DYNAMICS:
-            self.dynamics[key].set_value(default)
 
     def solo_mic(self, lane):
         """Temporarily isolate one mic with backing, preserving the dock solo group."""
@@ -273,64 +200,3 @@ class MicMix(Gtk.Box):
 
         if save:
             desk.save()
-
-    def add_backing(self, key, widgets, unit, column):
-        ident = "mic.backing." + key
-        title, lo, hi, neutral = CONTROLS[ident]
-        dial = Dial(title, lo, hi, neutral, neutral, unit)
-        dial.set_name(ident)
-        dial.set_no_show_all(True)
-        self.shared.attach(dial, column, 3, 1, 1)
-        self.backing[key] = dial
-        def members():
-            return [widgets[mic-1] for mic in self.backing_mics]
-        self.backing_refresh.append(link_mics(dial, widgets, members))
-
-    def set_backing_mics(self, mics):
-        if mics == self.backing_mics:
-            return
-        self.backing_mics = mics
-        for refresh in self.backing_refresh:
-            refresh()
-
-
-def link_mics(shared, widgets, members=None):
-    toggle = isinstance(shared, Gtk.ToggleButton)
-    read = Gtk.ToggleButton.get_active if toggle else Gtk.Range.get_value
-    write = Gtk.ToggleButton.set_active if toggle else Gtk.Range.set_value
-    signal = "toggled" if toggle else "value-changed"
-    updating = False
-
-    def refresh(*_):
-        if updating:
-            return
-        targets = members() if members else widgets
-        shared.set_sensitive(bool(targets))
-        if not targets:
-            return
-        first, *others = [read(w) for w in targets]
-        with shared.handler_block(handler):
-            write(shared, first)
-        mixed = any(v != first for v in others)
-        if toggle:
-            shared.set_inconsistent(mixed)
-        else:
-            shared.mixed = mixed
-
-    def apply(value):
-        nonlocal updating
-        updating = True
-        try:
-            for target in (members() if members else widgets):
-                write(target, value)
-        finally:
-            updating = False
-        refresh()
-
-    handler = shared.connect(signal, lambda w: apply(read(w)))
-    if not toggle:
-        shared.linked_write = apply
-    for target in widgets:
-        target.connect(signal, refresh)
-    refresh()
-    return refresh

@@ -33,7 +33,8 @@ audio{max-width:100%;height:41px;flex:1;min-width:210px}.row+.row{margin-top:8px
 <div class="row"><button id="listen" class="primary">Hear source</button><audio controls id="audio" preload="none"></audio></div>
 <div class="tools"><b>Adjust a bar line</b><p class="note">Select a point on the timeline or enter seconds. Move and remove act on the gold line at the start of the selected bar.</p>
 <div class="row"><label>Cursor <input type="number" min="0" step=".01" id="cursor"></label><button id="move">Move start</button><button id="insert">Insert bar line</button><button id="remove">Remove start</button></div>
-</div><div class="tools"><b>Confirm meter for this passage</b><p class="note">Each written beat gets an equal subdivision when measured beats are missing. Use the source to check the count first.</p>
+</div><div class="tools"><b>Confirm meter for this passage</b><p class="note">Check the count against the recording. For a steady pulse, you can override the detected beats between bar lines.</p>
+<div class="row"><label><input type="checkbox" id="even"> Space beats evenly within each selected bar</label></div>
 <div class="row"><select id="meter" aria-label="Meter"><option>4/4</option><option>3/4</option><option>6/8</option><option>2/4</option><option>5/4</option><option>7/8</option><option>9/8</option><option>12/8</option></select>
 <label>for <input id="span" type="number" min="1" value="1"> bars</label><button id="approve">Mark verified</button></div></div>
 <div class="tools row"><button class="primary" id="save" disabled>Save timing</button><button id="clear" disabled>Discard</button><button id="undo" disabled>Undo last save</button></div>
@@ -62,7 +63,7 @@ async function json(url,opts){
 }
 function init(){
  dirty=false
- edit={bars:[...data.accepted],meters:{...data.review.meters}}
+ edit={bars:[...data.accepted],meters:{...data.review.meters},evenBars:[...(data.review.evenBars||[])]}
  $('undo').disabled=!data.history?.length
  $('save').disabled=$('clear').disabled=true
 }
@@ -118,6 +119,7 @@ function select(i){
  $('status').textContent=data.meter[bar]||({jump:'Check speed',count:'Check count',drift:'Possible drift',verified:'Verified',edge:'Extended',interpolated:'Interpolated',steady:'Regular pulse',repaired:'Repaired'}[data.status[bar]])
  $('status').className='flag'+(bad(data.status[bar])?' bad':'')
  $('cursor').value=a.toFixed(4)
+ $('even').checked=edit.evenBars.includes(bar)
  if(data.meter[bar])$('meter').value=data.meter[bar]
  let count=data.detected.filter(t=>t>=a&&t<b).length
  let bpm=(60*(data.starts[bar+1]-data.starts[bar])/(b-a)).toFixed(1)
@@ -143,17 +145,25 @@ async function change(op){
  if(op==='approve'){
   let n=Number($('span').value)
   if(!Number.isInteger(n)||n<1||bar+n>data.status.length||i<0||i+n>=edit.bars.length)return note('Choose a range inside the measured bars.')
-  for(let j=bar;j<bar+n;j++)edit.meters[j]=$('meter').value
+  edit.evenBars=edit.evenBars.filter(j=>j<bar||j>=bar+n)
+  for(let j=bar;j<bar+n;j++){
+   edit.meters[j]=$('meter').value
+   if($('even').checked)edit.evenBars.push(j)
+  }
  }else if(['move','insert','remove'].includes(op)){
   if(i<0||(!i&&op!=='insert')||i>=edit.bars.length-1)return note('Both outer anchors stay fixed.')
   if(op==='insert')i++
   if(op!=='remove'&&(!Number.isFinite(t)||t<edit.bars[i-1]+.18||t>edit.bars[i+(op==='move'?1:0)]-.18))return note('Choose a point between the neighboring bars, at least 180 ms from each.')
   edit.bars.splice(i,op==='insert'?0:1,...(op==='remove'?[]:[t]))
   let lead=entry.playlist?Math.ceil(edit.bars[0]/(edit.bars[1]-edit.bars[0])):0
-  edit.meters={}
+  edit.meters={};edit.evenBars=[]
+  const even=new Set(before.evenBars)
   for(let [k,v] of Object.entries(before.meters)){
    let index=edit.bars.indexOf(data.bars[k])
-   if(index>=0&&edit.bars[index+1]===data.bars[Number(k)+1])edit.meters[index+lead]=v
+   if(index>=0&&edit.bars[index+1]===data.bars[Number(k)+1]){
+    edit.meters[index+lead]=v
+    if(even.has(Number(k)))edit.evenBars.push(index+lead)
+   }
   }
  }
  if(['move','insert','remove','approve'].includes(op)){

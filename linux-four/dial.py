@@ -12,14 +12,15 @@ from gi.repository import Gtk, Gdk, Atk, GObject, Pango, PangoCairo
 class Dial(Gtk.Scale):
     mixed = GObject.Property(type=bool, default=False)
 
-    def __init__(self, name, lo, hi, value, default, unit, *, step=1, formatter=None, performance=False):
+    def __init__(self, name, lo, hi, value, default, unit, *, step=1, formatter=None, performance=False, mini=False):
         adjustment = Gtk.Adjustment(
             value=value, lower=lo, upper=hi, step_increment=step, page_increment=min(hi-lo, 5*step)
         )
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adjustment)
         self.set_draw_value(False)
         self.performance = performance
-        self.set_size_request(*((46, 38) if performance else (44, 36)))
+        self.mini = mini
+        self.set_size_request(*((38, 25) if mini else (46, 38) if performance else (44, 36)))
         self.linked_write = None
         self.set_can_focus(True)
         self.default, self.unit, self.origin = default, unit, None
@@ -99,8 +100,8 @@ class Dial(Gtk.Scale):
     def do_draw(self, ctx):
         # Flat Ableton Live 11/12 hollow-ring knob with value tucked into the 270deg arc gap.
         w = self.get_allocated_width()
-        radius = 11.0
-        x, y = w / 2, radius + 3.0
+        radius = 7.2 if self.mini else 11.0
+        x, y = w / 2, radius + (2.0 if self.mini else 3.0)
         value = self.get_value()
         bounds = self.get_adjustment()
         span = max(1e-12, bounds.get_upper() - bounds.get_lower())
@@ -108,7 +109,7 @@ class Dial(Gtk.Scale):
         start, extent = 0.75 * math.pi, 1.5 * math.pi
         color = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
         dark = color.red > .6
-        ctx.set_line_width(1.8)
+        ctx.set_line_width(1.5 if self.mini else 1.8)
         ctx.set_line_cap(0)
         ctx.set_source_rgb(.33, .35, .36) if dark else ctx.set_source_rgb(.74, .76, .74)
         ctx.arc(x, y, radius, start, start + extent)
@@ -119,16 +120,16 @@ class Dial(Gtk.Scale):
             ctx.stroke()
         a = start + extent * ratio
         ctx.set_source_rgb(.94, .93, .92) if dark else ctx.set_source_rgb(.15, .18, .18)
-        ctx.set_line_width(1.7)
+        ctx.set_line_width(1.4 if self.mini else 1.7)
         ctx.set_line_cap(1)
-        ctx.move_to(x + 1.5 * math.cos(a), y + 1.5 * math.sin(a))
-        ctx.line_to(x + (radius - 1.2) * math.cos(a), y + (radius - 1.2) * math.sin(a))
+        ctx.move_to(x + 1.2 * math.cos(a), y + 1.2 * math.sin(a))
+        ctx.line_to(x + (radius - 1.1) * math.cos(a), y + (radius - 1.1) * math.sin(a))
         ctx.stroke()
         layout = self.create_pango_layout(self.value_text(value))
-        font = Pango.FontDescription.from_string("Inter, sans-serif 7.5")
+        font = Pango.FontDescription.from_string("Inter, sans-serif 6.6" if self.mini else "Inter, sans-serif 7.5")
         layout.set_font_description(font)
         text_width, _ = layout.get_pixel_size()
-        ctx.move_to((w - text_width) / 2, y + radius - 2.5)
+        ctx.move_to((w - text_width) / 2, y + radius - (2.2 if self.mini else 2.5))
         if dark:
             ctx.set_source_rgb(.68, .70, .69)
         else:

@@ -25,9 +25,10 @@ class MicEffects(unittest.TestCase):
         self.enterContext(patch.object(DeskAudio, "resources"))
         desk = Desk()
         self.addCleanup(desk.window.destroy)
-        desk.mic_mix.compression["enabled"].set_active(False)
-        desk.mic_mix.dynamics["gate_db"].set_value(-80)
-        desk.mic_mix.dynamics["limiter_db"].set_value(0)
+        for lane in range(4):
+            desk.compressor_controls[lane]["enabled"].set_active(False)
+            desk.dynamics_controls[lane]["gate_db"].set_value(-80)
+            desk.dynamics_controls[lane]["limiter_db"].set_value(0)
         for i in range(2):
             desk.vocal_modes[i].set_active_id("off")
             desk.audio.call("live", i, 1)
@@ -46,16 +47,15 @@ class MicEffects(unittest.TestCase):
             np.testing.assert_array_equal(left, right)
             return left - signals[1]
 
-        pane = desk.preset_controls[0]
         np.testing.assert_allclose(render(), signals[0]*1.5, atol=1.e-7)
-        pane.set_control("gate_db", -40)
+        desk.dynamics_controls[0]["gate_db"].set_value(-40)
         gated = render()
         np.testing.assert_allclose(gated[:9500], 0, atol=1.e-7)
         np.testing.assert_allclose(gated[10500:19200], signals[0, 10500:19200]*1.5, atol=1.e-7)
         np.testing.assert_allclose(gated[-4800:], 0, atol=1.e-7)
-        pane.set_control("limiter_db", -20)
+        desk.dynamics_controls[0]["limiter_db"].set_value(-20)
         self.assertAlmostEqual(np.abs(render()).max(), .1, places=6)
-        desk.mic_mix.compression["enabled"].set_active(True)
+        desk.compressor_controls[0]["enabled"].set_active(True)
         signals[1].fill(0)
         self.assertAlmostEqual(np.abs(render()).max(), .1, places=6)
         desk.flush()

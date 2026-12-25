@@ -259,15 +259,13 @@ class OkeComposeView(Gtk.Box):
         self.new_btn = _icon_button("compose.new", "New", _draw_new_icon)
         self.new_btn.connect("clicked", self._new_piece)
         self.save_btn = _icon_button("compose.save", "Save", _draw_save_icon)
+        self.save_btn.set_tooltip_text("Save (Ctrl+S) · Save as (Ctrl+Shift+S)")
         self.save_btn.get_style_context().add_class("primary")
         self.save_btn.connect("clicked", self._save_piece)
-        self.save_as_btn = _icon_button("compose.save_as", "Save as…", _copy)
-        self.save_as_btn.connect("clicked", self._save_as)
         self._corner_spacer = Gtk.Box()
         bar3.pack_start(self.piece_name, True, True, 4)
         bar3.pack_end(self._corner_spacer, False, False, 0)
         bar3.pack_end(self.save_btn, False, False, 1)
-        bar3.pack_end(self.save_as_btn, False, False, 1)
         bar3.pack_end(self.new_btn, False, False, 1)
         col3.pack_start(bar3, False, False, 0)
 
@@ -373,8 +371,8 @@ class OkeComposeView(Gtk.Box):
             self.arrangements = arrangements
             self.originals_btn.set_active(not arrangements)
             self.arrangements_btn.set_active(arrangements)
-            lib.title_column.set_title("Arrangement" if arrangements else "Song")
-            lib.artist_column.set_title("Source" if arrangements else "Artist")
+            lib.title_column.set_title("Source" if arrangements else "Song")
+            lib.artist_column.set_title("Arrangement" if arrangements else "Artist")
             query, key, offset, self._related = self._modes.get(arrangements, ("", None, 0, None))
             if related:
                 query, key, offset, self._related = self.desk.songs[related]["title"], None, 0, related
@@ -542,7 +540,7 @@ class OkeComposeView(Gtk.Box):
 
         def reset_label():
             if not self.desk.closed:
-                self.save_btn.set_tooltip_text("Save")
+                self.save_btn.set_tooltip_text("Save (Ctrl+S) · Save as (Ctrl+Shift+S)")
                 self.save_btn.get_style_context().remove_class("saved")
             return False
         GLib.timeout_add(1100, reset_label)
@@ -580,7 +578,9 @@ class OkeComposeView(Gtk.Box):
         piece = self._piece
         try:
             import oke
-            lead, charts, loops, settings = oke.parse(text)
+            from desk import STATE
+            directory = STATE.parent / "pieces"
+            lead, charts, loops, settings = oke.parse(text, directory=directory)
             if not (charts or loops or settings):
                 song = self.catalog.resolve(lead)
                 if song is None:
@@ -594,7 +594,7 @@ class OkeComposeView(Gtk.Box):
         # and never launch an obsolete request after another selection or edit.
         d.info = "Preparing arrangement…"
         request = d.builder_request
-        job = self._pending = d.pool.submit(oke.save_text, text, title, desk_render=True)
+        job = self._pending = d.pool.submit(oke.save_text, text, title, desk_render=True, directory=directory)
 
         def ready():
             if d.closed or self._pending is not job:

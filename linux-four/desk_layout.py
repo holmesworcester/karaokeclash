@@ -1,9 +1,6 @@
 """Two-screen Ableton-style operator desk: persistent 5-channel dock + Audio Chains / .oke Compose."""
-import math
+from gi.repository import Gtk, Pango
 
-from gi.repository import Gdk, Gtk, Pango
-
-from audience import MIC_NAMES
 from chant_choice import ChantChoice
 from device_chain import AudioChainsView
 from mic_mix import MicMix
@@ -29,6 +26,22 @@ def skin(window):
       #performance-desk button:checked {background-color:#475153;color:#ffffff;}
       #performance-desk label {color:inherit;}
       #performance-desk separator {background:#424647;min-width:1px;min-height:1px;}
+
+      /* Classy auto-hiding dark overlay scrollbars everywhere on the desk */
+      #performance-desk scrollbar, popover.chain-pop scrollbar {
+        background-color:transparent;border:0;box-shadow:none;background-image:none;
+        -GtkScrollbar-has-backward-stepper:false;-GtkScrollbar-has-forward-stepper:false;}
+      #performance-desk scrollbar trough, popover.chain-pop scrollbar trough {
+        background-color:transparent;border:0;box-shadow:none;background-image:none;margin:0;padding:0;}
+      #performance-desk scrollbar slider, popover.chain-pop scrollbar slider {
+        background-color:rgba(255,255,255,0.22);border:0;border-radius:99px;margin:2px;
+        min-width:4px;min-height:4px;box-shadow:none;background-image:none;}
+      #performance-desk scrollbar slider:hover, popover.chain-pop scrollbar slider:hover {
+        background-color:rgba(255,255,255,0.42);}
+      #performance-desk scrollbar slider:active, popover.chain-pop scrollbar slider:active {
+        background-color:rgba(244,180,109,0.75);}
+      #performance-desk scrolledwindow junction, popover.chain-pop scrolledwindow junction {
+        background-color:transparent;border:0;}
 
       /* Top-right pinned corner tools (no global top bar) */
       #performance-desk #desk-transport {background-color:#3b3f40;border-left:1px solid #2b2f30;padding:0 5px;min-height:30px;}
@@ -65,6 +78,7 @@ def skin(window):
       #performance-desk .chain-dev.drop-before {border-left:2px solid #f4b46d;}
       #performance-desk .chain-dev.drop-after {border-right:2px solid #f4b46d;}
       #performance-desk .dev-head, #performance-desk .dev-head-ev {background-color:#3e4243;}
+      #performance-desk .dev-head box, #performance-desk .dev-head spinner {background-color:transparent;}
       #performance-desk .dev-head {min-height:21px;padding:0 5px;border-bottom:1px solid #292c2d;}
       #performance-desk .dev-title {font-size:10.5px;font-weight:600;color:#e8ebe9;}
       #performance-desk .fold-name {font-size:10px;font-weight:500;color:#c9cecb;}
@@ -72,6 +86,26 @@ def skin(window):
       #performance-desk .dev-body {background-color:#353839;padding:4px 8px 3px;}
       #performance-desk .dev-opts {background-color:#353839;padding-right:6px;border-right:1px solid #444849;}
       #performance-desk .knob-cap {font-size:9.5px;color:#c5cac8;}
+      #performance-desk .knob-cap-mini {font-size:8.5px;color:#b8bfbd;}
+
+      /* Device header micro buttons (reset + hover-only remove + GPU error dot) */
+      #performance-desk .dev-head button.dev-icon-btn {min-width:16px;min-height:16px;padding:0 2px;
+        background-color:transparent;border:0;color:#9ea5a3;font-size:11px;}
+      #performance-desk .dev-head button.dev-icon-btn:hover {background-color:#52585a;color:#ffffff;}
+      #performance-desk .dev-head button.dev-close {min-width:15px;min-height:16px;padding:0 2px;
+        background-color:transparent;border:0;color:#b4bab8;font-size:11.5px;opacity:0;}
+      #performance-desk .chain-dev:hover .dev-head button.dev-close,
+      #performance-desk .dev-head button.dev-close:hover {opacity:0.92;}
+      #performance-desk .dev-head button.dev-close:hover {background-color:#545a5c;color:#ffffff;}
+      #performance-desk .dev-head .gpu-err-dot {min-width:8px;min-height:8px;border-radius:99px;
+        background-color:#e05555;border:1px solid #6b2222;}
+
+      /* Inline TAL Vocoder sections */
+      #performance-desk .tal-sep {background:#464b4c;min-width:1px;}
+      #performance-desk button.tal-pill {min-height:16px;min-width:44px;padding:0 4px;font-size:9px;
+        background-color:#292c2d;color:#d6dad8;border:1px solid #424748;}
+      #performance-desk button.tal-pill:hover {background-color:#444a4b;color:#ffffff;}
+      #performance-desk button.tal-pill:checked {background-color:#f4b46d;color:#17191a;border-color:#815926;}
 
       /* Ableton amber power dot */
       #performance-desk button.pwr-dot {min-width:10px;min-height:10px;padding:0;border-radius:99px;
@@ -94,12 +128,23 @@ def skin(window):
         border:1px dashed #45494a;color:#b4bab8;font-size:14px;}
       #performance-desk button.chain-add:hover {background-color:#3a3f40;color:#ffffff;border-color:#686e70;}
 
-      /* Chain popovers */
+      /* Chain & Audio I/O flat dark popovers */
       popover.chain-pop, popover.chain-pop box, popover.chain-pop viewport {background-color:#242728;color:#f2f2eb;}
       popover.chain-pop button.chain-menu-item {background-color:transparent;border:0;padding:4px 8px;font-size:11.5px;color:#f2f2eb;}
       popover.chain-pop button.chain-menu-item:hover {background-color:#3c4142;}
       popover.chain-pop button.chain-menu-item.current {background-color:#424a4b;}
       popover.chain-pop .menu-sub {color:#9aa2a0;font-size:10.5px;}
+      popover.audio-io-pop {border:1px solid #3c4041;border-radius:0;box-shadow:none;}
+      popover.audio-io-pop label {color:#c5cac8;font-size:11px;}
+      popover.audio-io-pop separator {background:#383c3d;min-height:1px;}
+      popover.audio-io-pop combobox button.combo {background-image:none;background-color:#2d3132;color:#f0eeea;
+        border:1px solid #3f4445;border-radius:0;box-shadow:none;min-height:22px;padding:1px 6px;font-size:11px;}
+      popover.audio-io-pop combobox button.combo:hover {background-color:#3b4041;}
+      popover.audio-io-pop .buf-seg {background-color:#191b1c;border:1px solid #323637;padding:2px;}
+      popover.audio-io-pop .buf-seg button {background-image:none;background-color:transparent;border:0;
+        border-radius:0;box-shadow:none;color:#8c9391;min-height:20px;padding:0 8px;font-size:11px;}
+      popover.audio-io-pop .buf-seg button:hover {background-color:#2d3132;color:#e0e4e2;}
+      popover.audio-io-pop .buf-seg button:checked {background-color:#5a6163;color:#ffffff;}
 
       /* Compose screen (3 columns: sortable SongLibrary | raw read-only .oke | .oke editor) */
       #performance-desk .compose-grid {background-color:#17191a;}
@@ -148,7 +193,6 @@ def skin(window):
         background-color:#2d3031;color:#d6dad8;border:0;}
       #performance-desk .editor-transport combobox button.combo:hover {background-color:#44494a;color:#ffffff;}
       #performance-desk .editor-transport .editor-time {font-size:11px;color:#b4bab8;font-feature-settings:"tnum";}
-      #performance-desk .mic-check-bar {background-color:#242627;border-top:1px solid #181a1b;padding:3px 6px;}
       #performance-desk .oke-stage {background-color:#212425;}
       #performance-desk .oke-gutter {background-color:#1b1e1f;border-right:1px solid #2e3233;}
 
@@ -198,18 +242,6 @@ def _draw_chains_icon(ctx, w, h):
     ctx.fill()
 
 
-def _draw_all_mics_icon(ctx, w, h):
-    # Four tiny aligned mic dots/bars representing global dynamics for all four mics.
-    ctx.set_line_width(1.3)
-    for frac in (0.17, 0.39, 0.61, 0.83):
-        x = round(w * frac) + 0.5
-        ctx.arc(x, h * 0.32, 1.5, 0, 2 * math.pi)
-        ctx.fill()
-        ctx.move_to(x, h * 0.52)
-        ctx.line_to(x, h * 0.88)
-        ctx.stroke()
-
-
 def _draw_audio_io_icon(ctx, w, h):
     ctx.move_to(1.5, h * 0.36)
     ctx.line_to(w * 0.31, h * 0.36)
@@ -241,51 +273,16 @@ def _draw_audience_icon(ctx, w, h):
     ctx.stroke()
 
 
-def mic_window(desk, title, contents, size):
-    """Keep canonical DSP and MIDI targets available while the window is closed."""
-    window = Gtk.Window(title=title, transient_for=desk.window, destroy_with_parent=True)
-    window.set_default_size(*size)
-    window.connect("delete-event", lambda w, _: w.hide_on_delete())
-    window.connect("key-press-event", desk.transport_key)
-    scroll = Gtk.ScrolledWindow(margin=8)
-    scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-    scroll.add(contents)
-    window.add(scroll)
-    scroll.show_all()
-    desk.midi_map.discover(scroll)
-    return window
-
-
-def mic_windows(desk):
-    cells = [desk.cell(i) for i in range(4)]
+def init_channels(desk):
+    for i in range(4):
+        desk.init_mic_controls(i)
     desk.mic_mix = MicMix(desk)
-    desk.mic_setups = [mic_window(desk, name + " mic", cell, (900, 560)) for name, cell in zip(MIC_NAMES, cells)]
-    shared = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-    master = Gtk.Box(spacing=8)
-    master.pack_start(desk.mute, False, False, 0)
-    master.pack_start(Gtk.Label(label="Output ceiling"), False, False, 0)
-    master.pack_start(desk.ceiling, False, False, 0)
-    shared.pack_start(master, False, False, 0)
-    shared.pack_start(desk.mic_mix.shared, False, False, 0)
-    shared.pack_start(Gtk.Separator(), False, False, 0)
-    shared.pack_start(desk.version_rack, True, True, 0)
-    desk.all_mics = mic_window(desk, "All mics", shared, (860, 520))
-    # Keep canonical auxiliary controls discovered for MIDI mapping and tests.
-    desk.take_controls = Gtk.Box()
-    desk.take_controls.set_no_show_all(True)
-    aux = Gtk.Box()
-    for w in (*desk.mic_mix.setup_buttons, desk.dj,
-              desk.room_back, desk.quant, desk.room_forward,
-              desk.playlist, desk.versions, desk.take_controls):
-        if w.get_parent() is None:
-            aux.add(w)
-    desk._aux_window = mic_window(desk, "Desk internals", aux, (640, 320))
+    desk.midi_map.register(desk.ceiling)
     desk.midi_map.discover(desk.dj)
 
 
 def arrange(desk, outer, header):
-    desk.playlist.bind_library(desk.library)
-    mic_windows(desk)
+    init_channels(desk)
     desk.midi_map.toggle.get_style_context().add_class("midi-map-btn")
 
     # Segmented Playlist / Audio chains screen switcher (Tab also toggles)
@@ -303,14 +300,6 @@ def arrange(desk, outer, header):
     tab_audio.add(_cairo_icon(15, 13, _draw_chains_icon, tab_audio))
     view_switch.pack_start(tab_compose, False, False, 0)
     view_switch.pack_start(tab_audio, False, False, 0)
-
-    # Exposed top-bar icons replacing the old hamburger menu
-    all_mics_btn = desk.all_mics_button = Gtk.Button()
-    all_mics_btn.set_name("desk.all_mics")
-    all_mics_btn.get_accessible().set_name("All mics")
-    all_mics_btn.set_tooltip_text("All mics")
-    all_mics_btn.add(_cairo_icon(16, 13, _draw_all_mics_icon, all_mics_btn))
-    all_mics_btn.connect("clicked", lambda _: desk.all_mics.present())
 
     audio_io = desk.audio_io_button = Gtk.Button()
     audio_io.set_name("desk.audio_io")
@@ -351,7 +340,7 @@ def arrange(desk, outer, header):
     desk.now = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=28)
     desk.chant_choice = ChantChoice(desk)
 
-    # Move playback transport buttons (Prev / Play / Next), time, and scrubber above the .oke editor.
+    # Playback transport buttons (Prev / Play / Next), time, scrubber, and loop bar above the .oke editor.
     editor_transport = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
     editor_transport.set_name("editor-transport")
     editor_transport.get_style_context().add_class("editor-transport")
@@ -372,7 +361,6 @@ def arrange(desk, outer, header):
         with_arrows(desk.tempo, ""),
         desk.chant_choice,
         desk.midi_map.toggle,
-        all_mics_btn,
         audio_io,
         audience_btn,
         view_switch,
@@ -409,7 +397,6 @@ def arrange(desk, outer, header):
     overlay.set_overlay_pass_through(header, False)
     header.connect("size-allocate", lambda _w, rect: desk.compose_view.reserve_corner_width(rect.width))
     outer.pack_start(overlay, True, True, 0)
-    outer.pack_start(desk.check, False, False, 0)
 
     switching = False
 

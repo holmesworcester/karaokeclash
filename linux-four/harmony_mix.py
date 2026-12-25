@@ -1,6 +1,7 @@
-"""Operator controls for the generated backing on one microphone."""
+"""Operator controls for the generated backing harmony on one microphone."""
 import math
-from gi.repository import Gtk
+
+from dial import Dial
 
 
 CONTROLS = (
@@ -20,6 +21,14 @@ def mix_values(strip):
     return values
 
 
+def _formatter(key):
+    if key == "harmony_level_db":
+        return lambda v: "Mute" if v <= -60 else (f"{v:+.0f} dB" if round(v) else "0 dB")
+    if key == "harmony_pan":
+        return lambda v: "C" if not round(v) else f"{abs(v):.0f}{'L' if v < 0 else 'R'}"
+    return lambda v: f"{v:.0f}%"
+
+
 def display(scale, value, key):
     if key == "harmony_level_db":
         if value <= -60:
@@ -32,16 +41,17 @@ def display(scale, value, key):
     return f"{value:.0f}%"
 
 
-class HarmonyMix(Gtk.Popover):
-    def __init__(self, desk, lane, presets):
-        super().__init__()
+class HarmonyMix:
+    """Headless canonical harmony dials for one mic, mirrored by AudioChainsView."""
+
+    def __init__(self, desk, lane):
         strip = desk.strips[lane]
-        grid = Gtk.Grid(margin=12, row_spacing=8, column_spacing=10)
-        self.add(grid)
 
         def apply():
-            desk.audio.call("harmony_mix", lane, strip["harmony_level_db"],
-                            strip["harmony_pan"] / 100, strip["harmony_width"] / 100)
+            desk.audio.call(
+                "harmony_mix", lane, strip["harmony_level_db"],
+                strip["harmony_pan"] / 100, strip["harmony_width"] / 100,
+            )
 
         def change(control, key):
             strip[key] = control.get_value()
@@ -49,36 +59,15 @@ class HarmonyMix(Gtk.Popover):
             desk.save()
 
         self.dials = {}
-        for row, (key, label, low, high) in enumerate(CONTROLS):
-            slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, 1)
-            slider.set_size_request(210, -1)
-            slider.set_value_pos(Gtk.PositionType.RIGHT)
-            slider.set_value(strip[key])
-            slider.set_name(f"mic.{lane + 1}.{key}")
-            slider.get_accessible().set_name("Autoharmony " + label.lower())
-            slider.connect("format-value", display, key)
-            slider.connect("value-changed", change, key)
-            if low < 0:
-                slider.add_mark(0, Gtk.PositionType.BOTTOM, None)
-            presets.bind(key, label, "autoharmony", slider.get_value, slider.set_value, group_label="Autoharmony")
-            presets.attach_control(key, slider)
-            self.dials[key] = slider
-            grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
-            grid.attach(slider, 1, row, 1, 1)
-        grid.show_all()
-        desk.midi_map.discover(grid)
+        for key, label, low, high in CONTROLS:
+            unit = "%" if key == "harmony_width" else ""
+            dial = Dial(
+                "Autoharmony " + label.lower(), low, high, strip[key], 0, unit,
+                formatter=_formatter(key),
+            )
+            dial.set_name(f"mic.{lane + 1}.{key}")
+            dial.connect("value-changed", change, key)
+            if hasattr(desk, "midi_map"):
+                desk.midi_map.register(dial)
+            self.dials[key] = dial
         apply()
-
-    def button(self, ident):
-        button = Gtk.Button(label="Harmony mix")
-        button.set_name(ident)
-        button.set_tooltip_text("Adjust the level, pan and stereo width of the generated backing vocals")
-
-        def open_mix(anchor):
-            if not anchor.get_mapped():
-                anchor.get_toplevel().present()
-            self.set_relative_to(anchor)
-            self.popup()
-
-        button.connect("clicked", open_mix)
-        return button

@@ -1,16 +1,11 @@
-"""Route dry rehearsal sources through the live microphone effects."""
+"""Route extracted rehearsal vocals through the live microphone effects."""
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 from gi.repository import Gtk
 
-from audience import MIC_NAMES
-from dial import Dial
 from test_singing import prepare_vocal
-
-
-VOCAL_SOURCES = {"auto": "Auto", "extracted": "Extracted", "computer": "Computer"}
 
 
 class TestMode:
@@ -32,8 +27,6 @@ class TestMode:
         self.updating = False
         self.assigned = []
         self.buttons = []
-        self.sources = []
-        self.levels = []
         for lane in range(4):
             button = Gtk.ToggleButton(label="Test vocal")
             button.set_name(f"mic.{lane+1}.test_vocal")
@@ -41,53 +34,24 @@ class TestMode:
             button.set_sensitive(False)
             button.connect("toggled", self.toggle, lane)
             self.buttons.append(button)
-            source = Gtk.ComboBoxText()
-            for key, label in VOCAL_SOURCES.items():
-                source.append(key, label)
-            source.set_name(f"mic.{lane+1}.test_source")
-            source.set_active_id(desk.strips[lane]["test_source"])
-            source.get_accessible().set_name(f"{MIC_NAMES[lane]} test vocal source")
-            source.set_tooltip_text("Choose the extracted recording or computer-sung lyrics. Auto prefers the recording.")
-            source.connect("changed", self.change_source, lane)
-            self.sources.append(source)
-            value = desk.strips[lane]["test_level"]
-            level = Dial(f"{MIC_NAMES[lane]} test vocal level", 0, 100, value, 100, "%")
-            level.set_name(f"mic.{lane+1}.test_level")
-            level.set_tooltip_text("Lower this test singer after effects. Live mic volume stays the same. "
-                                   "Double-click to reset to 100%.")
-            level.connect("value-changed", self.change_level, lane)
-            self.levels.append(level)
-            desk.audio.call("test_level", lane, value / 100)
-
-    def change_level(self, widget, lane):
-        value = round(widget.get_value())
-        self.desk.strips[lane]["test_level"] = value
-        self.desk.audio.call("test_level", lane, value / 100)
-        self.desk.save()
-
-    def change_source(self, widget, lane):
-        self.desk.strips[lane]["test_source"] = widget.get_active_id()
-        if self.active[lane]:
-            self.desk.configure()
-            self.refresh()
-        self.desk.save()
+            desk.audio.call("test_level", lane, 1.0)
+            if hasattr(desk, "midi_map"):
+                desk.midi_map.register(button)
+        if hasattr(desk, "midi_map"):
+            desk.midi_map.register(self.all_button)
 
     def discard_recording(self, song_id):
         """A version may be reloaded with its original chant under the same mic ID."""
-        for key in list(self.dry_sources):
-            if key[0] == song_id:
-                del self.dry_sources[key]
-        for key in list(self.jobs):
-            if key[0] == song_id:
-                job, cancel = self.jobs.pop(key)
-                cancel.set()
-                job.cancel()
+        self.dry_sources.pop(song_id, None)
+        if song_id in self.jobs:
+            job, cancel = self.jobs.pop(song_id)
+            cancel.set()
+            job.cancel()
 
     def song_key(self, lane):
         d = self.desk
         backing, _, _ = d.pane_transport(lane)
-        # A Hear-only mic auditions the selected cut on the same clock as a singer.
-        song = d.stage.panes[lane].song_for(backing, d.bar_pairs.get(lane), d.strips[lane]["anchor"])
+        song = d.stage.panes[lane].song_for(backing, None, d.strips[lane]["anchor"])
         if song and song.get("id") in d.songs:
             return song["id"]
         return None
@@ -102,7 +66,7 @@ class TestMode:
         self.set_inputs([enabled and i in self.assigned for i in range(4)])
 
     def set_inputs(self, inputs, *, start=None):
-        """Switch the input mask atomically, including when returning from mic check."""
+        """Switch the input mask atomically."""
         self.updating = True
         try:
             for toggle, enabled in zip(self.buttons, inputs, strict=True):
@@ -123,7 +87,6 @@ class TestMode:
             return
         self.active[lane] = enabled
         if enabled:
-            d.audio.call("hear", lane, -1)
             self.start_when_ready = not d.audio.call("playing")
         elif not any(self.active):
             self.start_when_ready = False
@@ -152,7 +115,7 @@ class TestMode:
             if not self.active[lane]:
                 name = None
             voice = strip["voice"]
-            wanted.append((name, strip["test_source"]) if name else None)
+            wanted.append(name if name else None)
             # Both inputs use this strip's live converter. Invalidate outstanding
             # packets when the operator switches between a test source and a mic.
             enabled = bool(name) and d.ready if self.active[lane] else d.mic_connected(lane)
@@ -167,9 +130,9 @@ class TestMode:
             self.updating = False
         d.sync_character_workers(worker_requests)
         if any(self.active) and d.ready:
-            songs = {key[0] for key in wanted if key}
+            songs = {key for key in wanted if key}
             for key in list(self.dry_sources):
-                if key[0] not in songs:
+                if key not in songs:
                     del self.dry_sources[key]
         for key in self.jobs.keys() - set(wanted):
             job, cancel = self.jobs.pop(key)
@@ -186,10 +149,10 @@ class TestMode:
                 self.messages[lane] = "Preparing test vocal" if key else ""
             if not self.pending[lane]:
                 continue
-            song = d.songs[key[0]]
+            song = d.songs[key]
             if key not in self.jobs and key not in self.dry_sources:
                 cancel = Event()
-                self.jobs[key] = self.pool.submit(prepare_vocal, song, cancel, source=key[1]), cancel
+                self.jobs[key] = self.pool.submit(prepare_vocal, song, cancel), cancel
             if d.ready and (key in self.dry_sources or self.jobs[key][0].done()):
                 self.pending[lane] = False
                 try:

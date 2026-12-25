@@ -265,8 +265,11 @@ def _other_leads(zone, key, cut, stems):
     return sheets
 
 
-def lead_lanes(layout):
-    return {"shared": (0,), "duet": (0,3), "trio": (0,3,2)}[layout]
+def lead_lanes(draft):
+    """Mics that sing a lead sheet in a natural voice, in the order of the sheets."""
+    if "leadMics" in draft:
+        return tuple(draft["leadMics"])
+    return {"shared": (0,), "duet": (0,3), "trio": (0,3,2)}[draft.get("leadLayout", "shared")]
 
 
 def _tracks(zone, version):
@@ -384,6 +387,14 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
                 otherLeads=_other_leads(zone, data.get("key", song_id), cut, stems),
                 stemStatus={k: k in stems for k in ('guide', 'drums')}, _stems=stems,
                 _soundfont=str(zone / 'soundfont.sf2'))
+
+
+def carrier_tracks(song):
+    """Pitched tracks on the backing clock, independent of the singer's words."""
+    # Saved instruments and vocal lanes can share an ID. Keep the original
+    # instrument keys and give vocal carriers their own keys in the draft.
+    return [*song.get("parts", ()),
+            *(dict(v, id=f"voice:{v['id']}") for v in song.get("voices", ()) if v.get("notes"))]
 
 
 def _find(items, identifier, what):
@@ -674,7 +685,7 @@ def _echoes(events, delay, song, edge, lo, hi):
 
 def _arranged_parts(song, sources, draft, lo, hi, solo=None):
     bars = song['bars']
-    reserved = lead_lanes(draft.get('leadLayout', 'shared'))
+    reserved = lead_lanes(draft)
     for part in draft['parts']:
         if part['mic'] in reserved:
             continue
@@ -693,6 +704,7 @@ def _arranged_parts(song, sources, draft, lo, hi, solo=None):
 
 
 def _note_events(song, draft, arranged, lo, hi):
+    carriers = carrier_tracks(song)
     changes = {str(mic): sorted((int(b), float(ms)) for b, ms in edits.items())
                for mic, edits in draft.get('glideByBar', {}).items()}
     for part, source, section, voice in arranged:
@@ -703,16 +715,16 @@ def _note_events(song, draft, arranged, lo, hi):
             notes = sorted((a, b, k, v) for a, b, (k, v) in projected)
             tracks = [dict(id=voice['id'], notes=notes)]
             windows = [(max(0., song['bars'][part['startBar']]), edge)]
-        elif part.get("chantChoice") or (section.get("clips") and "wordOffsets" in section["clips"][0]):
-            # Changing the chant must never retime the carrier or retrigger its envelope.
-            windows = [(max(0., song['bars'][part['startBar']]), edge)]
-            tracks = [_find(song['parts'], identifier, 'instrument') for identifier in dict.fromkeys(part['instruments'])]
         else:
-            gates = _project(source, song, part, section, ((a,b,k) for a,b,k,_ in voice['notes']))
-            windows = _gates(gates, part.get('sustainMs', 0)/1000, part.get('mode') == 'hold', edge)
-            if not windows:
-                continue
-            tracks = [_find(song['parts'], identifier, 'instrument') for identifier in dict.fromkeys(part['instruments'])]
+            if part.get("chantChoice") or (section.get("clips") and "wordOffsets" in section["clips"][0]):
+                # Changing the chant must never retime the carrier or retrigger its envelope.
+                windows = [(max(0., song['bars'][part['startBar']]), edge)]
+            else:
+                gates = _project(source, song, part, section, ((a,b,k) for a,b,k,_ in voice['notes']))
+                windows = _gates(gates, part.get('sustainMs', 0)/1000, part.get('mode') == 'hold', edge)
+                if not windows:
+                    continue
+            tracks = [_find(carriers, identifier, 'carrier') for identifier in dict.fromkeys(part['instruments'])]
         for track in tracks:
             direct = _events(song, part, track, windows, changes.get(str(part['mic']), []))
             yield from (e for e in direct if e['end'] > lo and e['start'] < hi)

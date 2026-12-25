@@ -88,12 +88,17 @@ def validate(draft, lead, sources):
             raise StaleSource("The source recording or bar grid was updated. Reopen the recording before saving or previewing.")
     if draft.get("leadLayout", "shared") not in ("shared","duet","trio"):
         raise ValueError("Unknown lead layout")
+    mics = draft.get("leadMics", [0])
+    if (not isinstance(mics, list) or not mics or mics[0] != 0 or len(set(mics)) != len(mics)
+            or not set(mics) <= {0, 1, 2, 3}):
+        raise ValueError("Choose a different mic for each lead singer")
     bars = len(lead["bars"]) - 1
     chunks = draft.get("parts")
     if not isinstance(chunks, list) or len(chunks) > bars * 3:
         raise ValueError("Expected at most one chunk per mic per bar")
     validate_sounds(draft)
     occupied = [set() for _ in range(3)]
+    carrier_ids = {t["id"] for t in audio.carrier_tracks(lead)}
     section_ids = {k: set(section_index(source)) for k,source in sources.items()}
     for part in chunks:
         mic = number(part["mic"], 1, 3, "Mic", integer=True)
@@ -103,13 +108,14 @@ def validate(draft, lead, sources):
             number(part["sourcePasses"], 1, bars*16+64, "Source repetitions", integer=True)
         if "phraseStartBar" in part:
             number(part["phraseStartBar"], 0, bars - 1, "Phrase origin", integer=True)
+        if mic in mics:
+            raise ValueError(f"Mic {mic} already sings a lead part")
         if occupied[mic - 1].intersection(range(first, end)):
             raise ValueError(f"Overlapping chunks on Mic {mic}")
         occupied[mic - 1].update(range(first, end))
-        instrument_ids = {p["id"] for p in lead["parts"]}
         instruments = part.get("instruments")
-        if not isinstance(instruments, list) or set(instruments) - instrument_ids:
-            raise ValueError("Unknown backing instrument")
+        if not isinstance(instruments, list) or set(instruments) - carrier_ids:
+            raise ValueError("Unknown backing carrier")
         source = sources[part["sourceSong"]]
         if part["section"] not in section_ids[part["sourceSong"]]:
             raise ValueError("Unknown lyric section")

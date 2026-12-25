@@ -611,7 +611,8 @@ class Pane(Gtk.DrawingArea):
                 if self.entrance(incoming_song, target, pending.get("offset", 0), pair, pickup + warning):
                     # The queued entrance supersedes the partner's ordinary next-bar cue.
                     visible = []
-        roles = {} if monochrome else lead_lanes(song.get("vocalLeads", {}))
+        singers = song.get("singers", {})
+        roles = {} if monochrome else singers or lead_lanes(song.get("vocalLeads", {}))
         colours = {role: colour(i) for i, role in enumerate(roles)}
         family = family_key(song) if roles else None
         split = roles and getattr(desk, "session", {}).get("splitVocalViews", {}).get(family, False)
@@ -644,7 +645,7 @@ class Pane(Gtk.DrawingArea):
             description.append(turn)
         for _, row in rows:
             _, role, words, _, _ = row
-            role = colours[role][0] if role in colours else role
+            role = singers.get(role) or (colours[role][0] if role in colours else role)
             phrase = " ".join(words)
             description.append(f"{role} {phrase}".strip() if row in visible else f"Up next · {phrase}")
         accessible = self.get_accessible()
@@ -724,12 +725,32 @@ class BackingPane(Pane):
         super().__init__(desk, 0)
 
     def song_for(self, backing, pair, fallback=None):
+        version = backing.get("builderVersion") if backing else None
+        if version:
+            leads = [
+                candidate for candidate in self.desk.songs.values()
+                if candidate.get("builderVersion") == version and candidate.get("builderLead")
+            ]
+            if leads:
+                leads.sort(key=lambda s: (s.get("builderMic") != 4, s.get("builderMic", 9)))
+                return leads[0]
         if backing:
             song = self.desk.songs.get(backing.get("id"))
             if song is not None:
                 return song
             if backing.get("rows") or backing.get("vocalLeads"):
                 return backing
+        leads = [
+            self.desk.songs[strip["lyrics"]]
+            for strip in self.desk.strips
+            if strip.get("lyrics") in self.desk.songs and self.desk.songs[strip["lyrics"]].get("builderLead")
+        ]
+        if leads:
+            leads.sort(key=lambda s: (s.get("builderMic") != 4, s.get("builderMic", 9)))
+            return leads[0]
+        current = getattr(getattr(self.desk, "playlist", None), "current", None)
+        if current and current.get("song") in self.desk.songs:
+            return self.desk.songs[current["song"]]
         slot = getattr(self.desk, "playing_slot", None) or getattr(self.desk, "backing_slot", None)
         if slot and 1 <= slot <= len(self.desk.strips):
             key = self.desk.strips[slot - 1].get("lyrics")

@@ -13,7 +13,7 @@ import numpy as np
 
 from clip_clock import bar_grid_bpm as version_bpm, native_grid
 from recording_timing import attach
-from song_builder_audio import (lead_lanes, compile_draft, render_preview, singer_cues,
+from song_builder_audio import (carrier_tracks, lead_lanes, compile_draft, render_preview, singer_cues,
                                 saved_lead_words, recorded_phrases, choose_chant, chant_passes, find_section)
 from song_voice_presets import DEFAULT, SOUNDS, VOICE_IDS, effective_sound
 from song_builder_store import VersionStore, database_path, vocal_mode
@@ -106,7 +106,7 @@ def duet_clip(section):
 def performance_passages(lead, sources, draft, *, chant_windows=None):
     """Read the actual saved part placements, including pre-navigation .oke versions."""
     bars, seconds = lead["bars"], lead["seconds"]
-    names = {track["id"]: track.get("label", track["id"]) for track in lead["parts"]}
+    names = {track["id"]: track.get("label", track["id"]) for track in carrier_tracks(lead)}
     parts = draft["parts"]
     backing = draft.get("okeLevels", {}).get("backing")
     edges = set(backing or [])
@@ -146,7 +146,8 @@ def performance_passages(lead, sources, draft, *, chant_windows=None):
             start, end = max(0., bars[a]), min(seconds, bars[b])
             if (not active and not full) or start >= end:
                 continue
-            labels = dict.fromkeys(names[key] for p in active for key in p["instruments"])
+            labels = dict.fromkeys([names[key] for p in active for key in p["instruments"]]
+                                   + [p["partLabel"] for p in active if "partLabel" in p])
             if full:
                 labels["Backing"] = None
             mics = tuple(sorted({p["mic"] for p in active}))
@@ -183,8 +184,9 @@ def prepare_version(path, version):
         bed_source = dict(lead, _stems={k: v for k, v in stems.items() if k in ("drums", "performance")})
     bed = _bed(path, bed_source)
     songs = {}
-    lead_slots = lead_lanes(draft.get("leadLayout", "shared"))
-    primary = dict(words=saved_lead_words(lead), backingHarmonyMs=lead.get("backingHarmonyMs", []))
+    lead_slots = lead_lanes(draft)
+    primary = dict(words=saved_lead_words(lead), backingHarmonyMs=lead.get("backingHarmonyMs", []),
+                   singers=lead.get("leadSingers", []))
     sheets = [primary, *lead.get("otherLeads", [])]
     assigned = {part["mic"] for part in draft["parts"]}
     timeline = draft.get("keyTimeline") or lead.get("detectedKeys", [])
@@ -194,7 +196,7 @@ def prepare_version(path, version):
         sections, repeats, checks = performance_passages(lead, sources, draft)
     for mic in (1, 2, 3, 0):
         is_lead = mic in lead_slots
-        words = cues["words"]
+        words, together = cues["words"], []
         # A spare mic switched to dry voice can double the primary singer. An
         # authored accompaniment keeps its own score and a distinct lead its own chart.
         chart = primary["backingHarmonyMs"] if mic not in assigned else []
@@ -203,10 +205,12 @@ def prepare_version(path, version):
             sheet = sheets[index] if index < len(sheets) else primary
             words = [dict(w, mic=mic) for w in sheet["words"]]
             chart = sheet.get("backingHarmonyMs", [])
+            if len(sheet.get("singers", ())) > 1:
+                together = sheet["singers"]
         key = f'built-{version}-mic-{mic}'
         if mic == 0 and "leadLayout" not in draft:
             key = f"built-{version}-lead"
-        title = f"{draft['name']} · Mic {mic or 4}"
+        title = f"{draft['name']} · {draft.get('micLabels', {}).get(str(mic)) or f'Mic {mic or 4}'}"
         notes = [[e['start'],e['end'],e['pitch'],e['previousPitch'],e['glideMs']/1000,e['velocity']/127]
                  for e in score['events'] if e['mic']==mic]
         effects = []
@@ -231,8 +235,16 @@ def prepare_version(path, version):
                           backingHarmonyMs=chart,
                           builderNotes=notes, builderEffects=effects, builderPresets=presets, builderMic=mic or 4, builderLead=is_lead,
                           builderGlobalVoice=override, builderMicVoice=mic_voices.get(str(mic or 4)))
+        if together:
+            # One window keeps a line and a color for each singer.
+            roles = ["lead", *("part:" + s["id"] for s in together[1:])]
+            songs[key]["singers"] = {role: s["label"] for role, s in zip(roles, together)}
+            songs[key]["rows"] = {role: _rows([dict(w, mic=mic) for w in s["words"]], mic, keep_lines=True)
+                                  for role, s in zip(roles, together)}
         if draft.get("testLead") and is_lead and mic == 0:
             songs[key]["continuousGuide"] = lead["_stems"]["guide"]
+        elif str(mic) in draft.get("partGuides", {}):
+            songs[key]["continuousGuide"] = lead["_stems"][draft["partGuides"][str(mic)]]
         if any(value is not None for value in blends):
             songs[key]["builderBlends"] = blends
             # An authored dry blend or voice preset needs its original engine.
@@ -268,7 +280,8 @@ def prepare_version(path, version):
             item["tempoOriginal"] = True
     first = next(iter(songs.values()))
     if draft.get("oke"):
-        first.update(okeSections=sections, okeRepeats=repeats, okeText=draft["oke"])
+        first.update(okeSections=sections, okeRepeats=repeats, okeText=draft["oke"],
+                     micCues=draft.get("micCues", []))
         if repeat:
             first["repeatForever"] = (Passage(0., lead["seconds"], "Whole song") if repeat == "full"
                                       else Passage(bars[repeat[0]], bars[repeat[1]],
@@ -286,7 +299,7 @@ def _synthesize_oke(draft, lead, sources):
     """Readable .oke representation for built versions saved without raw .oke text."""
     lines = ["// Reconstructed from a saved score", f"// {draft.get('name', lead.get('title', 'Built arrangement'))}"]
     mic_letters = {1: "B", 2: "C", 3: "D", 0: "A", 4: "A"}
-    names = {track["id"]: track.get("label", track["id"]) for track in lead.get("parts", ())}
+    names = {track["id"]: track.get("label", track["id"]) for track in carrier_tracks(lead)}
     for part in draft.get("parts", ()):
         src = sources.get(part.get("sourceSong"), {})
         sec = find_section(src, part.get("section")) if src else None
@@ -365,9 +378,8 @@ def activate(desk, songs, *, playlist=False, play=False):
     for button in desk.test.buttons:
         button.set_active(False)
     for i in range(3):
-        desk.audio.call('hear',i,-1)
-        for name,value in [('pulse.enabled',False),('delay.enabled',False),('reverb',0)]:
-            desk.preset_controls[i].set_control(name,value)
+        for name, value in [('pulse.enabled', False), ('delay.enabled', False), ('reverb', 0)]:
+            desk.set_lane_control(i, name, value)
     desk.ready=False
     desk.resume_playing=False
     desk.resume_at=0
@@ -380,7 +392,6 @@ def activate(desk, songs, *, playlist=False, play=False):
     desk.playing_slot=None
     desk.slot_clocks.clear()
     desk.actions.clear()
-    desk.bar_pairs.clear()
     for key in list(desk.builder_songs):
         if key not in songs:
             del desk.builder_songs[key]
@@ -406,13 +417,11 @@ def activate(desk, songs, *, playlist=False, play=False):
     desk.refresh_lists()
     for lane, mic in enumerate(desk.strips):
         desk.slot_clock(lane + 1, mic["lyrics"])
-    for i in range(3):
-        desk.mix_controls[i+1].set_active_id('full')
     desk.tempo.set_value(next(iter(songs.values()))['bpm'])
-    desk.source_buttons[1].set_active(True)
+    desk.active_source_slot = 1
     desk.apply_mutes()
     desk.configure()
     desk.resume_playing = play and desk.open_audio()
     desk.select_source()
-    desk.refresh_loop_controls()
+    desk.update_pane_audio()
     desk.save()

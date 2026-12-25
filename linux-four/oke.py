@@ -13,12 +13,15 @@ from pathlib import Path
 import re
 import tempfile
 
+import oke_sounds
+from oke_sounds import normalized
 import song_builder_audio as audio
 from recording_timing import phase_at, timing_stamp, unsafe
 from oke_recordings import playlist_edition, prepare, prepare_turns
 from song_builder_playlist import FinishedRecordings, PREFIX
 from song_builder import validate
 from song_builder_store import VersionStore, database_path
+from song_parts import cast, mix_guides
 
 
 @dataclass
@@ -34,10 +37,25 @@ class Loop:
     spacing: int = 0
     vocal: int | None = None
     choices: list = field(default_factory=list)
+    mic_settings: list = field(default_factory=list, kw_only=True)
     during: tuple = ()
     fit_period: bool = False
     fit_off: bool = False
     cross_meter: bool = False
+
+
+PARTS = r'([\w-]+\.[\w-]+(?: \+ [\w-]+\.[\w-]+)*)'
+
+
+def named_parts(text):
+    """`Title.pink + Title.nate` puts two singers of one recording in one window."""
+    recordings, names = zip(*(item.split(".") for item in text.split(" + ")))
+    if len(set(recordings)) > 1:
+        raise ValueError(f"Parts share one recording. Choose parts of {recordings[0]}, "
+                         "or loop a phrase from another song")
+    if len(names) > 1 and "full" in names:
+        raise ValueError("full is the whole lyric sheet. Name each singer instead")
+    return recordings[0], list(names)
 
 
 def chant_list(lines):
@@ -72,10 +90,11 @@ def chant_list(lines):
     return {k: lists[v] for k, v in bindings.items()}
 
 
-def parse(text):
+def parse(text, *, directory=None):
     charts, loops, levels, lead = {}, [], {}, None
     current = None
     lines = [line.rstrip() for line in text.splitlines()]
+    sounds = oke_sounds.definitions(lines, directory)
     choices = chant_list(lines)
     for number, raw in enumerate(lines, 1):
         line = raw.strip()
@@ -106,13 +125,30 @@ def parse(text):
                 current = Loop(mics[0], m[2].replace('" ... "', ' ... '), m[3], int(m[4]),
                                partner=mics[-1] if len(mics) > 1 else 0)
                 loops.append(current)
-            elif m := re.fullmatch(r'A leads ([\w-]+)\.full', line):
+            elif m := re.fullmatch(rf'A leads {PARTS}', line):
                 if lead:
                     raise ValueError(error + "Only one backing is supported")
-                lead = m[1]
+                lead, names = named_parts(m[1])
+                if names != ["full"]:
+                    levels["leadParts"] = names
                 current = levels
+            elif m := re.fullmatch(rf'([BCD]) sings {PARTS}', line):
+                recording, names = named_parts(m[2])
+                current = dict(mic="ABCD".index(m[1]), recording=recording, parts=names)
+                singers = levels.setdefault("singers", [])
+                if any(s["mic"] == current["mic"] for s in singers):
+                    raise ValueError(error + f"{m[1]} already sings a part")
+                singers.append(current)
             else:
                 raise ValueError(error + f"Unsupported instruction {line!r}")
+            if isinstance(current, Loop):
+                mics = [current.mic] + ([current.partner] if current.partner else [])
+                current.mic_settings = oke_sounds.part_settings(lines, number, sounds, mics)
+            elif isinstance(current, dict):
+                settings = oke_sounds.part_settings(lines, number, sounds, [current.get("mic", 0)],
+                                                    named=current is not levels)
+                if settings:
+                    current["micSettings"] = settings
         elif raw.startswith("  ") and current is levels:
             if m := re.fullmatch(r'repeat(?: bars ([1-9]\d*)\.\.([1-9]\d*))? forever', line):
                 if "repeat" in levels:
@@ -148,6 +184,11 @@ def parse(text):
             if not m or m[1] in levels:
                 raise ValueError(error + "Expected one level per stem, e.g. drums -6 dB")
             levels[m[1]] = float(m[2])
+        elif raw.startswith("  ") and isinstance(current, dict):
+            m = re.fullmatch(r'sound = "([\w-]+)"', line)
+            if not m or "sound" in current:
+                raise ValueError(error + 'Expected one sound for this part, e.g. sound = "doin-it-right"')
+            current["sound"] = m[1]
         elif raw.startswith("  ") and current is not None:
             if m := re.fullmatch(r'carrier (?:= )?((?:"[^"]+"|\w+)(?: \+ (?:"[^"]+"|\w+))*)', line):
                 if current.carriers:
@@ -186,10 +227,6 @@ def parse(text):
     if any(p.fit_off and (p.fit_period or p.period is None) for p in loops):
         raise ValueError("fit off requires a loop without fit_period")
     return lead, charts, loops, levels
-
-
-def normalized(value):
-    return "".join(re.findall(r"\w+", value.casefold()))
 
 
 def phrase(source, loop):
@@ -414,8 +451,8 @@ def check_timing(lead, donor, section, loop, spans, warnings):
                          "Audition the passage and add 'allow cross meter' to this loop to proceed.")
 
 
-def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None):
-    backing, charts, loops, levels = parse(text)
+def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None, directory=None):
+    backing, charts, loops, levels = parse(text, directory=directory)
     entries = defaultdict(list)
     identifiers = set()
     for row in audio.catalog(zone):
@@ -445,6 +482,10 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None)
             sources[song_id] = song
         return sources[song_id]
 
+    if any(s["recording"] != backing for s in levels.get("singers", ())):
+        raise ValueError(f"Parts share one recording. Choose parts of {backing}, or loop a phrase from another song")
+    if levels.get("leadParts") or levels.get("singers"):
+        backing = finished.find(backing)
     lead = recording(backing)
     if not loops and "backing" not in levels:
         # A single lead is a full original, including the accompaniment.
@@ -468,15 +509,27 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None)
             raise ValueError(f"Use a chart for {lead['title']}")
         lead["parts"].append(chart_track(chart_dir / (chart + ".json"), role, lead["seconds"]))
 
+    carriers = audio.carrier_tracks(lead)
+
     def track(label):
-        matches = [t for t in lead["parts"] if t["label"].casefold() == label.casefold()]
+        matches = [t for t in carriers if (t.get("label") or "").casefold() == label.casefold()]
         if len(matches) != 1:
             raise ValueError(f"Expected a unique carrier named {label!r}")
         return matches[0]
 
-    parts = []
+    parts, roles = [], {}
+    if levels.get("leadParts") or levels.get("singers"):
+        # A named singer using a carrier voice needs their own notes, just as
+        # with a quoted Song Builder preset. Natural singers keep their lead sheet.
+        for singer in levels.get("singers", []):
+            for group in singer.get("micSettings", []):
+                voice = group["targets"][str(singer["mic"])].get("voice")
+                if voice in oke_sounds.CARRIERS:
+                    singer.setdefault("sound", "desk-clear")
+        parts, roles = cast(finished, lead, levels.get("leadParts"), levels.get("singers", ()))
     options = []
     warnings = defaultdict(set)
+    blocks = []
     for loop in loops:
         source = recording(loop.recording)
         section = phrase(source, loop)
@@ -515,6 +568,7 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None)
                           for mic, lane in continuous_duet(source, section, loop, lead, a, b))
         else:
             placements = ((mic, lane, spans) for mic, lane in lanes)
+        placed = len(parts)
         for mic, lane, active in placements:
             if not loop.choices:
                 check_timing(lead, source, lane, loop, active, warnings)
@@ -532,6 +586,13 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None)
                 if loop.vocal is not None:
                     part["robotVocal"] = loop.vocal / 100
                 parts.append(part)
+        if loop.mic_settings:
+            entrances = {}
+            for p in parts[placed:]:
+                span = p["startBar"], p["endBar"]
+                entrances[span] = min(entrances.get(span, 0.), p.get("pickup", 0.))
+            mics = [loop.mic] + ([loop.partner] if loop.partner else [])
+            blocks.append((loop.mic_settings, mics, [(a, b, offset) for (a, b), offset in entrances.items()]))
     # There is one initial blend per mic. An implicit choice on an earlier
     # loop must not hide the first explicit setting on a later loop.
     authored = {part["mic"] for part in parts if "robotVocal" in part}
@@ -543,8 +604,10 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None)
         if prior["mic"] == current["mic"] and prior["endBar"] == current["startBar"]:
             prior["stopOffset"] = current.get("pickup", 0.)
     draft = dict(song=lead["id"], name=name, arrangement=lead["arrangement"], leadLayout="shared",
-                 parts=parts, oke=text, okeLevels=levels, testLead=not levels.get("instrumental"), vocalMode="off",
-                 sourceRevisions={k: s["revision"] for k, s in sources.items()})
+                 parts=parts, oke=text, okeLevels=levels, testLead=not levels.get("instrumental"),
+                 # Singers on named parts use the harmony targets recorded with those parts.
+                 vocalMode="autoharmony" if roles else "off",
+                 sourceRevisions={k: s["revision"] for k, s in sources.items()}, **roles)
     if warnings:
         draft["timingWarnings"] = {key: sorted(bars) for key,bars in warnings.items()}
     if options:
@@ -553,6 +616,8 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None)
         draft["chantOptions"] = options
     validate(draft, lead, sources)
     score = audio.compile_draft(lead, sources, draft)
+    if cues := oke_sounds.timeline(lead, draft, score, blocks):
+        draft["micCues"] = cues
     for part in parts:
         if not any(e["mic"] == part["mic"] and lead["bars"][part["startBar"]] <= e["start"]
                    < lead["bars"][part["endBar"]] for e in score["events"]):
@@ -562,14 +627,14 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None)
 
 def save_performance(path, name=None):
     """Snapshot the sources under the backing's existing library entry."""
-    return save_text(path.read_text(encoding="utf-8"), name or path.stem)
+    return save_text(path.read_text(encoding="utf-8"), name or path.stem, directory=path.parent)
 
 
-def save_text(text, name, *, desk_render=False):
+def save_text(text, name, *, desk_render=False, directory=None):
     """Compile editor content using the same recordings and rules as the CLI."""
     data = Path(os.environ.get("KARAOKE_DATA", "/mnt/storage/holmes-karaoke"))
     zone = Path(os.environ.get("KARAOKE_MIDI_ZONE", data / "tracks/midi-zone"))
-    draft, sources = arrange(text, name, zone)
+    draft, sources = arrange(text, name, zone, directory=directory)
     if desk_render:
         draft["deskRender"] = True
     with tempfile.TemporaryDirectory() as folder:
@@ -577,7 +642,10 @@ def save_text(text, name, *, desk_render=False):
             import sys
             print(f"Check {sources[key]['title']} at bar {bars[0]} in Beat review "
                   f"({len(bars)} uncertain bars in this performance).", file=sys.stderr)
+        mix_guides(sources[draft["song"]], Path(folder))
         prepare(sources[draft["song"]], draft["okeLevels"], data, Path(folder))
+        if "continuous" in draft["okeLevels"]:
+            oke_sounds.follow_guide(draft, sources[draft["song"]])
         for source in sources.values():
             if draft.get("chantOptions") and source["id"] != draft["song"]:
                 source["_stems"].pop("drums", None)
