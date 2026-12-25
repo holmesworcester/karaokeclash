@@ -167,8 +167,11 @@ the sound opens and closes around each syllable. The desk saves these settings p
 another mic preserve each mic’s voice selection. The same choices apply to **Test vocal**
 and the live mic. Pulse, delay, compression, and reverb are independent controls.
 
-Each singer sees up to four closely spaced lines. The highlight sweeps across the
-active words. Read down the four lines, then return to the top. New lyrics replace
+Each singer sees up to four closely spaced lines. During playback, the countdown
+and word highlighting lead the music by 300 ms at any room tempo. Change
+`LYRIC_ADVANCE_MS` in `linux-four/audience.py` to adjust this lead or set it to
+zero. Paused previews, recorded vocals, MIDI and saved word times stay on the
+recording clock. Read down the four lines, then return to the top. New lyrics replace
 finished phrases in place, so a line stays where you first saw it. During an
 intro or instrumental break, a countdown at the top shows the time to that
 singer’s next entrance. It clears on the pickup.

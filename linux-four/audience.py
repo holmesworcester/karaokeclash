@@ -27,6 +27,8 @@ BACKING_READY = 0x6F7475
 BACKING_SWEPT = 0xE6E8E7
 LYRIC_READY = 0x909090
 LYRIC_SWEPT = 0xFFFFFF
+# Real-time head start for singers during playback. Set to 0 for exact sync.
+LYRIC_ADVANCE_MS = 300
 
 
 def rgb(color):
@@ -114,6 +116,20 @@ def loop_position(backing, elapsed):
     # Both the native transport and its loop boundaries count audio frames.
     lap, frame = divmod(round(elapsed * 48000), max(1, round(length * 48000)))
     return lap, frame / 48000
+
+
+def lyric_transport(backing, elapsed, pending, bpm):
+    """Look ahead on the room clock without moving the audio or launching a clip."""
+    clock = ClipClock(backing)
+    bar = clock.bar(elapsed) + LYRIC_ADVANCE_MS * bpm / 240_000
+    if pending:
+        boundary = clock.bar(pending["boundary"])
+        if bar >= boundary:
+            backing = pending["region"]
+            clock = ClipClock(backing)
+            bar = clock.bar(pending.get("offset", 0)) + (bar - boundary)
+            pending = None
+    return backing, clock.seconds(bar), pending
 
 
 def transport_bar(backing, elapsed):
@@ -563,6 +579,11 @@ class Pane(Gtk.DrawingArea):
             else (desk.pane_transport(self.index) if hasattr(desk, "pane_transport")
                   else (desk.backing, desk.elapsed(), getattr(desk, "pending", None)))
         )
+        # Select the line, turn and sweep together, including across loop wraps.
+        # Paused edits and seeks show the exact position on the recording.
+        if (LYRIC_ADVANCE_MS and backing and backing["end"] > backing["start"]
+                and getattr(desk, "audio", None) and desk.audio.call("playing")):
+            backing, elapsed, pending = lyric_transport(backing, elapsed, pending, desk.tempo.get_value())
         song = self.song_for(backing, pair)
         if song is None:
             self.get_accessible().set_name("Backing" if monochrome else MIC_NAMES[self.index])

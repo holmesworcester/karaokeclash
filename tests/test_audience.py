@@ -227,6 +227,65 @@ class LaunchWarnings(unittest.TestCase):
         self.assertEqual(len(slots), 1, f"Multiple rows sweeping at {seconds:.3f}s")
         return slots[0]
 
+    @patch("audience.LYRIC_ADVANCE_MS", 300)
+    def test_playing_sweep_leads_by_wall_time_on_a_changing_grid(self):
+        from clip_clock import ClipClock
+        from desk_audio import DeskAudio
+
+        song = self.desk.backing = self.full
+        self.desk.pending = None
+        song.update(end=4, downbeats=[0, 1.5, 4], rows={"lead": [(["entry"], [(1500, 2125)])]})
+        audio = self.desk.audio = DeskAudio()
+        self.addCleanup(audio.close)
+        self.assertTrue(audio.prepare_track(np.zeros(4 * 48000 * 2, "i2"), None, song))
+        audio.call("stage_clock", *audio.clock_args(ClipClock(song)))
+        self.assertTrue(audio.call("launch_at", -1, 0))
+
+        def sweep(at):
+            audio.call("transport", 1, round(at * 48000))
+            frame = audio.call("clock")
+            _, pixels = self.frame(frame / 48000)
+            self.assertEqual(audio.call("clock"), frame)
+            return (pixels[40:, :, :3] == 255).all(axis=2)
+
+        # The entry is on bar two. The first bar lasts 1.5 recording
+        # seconds and the next lasts 2.5, regardless of the room tempo.
+        for bpm in (90, 150):
+            self.desk.tempo = SimpleNamespace(get_value=lambda: bpm)
+            audio.call("tempo", bpm)
+            audio.call("transport", 0, 1)
+            before = 1.5 - .300 * 1.5 * bpm / 240
+            during = 1.5 - .150 * 1.5 * bpm / 240
+            self.assertFalse(sweep(before).any())
+            early = sweep(during)
+            self.assertTrue(early.any())
+            with patch("audience.LYRIC_ADVANCE_MS", 0):
+                self.assertFalse(sweep(during).any())
+                np.testing.assert_array_equal(early, sweep(1.5 + .150 * 2.5 * bpm / 240))
+            audio.call("transport", 0, 0)
+            self.assertFalse(sweep(during).any())
+        self.assertEqual(song["rows"]["lead"][0][1], [(1500, 2125)])
+
+    @patch("audience.LYRIC_ADVANCE_MS", 300)
+    def test_advance_wraps_a_loop_and_previews_a_queued_change_without_launching_it(self):
+        self.desk.audio = SimpleNamespace(call=lambda name: name == "playing")
+        self.desk.tempo = SimpleNamespace(get_value=lambda: 120)
+        self.full["rows"] = {"lead": [(["repeat"], [(0, 500)]), (["pickup"], [(16100, 16600)])]}
+        self.desk.pending = None
+        self.assertIn("lead repeat", self.frame(7.85)[0])
+        self.assertEqual(self.singing_slot(7.85), 0)
+        # There are 150 ms left in the outgoing loop. At half speed in
+        # the incoming recording, 150 ms of room time covers only 75 ms.
+        self.incoming["bpm"] = 240
+        queued = self.desk.pending = dict(boundary=8, region=self.incoming, offset=4)
+        name, pixels = self.frame(7.85)
+        self.assertIn("pickup", name)
+        self.assertNotIn("repeat", name)
+        self.assertFalse((pixels[40:, :, :3] == 255).all(axis=2).any())
+        self.assertEqual(self.singing_slot(7.99), 0)
+        self.assertIs(self.desk.pending, queued)
+        self.assertIs(self.desk.backing, self.outgoing)
+
     def check_recorded_lyric_flow(self, title, mode, bpm, start, end, onsets, releases):
         # CI has no private recordings. Keep the opening timings, repeated text,
         # and overlapping releases of the installed cut in the portable fixture.
