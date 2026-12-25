@@ -18,6 +18,70 @@ from desk_audio import DeskAudio
 
 
 class MicEffects(unittest.TestCase):
+    @staticmethod
+    def _start_playback(audio, seconds=1.0, loop=True):
+        audio.prepare_track(
+            np.zeros(2 * round(seconds * 48000), "i2"),
+            None,
+            dict(start=0, end=seconds, loop=loop, bpm=120),
+        )
+        audio.call("launch_at", -1, 0)
+        audio.call("transport", 0, 1)
+
+    def test_mics_stay_silent_when_stopped_paused_or_ended(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("desk.STATE", Path(tmp) / "session"))
+        self.enterContext(patch("desk.catalog", return_value={}))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        desk = Desk()
+        self.addCleanup(desk.window.destroy)
+        for lane in range(4):
+            desk.vocal_modes[lane].set_active_id("off")
+            desk.compressor_controls[lane]["enabled"].set_active(False)
+            desk.dynamics_controls[lane]["gate_db"].set_value(-80)
+            desk.dynamics_controls[lane]["limiter_db"].set_value(0)
+            desk.audio.call("reverb", lane, .35)
+            desk.audio.call("live", lane, 1)
+        frames = 24000
+        t = np.arange(frames) / 48000
+        signals = np.array([.12 * np.sin(2 * np.pi * hz * t) for hz in (180, 260, 380, 520)], "f4")
+        inputs = (FP * 4)(*(row.ctypes.data_as(FP) for row in signals))
+
+        def render():
+            left, right = np.zeros((2, frames), "f4")
+            desk.audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), frames)
+            return left, right
+
+        # Before any song plays, live mics remain completely silent and unmetered.
+        left, right = render()
+        np.testing.assert_array_equal(left, 0)
+        np.testing.assert_array_equal(right, 0)
+        for lane in range(4):
+            self.assertEqual(desk.audio.call("peak", lane), 0)
+
+        # Pressing Play makes live mics audible immediately.
+        self._start_playback(desk.audio, seconds=1.0, loop=False)
+        left, right = render()
+        self.assertGreater(left.std(), .05)
+        self.assertGreater(desk.audio.call("peak", 0), .05)
+
+        # Pausing immediately silences live mics and clears reverb/delay tails.
+        desk.audio.call("transport", 0, 0)
+        left, right = render()
+        np.testing.assert_array_equal(left, 0)
+        np.testing.assert_array_equal(right, 0)
+        for lane in range(4):
+            self.assertEqual(desk.audio.call("peak", lane), 0)
+
+        # Resuming and running past the end of a non-looping song cuts mics at EOF.
+        desk.audio.call("transport", 0, 1)
+        left, right = render()
+        self.assertGreater(left.std(), .05)
+        self.assertFalse(desk.audio.call("playing"))
+        left, right = render()
+        np.testing.assert_array_equal(left, 0)
+        np.testing.assert_array_equal(right, 0)
+
     def test_gate_closes_on_room_and_limiter_caps_only_its_mic_after_fader(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("desk.STATE", Path(tmp) / "session"))
@@ -32,6 +96,7 @@ class MicEffects(unittest.TestCase):
         for i in range(2):
             desk.vocal_modes[i].set_active_id("off")
             desk.audio.call("live", i, 1)
+        self._start_playback(desk.audio)
         desk.mic_mix.volumes[0].set_value(150)
         frames = 48000
         t = np.arange(frames) / frames
@@ -78,6 +143,7 @@ class MicEffects(unittest.TestCase):
                 for lane in range(4):
                     desk.vocal_modes[lane].set_active_id("off")  # Measure the written FFT bins.
                     desk.audio.call("live", lane, 1)
+                self._start_playback(desk.audio)
                 frames = 48000
                 t = np.arange(frames) / frames
                 pitches = [134, 326, 562, 874]
@@ -135,6 +201,7 @@ class MicEffects(unittest.TestCase):
         inputs = (FP * 4)(*(lane.ctypes.data_as(FP) for lane in waves))
 
         def heard():
+            self._start_playback(desk.audio)
             for lane in range(4):
                 desk.audio.call("live", lane, 1)
             left, right = np.zeros((2, frames), "f4")
@@ -201,6 +268,7 @@ class MicEffects(unittest.TestCase):
         for lane in range(4):
             desk.vocal_modes[lane].set_active_id("off")
             desk.audio.call("live", lane, 1)
+        self._start_playback(desk.audio)
         mix.compression["enabled"].set_active(True)
         mix.compression["max_lift"].set_value(0)
         mix.compression["threshold"].set_value(-8)
@@ -283,6 +351,7 @@ class MicEffects(unittest.TestCase):
         for lane in range(4):
             desk.vocal_modes[lane].set_active_id("off")
             desk.audio.call("live", lane, 1)
+        self._start_playback(desk.audio)
 
         frames = 48000
         t = np.arange(frames) / frames

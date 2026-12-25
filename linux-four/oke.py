@@ -5,7 +5,7 @@ This first subset uses full local recordings and bar-aligned carrier changes.
 """
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from itertools import groupby, pairwise
+from itertools import groupby, islice, pairwise
 import json
 import math
 import os
@@ -13,6 +13,7 @@ from pathlib import Path
 from statistics import median
 import re
 import tempfile
+from typing import NamedTuple
 
 import oke_sounds
 from oke_sounds import normalized
@@ -68,6 +69,14 @@ def named_parts(text):
     return recordings[0], list(names)
 
 
+class Chant(NamedTuple):
+    phrase: str
+    recording: str
+    period: int
+    match: int = 1  # Which occurrence of the opening words to sing.
+    fills: bool = False  # Follow the backing's bars with no rest between passes.
+
+
 def chant_list(lines, directory=None):
     """Read a local list of complete loop choices. Keep line numbers for parse errors."""
     lists, bindings = {}, {}
@@ -99,10 +108,12 @@ def chant_list(lines, directory=None):
                 raise ValueError(f"Line {i+1}: Duplicate choice")
             bindings[m[1]] = m[2]
         elif current is not None:
-            m = re.fullmatch(r'  "([^"]+)"(?: \.\.\. "([^"]+)")? in ([\w-]+) every ([1-9]\d*) bars?', raw)
+            m = re.fullmatch(r'  "([^"]+)"(?: #([1-9]\d*))?(?: \.\.\. "([^"]+)")? in ([\w-]+) '
+                             r'(every|fills) ([1-9]\d*) bars?', raw)
             if not m:
                 raise ValueError(f"Line {i+1}: Expected a quoted chant, recording and period")
-            lists[current].append((m[1] + (" ... " + m[2] if m[2] else ""), m[3], int(m[4])))
+            lists[current].append(Chant(m[1] + (" ... " + m[3] if m[3] else ""), m[4], int(m[6]),
+                                        match=int(m[2] or 1), fills=m[5] == "fills"))
         else:
             continue
         lines[i] = ""
@@ -224,7 +235,7 @@ def parse(text, *, directory=None):
                 options = choices.pop(m[2], None)
                 if not options or any(p.choices for p in loops):
                     raise ValueError(error + "Use one declared chant choice on one singer")
-                current = Loop("ABCD".index(m[1]), *options[0], choices=options)
+                current = Loop("ABCD".index(m[1]), *options[0][:3], choices=options)
                 loops.append(current)
             elif m := re.fullmatch(r'([BCD]) \+ ([BCD]) sing "([^"]+)" \.\.\. in ([\w-]+)', line):
                 if m[1] == m[2]:
@@ -374,7 +385,23 @@ def parse(text, *, directory=None):
     return lead, charts, loops, levels
 
 
-def phrase(source, loop):
+def fill_bars(source, take):
+    """Cut a take on its bar lines so that it loops without a rest.
+
+    The first word marks the downbeat. A sheet can run slightly ahead of its
+    recording, so move the cues onto the bar line that the singer lands on.
+    """
+    first = round(take["originPhase"])
+    if abs(take["originPhase"] - first) > .125:
+        raise ValueError(f"{take['label']!r} doesn't start on a downbeat. Use every instead of fills")
+    bars = math.ceil(audio.song_phase(source, take["end"])) - first
+    lines = [audio.song_time(source, first + i) for i in range(bars + 1)]
+    shift = lines[0] - take["start"]
+    return dict(take, start=lines[0], end=lines[-1], fillLines=lines, chantOffset=0.,
+                words=[[text, a + shift, min(b + shift, lines[-1])] for text, a, b in take["words"]])
+
+
+def phrase(source, loop, match=1):
     # Match on the whole word sheet, preserving echoes and overlapping releases.
     words = sorted(source["leadWords"], key=lambda w: w["start"])
     tokens = [normalized(w["text"]) for w in words]
@@ -383,9 +410,11 @@ def phrase(source, loop):
         raise ValueError(f"Expected a phrase or a pair of endpoints in {loop.phrase!r}")
     at = 0
     for index, edge in enumerate(edges):
-        pos = next((i for i in range(at, len(tokens)) if tokens[i:i+len(edge)] == edge), None)
+        found = (i for i in range(at, len(tokens)) if tokens[i:i+len(edge)] == edge)
+        pos = next(islice(found, match - 1 if index == 0 else 0, None), None)
         if pos is None:
-            raise ValueError(f"No match for {loop.phrase!r} in {source['title']}")
+            which = f"match {match}" if match > 1 else "match"
+            raise ValueError(f"No {which} for {loop.phrase!r} in {source['title']}")
         if index == 0:
             start = pos
         at = pos + len(edge)
@@ -732,9 +761,6 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
     if finished.disk:
         backing = lead["id"]
         editions = finished.folder(backing) / "editions"
-    if not loops and "backing" not in levels:
-        # A single lead is a full original, including the accompaniment.
-        levels.setdefault("full", levels.get("drums", 0))
     lead["tempoOriginal"] = levels.get("tempoOriginal", False)
     if lead.get("playlist"):
         playlist_edition(lead, finished.folder(backing), levels,
@@ -797,15 +823,18 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
         if loop.choices:
             if loop.align != "downbeat":
                 raise ValueError("Use align downbeat on a chant choice")
-            for idx, (words, label, period) in enumerate(loop.choices):
+            for idx, chant in enumerate(loop.choices):
+                label = chant.recording
                 donor = recording(label)
                 if not donor["voices"]:
                     raise ValueError(f"No vocal lane for {label}")
-                take = phrase(donor, replace(loop, phrase=words, period=period))
+                take = phrase(donor, replace(loop, phrase=chant.phrase, period=chant.period), chant.match)
                 check_timing(lead, donor, take, loop, spans, warnings)
                 anchor = audio.bar_time(donor["bars"], round(take["originPhase"]))
                 take.update(id=take["id"] + f"-choice-{idx}", fitRate=1,
                             chantOffset=take["start"] - anchor, fitPeriod=loop.fit_period)
+                if chant.fills:
+                    take = fill_bars(donor, take)
                 donor["sections"].append(take)
                 options.append(dict(mic=loop.mic, label=donor["title"], section=take["id"],
                                     sourceSong=donor["id"], voice=donor["voices"][0]["id"]))

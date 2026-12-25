@@ -283,10 +283,8 @@ class AudioRouting(unittest.TestCase):
             d.set_song_assignment(0, "anchor", "natural")
             d.configure()
             d.assignment_changed(1)
-            # The scoring selection must reach the follower before the new bed installs.
-            preview = listen(.69)
-            self.assertGreater(level(preview[1440:8880], 65.406), .001)
-            self.assertGreater(level(preview[24480:32000], 130.813), .001)
+            # With playback stopped, live mics stay silent until Play starts.
+            np.testing.assert_array_equal(listen(.69), 0)
             d.install()
             d.tick()
             d.audio.call("transport", 1, 0)

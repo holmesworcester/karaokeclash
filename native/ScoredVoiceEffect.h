@@ -121,7 +121,7 @@ public:
         }
         bool changed=lastScore!=&score || mode!=lastMode || preview!=previewing;
         // With the transport stopped there is no backing clock to follow.
-        // Let the mic or Hear sample audition the new score from its first attack.
+        // Let a Hear sample audition the new score from its first attack.
         if (preview) time=changed ? score.chords.front().start : nextTime;
         previewing=preview;
         // A backing loop or seek changes the score cursor while the mic keeps

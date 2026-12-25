@@ -283,7 +283,7 @@ struct Engine {
                         }
                         mix.captured[j][k] = sample;
                     }
-                } else if (input && input[j])
+                } else if (run && input && input[j])
                     std::copy_n(input[j] + at, size, mix.captured[j]);
                 else
                     std::fill_n(mix.captured[j], size, 0);

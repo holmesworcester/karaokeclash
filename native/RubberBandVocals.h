@@ -64,10 +64,13 @@ public:
     // Read the uncorrected mic once for both the lead and all chart intervals.
     void render(float *mic, float *mix, unsigned count, const std::array<int,4> &intervals,
                 unsigned mask, float retuneMs, bool tuneLead, float gain) {
-        tracker.observe(mic, count);
+        tracker.observe(mic, count, true);
         const float pitch = tracker.pitch();
         const unsigned scale = tuneLead ? mask : 0xfff;
         const float amount = retuneMs > 0 ? 1 - std::exp2(-1000.f * count / (rate * retuneMs)) : 1;
+        // Start on the target after a breath. Retune controls movement
+        // within the phrase, with the same undelayed input on every voice.
+        const bool onset = held < 0 && pitch >= 0;
         if (pitch >= 0) {
             const int note = nearest(pitch, scale);
             // Match the live chart reader's hysteresis through shallow vibrato.
@@ -92,13 +95,13 @@ public:
                 target = nearest(held + interval + bend, mask) - pitch - interval;
             }
             // A written interval changes immediately. Retune only its deviation.
-            offsets[i] += amount * (target - offsets[i]);
+            offsets[i] += (onset ? 1.f : amount) * (target - offsets[i]);
             backing[i].render(mic, wet, count, interval + offsets[i]);
             for (unsigned j = 0; j < count; ++j) mix[j] += gain * wet[j];
         }
         if (tuneLead) {
             const float target = held >= 0 ? held - pitch : 0;
-            correction += amount * (target - correction);
+            correction += (onset ? 1.f : amount) * (target - correction);
             lead.render(mic, wet, count, correction);
             std::copy_n(wet, count, mic);
         } else {

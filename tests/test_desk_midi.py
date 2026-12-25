@@ -334,7 +334,13 @@ class VirtualDesk(unittest.TestCase):
 
         # The interface name is what the desk recognizes as an M-series MOTU.
         interface = Controller(lib, "MOTU M4 In", sound=True)
-        until(plugged, "a late interface did not reach the mic")
+        until(lambda: (desk.keep_mics_connected(), pump(.05), desk.mic_connected(0))[2],
+              "a late interface did not reach the mic")
+        # While stopped, connected mics remain silent and unmetered.
+        pump(.08)
+        self.assertEqual(desk.audio.call("peak", 0), 0)
+        desk.play_pause()
+        until(plugged, "a playing desk did not pick up the mic")
         interface.close()
         until(lambda: desk.audio.call("peak", 0) < .001, "an unplugged mic kept its level")
         desk.keep_mics_connected()
@@ -521,6 +527,7 @@ class VirtualDesk(unittest.TestCase):
         bind(desk.ceiling, eq, 0xe0, 0, 0)
         shortcut()
         self.assertFalse(ui.maps.learning)
+        desk.play_pause()
         samples = lambda: np.concatenate([block for _, block in keyboard.blocks[-8:]])
         rms = lambda: float(np.mean(samples()**2)**.5)
         self.assertLess(rms(), 1e-6)

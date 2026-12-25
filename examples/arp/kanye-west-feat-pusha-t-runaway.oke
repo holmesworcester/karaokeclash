@@ -1,6 +1,6 @@
 // Runaway — Kanye West feat. Pusha T
 list Arps
-  "work it harder" ... "makes us stronger" in studio-stronger-daft-punk-full-40a567 every 2 bars
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
   "my milkshake" ... "to charge" in milkshake-e60cc3 every 3 bars
 
 ? Chant = Arps
@@ -14,5 +14,4 @@ B loops $Chant
 A leads playlist-kanye-west-feat-pusha-t-runaway--5c6c5aba5cd4c4.full
   meter = 4/4
   drums = -10 dB
-  backing = full -16 dB
   guide = -7 dB

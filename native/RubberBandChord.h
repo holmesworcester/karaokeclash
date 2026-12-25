@@ -49,6 +49,7 @@ class RubberBandChord {
     std::array<int,4> previous{};
     std::array<unsigned,4> remaining{};
     unsigned rate;
+    float voiceGate = 0;
     std::unique_ptr<Diction, decltype(&score_diction_free)> diction;
 
 public:
@@ -61,13 +62,25 @@ public:
     void reset() {
         for (auto &voice : voices) voice.stop();
         previous.fill(-1);
+        voiceGate = 0;
         score_diction_reset(diction.get());
     }
 
     void render(float *mic, float *side, unsigned count, float pitch, const std::array<int,4> &keys,
                 const float levels[4][2], float glideMs, bool jumped, bool consonants,
                 const RubberChordSound &sound, int singer, float width) {
-        float mid[64]{}, wet[64];
+        // Wait for the first reliable pitch before opening the shifted
+        // voices. Diction still receives the full consonant on the mic clock.
+        float gated[64], mid[64]{}, wet[64];
+        const bool pitched = pitch >= 0;
+        const float sourcePitch = pitched ? pitch : float(singer);
+        const float openStep = 1.f / (.003f * rate);
+        const float closeStep = 1.f / (.012f * rate);
+        for (unsigned j = 0; j < count; ++j) {
+            if (pitched) voiceGate = std::min(1.f, voiceGate + openStep);
+            else voiceGate = std::max(0.f, voiceGate - closeStep);
+            gated[j] = mic[j] * voiceGate;
+        }
         std::fill_n(side, count, 0.f);
         // Keep the notes nearest the singer when thinning a chord. Rank by
         // the stable register, not the instantaneous vibrato. Preserve tied slots.
@@ -96,7 +109,8 @@ public:
                 continue;
             }
             if (key != previous[i] || jumped) {
-                remaining[i] = previous[i] < 0 || jumped ? 0 : unsigned(rate * .001f * glideMs);
+                const bool snap = previous[i] < 0 || jumped || (!pitched && voiceGate == 0);
+                remaining[i] = snap ? 0 : unsigned(rate * .001f * glideMs);
                 previous[i] = key;
             }
             if (remaining[i] <= count) {
@@ -112,7 +126,7 @@ public:
             for (unsigned j = 0; j < used; ++j) below += keys[order[j]] < key;
             const float position = used > 1 ? 2.f * below / (used - 1) - 1 : 0;
             const float offset = spread * position;
-            voices[i].render(mic, wet, count, target[i] + offset - pitch, preserve);
+            voices[i].render(gated, wet, count, target[i] + offset - sourcePitch, preserve);
             const float gain = scale * (levels[i][0] + levels[i][1]) * .5f;
             // Give doubled, centred score parts a stereo image too.
             const float pan = levels[i][1] == levels[i][0]

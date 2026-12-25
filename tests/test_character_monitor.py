@@ -80,6 +80,9 @@ with priority.live_priority():
         lane = 1
         desk.mic_connected = lambda i: i == lane
         desk.strips[lane].update(vocal_mode="off", compressor=False)
+        desk.audio.prepare_track(np.zeros(2 * 48000, "i2"), None, dict(start=0, end=1, loop=True, bpm=120))
+        desk.audio.call("launch_at", -1, 0)
+        desk.audio.call("transport", 0, 1)
         desk.audio.call("live", lane, 1)
         # Fast mode sends one 20 ms hop at a time so this test can step the
         # actual mixer by hand and wait for each decision without clock jitter.

@@ -46,7 +46,7 @@ struct Lane {
     TechnologicVoice shifter;
     bool shifting = false, strict = false;
     ScoredVoiceEffect effect;
-    VoiceGate idle, inputGate;
+    VoiceGate inputGate;
     std::atomic<float> gateDB{-80};
     LiveDynamics compressor;
     DynamicsControls dynamics;
@@ -143,10 +143,11 @@ struct FourMixer {
                 l.renderedToken = token;
                 if (!std::isfinite(roomBar)) l.effect.deselect();
             }
+            const bool playing = std::isfinite(roomBar);
             bool testInput = testing & (1u << j);
             if (!testInput) l.testGain = -1;
             int id = testInput ? -1 : l.sampleID.load();
-            bool live = testInput || l.live.load();
+            bool live = playing && (testInput || l.live.load());
             unsigned auditionFrames = 0;
             float peak = 0;
             const Score *score = l.score.load();
@@ -166,13 +167,23 @@ struct FourMixer {
             const auto *patch = namedVoice(voice) ? &voicePresets[firstVoicePreset-voice] : nullptr;
             if (patch && !score)
                 score = &auditionPitch;
-            if (!monitor && !live && id < 0 && !l.delayOn && !l.pulse && l.roomMix.load() == 0) {
+            if ((!playing && id < 0) ||
+                (!monitor && !live && id < 0 && !l.delayOn && !l.pulse && l.roomMix.load() == 0)) {
+                if (!playing && id < 0) {
+                    l.delay.clear();
+                    l.echo.clear();
+                    l.sideDelay.clear();
+                    l.sideEcho.clear();
+                    l.filtered = 0;
+                    l.sideFiltered = 0;
+                }
                 l.room.process(nullptr, 0, 0);
                 l.sideRoom.process(nullptr, 0, 0);
                 l.effect.deselect();
                 l.peak = 0;
                 l.wasTuned=false;
                 l.pitchActive=false;
+                l.shifting=false;
                 l.backingHarmony.stop();
                 l.harmonyMix.reset();
                 l.sourceGain = 0;
@@ -262,15 +273,9 @@ struct FourMixer {
             // Preserve this mic after its gate, before the scored effect.
             if (voice == talVocoder || voice == rubberChord)
                 std::copy_n(l.signal.begin(), n, l.wet.begin());
-            const bool preview = !std::isfinite(roomBar);
+            const bool preview = !playing;
             const bool vocode = (id <= 0 || l.strict) && usesCarrier(voice);
-            // With the song stopped, only a singer or sample moves the score. An open
-            // mic otherwise keeps the carrier running over the sound of the room.
-            const bool resting = vocode && preview && id < 0 &&
-                !l.idle.process(l.signal.data(), n, l.dynamics.floorDB.load());
-            if (resting) {
-                std::fill_n(l.signal.data(), n, 0.f);
-            } else if ((monitor || vocode) && score && (!preview || live || id == 0)) {
+            if ((monitor || vocode) && score && (!preview || id == 0)) {
                 double tempo = l.scoreBpm.load();
                 double start = sourceTime[source] >= 0 ? sourceTime[source] : time;
                 double speed = 1;

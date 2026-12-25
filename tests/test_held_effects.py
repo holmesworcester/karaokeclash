@@ -276,6 +276,9 @@ class HeldEffects(unittest.TestCase):
             return left
 
         audio.call("config", 0, 0, b"missing", 0, 3, values)
+        audio.prepare_track(np.zeros(2 * self.rate, "i2"), None, dict(start=0, end=1, loop=True, bpm=120))
+        audio.call("launch_at", -1, 0)
+        audio.call("transport", 0, 1)
         audio.call("live", 0, 1)
         audio.call("reverb", 0, .6)
         self.assertGreater(render().std(), .01)
@@ -286,12 +289,12 @@ class HeldEffects(unittest.TestCase):
         audio.call("config", 0, TAL_VOCODER, b"missing", 0, 3, values)
         np.testing.assert_array_equal(render(), 0)
 
-    def test_open_mic_leaves_the_stopped_score_silent_until_someone_sings(self):
+    def test_stopped_transport_keeps_live_mics_and_scored_effects_silent(self):
         t = np.arange(self.rate) / self.rate
-        # The wireless mic's measured room pickup, and a singer over it.
+        # Both room pickup and active singing must stay silent while no song plays.
         room = np.random.default_rng(5).normal(0, 10**(-58/20), self.rate).astype("f4")
         sung = (room + self.sung_vowel(t)).astype("f4")
-        for voice in (1, VOCODER_HOLD, TAL_VOCODER, CHORD_TUNE):
+        for voice in (0, 1, VOCODER_HOLD, TAL_VOCODER, CHORD_TUNE):
             with self.subTest(voice=voice):
                 audio = DeskAudio()
                 self.addCleanup(audio.close)
@@ -306,11 +309,16 @@ class HeldEffects(unittest.TestCase):
                     audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), len(left))
                     return left
 
-                for _ in range(2):
-                    np.testing.assert_array_equal(render(room), 0)
-                    self.assertGreater(render(sung)[12000:].std(), .005)
-                    # The phrase and its pause finish before the room is closed out.
-                    self.assertLess(abs(render(room)[24000:]).max(), 1e-6)
+                np.testing.assert_array_equal(render(room), 0)
+                np.testing.assert_array_equal(render(sung), 0)
+                # Once playback starts, the live mic sounds on the score clock.
+                audio.prepare_track(np.zeros(2 * self.rate, "i2"), None, dict(start=0, end=1, loop=True, bpm=120))
+                audio.call("launch_at", -1, 0)
+                audio.call("transport", 0, 1)
+                self.assertGreater(render(sung)[12000:].std(), .005)
+                # Stopping transport immediately silences the live mic again.
+                audio.call("transport", 0, 0)
+                np.testing.assert_array_equal(render(sung), 0)
 
     def test_tal_native_controls_reach_the_audio_processor_on_one_mic(self):
         def render(params, lane=0, stereo=False):
@@ -512,6 +520,47 @@ finally:
                 self.assertGreater(fundamental, .0005, key)
                 self.assertGreater(fundamental + self.level(pcm, start, stop, 2 * hz), .002, key)
         self.assertLess(self.level(pcm, .72, .99, 329.628), .0005)
+
+    def test_rubber_chord_attacks_at_the_scored_pitch_after_silence_without_dry_onset(self):
+        # Speaking/chanting phrases after silence (as in Technologic) must enter
+        # directly on the scored pitch rather than leaking the normal voice first
+        # and bending up once pitch tracking catches up.
+        target_key = 55  # G3 (196 Hz), matching initialSpeechNote (worst-case 0 st fallback)
+        target_hz = 440 * 2**((target_key - 69) / 12)
+        for source_hz in (115.0, 77.0):
+            with self.subTest(source_hz=source_hz):
+                def phrase(t):
+                    env = np.clip((t - .30) / .003, 0, 1) * (t < .75)
+                    phase = 2 * np.pi * source_hz * np.maximum(0, t - .30)
+                    return env * sum(.08 * np.sin(h * phase) / h for h in range(1, 14))
+
+                pcm = self.render(RUBBER_CHORD, input_signal=phrase,
+                                  score_notes=[(0, 1.0, target_key)],
+                                  harmony_register=0,
+                                  controls={0: (100, 50, 5, 40, 0, 55, 0, 0)})
+                onset = round(.30 * self.rate)
+                audible = np.flatnonzero(np.abs(pcm[onset:]) > .012)
+                self.assertGreater(len(audible), 0)
+                first = onset + int(audible[0])
+                self.assertLess((first - onset) / self.rate, .045)
+
+                def band_peaks(start):
+                    seg = pcm[start:start + round(.024 * self.rate)]
+                    spec = abs(np.fft.rfft(seg * np.hanning(len(seg)), n=16384))
+                    hz = np.fft.rfftfreq(16384, 1 / self.rate)
+                    dry = spec[(hz >= source_hz - 18) & (hz <= source_hz + 18)].max()
+                    tuned = spec[(hz >= target_hz - 24) & (hz <= target_hz + 24)].max()
+                    return dry, tuned
+
+                attack_dry, attack_tuned = band_peaks(first)
+                steady_dry, steady_tuned = band_peaks(round(.50 * self.rate))
+                # The very first 24 ms of audible sound already matches steady state:
+                # no dry-pitch burst before bending up to the chord.
+                self.assertGreater(attack_tuned, attack_dry)
+                self.assertGreater(attack_tuned, .85 * steady_tuned)
+                self.assertLess(attack_dry, 1.25 * steady_dry)
+                self.assertGreater(self.level(pcm, .36, .68, target_hz), .003)
+                self.assertLess(self.level(pcm, .36, .68, source_hz), .0006)
 
     def test_harmony_speech_range_revoices_instrumental_octaves_once(self):
         # A low bass, its octave double, an inner voice and a high synth note.

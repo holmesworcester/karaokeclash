@@ -111,6 +111,9 @@ class PlaylistDesk(unittest.TestCase):
         self.windows = self.enterContext(ExitStack())
         desk = self.desk()
         faders = desk.mic_mix.volumes
+        desk.audio.prepare_track(np.zeros(2 * 48000, "i2"), None, dict(start=0, end=1, loop=True, bpm=120))
+        desk.audio.call("launch_at", -1, 0)
+        desk.audio.call("transport", 0, 1)
         for lane in range(3):
             desk.audio.call("live", lane, 1)
         # The fourth mic hears a loud singer with Live off.

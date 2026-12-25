@@ -10,7 +10,7 @@ B loops "shake that ting" ... "miss annabella" in playlist-sean-paul-get-busy--b
   articulation = 80%
   max_stretch = 1.25
   elide = 45%
-  elide at bar 45 = 70%
+  elide at bar 46 = 70%
   tal.release = 18%
   tal.source = 12%
   delay = on
@@ -21,7 +21,7 @@ B loops "shake that ting" ... "miss annabella" in playlist-sean-paul-get-busy--b
 
 C + D sing "to the window" ... in get-low-970afa
   carrier = "electric bass"
-  during = bars 17..113
+  during = bars 14..113
   align downbeat
   fit = 0%
   articulation = 30%
@@ -31,5 +31,4 @@ A leads playlist-rihanna-calvin-harris-we-found-love--a8731ea1797dd6.full
   meter = 4/4
   midi = backing-only
   drums = -10 dB
-  backing = full -16 dB
   guide = -2 dB

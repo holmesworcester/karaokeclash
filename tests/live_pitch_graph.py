@@ -52,6 +52,8 @@ def desk_return(upstream, semitones=None):
     for name, res, args in (
         ("new", PTR, []), ("free", None, [PTR]), ("open", STR, [PTR]),
         ("live", None, [PTR, INT, INT]),
+        ("track", C.c_int64, [PTR, C.POINTER(C.c_int16), INT, C.POINTER(C.c_int16), INT, INT, INT, INT, C.c_double]),
+        ("transport", None, [PTR, INT, C.c_int64]),
         ("pitch_shift", None, [PTR, INT, INT, INT, INT]),
         ("config", None, [PTR, INT, INT, STR, INT, INT, C.POINTER(C.c_float)]),
     ):
@@ -78,6 +80,9 @@ def desk_return(upstream, semitones=None):
             desk.desk_pitch_shift(instance, 0, semitones, 100, 1)
             knobs = (C.c_float * 14)(*([0] * 8), -20, 6, 8, 100, 15, -48)
             desk.desk_config(instance, 0, -5, b"", 0, 4, knobs)
+        silent = (C.c_int16 * (2 * RATE))()
+        desk.desk_track(instance, silent, RATE, None, 0, 0, RATE, 1, 120.0)
+        desk.desk_transport(instance, 0, 1)
         desk.desk_live(instance, 0, 1)
         for _ in range(100):
             ports = desk_ports()

@@ -165,6 +165,9 @@ while raw := sys.stdin.buffer.read(640):
             values[13] = floor
             audio.call("config", 0, voice, b"natural", 0, 0, (C.c_float * len(values))(*values))
             audio.call("buffer", hops)
+            audio.prepare_track(np.zeros(2 * 48000, "i2"), None, dict(start=0, end=1, loop=True, bpm=120))
+            audio.call("launch_at", -1, 0)
+            audio.call("transport", 0, 1)
             audio.call("live", 0, 1)
             audio.call("character", 0, 1)
             out = np.zeros(frames, "f4")
@@ -209,6 +212,9 @@ while raw := sys.stdin.buffer.read(640):
         inputs = (FP * 4)(live.ctypes.data_as(FP), *[silent.ctypes.data_as(FP)] * 3)
         values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
         audio.call("config", 0, 3, b"natural", 0, 0, values)
+        audio.prepare_track(np.zeros(2 * 48000, "i2"), None, dict(start=0, end=1, loop=True, bpm=120))
+        audio.call("launch_at", -1, 0)
+        audio.call("transport", 0, 1)
         audio.call("live", 0, 1)
         audio.call("sample", 1, sample.ctypes.data_as(FP), len(sample))
         def render():

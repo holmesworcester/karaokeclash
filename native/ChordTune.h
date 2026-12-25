@@ -146,7 +146,7 @@ public:
             const int melody=sounding(score.lead,at,leadIndex);
             const int bass=held ? sounding(score.bass,score.localTime(at),bassIndex) : -1;
             bool consonants=false;
-            const int singer=trackInput ? pitchTracker.observe(mic+pos,count) : -1;
+            const int singer=trackInput ? pitchTracker.observe(mic+pos,count,mode==rubberChord) : -1;
             if (soloTune) {
                 if (singer>=0) { keys[0]=singer; gains[0]=1; used=1; }
                 consonants=singer<0;
@@ -200,9 +200,8 @@ public:
             }
             assigned=next;
             if (mode == rubberChord) {
-                const float pitch = pitchTracker.pitch() < 0 ? pitchTracker.speechRegister() : pitchTracker.pitch();
-                rubber->render(mic+pos,side+pos,count,pitch,assigned,levels,glideMs,jumped && pos==0,consonants,
-                               sound,pitchTracker.speechRegister(),width);
+                rubber->render(mic+pos,side+pos,count,pitchTracker.pitch(),assigned,levels,glideMs,
+                               jumped && pos==0,consonants,sound,pitchTracker.speechRegister(),width);
                 continue;
             }
             if (dsp) score_harmony_render(dsp.get(),assigned.data(),levels,glideMs,

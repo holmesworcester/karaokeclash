@@ -20,21 +20,21 @@ class VocalPitch {
     unsigned quietFrames=0;
     float confidence=0, measured=-1;
 
-    float estimate() {
+    float estimate(int length, int stride) {
         confidence=0;
-        const float *recent=samples.data()+write+history-window;
+        const float *recent=samples.data()+write+history-length;
         float energy=0;
-        for (int i=0;i<window;++i) energy+=recent[i]*recent[i];
-        quietFrames=energy<window*1e-6f ? std::min(unsigned(rate),quietFrames+hopSize*decimation) : 0;
+        for (int i=0;i<length;++i) energy+=recent[i]*recent[i];
+        quietFrames=energy<length*1e-6f ? std::min(unsigned(rate),quietFrames+stride*decimation) : 0;
         if (quietFrames>rate/6) speechNote=initialSpeechNote;
-        if (energy<window*1e-8f) return -1;
+        if (energy<length*1e-8f) return -1;
         std::array<float,192> corr{};
         std::array<float,192> strength{};
         float peak=0;
         for (int lag=minLag-1;lag<=maxLag+1;++lag) {
             const float *past=recent-lag;
             float dot=0, pastEnergy=0;
-            for (int i=0;i<window;++i) {
+            for (int i=0;i<length;++i) {
                 dot+=recent[i]*past[i];
                 pastEnergy+=past[i]*past[i];
             }
@@ -58,8 +58,7 @@ class VocalPitch {
         }
         return -1;
     }
-    void update(float pitch) {
-        constexpr unsigned step=hopSize*decimation;
+    void update(float pitch, unsigned step) {
         if (pitch<0) {
             // Keep the register through a consonant but reacquire after a breath.
             unvoiced=std::min(unsigned(rate),unvoiced+step);
@@ -101,7 +100,7 @@ public:
         singer=candidate=-1;
         candidateFrames=unvoiced=0;
     }
-    int observe(const float *mic,unsigned count) {
+    int observe(const float *mic,unsigned count, bool quickAttack=false) {
         for (unsigned i=0;i<count;++i) {
             low+=filter*(mic[i]-low);
             smooth+=filter*(low-smooth);
@@ -110,9 +109,15 @@ public:
             samples[write]=samples[write+history]=smooth;
             write=(write+1)%history;
             collected=std::min(collected+1,unsigned(history));
-            if (++hop>=hopSize) {
+            // Rubber Band needs an early target for the first vowel. Once
+            // locked, use the full window for stable sustained notes.
+            const bool acquiring=quickAttack && measured<0;
+            const int stride=acquiring ? hopSize/2 : hopSize;
+            if (++hop>=unsigned(stride)) {
                 hop=0;
-                if (collected>=unsigned(window+maxLag+1)) update(estimate());
+                const int length=acquiring ? window/2 : window;
+                if (collected>=unsigned(length+maxLag+1))
+                    update(estimate(length, stride), stride*decimation);
             }
         }
         return singer;

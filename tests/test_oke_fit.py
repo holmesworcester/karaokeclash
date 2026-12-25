@@ -463,6 +463,26 @@ A leads target.full
 """)
             self.assertEqual(levels["midi"], "backing-only")
 
+    def test_no_example_arrangements_include_full_studio_backing(self):
+        root = Path(__file__).resolve().parents[1] / "examples"
+        files = sorted(root.rglob("*.oke"))
+        self.assertGreaterEqual(len(files), 49)
+        for path in files:
+            _, _, loops, levels = oke.parse(path.read_text(), directory=path.parent)
+            self.assertNotIn("full", levels, f"{path.name} should not mix full studio backing")
+
+        # Single-lead .oke songs also default to drums-only unless `backing = full` is requested.
+        zone = Path("/mnt/storage/holmes-karaoke/tracks/midi-zone")
+        if zone.is_dir():
+            sid = "playlist-rihanna-calvin-harris-we-found-love--a8731ea1797dd6"
+            draft, _ = oke.arrange(f"A leads {sid}.full\n  meter = 4/4\n  drums = -10 dB\n", "single", zone)
+            self.assertNotIn("full", draft["okeLevels"])
+            draft_opt, _ = oke.arrange(
+                f"A leads {sid}.full\n  meter = 4/4\n  drums = -10 dB\n  backing = full -16 dB\n",
+                "single-opt", zone,
+            )
+            self.assertEqual(draft_opt["okeLevels"]["full"], -16.0)
+
 
 if __name__ == "__main__":
     unittest.main()

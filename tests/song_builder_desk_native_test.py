@@ -70,6 +70,67 @@ class OkeArrangement(unittest.TestCase):
         np.testing.assert_allclose(checks[1], (2,6,-.2))
         self.assertEqual(checks[2], checks[3])
 
+    def test_a_filling_chant_follows_uneven_bars_without_a_rest(self):
+        import oke
+        from song_builder_desk import performance_passages
+        text = """list Arps
+  "work it" #2 ... "never over" in donor fills 4 bars
+  "short" in donor every 3 bars
+? Chant = Arps
+B loops $Chant
+  carrier = "Arp"
+A leads playlist-lead.full
+"""
+        _, _, (loop,), _ = oke.parse(text)
+        self.assertEqual([tuple(c) for c in loop.choices],
+                         [("work it ... never over", "donor", 4, 2, True), ("short", "donor", 3, 1, False)])
+        # Two runs on a two-second bar. The sheet is .1 s ahead of the voice,
+        # and the first run stops early, as in the Stronger recording.
+        def run(first, count):
+            texts = ["work", "it", "harder", "make", "do", "it", "faster", "makes", "more", "than",
+                     "ever", "hour", "our", "work", "never", "over"][:count]
+            return [dict(text=t, start=first*2+i*.5-.1, end=first*2+i*.5+.35, line=first+i//4)
+                    for i, t in enumerate(texts)]
+        words = run(2, 12) + run(8, 16)
+        donor = dict(id="donor", title="Donor", seconds=40., bars=[i*2. for i in range(21)], leadWords=words,
+                     _stems={"guide": "voice.wav"})
+        chant = loop.choices[0]
+        take = oke.phrase(donor, oke.replace(loop, phrase=chant.phrase, period=chant.period), chant.match)
+        section = oke.fill_bars(donor, take)
+        self.assertEqual((section["start"], section["end"]), (16., 24.))
+
+        # Bars slow from 2.4 to 3.6 seconds, and the last passage has room for only half a phrase.
+        bars = [0.]
+        for i in range(10):
+            bars.append(bars[-1] + 2.4 + i*.12)
+        lead = dict(seconds=bars[-1], bars=bars, parts=[dict(id="arp", label="Arp")])
+        part = dict(mic=1, instruments=["arp"], section=section["id"], sourceSong="donor", repeat=True,
+                    chantChoice=True, startBar=0, endBar=10)
+        sources = {"donor": dict(donor, sections=[section])}
+        clips = list(oke.audio.recorded_phrases(lead, sources, [part], 1))
+        np.testing.assert_allclose([c[5] for c in clips], bars[:-1])
+        np.testing.assert_allclose([c[6] for c in clips], bars[1:])
+        np.testing.assert_allclose([c[1] for c in clips], [16., 18., 20., 22.]*2 + [16., 18.])
+        spans = [(a, b, t) for t, a, b in section["words"]]
+        sung = list(oke.audio._project(donor, lead, part, section, spans))
+        beats = [oke.audio.bar_time(bars, i/4) for i in range(40)]
+        np.testing.assert_allclose([a for a, _, _ in sung], beats)
+        self.assertEqual(sung[-1][2], "makes")
+
+        windows = {}
+        _, _, checks = performance_passages(lead, sources, dict(parts=[part]), chant_windows=windows)
+        self.assertEqual(checks[1][:2], (0, 4))
+        self.assertEqual(set(windows), {c[5] for c in clips})  # A live switch can enter at any clip.
+        # A singer with room for only part of the phrase still gets a passage to check.
+        _, _, checks = performance_passages(lead, sources, dict(parts=[dict(part, startBar=8)]))
+        self.assertEqual(checks[1][:2], (8, 10))
+
+        with self.assertRaisesRegex(ValueError, "No match 3 for"):
+            oke.phrase(donor, oke.replace(loop, phrase=chant.phrase), 3)
+        late = oke.phrase(donor, oke.replace(loop, phrase="harder ... faster", period=1))
+        with self.assertRaisesRegex(ValueError, "doesn't start on a downbeat"):
+            oke.fill_bars(donor, late)
+
     def test_meter_keeps_pulses_through_a_missing_beat_and_a_double_time_tail(self):
         import json
         from oke_recordings import four_beat_bars, playlist_edition
@@ -1789,6 +1850,8 @@ A leads LibraryMaster.full
         from audio import PARAMS
         from song_voice_presets import VOICE_IDS
         d = self.desk
+        d.audio.prepare_track(np.zeros(2 * 48000, "i2"), None, dict(start=0, end=1, loop=True, bpm=120))
+        d.audio.call("launch_at", -1, 0)
         score = b"two catalog notes"
         d.audio.call("note", score, 0., .4, 57)
         d.audio.call("note", score, .4, .8, 64)
@@ -1797,7 +1860,7 @@ A leads LibraryMaster.full
         d.audio.call("config", 0, VOICE_IDS["fragments-of-time"], score, 0, 0, values)
         t = np.arange(38400) / 48000
         vowel = (.2*np.sin(2*np.pi*180*t) + .08*np.sin(2*np.pi*540*t)).astype("f4")
-        out = self.render(0, True, recording=vowel, playing=False)
+        out = self.render(0, True, recording=vowel, playing=True)
         from scipy.signal import periodogram
         for offset, pitch in [(5000,220.), (25000,329.63)]:
             hz, power = periodogram(out[offset:offset+9000], 48000, nfft=32768)
@@ -1846,8 +1909,9 @@ A leads LibraryMaster.full
         self.assertGreater(np.std(changed-first), .001)
         self.assertGreater(np.std(second), .001)
         np.testing.assert_allclose(second, unchanged, atol=3e-5)
-        # The lead mic has no scored backing part and works even while stopped.
-        self.assertGreater(np.std(capture(3, False)), .001)
+        # With playback stopped, even the unscored lead mic stays silent.
+        np.testing.assert_array_equal(capture(3, False), 0)
+        self.assertGreater(np.std(capture(3, True)), .001)
         from desk import settings
         self.wait_for(lambda: not d.dirty)
         self.assertEqual([s["voice"] for s in settings()["strips"]],

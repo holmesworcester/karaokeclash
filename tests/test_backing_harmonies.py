@@ -116,6 +116,25 @@ class LiveHarmonies(unittest.TestCase):
         self.assertAlmostEqual(pitch(backing[60000:78000]), 69, delta=.15)
         self.assertLess(np.max(abs(backing[38000:47000])), .0001)
 
+    def test_rubber_band_autotune_starts_a_new_phrase_in_tune_even_with_slow_retune(self):
+        # Two flat D notes an octave apart should both start on D# after a
+        # breath, even when retuning within a phrase is deliberately slow.
+        silence = np.zeros(round(.35 * RATE), "f4")
+        length = round(.65 * RATE)
+        mic = np.concatenate([part for note in (50.15, 62.15)
+                              for part in (silence, vowel(np.full(length, note)))])
+        wet = mic_render(mic, [], ms=40, key="E major", rubber=True, lane=2)
+        attack = round(.024 * RATE)
+        for onset, target in ((len(silence), 51.), (2 * len(silence) + length, 63.)):
+            with self.subTest(target=target):
+                # The former lookahead delayed the entire attack by 24 ms.
+                audible = np.flatnonzero(np.abs(wet[onset:onset + attack]) > .02)
+                self.assertGreater(len(audible), 0)
+                first = onset + int(audible[0])
+                self.assertAlmostEqual(pitch(wet[first:first + attack]), target, delta=.30)
+                self.assertAlmostEqual(pitch(wet[first + round(.030 * RATE):first + round(.120 * RATE)]),
+                                       target, delta=.2)
+
     def test_harmony_level_pan_and_width_on_the_stereo_return(self):
         # A lead with a changing recorded interval and silence at both ends.
         mic = .45 * vowel(np.full(RATE, 60.12))

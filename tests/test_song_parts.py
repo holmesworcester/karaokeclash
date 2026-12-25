@@ -171,7 +171,9 @@ class SongParts(unittest.TestCase):
 
     def test_each_mic_gets_its_own_words_guide_and_harmony_targets(self):
         self.review()
-        take, songs = self.save(DUET)
+        # This test measures the instrumental with the robot removed and
+        # its return to the original backing after the shorter edit ends.
+        take, songs = self.save(DUET + "  backing = full 0 dB\n")
         gold, red, blue = (songs[f"built-{take['id']}-mic-{i}"] for i in (0, 1, 2))
         self.assertEqual([r[0] for r in gold["rows"]["lead"]], [["Just", "a", "little"]])
         self.assertEqual([r[0] for r in red["rows"]["lead"]], [["Never", "broken"]])

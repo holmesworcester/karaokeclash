@@ -111,7 +111,7 @@ def performance_passages(lead, sources, draft, *, chant_windows=None):
     backing = draft.get("okeLevels", {}).get("backing")
     edges = set(backing or [])
     passes = set()
-    checks = {}
+    checks, short = {}, {}
     duet_entries = {}
     for p in parts:
         a, b = p["startBar"], p["endBar"]
@@ -122,11 +122,15 @@ def performance_passages(lead, sources, draft, *, chant_windows=None):
             # A carrier can play a short fill before there's room to sing.
             # Audition a complete pass actually present in the test recording.
             for first, start, _, _ in chant_passes(lead, p, section):
-                passes.update((first, first + period))
-                window = first, first + period, min(0., start-bars[first])
-                checks.setdefault(p["mic"], []).append(window)
+                last = min(first + period, b)
+                passes.update((first, last))
+                window = first, last, min(0., start-bars[first])
+                (checks if last - first == period else short).setdefault(p["mic"], []).append(window)
                 if chant_windows is not None:
                     chant_windows[start] = window
+                    if "fillLines" in section:
+                        # A live switch can enter on any bar line of the phrase.
+                        chant_windows.update((bars[i], window) for i in range(first+1, last))
         else:
             passes.update(range(a, b, period))
             pickup = p.get("pickup", 0.)
@@ -137,6 +141,9 @@ def performance_passages(lead, sources, draft, *, chant_windows=None):
                 pickup = min(0., pickup + clip["wordOffsets"][0][0])
                 duet_entries.setdefault(a, {})[p["mic"]] = pickup
             checks.setdefault(p["mic"], []).append((a, min(a + period, b), pickup))
+
+    # Audition a cut-off pass only if this singer never has room for a whole one.
+    checks = short | checks
 
     def spans(boundaries):
         result = []

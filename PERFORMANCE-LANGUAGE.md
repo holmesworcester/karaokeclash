@@ -261,6 +261,16 @@ B loops $Chant
 
 The picker uses `align downbeat` and counts complete periods in active carrier bars. A shorter phrase leaves a rest. If a phrase would run past its next pickup, lengthen the period or specify `overflow = fit_period` to speed up the entire phrase without changing its pitch. The test recording and displayed words follow the same timing. Changing chants keeps the [robot sound](#adjust-the-default-robot-sound).
 
+Use `fills` in place of `every` when the words should never rest:
+
+```text
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+```
+
+A filling chant starts on the downbeat nearest its first word and meets the backing on every bar line, so it keeps the backing's tempo even when that drifts. Each pass runs straight into the next. If a passage ends partway through, the singer performs as many bars as fit. The voice opens the robot sound, so a rest in the chant also silences the carrier. Use `fills` over a riff that has to keep going. The phrase must begin on a downbeat.
+
+Put `#7` after the opening words to use their seventh occurrence. Repeats in a recording can differ in length and in how cleanly the voice was separated.
+
 Use `during = bars 53..60` under a loop to restrict it to those carrier bars. This range counts from **one**, includes both ends and counts an initial partial bar. In Titanium, Gold and Green trade calls over a different carrier in that window. Each accent follows the measured bar, leaving room for the other singer's held vowel.
 
 For playlist backings, `meter = 4/4` groups the detected beats in fours, interpolating missing beats and following the performed timing. `lyrics = off` leaves Blue silent for an instrumental such as Inspector Norse. For a recording with corrected cues, the importer reads `editions/<recording-id>.json` beside the Song Builder database. It checks the recording ID, revision and timed rows and saves them with the version. Without a correction it uses the library's original cues.

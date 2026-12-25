@@ -77,7 +77,7 @@ Use the microphone-and-play icon beside mute and solo on a mic row to switch tha
 
 Each fader’s track is also that mic’s level meter. It shows the input peak from −60 to 0 dBFS, before the fader and effects, and holds the last peak for about a second. Set the interface gain so singing fills more than half the track: yellow starts at −9 dBFS and red at −3 dBFS.
 
-The mics connect when the desk opens and stay live. The square under each fader mutes that mic: lit is on, empty is muted. A muted mic’s level turns grey, and its character voice keeps running so it returns at once. The desk remembers mutes. MIDI control IDs are `mic.1.mute` through `mic.4.mute`.
+The mics connect when the desk opens and stay silent until a song is playing. The square under each fader mutes that mic: lit is on, empty is muted. A muted mic’s level turns grey, and its character voice keeps running so it returns at once. The desk remembers mutes. MIDI control IDs are `mic.1.mute` through `mic.4.mute`.
 
 Each mic has **Gate** and **Limiter** beside **Delay**. Both work independently of **Comp**, start off, and switch off on double-click. They save per mic.
 
@@ -93,7 +93,7 @@ Each session writes `~/.local/state/karaoke-playground-four/sessions/session-*.j
 **Backing DJ** shapes the recorded backing, drums and MIDI accompaniment during playback. Turn **Filter** left for low-pass, right for high-pass, or double-click to return to open. **Low**, **Mid** and **High** each range from Kill through 0 dB to +6 dB. Each dial ramps over 25 ms. Live singers, vocal effects and the rehearsal guide have their own signal path. For hardware mapping, the GTK control IDs are `dj.filter` (−100…100) and `dj.eq.low`, `dj.eq.mid`, `dj.eq.high` (0…200, unity at 100).
 
 Each mic has one voice selection. **Vocoder Clear** plays the assigned notes and rests on the desk’s own synthesizer.
-With playback stopped, singing or **Hear** previews a newly selected score from its first note. The score waits while the mic is below its **Room floor**. Pressing **Play** puts the effect back on the song clock. For **Sweet Dreams**, the carrier follows the right-hand synth arpeggio from the recording’s MIDI, including the instrumental breaks.
+Live mics stay silent while playback is stopped and follow the song clock when you press **Play**. For **Sweet Dreams**, the carrier follows the right-hand synth arpeggio from the recording’s MIDI, including the instrumental breaks.
 **Homer Simpson** and the other characters apply character conversion. **Technologic Vanilla**
 applies its pitch shift. **Vocoder Hold** sustains the carrier until the next note or chord.
 **Chord Tune (Chorale VST3)** uses the free Linux x86-64 Chorale 1.2.0 plug-in to sing up to four simultaneous notes from the score. The desk sends MIDI notes, sets the plug-in fully wet and uses its 2,048-sample Studio mode (about 43 ms at 48 kHz) for low voices. Version 1.2.0 tracks low sung notes that dropped out in 1.3.0. The launcher requests 256 frames (5.3 ms) per audio callback to accommodate four harmonized mics at once. Set `KARAOKE_PERIOD` to override the request. **Harmony…** sets the level, register and stereo width. Install the bundle on an existing desk with `scripts/install-chorale-vst3` and reopen the desk. [Chorale release](https://github.com/rithulkamesh/chorale/releases/tag/v1.2.0)
@@ -155,7 +155,7 @@ For a short, separated sound, choose **Vocoder Clear**, turn off **Hold notes** 
 | A second sound continues | Check **Lead**, **Source vocal**, dry/wet mix, TAL chorus and portamento, delay feedback, Pulse phrase echo, and room reverb. TAL has its own envelope and the desk allows a 12 ms quiet interval before fading the TAL return over 2 ms. |
 | A pitch or level changes slowly | Retune time, pitch tracking, harmony processing and compressor recovery can smooth transitions. The vocoder input compressor has a 150 ms gain recovery. These controls do not extend MIDI notes. |
 
-Song Builder’s web **MIDI release** controls the written SoundFont previews. The desktop synthesizer has its own signal path. The 250 ms microphone activity hold applies to stopped transport previews.
+Song Builder’s web **MIDI release** controls the written SoundFont previews. The desktop synthesizer has its own signal path.
 
 Selecting **Vocoder Clear** or **Vocoder Hold** opens the preset, synth register, stereo width and sound-shaping dials directly on that mic’s pane. **Glide** defaults to 100 ms. The upper MIDI line slides into the next pitch across short gaps while held chord tones ring. Set it to 0 ms for the score’s original articulation. The **Lead** dial on the mic sets the level of a separately scored vocal melody when available.
 Choose **Tight speech** for rap, **Smooth vowels** for longer notes or **Vowel stack** for a brighter carrier.
