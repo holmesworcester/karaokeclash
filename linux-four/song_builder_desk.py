@@ -392,6 +392,21 @@ def activate(desk, songs, *, playlist=False, play=False):
     desk.playing_slot=None
     desk.slot_clocks.clear()
     desk.actions.clear()
+    assign_singers(desk, songs)
+    desk.refresh_lists()
+    for lane, mic in enumerate(desk.strips):
+        desk.slot_clock(lane + 1, mic["lyrics"])
+    desk.tempo.set_value(next(iter(songs.values()))['bpm'])
+    desk.active_source_slot = 1
+    desk.apply_mutes()
+    desk.configure()
+    desk.resume_playing = play and desk.open_audio()
+    desk.select_source()
+    desk.update_pane_audio()
+    desk.save()
+
+
+def assign_singers(desk, songs, *, live=False, keep_mix=False):
     for key in list(desk.builder_songs):
         if key not in songs:
             del desk.builder_songs[key]
@@ -404,8 +419,13 @@ def activate(desk, songs, *, playlist=False, play=False):
     for key, song in songs.items():
         lane = song["builderMic"] - 1
         voice = VOICE_IDS.get(song.get("builderMicVoice"), 0) if song["builderLead"] else 1
-        desk.strips[lane].update(lyrics=key, anchor="natural", voice=song.get("robotVoice", voice),
-                                 midi_version="all", playback_mode="full", muted=False)
+        strip = desk.strips[lane]
+        strip["lyrics"] = key
+        if keep_mix:
+            continue
+        strip.update(anchor="natural", voice=song.get("robotVoice", voice), midi_version="all")
+        if not live:
+            strip.update(playback_mode="full", muted=False)
         if song.get("builderBlends"):
             # The carrier supplies the pitch. Leave the direct voice unshifted.
             desk.vocal_modes[lane].set_active_id("off")
@@ -414,14 +434,3 @@ def activate(desk, songs, *, playlist=False, play=False):
                 desk.vocal_engines[lane].set_active_id(version["leadVocalEngine"])
             desk.vocal_modes[lane].set_active_id(lead_mode)
             desk.strips[lane]["anchor"] = "natural" if lead_mode == "off" else "autotune"
-    desk.refresh_lists()
-    for lane, mic in enumerate(desk.strips):
-        desk.slot_clock(lane + 1, mic["lyrics"])
-    desk.tempo.set_value(next(iter(songs.values()))['bpm'])
-    desk.active_source_slot = 1
-    desk.apply_mutes()
-    desk.configure()
-    desk.resume_playing = play and desk.open_audio()
-    desk.select_source()
-    desk.update_pane_audio()
-    desk.save()

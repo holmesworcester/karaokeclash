@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+from statistics import median
 import re
 import tempfile
 
@@ -110,10 +111,102 @@ def chant_list(lines, directory=None):
     return {k: lists[v] for k, v in bindings.items()}
 
 
+STAR_STATUSES = frozenset({"star", "approved"})
+_CHART_DECL = re.compile(r'(\w+) = chart "([a-z0-9-]+)"')
+
+
+def is_metadata_line(raw):
+    """Return 'status', 'tags', or None for a top-level arrangement metadata directive."""
+    if not raw or raw != raw.lstrip():
+        return None
+    line = raw.strip()
+    if not line or line.startswith("//") or _CHART_DECL.fullmatch(line):
+        return None
+    if line == "star" or line == "status" or line.startswith(("status ", "status=")):
+        return "status"
+    if line in ("tag", "tags") or line.startswith(("tag ", "tag=", "tags ", "tags=")):
+        return "tags"
+    return None
+
+
+def extract_metadata(lines, *, consume=False):
+    """Parse top-level `star`, `status = ...`, and `tag`/`tags = ...` directives."""
+    status = None
+    tags = []
+    seen = set()
+    for number, raw in enumerate(lines, 1):
+        kind = is_metadata_line(raw)
+        if not kind:
+            continue
+        line = raw.strip()
+        if kind == "status":
+            if line == "star":
+                value = "star"
+            else:
+                rhs = re.sub(r"^status(?:\s*=\s*|\s+)?", "", line).strip()
+                if len(rhs) >= 2 and rhs[0] == '"' and rhs[-1] == '"':
+                    rhs = rhs[1:-1].strip()
+                if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", rhs):
+                    raise ValueError(f"Line {number}: Expected a status name, e.g. status = star")
+                value = rhs.casefold()
+            if status is not None:
+                raise ValueError(f"Line {number}: Duplicate status")
+            status = value
+        else:
+            rhs = re.sub(r"^tags?(?:\s*=\s*|\s+)?", "", line).strip()
+            if not rhs:
+                raise ValueError(f"Line {number}: Expected one or more tags, e.g. tags = party, duet")
+            for part in rhs.split(","):
+                item = part.strip()
+                if len(item) >= 2 and item[0] == '"' and item[-1] == '"':
+                    item = item[1:-1].strip()
+                item = re.sub(r"\s+", " ", item)
+                if not re.fullmatch(r"[\w][\w .+-]*", item):
+                    raise ValueError(f"Line {number}: Expected one or more tags, e.g. tags = party, duet")
+                key = item.casefold()
+                if key not in seen:
+                    seen.add(key)
+                    tags.append(item)
+        if consume:
+            lines[number - 1] = ""
+    return dict(status=status, starred=status in STAR_STATUSES, tags=tags)
+
+
+def metadata(text):
+    """Read arrangement status, star flag, and tags from .oke text without compiling audio."""
+    if not text:
+        return dict(status=None, starred=False, tags=[])
+    lines = [line.rstrip() for line in text.splitlines()]
+    return extract_metadata(lines, consume=False)
+
+
+def strip_metadata(text):
+    """Remove top-level status/tag lines without disturbing existing hashes when none are present."""
+    if not text:
+        return text
+    raw_lines = text.splitlines(keepends=True)
+    meta_idx = [i for i, raw in enumerate(raw_lines) if is_metadata_line(raw.rstrip("\r\n"))]
+    if not meta_idx:
+        return text
+    first_non_blank = next((i for i, raw in enumerate(raw_lines) if raw.strip()), None)
+    last_non_blank = next((i for i in range(len(raw_lines) - 1, -1, -1) if raw_lines[i].strip()), None)
+    had_leading = first_non_blank in meta_idx
+    had_trailing = last_non_blank in meta_idx
+    kept = [raw for i, raw in enumerate(raw_lines) if i not in meta_idx]
+    if had_leading:
+        while kept and not kept[0].strip():
+            kept.pop(0)
+    if had_trailing:
+        while kept and not kept[-1].strip():
+            kept.pop()
+    return "".join(kept)
+
+
 def parse(text, *, directory=None):
     charts, loops, levels, lead = {}, [], {}, None
     current = None
     lines = [line.rstrip() for line in text.splitlines()]
+    extract_metadata(lines, consume=True)
     sounds = oke_sounds.definitions(lines, directory)
     choices = chant_list(lines, directory)
     for number, raw in enumerate(lines, 1):
@@ -138,12 +231,15 @@ def parse(text, *, directory=None):
                     raise ValueError(error + "A duet needs two different performers")
                 current = Loop("ABCD".index(m[1]), m[3], m[4], None, partner="ABCD".index(m[2]))
                 loops.append(current)
-            elif m := re.fullmatch(r'([BCD](?: \+ [BCD])?) loops? "([^"]+(?:" \.\.\. "[^"]+)?)" in ([\w-]+) every ([1-9]\d*) (bars?|beats?)', line):
+            elif m := re.fullmatch(r'([BCD](?: \+ [BCD])?) loops? "([^"]+(?:" \.\.\. "[^"]+)?)" in ([\w-]+)(?: every ([1-9]\d*) (bars?|beats?))?', line):
                 mics = ["ABCD".index(c) for c in m[1].split(" + ")]
                 if len(set(mics)) != len(mics):
                     raise ValueError(error + "A duet needs two different performers")
-                count = int(m[4])
-                if m[5].startswith("beat"):
+                # None is reserved for "sing ...", which reads forward without looping.
+                count = int(m[4] or 0)
+                if not count:
+                    period_bars, period_beats = 0, None
+                elif m[5].startswith("beat"):
                     period_beats = count
                     period_bars = math.lcm(count, 4) // 4
                 else:
@@ -302,9 +398,12 @@ def phrase(source, loop):
     span = position(hi) - origin
     if span <= 0:
         raise ValueError(f"No vocal duration for {loop.phrase!r}")
+    # Count written bars from the downbeat nearest the first word. A pickup
+    # belongs to that downbeat, even when it starts in the preceding bar.
+    period = max(1, math.ceil(position(hi)) - round(origin)) if loop.period == 0 else loop.period
     return dict(id=f"oke-{loop.mic}-{start}-{at}", label=loop.phrase,
-                start=lo, end=hi, originPhase=origin, cycleBars=loop.period,
-                fitRate=max(1., span / loop.period) if loop.period and not loop.fit_off else 1.,
+                start=lo, end=hi, originPhase=origin, cycleBars=period,
+                fitRate=max(1., span / period) if period and not loop.fit_off else 1.,
                 startBar=math.floor(origin), endBar=math.ceil(position(hi)),
                 words=[[w["text"], w["start"], w["end"]] for w in selected],
                 lineStarts=[i for i, w in enumerate(selected)
@@ -373,18 +472,61 @@ def continuous_duet(source, section, loop, lead, first, end, tracks=None):
                         lineStarts=starts, text=" ".join(w[0] for w in words))
 
 
+def timed_lines(source, section, loop, lead, spans):
+    """Place the whole excerpt once. Splitting the windows never changes its clock."""
+    words = section["words"]
+    lines = [words[a:b] for a, b in pairwise([*section["lineStarts"], len(words)])]
+    mics = [loop.mic, loop.partner] if loop.partner else [loop.mic]
+    if len(lines) < len(mics):
+        raise ValueError("The duet needs two lyric lines. Extend the range or use one mic.")
+    lo, hi = section["start"], section["end"]
+    origin = section["originPhase"]
+    anchor = round(origin) if loop.align else origin
+    bar = median(lead["bars"][i+1] - lead["bars"][i] for a, b in spans for i in range(a, b))
+    if loop.fit_off or loop.warp == "natural":
+        pickup = lo - audio.song_time(source, anchor)
+        duration = hi - lo
+    else:
+        # Map the original tempo once for both singers. Preserve the space
+        # between the last release and the next pickup, even for a short line.
+        unit = bar / section["fitRate"]
+        pickup = (origin - anchor) * unit
+        duration = (audio.song_phase(source, hi) - origin) * unit
+    speed = (hi-lo) / duration
+    def offset(t):
+        return (t-lo) / speed
+    turns = [[offset(row[0][1]), offset(row[-1][1]), offset(max(w[2] for w in row))]
+             for row in lines]
+    for channel, mic in enumerate(mics):
+        sheet, starts = [], []
+        for row in lines[channel::len(mics)]:
+            starts.append(len(sheet))
+            sheet.extend(row)
+        clip = dict(start=0., end=duration, offset=pickup, pickup=pickup, accent=0,
+                    sourceStart=lo, sourceEnd=hi, speed=speed,
+                    wordOffsets=[[offset(a), offset(b)] for _, a, b in sheet])
+        clip["warpMap"] = [[0., hi-lo], [0., duration]]
+        if loop.partner:
+            clip.update(turns=turns, channel=channel)
+        yield mic, dict(section, id=section["id"] + f"-timed-{loop.partner}-{mic}", words=sheet,
+                        lineStarts=starts, clips=[clip], text=" ".join(w[0] for w in sheet))
+
+
 def aligned_sections(source, section, loop, lead, spans=None):
     """Place unwarped audio on explicit accents, splitting the mono take only at turns."""
+    spans = spans or [loop.during or (0, len(lead["bars"])-1)]
+    if (loop.partner or loop.period == 0) and (loop.align == "downbeat" or not loop.align):
+        yield from timed_lines(source, section, loop, lead, spans)
+        return
     if not loop.align and not loop.fit_off:
-        if loop.partner:
-            raise ValueError("A relay needs an accent and spacing for each line")
         yield loop.mic, dict(section, firstWordFit=True)
         return
     words = section["words"]
     starts = section["lineStarts"]
     grid = source["bars"]
     origin = round(section["originPhase"])
-    spans = spans or [loop.during or (0, len(lead["bars"])-1)]
+    if loop.period == 0:
+        loop = replace(loop, period=section["cycleBars"])
     passes = [i for lo,hi in spans for i in range(lo,hi,loop.period)]
     timing = lead.get("timing")
     def beat_count(i):
@@ -394,13 +536,13 @@ def aligned_sections(source, section, loop, lead, spans=None):
 
     mics = [loop.mic, loop.partner] if loop.partner else [loop.mic]
     if loop.align == "downbeat" or not loop.align:
-        if loop.partner:
-            raise ValueError("A relay needs one anchor word per line")
         groups = [(0, len(words), audio.bar_time(grid, origin) if loop.align else words[0][1])]
     else:
         for index in passes:
             if index + loop.period < len(lead["bars"]) and len(starts)*loop.spacing != beat_count(index):
-                raise ValueError(f"The line spacing must fill the loop at bar {index+1} ({beat_count(index)} beats)")
+                raise ValueError(f"Bar {index+1} has a {beat_count(index)}-beat loop, but "
+                                 f"{len(starts)} lines × {loop.spacing} beats need {len(starts)*loop.spacing}. "
+                                 "Remove align and every to follow the recording.")
         groups = []
         for i, (first, end) in enumerate(pairwise([*starts, len(words)])):
             matches = [a for w, a, _ in words[first:end] if normalized(w) in loop.align]
@@ -513,6 +655,37 @@ def check_timing(lead, donor, section, loop, spans, warnings):
         raise ValueError(f"{donor['title']} ({', '.join(sorted(source))}) into {lead['title']} "
                          f"({', '.join(sorted(target))}) needs a meter review. "
                          "Audition the passage and add 'allow cross meter' to this loop to proceed.")
+
+
+def cue_block(loop, placements):
+    """Bind one loop's automation to the actual entrances of its singers."""
+    # Non-legato elide relies on written rests staying open; disable default
+    # score glide (which welds common pitches across <=160ms gaps) unless
+    # the author explicitly set vocoder.glide.
+    mic_settings = list(loop.mic_settings)
+    needs_zero_glide = (
+        (loop.elide is not None and loop.elide < 0.9999)
+        or any(v < 0.9999 for _, v in loop.elide_by_bar)
+    )
+    if needs_zero_glide:
+        explicit_glide = any(
+            "vocoder.7" in vals
+            for grp in mic_settings
+            for vals in grp.get("targets", {}).values()
+        )
+        if not explicit_glide:
+            mics_list = [loop.mic] + ([loop.partner] if loop.partner else [])
+            mic_settings.insert(0, dict(
+                cue="start", line=0,
+                targets={str(m): {"vocoder.7": 0.0} for m in mics_list},
+            ))
+    if mic_settings:
+        entrances = {}
+        for p in placements:
+            span = p["startBar"], p["endBar"]
+            entrances[span] = min(entrances.get(span, 0.), p.get("pickup", 0.))
+        mics = [loop.mic] + ([loop.partner] if loop.partner else [])
+        return mic_settings, mics, [(a, b, offset) for (a, b), offset in entrances.items()]
 
 
 def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None, directory=None):
@@ -642,7 +815,7 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
         elif loop.period is not None:
             if not loop.partner and (loop.fit is not None or loop.warp == "tempo" or loop.shift is not None
                                      or (loop.period_beats is not None and loop.period_beats % 4 != 0)):
-                lanes = [(loop.mic, oke_fit.fit_loop_section(source, section, loop, lead, tracks, spans))]
+                lanes = [(loop.mic, oke_fit.fit_loop_section(source, section, replace(loop, period=section["cycleBars"]), lead, tracks, spans))]
             else:
                 lanes = aligned_sections(source, section, loop, lead, spans)
         if loop.period is None:
@@ -695,33 +868,8 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
                 if loop.vocal is not None:
                     part["robotVocal"] = loop.vocal / 100
                 parts.append(part)
-        # Non-legato elide relies on written rests staying open; disable default
-        # score glide (which welds common pitches across <=160ms gaps) unless
-        # the author explicitly set vocoder.glide.
-        mic_settings = list(loop.mic_settings)
-        needs_zero_glide = (
-            (loop.elide is not None and loop.elide < 0.9999)
-            or any(v < 0.9999 for _, v in loop.elide_by_bar)
-        )
-        if needs_zero_glide:
-            explicit_glide = any(
-                "vocoder.7" in vals
-                for grp in mic_settings
-                for vals in grp.get("targets", {}).values()
-            )
-            if not explicit_glide:
-                mics_list = [loop.mic] + ([loop.partner] if loop.partner else [])
-                mic_settings.insert(0, dict(
-                    cue="start", line=0,
-                    targets={str(m): {"vocoder.7": 0.0} for m in mics_list},
-                ))
-        if mic_settings:
-            entrances = {}
-            for p in parts[placed:]:
-                span = p["startBar"], p["endBar"]
-                entrances[span] = min(entrances.get(span, 0.), p.get("pickup", 0.))
-            mics = [loop.mic] + ([loop.partner] if loop.partner else [])
-            blocks.append((mic_settings, mics, [(a, b, offset) for (a, b), offset in entrances.items()]))
+        if block := cue_block(loop, parts[placed:]):
+            blocks.append(block)
     # There is one initial blend per mic. An implicit choice on an earlier
     # loop must not hide the first explicit setting on a later loop.
     authored = {part["mic"] for part in parts if "robotVocal" in part}
@@ -774,6 +922,11 @@ def save_text(text, name, *, desk_render=False, directory=None):
     data = Path(os.environ.get("KARAOKE_DATA", "/mnt/storage/holmes-karaoke"))
     zone = Path(os.environ.get("KARAOKE_MIDI_ZONE", data / "tracks/midi-zone"))
     draft, sources = arrange(text, name, zone, directory=directory)
+    return render_text(draft, sources, data, desk_render=desk_render)
+
+
+def render_text(draft, sources, data, *, desk_render):
+    """Render an already validated arrangement, including its recorded voices."""
     if desk_render:
         draft["deskRender"] = True
     with tempfile.TemporaryDirectory() as folder:

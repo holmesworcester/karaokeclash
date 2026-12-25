@@ -14,11 +14,11 @@ The Linux desk looks in `$KARAOKE_DATA/Karaoke` (normally `/mnt/storage/holmes-k
 
 ## Working in the folders
 
-Use Compose or any text editor. Creating, renaming, editing or removing a file changes the list automatically. Search includes the arrangement path. Hover over a row to see its file. The name after ` — ` in `Song — Arrangement.oke` is the arrangement label. The lead in the text determines its source. Files with errors stay visible. Correct the issue in the file and reopen the row. A running performance keeps its current take.
+Use Compose or any text editor. Creating, renaming, editing or removing a file changes the list automatically. Search includes the arrangement path. Hover over a row to see its file. The name after ` — ` in `Song — Arrangement.oke` is the arrangement label. The lead in the text determines its source. Files with errors stay visible. Correct the issue in the file and reopen the row. External file changes leave a running performance alone. Edits made in the right-hand Compose editor preview live on the same recording. If the text is invalid, the last good take keeps playing while you correct it.
 
 Saving in Compose writes the file atomically. **Save As** creates a separate file. If someone else changed the file while you were editing, Save refuses to overwrite it. Use Save As to keep both edits. Earlier desk saves are in `History/Edits/Arrangements/<filename>/`, named by content digest. Copy the desired revision back with the `.oke` extension to restore it. External editors need their own undo or backup for changes the desk never saw.
 
-A matching saved take can play from its archived recordings. Edited text or a changed sound or chant dependency requires a fresh build on Play. Temporary playback takes stay out of the file list. Deleting an arrangement removes its row even if a take, session or earlier copy still exists.
+A matching saved take can play from its archived recordings. When you open a changed file or change a sound or chant dependency, the desk prepares a new take. In Compose, mic cues can change without rebuilding the recordings. Temporary playback takes stay out of the file list. Deleting an arrangement removes its row even if a take, session or earlier copy still exists.
 
 ## Add a prepared original
 

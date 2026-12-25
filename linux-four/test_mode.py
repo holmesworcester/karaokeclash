@@ -142,7 +142,9 @@ class TestMode:
             binding = (key, id(d.backing)) if key else None
             previous = self.keys[lane]
             if binding != previous:
-                if previous and previous[0] != key:
+                # A prepared replacement can be published atomically. Never
+                # insert silence between the old singer and the new recording.
+                if previous and previous[0] != key and key not in self.dry_sources:
                     d.audio.test_source(lane)
                 self.keys[lane] = binding
                 self.pending[lane] = bool(key)

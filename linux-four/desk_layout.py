@@ -167,6 +167,9 @@ def skin(window):
       #performance-desk .compose-library list row:selected {background-color:#424a4b;color:#ffffff;}
       #performance-desk .compose-library list row:selected label {color:#ffffff;}
       #performance-desk .compose-library .detail {font-size:11px;opacity:0.78;}
+      #performance-desk .compose-library .arr-star-on {color:#f4b46d;font-size:11px;}
+      #performance-desk .compose-library .arr-star-off {color:#6b7371;font-size:11px;}
+      #performance-desk .compose-library .arr-tags {color:#8ea5a0;font-size:10.5px;}
       #performance-desk .compose-library list row.import-row {color:#7c8482;background-color:#26292a;}
       #performance-desk .compose-library list row.import-row:hover {background-color:#303435;}
       #performance-desk .compose-library list row.import-row .import-title {color:#858d8b;}

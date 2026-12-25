@@ -517,8 +517,19 @@ class Desk:
         self.library.show_catalog(self.songs, self.browser_songs, self.has_midi, extra)
         self.compose_view.catalog.add_lyrics(self.library.items)
         for key, item in self.compose_view.catalog.works.items():
+            tips = []
             if path := item.get("path"):
-                self.library.items[key].set_tooltip_text(str(path) + ("\n"+item["error"] if item.get("error") else ""))
+                tips.append(str(path))
+            if item.get("starred"):
+                tips.append("★ Approved" if item.get("status") == "approved" else "★ Starred")
+            elif item.get("status"):
+                tips.append(f"Status: {item['status']}")
+            if item.get("tags"):
+                tips.append("Tags: " + ", ".join(item["tags"]))
+            if item.get("error"):
+                tips.append(item["error"])
+            if tips:
+                self.library.items[key].set_tooltip_text("\n".join(tips))
         self.library.rows.invalidate_filter()
         if hasattr(self, "compose_view"):
             self.compose_view.refresh()
@@ -847,6 +858,7 @@ class Desk:
                 self.native_panes[slot] = signature
 
     def cancel_launch(self):
+        self.compose_view.live.transport_changed()
         if self.loading:
             self.loading.cancel()
             self.loading = None
@@ -1049,6 +1061,25 @@ class Desk:
                 mixes[mic] = ROBOT_LEVELS[mic]
         return mixes
 
+    def begin_builder_mix(self, version, songs):
+        take = next(iter(songs.values()))
+        self.release_scored_mics()
+        self.version_rack.select()
+        self.restore_builder_mix()
+        controls = ("pulse.enabled", "delay.enabled", "reverb", "voice")
+        lead_mics = {song["builderMic"] for song in songs.values() if song["builderLead"]}
+        blended = {song["builderMic"] for song in songs.values() if song.get("builderBlends")}
+        lanes = [{key: self.get_lane_control(i, key) for key in controls} for i in range(4)]
+        for mic in lead_mics | blended:
+            lanes[mic - 1]["vocal_mode"] = self.vocal_modes[mic - 1].get_active_id()
+            if mic in lead_mics and take.get("leadVocalEngine"):
+                lanes[mic - 1]["vocal_engine"] = self.vocal_engines[mic - 1].get_active_id()
+        self.session["builder_previous_mix"] = dict(
+            lanes=lanes,
+            tempo=self.tempo.get_value(), slot=self.active_source_slot)
+        robot_mixes = self.prepare_robot_mixes(version, songs, lanes)
+        return lanes, robot_mixes
+
     def load_built_version(self, version, *, playlist=False, play=False):
         self.builder_request += 1
         token = self.builder_request
@@ -1062,22 +1093,11 @@ class Desk:
             try:
                 songs = task.result()
                 take = next(iter(songs.values()))
+                item = self.playlist.current if playlist else None
+                if item and item.get("version") == version and "liveCues" in item:
+                    take.update(micCues=item["liveCues"], okeText=item["pieceText"])
                 cues = MicCues(self, take.get("micCues", ()))
-                self.release_scored_mics()
-                self.version_rack.select()
-                self.restore_builder_mix()
-                controls = ("pulse.enabled", "delay.enabled", "reverb", "voice")
-                lead_mics = {song["builderMic"] for song in songs.values() if song["builderLead"]}
-                blended = {song["builderMic"] for song in songs.values() if song.get("builderBlends")}
-                lanes = [{key: self.get_lane_control(i, key) for key in controls} for i in range(4)]
-                for mic in lead_mics | blended:
-                    lanes[mic - 1]["vocal_mode"] = self.vocal_modes[mic - 1].get_active_id()
-                    if mic in lead_mics and take.get("leadVocalEngine"):
-                        lanes[mic - 1]["vocal_engine"] = self.vocal_engines[mic - 1].get_active_id()
-                self.session["builder_previous_mix"] = dict(
-                    lanes=lanes,
-                    tempo=self.tempo.get_value(), slot=self.active_source_slot)
-                robot_mixes = self.prepare_robot_mixes(version, songs, lanes)
+                lanes, robot_mixes = self.begin_builder_mix(version, songs)
                 song_builder_desk.activate(self, songs, playlist=playlist, play=self.version_autoplay)
                 self.chant_choice.reset(songs)
                 backing_mics = tuple(s["builderMic"] for s in songs.values() if not s["builderLead"])
@@ -1277,6 +1297,7 @@ class Desk:
             self.playlist.remember_assignment(lane, field, value)
 
     def load_playlist_item(self, item, play):
+        self.compose_view.live.stop()
         self.sections.reset()
         self.chant_choice.reset()
         # A playlist change starts a new performance from its downbeat. Discard
@@ -1515,6 +1536,7 @@ class Desk:
         self.info = message
 
     def stage_clocks(self, clock, panes, position):
+        self.compose_view.live.transport_changed()
         if not self.audio.prepare_track(None, None, clock.region):
             raise ValueError("This backing has no playable bars")
         self.slot_clocks = panes
@@ -1819,6 +1841,8 @@ class Desk:
             self.ready = True
         on = not self.audio.call("playing")
         self.audio.call("transport", 0, on)
+        if not on:
+            self.compose_view.live.transport_changed()
 
     def playhead_position(self):
         pos = self.elapsed()
@@ -1833,10 +1857,13 @@ class Desk:
             self.seek_to(w.get_value())
 
     def seek_to(self, pos):
+        self.compose_view.live.transport_changed()
         self.builder_request += 1
         self.sync_launch()
         self.actions.clear()
         self.playlist.ended = False
+        if hasattr(self, "chant_choice"):
+            self.chant_choice.apply_full()
         if self.shown_source == (self.playing_slot, self.active_assignment) and (self.pending or self.loading):
             # Scrubbing the current pane supersedes its queued loop or bar move.
             self.cancel_launch()
@@ -1950,6 +1977,7 @@ class Desk:
     def tick(self):
         if self.closed:
             return False
+        self.compose_view.live.sync()
         self.sync_launch()
         self.apply_slot_actions()
         for lane, (carrier, previous) in self.tuning.items():
@@ -2025,6 +2053,7 @@ class Desk:
         if self.closed:
             return
         self.closed = True
+        self.compose_view.live.close()
         self.midi_map.close()
         self.test.close()
         self.jobs.close()

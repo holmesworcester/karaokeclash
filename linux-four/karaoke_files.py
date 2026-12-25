@@ -108,8 +108,9 @@ def arrangement_stamp(library):
 
 
 def fingerprint(text, directory):
+    import oke
     from oke_sounds import import_file
-    digest = sha256(text.encode())
+    digest = sha256(oke.strip_metadata(text).encode())
     for filename in re.findall(r'^import [\w-]+ from "([^"]+)"\s*$', text, re.M):
         try:
             data = import_file(directory, filename).read_bytes()
@@ -188,9 +189,11 @@ def scan(library, details):
                 if len(candidates) == 1:
                     match = candidates[0]
             if match and signature and signature == match["signature"]:
+                import oke
+                oke.metadata(text)  # Still report malformed status/tag directives on cached takes.
                 version = match["version"]
                 meta = details[version]
-                if meta.get("text") in (None, text):
+                if meta.get("text") is None or oke.strip_metadata(meta["text"]) == oke.strip_metadata(text):
                     item.update(version=version, lead=meta["lead"], sources=meta["sources"])
             if not item["version"]:
                 import oke

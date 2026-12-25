@@ -36,7 +36,48 @@ def _draw_loop_icon(ctx, w, h):
     ctx.fill()
 
 
-class SectionControls(Gtk.Box):
+class PassageClocks:
+    """Compute a rehearsal window without mutating the running transport."""
+    def __init__(self, version=None, sections=(), span=None):
+        self.version = version
+        self.sections = sections
+        self.window_span = span
+
+    def limit(self, region, duration):
+        if region.get("builderVersion") != self.version or not (self.sections or self.window_span):
+            return region
+        span = self.window_span
+        first, last = (span.entry, span.end) if span else (0., duration)
+        if span and span.pickup:
+            # Move the wrap by the same fraction of a bar, even on a changing grid.
+            phase = grid_position(region, first) - grid_position(region, span.start)
+            last = grid_position(region, grid_position(region, last) + phase, inverse=True)
+        region = dict(region, start=round(first*48000)/48000, end=round(min(last, duration)*48000)/48000,
+                      loop=bool(span))
+        if region.get("builderDuetHold"):
+            region.pop("vocal_window", None)
+            if span:
+                # Don't sing the next section's pickup over the last beat of
+                # an isolated arp. The recorded beat still runs its full length.
+                upcoming = next((s for s in self.sections if s.start == span.end and
+                                 s.pickup and region["builderMic"] in s.mics), None)
+                if upcoming:
+                    region["vocal_window"] = region["start"], min(region["end"], upcoming.entry)
+        return region
+
+    def clock(self, region, origin):
+        clock = ClipClock(region, origin)
+        span = self.window_span
+        if (span and span.pickup and region.get("builderVersion") == self.version and
+                region.get("builderMic") in span.replies and region.get("loop")):
+            # Start with the caller. From the first downbeat, wrap the response
+            # on its own downbeat so its tail overlaps the next call.
+            reply = dict(region, start=span.start, end=span.end)
+            clock.after_pickup = ClipClock(reply, clock.bar(span.start - region["start"]))
+        return clock
+
+
+class SectionControls(Gtk.Box, PassageClocks):
     def __init__(self, desk):
         super().__init__(spacing=2)
         self.get_style_context().add_class("section-controls")
@@ -197,42 +238,11 @@ class SectionControls(Gtk.Box):
         self.apply(span, pos)
         self.refresh()
 
-    def limit(self, region, duration):
-        if region.get("builderVersion") != self.version or not self.stops:
-            return region
-        span = self.window_span
-        first, last = (span.entry, span.end) if span else (0., duration)
-        if span and span.pickup:
-            # Move the wrap by the same fraction of a bar, even on a changing grid.
-            phase = grid_position(region, first) - grid_position(region, span.start)
-            last = grid_position(region, grid_position(region, last) + phase, inverse=True)
-        region = dict(region, start=round(first*48000)/48000, end=round(min(last, duration)*48000)/48000,
-                      loop=bool(span))
-        if region.get("builderDuetHold"):
-            region.pop("vocal_window", None)
-            if span:
-                # Don't sing the next section's pickup over the last beat of
-                # an isolated arp. The recorded beat still runs its full length.
-                upcoming = next((s for s in self.sections if s.start == span.end and
-                                 s.pickup and region["builderMic"] in s.mics), None)
-                if upcoming:
-                    region["vocal_window"] = region["start"], min(region["end"], upcoming.entry)
-        return region
-
-    def clock(self, region, origin):
-        clock = ClipClock(region, origin)
-        span = self.window_span
-        if (span and span.pickup and region.get("builderVersion") == self.version and
-                region.get("builderMic") in span.replies and region.get("loop")):
-            # Start with the caller. From the first downbeat, wrap the response
-            # on its own downbeat so its tail overlaps the next call.
-            reply = dict(region, start=span.start, end=span.end)
-            clock.after_pickup = ClipClock(reply, clock.bar(span.start - region["start"]))
-        return clock
-
     def apply(self, span, position):
         """Relaunch the cached bed and every mic on the same measured cut."""
         d = self.desk
+        if span is not None and hasattr(d, "chant_choice"):
+            d.chant_choice.apply_full()
         self.window_span = span
         playing = d.audio.call("playing")
         panes = {}

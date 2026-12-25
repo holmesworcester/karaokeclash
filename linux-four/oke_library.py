@@ -74,6 +74,7 @@ class ComposeCatalog:
         self.using = defaultdict(set)
 
     def refresh(self):
+        import oke
         d = self.desk
         self.by_id = {d.recordings.get(k, k): k for k in d.browser_songs}
         self.by_title = defaultdict(list)
@@ -88,6 +89,13 @@ class ComposeCatalog:
         rows = {}
         for key, work in works.items():
             text = work.get("text") or ""
+            try:
+                meta = oke.metadata(text)
+            except ValueError:
+                meta = dict(status=None, starred=False, tags=[])
+            work["status"] = meta["status"]
+            work["starred"] = meta["starred"]
+            work["tags"] = meta["tags"]
             lead = self.by_id.get(work.get("lead"), work.get("lead"))
             sources = {self.by_id.get(k, k) for k in work.get("sources", [])}
             if not work.get("version"):
@@ -105,6 +113,12 @@ class ComposeCatalog:
             work["song"] = lead
             source = d.songs.get(lead) or d.versions.extra.get(lead, {})
             words = [text, str(work.get("path", ""))]
+            if meta["starred"]:
+                words.extend(("star", "starred", "approved", "★"))
+            if meta["status"]:
+                words.append(meta["status"])
+            for tag in meta["tags"]:
+                words.extend((tag, "#" + tag))
             for song in sources:
                 self.using[song].add(key)
                 s = d.songs.get(song) or d.versions.extra.get(song, {})
@@ -116,6 +130,10 @@ class ComposeCatalog:
                 bpm=source.get("bpm"),
                 words=" ".join(words),
                 available=(False, False, False),
+                arrangement=True,
+                starred=meta["starred"],
+                status=meta["status"],
+                tags=meta["tags"],
             )
         return rows
 

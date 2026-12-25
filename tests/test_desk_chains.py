@@ -394,7 +394,9 @@ class DeskChainsAndCompose(unittest.TestCase):
         # Search entry has icon only and empty placeholder text, with sortable Song | Artist | BPM columns
         # and auto-hiding overlay scrolling (no permanent white scrollbar).
         self.assertEqual(comp.search.get_placeholder_text() or "", "")
-        self.assertEqual([c.get_title() for c in desk.library.header.get_columns()], ["Song", "Artist", "BPM"])
+        self.assertEqual([c.get_title() for c in desk.library.header.get_columns() if c.get_visible()],
+                         ["Song", "Artist", "BPM"])
+        self.assertFalse(any(isinstance(w, Gtk.Image) for w in walk(desk.library.items["doin"])))
         self.assertTrue(desk.library.scroll.get_overlay_scrolling())
         self.assertEqual(desk.library.scroll.get_policy()[1], Gtk.PolicyType.AUTOMATIC)
 
@@ -511,7 +513,8 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(desk.playlist.current["version"], "")
         self.assertEqual(comp.editor_text(), "A leads BlueMonday.full\n")
         comp.arrangements_btn.clicked()
-        self.assertEqual([c.get_title() for c in desk.library.header.get_columns()], ["Source", "Arrangement", "BPM"])
+        self.assertEqual([c.get_title() for c in desk.library.header.get_columns() if c.get_visible()],
+                         ["★", "Source", "Arrangement", "Tags", "BPM"])
         self.assertEqual(comp.search.get_text(), "new order")
         self.assertEqual(visible(), {"arr:" + w["id"] for w in works.values()})
         comp.search.set_text("midnight mix")
@@ -821,6 +824,155 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertFalse(hasattr(desk.test, "levels"))
         with self.assertRaises(ValueError):
             prepare_vocal({"rows": {"lead": [(["Hi"], [(0, 200)])]}}, source="computer")
+
+    def test_arrangement_tags_and_star_status_directives_search_and_sorting(self):
+        import oke
+        from oke_compose import _cue_lines
+
+        # 1. Parser & metadata extraction for star, status, and tags directives.
+        self.assertEqual(
+            oke.metadata("status = star\ntags = party, duet, Party\nA leads BlueMonday.full\n"),
+            {"status": "star", "starred": True, "tags": ["party", "duet"]},
+        )
+        self.assertEqual(
+            oke.metadata('status = approved\ntag "crowd favorite"\ntag 80s, synth-pop\nA leads BlueMonday.full\n'),
+            {"status": "approved", "starred": True, "tags": ["crowd favorite", "80s", "synth-pop"]},
+        )
+        self.assertEqual(
+            oke.metadata("star\nA leads BlueMonday.full\n"),
+            {"status": "star", "starred": True, "tags": []},
+        )
+        self.assertEqual(
+            oke.metadata("status = draft\nA leads BlueMonday.full\n"),
+            {"status": "draft", "starred": False, "tags": []},
+        )
+        # Metadata directives validate in oke.parse() without polluting audio levels.
+        self.assertEqual(
+            oke.parse("status = star\ntags = party, duet\n\nA leads BlueMonday.full\n"),
+            ("BlueMonday", {}, [], {}),
+        )
+        # Playhead gutter ignores metadata lines when locating playable cues.
+        self.assertEqual(_cue_lines("status = star\ntags = party\n\nA leads BlueMonday.full\n"), [3])
+
+        for bad in (
+            "star\nstatus = draft\nA leads BlueMonday.full\n",
+            "status =\nA leads BlueMonday.full\n",
+            "tags =\nA leads BlueMonday.full\n",
+            "tags = party, \nA leads BlueMonday.full\n",
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                oke.parse(bad)
+
+        # 2. Live Compose Arrangements view: display, search, sorting, and saving edits.
+        desk, _ = self._make_desk()
+        desk.session["oke_pieces"] = {
+            "oke:alpha": dict(title="Alpha", version=None, text="tags = zebra\nA leads BlueMonday.full\n"),
+            "oke:beta": dict(title="Beta", version=None, text="status = approved\ntags = opener, party\nA leads BlueMonday.full\n"),
+            "oke:gamma": dict(title="Gamma", version=None, text="status = draft\nA leads DoinItRight.full\n"),
+            "oke:delta": dict(title="Delta", version=None, text="star\ntags = duet\nA leads DoinItRight.full\n"),
+        }
+        desk.refresh_song_browser()
+        desk.set_screen("compose")
+        comp = desk.compose_view
+        comp.switch(True)
+        pump(0.1)
+
+        self.assertEqual(
+            [c.get_title() for c in desk.library.header.get_columns() if c.get_visible()],
+            ["★", "Source", "Arrangement", "Tags", "BPM"],
+        )
+        self.assertEqual(desk.library.items["oke:beta"].star_label.get_text(), "★")
+        self.assertEqual(desk.library.items["oke:delta"].star_label.get_text(), "★")
+        self.assertEqual(desk.library.items["oke:gamma"].star_label.get_text(), "·")
+        self.assertEqual(desk.library.items["oke:alpha"].star_label.get_text(), "")
+        self.assertEqual(desk.library.items["oke:beta"].tags_label.get_text(), "opener, party")
+
+        def visible_order():
+            return [r.key for r in comp.song_list.get_children() if hasattr(r, "key") and r.get_child_visible()]
+
+        # First click on ★ puts starred (approved) arrangements at the top, followed by other statuses, then unstarred.
+        desk.library.star_column.clicked()
+        pump(0.05)
+        order_star_first = visible_order()
+        self.assertEqual(set(order_star_first[:2]), {"oke:beta", "oke:delta"})
+        self.assertEqual(order_star_first[2], "oke:gamma")
+        self.assertEqual(order_star_first[3], "oke:alpha")
+
+        # Second click on ★ reverses order.
+        desk.library.star_column.clicked()
+        pump(0.05)
+        order_star_last = visible_order()
+        self.assertEqual(order_star_last[0], "oke:alpha")
+        self.assertEqual(set(order_star_last[-2:]), {"oke:beta", "oke:delta"})
+
+        # Clicking Tags sorts alphabetically by tags with untagged arrangements last in both directions.
+        desk.library.tags_column.clicked()
+        pump(0.05)
+        self.assertEqual(visible_order(), ["oke:delta", "oke:beta", "oke:alpha", "oke:gamma"])
+        desk.library.tags_column.clicked()
+        pump(0.05)
+        self.assertEqual(visible_order(), ["oke:alpha", "oke:beta", "oke:delta", "oke:gamma"])
+
+        # Search matches star, approved, status names, tag names, and #tag.
+        comp.search.set_text("approved")
+        pump(0.04)
+        self.assertEqual(set(visible_order()), {"oke:beta", "oke:delta"})
+        comp.search.set_text("#party")
+        pump(0.04)
+        self.assertEqual(visible_order(), ["oke:beta"])
+        comp.search.set_text("draft")
+        pump(0.04)
+        self.assertEqual(visible_order(), ["oke:gamma"])
+        comp.search.set_text("")
+        pump(0.04)
+
+        # Editing an arrangement in Compose to add `status = star` and `tags = ...` updates ★ and Tags on Save.
+        comp.open_entry("oke:alpha")
+        pump(0.06)
+        comp.editor.get_buffer().set_text("status = star\ntags = encore, synth\nA leads BlueMonday.full\n")
+        comp.save_btn.clicked()
+        pump(0.08)
+        self.assertEqual(desk.library.items["oke:alpha"].star_label.get_text(), "★")
+        self.assertEqual(desk.library.items["oke:alpha"].tags_label.get_text(), "encore, synth")
+
+        # Switching to Originals hides ★ and Tags and clears Arrangements-only sort.
+        desk.library.star_column.clicked()
+        pump(0.04)
+        comp.switch(False)
+        pump(0.08)
+        self.assertEqual(
+            [c.get_title() for c in desk.library.header.get_columns()],
+            ["Song", "Artist", "BPM"],
+        )
+        self.assertIsNone(desk.library.sort_column)
+        # BPM labels stay fully inside the visible library column in both Originals and Arrangements.
+        lib_w = desk.library.scroll.get_allocated_width()
+        doin_bpm = desk.library.items["doin"].bpm_label
+        bx = doin_bpm.translate_coordinates(desk.library.scroll, 0, 0)[0]
+        self.assertLessEqual(bx + doin_bpm.get_allocated_width(), lib_w + 2)
+        comp.switch(True)
+        pump(0.08)
+        beta_bpm = desk.library.items["oke:beta"].bpm_label
+        bx2 = beta_bpm.translate_coordinates(desk.library.scroll, 0, 0)[0]
+        self.assertLessEqual(bx2 + beta_bpm.get_allocated_width(), desk.library.scroll.get_allocated_width() + 2)
+
+        # 3. Folder-library caching: starring or tagging an existing arrangement preserves its cached take link.
+        import karaoke_files as files
+        lib = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        arr_dir = lib / "Arrangements"
+        arr_dir.mkdir(parents=True)
+        base_text = "// Example\nA leads BlueMonday.full\n"
+        arr_file = arr_dir / "Blue Monday — Mix.oke"
+        arr_file.write_text(base_text, encoding="utf-8")
+        files.remember(lib, arr_file, "ver-123", base_text)
+        base_sig = files.fingerprint(base_text, arr_dir)
+        tagged_text = "status = star\ntags = party, duet\n\n" + base_text
+        self.assertEqual(files.fingerprint(tagged_text, arr_dir), base_sig)
+        arr_file.write_text(tagged_text, encoding="utf-8")
+        scanned = files.scan(lib, {"ver-123": {"lead": "blue", "sources": ["blue"], "text": base_text}})
+        entry = scanned["oke:Blue Monday — Mix.oke"]
+        self.assertEqual(entry["version"], "ver-123")
+        self.assertNotIn("error", entry)
 
 
 if __name__ == "__main__":

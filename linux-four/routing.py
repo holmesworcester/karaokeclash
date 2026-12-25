@@ -121,20 +121,33 @@ class SongLibrary(Playlist):
         # Keep the list box for draggable song rows and expandable import jobs.
         # A separate GTK header stays visible while the results scroll.
         self.set_spacing(0)
-        self.header = Gtk.TreeView(model=Gtk.ListStore(str, str, int), headers_visible=True, enable_search=False)
+        self.header = Gtk.TreeView(model=Gtk.ListStore(str, str, int, int, str), headers_visible=True, enable_search=False)
         self.header.get_accessible().set_name("Sort song library")
+        self.star_column = Gtk.TreeViewColumn("★")
+        self.star_column.set_alignment(.5)
+        self.star_column.set_min_width(26)
+        self.star_column.connect("notify::width", self.align_titles)
         self.title_column = Gtk.TreeViewColumn("Song")
         self.title_column.set_expand(True)
-        self.title_column.set_min_width(80)
+        self.title_column.set_min_width(72)
         self.title_column.connect("notify::width", self.align_titles)
         self.artist_column = Gtk.TreeViewColumn("Artist")
         self.artist_column.set_expand(True)
-        self.artist_column.set_min_width(70)
+        self.artist_column.set_min_width(66)
+        self.artist_column.connect("notify::width", self.align_titles)
+        self.tags_column = Gtk.TreeViewColumn("Tags")
+        self.tags_column.set_expand(True)
+        self.tags_column.set_min_width(54)
+        self.tags_column.connect("notify::width", self.align_titles)
         self.bpm_column = Gtk.TreeViewColumn("BPM")
         self.bpm_column.set_alignment(.5)
         self.bpm_column.set_min_width(48)
+        self.bpm_column.connect("notify::width", self.align_titles)
         for index, column in enumerate((self.title_column, self.artist_column, self.bpm_column)):
             sortable_column(self.header, column, index, self.sort_by)
+        for index, column in ((3, self.star_column), (4, self.tags_column)):
+            column.connect("clicked", lambda col: (col.stop_emission_by_name("clicked"), self.sort_by(col)))
+            column.set_sort_column_id(index)
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.set_overlay_scrolling(True)
         self.pack_start(self.header, False, False, 0)
@@ -143,15 +156,77 @@ class SongLibrary(Playlist):
         self.browse_song = None
         self.request_rows = {}
 
+    def set_arrangements_mode(self, enabled):
+        current = self.header.get_columns()
+        if enabled:
+            if self.star_column not in current:
+                self.header.insert_column(self.star_column, 0)
+            if self.tags_column not in current:
+                self.header.insert_column(self.tags_column, 3)
+        else:
+            if self.star_column in current:
+                self.header.remove_column(self.star_column)
+            if self.tags_column in current:
+                self.header.remove_column(self.tags_column)
+            if self.sort_column in (self.star_column, self.tags_column):
+                self.clear_sort()
+        self.title_column.set_title("Source" if enabled else "Song")
+        self.artist_column.set_title("Arrangement" if enabled else "Artist")
+        self.align_titles()
+
     def align_titles(self, *_):
-        # Match the exact column width even when the row's feature icons vary.
-        width = max(1, self.title_column.get_width() - 5)  # Gap between cells.
+        # Match header column widths cleanly in both Originals and Arrangements views
+        # without letting filtered-out rows inflate the ListBox past the pane edge.
+        in_arrangements = self.star_column in self.header.get_columns()
+        title_w = max(1, self.title_column.get_width() - 5)  # Gap between cells.
+        artist_w = max(1, self.artist_column.get_width() - 5)
+        star_w = max(12, self.star_column.get_width() - 8)
+        bpm_w = max(36, self.bpm_column.get_width() - 8)
         for row in (*self.items.values(), *self.request_rows.values()):
-            if hasattr(row, "title_label"):
-                row.title_label.set_size_request(width, -1)
+            is_arr = hasattr(row, "star_label")
+            if is_arr:
+                if in_arrangements:
+                    row.star_label.set_size_request(star_w, -1)
+                    if hasattr(row, "title_label"):
+                        row.title_label.set_size_request(title_w, -1)
+                    if getattr(row, "artist_label", None):
+                        row.artist_label.set_size_request(artist_w, -1)
+                    if hasattr(row, "bpm_label"):
+                        row.bpm_label.set_size_request(bpm_w, -1)
+                else:
+                    row.star_label.set_size_request(-1, -1)
+                    if hasattr(row, "title_label"):
+                        row.title_label.set_size_request(-1, -1)
+                    if getattr(row, "artist_label", None):
+                        row.artist_label.set_size_request(-1, -1)
+                    if hasattr(row, "bpm_label"):
+                        row.bpm_label.set_size_request(-1, -1)
+            else:
+                if not in_arrangements:
+                    if hasattr(row, "title_label"):
+                        row.title_label.set_size_request(title_w, -1)
+                    if hasattr(row, "bpm_label"):
+                        row.bpm_label.set_size_request(bpm_w, -1)
+                else:
+                    if hasattr(row, "title_label"):
+                        row.title_label.set_size_request(-1, -1)
+                    if hasattr(row, "bpm_label"):
+                        row.bpm_label.set_size_request(-1, -1)
+
+    def clear_sort(self):
+        if self.sort_column:
+            self.sort_column.set_sort_indicator(False)
+            self.sort_column = None
+        positions = {key: i for i, key in enumerate(self.items)}
+        self.rows.set_sort_func(lambda a, b: positions.get(getattr(a, "key", None), -1)
+                                - positions.get(getattr(b, "key", None), -1))
 
     def sort_by(self, column):
-        descending = column.get_sort_indicator() and column.get_sort_order() == Gtk.SortType.ASCENDING
+        if column == self.star_column:
+            # First click puts starred (approved) arrangements at the top.
+            descending = not (column.get_sort_indicator() and column.get_sort_order() == Gtk.SortType.DESCENDING)
+        else:
+            descending = column.get_sort_indicator() and column.get_sort_order() == Gtk.SortType.ASCENDING
         if self.sort_column:
             self.sort_column.set_sort_indicator(False)
         self.sort_column = column
@@ -169,9 +244,17 @@ class SongLibrary(Playlist):
         if self.sort_column == self.title_column:
             if descending:
                 keys.reverse()
+        elif self.sort_column == self.star_column:
+            ranks = {
+                key: (2 if getattr(row, "starred", False) else 1 if getattr(row, "status", "") else 0)
+                for key, row in self.items.items()
+            }
+            keys = sorted(keys, key=ranks.__getitem__, reverse=descending)
         else:
-            field = "bpm" if self.sort_column == self.bpm_column else "artist"
-            values = {key: getattr(row, field) for key, row in self.items.items()}
+            field = ("bpm" if self.sort_column == self.bpm_column
+                     else "tags_sort" if self.sort_column == self.tags_column
+                     else "artist")
+            values = {key: getattr(row, field, "") for key, row in self.items.items()}
             known = [key for key in keys if values[key]]
             missing = [key for key in keys if not values[key]]
             keys = sorted(known, key=values.__getitem__, reverse=descending) + missing
@@ -349,12 +432,47 @@ class SongLibrary(Playlist):
         for key, song in (extra or {}).items():
             row = self.items[key]
             row.terms += " " + searchable(song.get("words", ""))
+            if song.get("arrangement"):
+                self.arrangement_metadata(row, bool(song.get("starred")), song.get("status") or "", song.get("tags") or ())
             self.features(row, *song["available"], recording_bpm(song))
         if versions:
             for key, row in self.items.items():
                 row.terms += " " + searchable(" ".join(name for _, name, _ in versions(key)))
+        self.align_titles()
         self.rows.invalidate_filter()
         self.sort_results()
+
+    @staticmethod
+    def arrangement_metadata(row, starred, status, tags):
+        box = row.get_child().get_child()
+        row.starred = starred
+        row.status = status.casefold()
+        row.tags = list(tags)
+        row.tags_sort = ", ".join(t.casefold() for t in row.tags)
+        if not getattr(row, "artist_label", None):
+            blank = Gtk.Label(label="", xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                              width_chars=1, max_width_chars=18)
+            blank.get_style_context().add_class("detail")
+            box.pack_start(blank, False, False, 0)
+            blank.show()
+            row.artist_label = blank
+        else:
+            row.artist_label.set_hexpand(False)
+            box.set_child_packing(row.artist_label, False, False, 0, Gtk.PackType.START)
+        star = Gtk.Label(label="★" if starred else ("·" if row.status else ""), xalign=0.5)
+        star.get_style_context().add_class("arr-star-on" if starred else "arr-star-off")
+        star.set_width_chars(2)
+        box.pack_start(star, False, False, 0)
+        box.reorder_child(star, 0)
+        star.show()
+        row.star_label = star
+        tags_lbl = Gtk.Label(label=", ".join(row.tags), xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                             width_chars=1, max_width_chars=1)
+        tags_lbl.set_hexpand(True)
+        tags_lbl.get_style_context().add_class("arr-tags")
+        box.pack_start(tags_lbl, True, True, 0)
+        tags_lbl.show()
+        row.tags_label = tags_lbl
 
     @staticmethod
     def features(row, vocals, midi, sections, bpm):
@@ -362,18 +480,18 @@ class SongLibrary(Playlist):
         box.set_orientation(Gtk.Orientation.HORIZONTAL)
         box.set_spacing(5)
         row.bpm = bpm
-        row.bpm_label = Gtk.Label(label=str(bpm) if bpm else "—", width_request=54)
+        row.bpm_label = Gtk.Label(label=str(bpm) if bpm else "—", width_request=40)
         box.pack_end(row.bpm_label, False, False, 0)
         row.bpm_label.show()
         names = []
-        for present, icon, label in ((vocals, "audio-input-microphone-symbolic", "Vocals"),
-                                     (midi, "audio-x-generic-symbolic", "MIDI"),
-                                     (sections, "view-list-symbolic", "Sections")):
+        if getattr(row, "starred", False):
+            names.append("Approved" if getattr(row, "status", "") == "approved" else "Starred")
+        elif getattr(row, "status", ""):
+            names.append(f"Status: {row.status}")
+        if getattr(row, "tags", ()):
+            names.append("Tags: " + ", ".join(row.tags))
+        for present, label in ((vocals, "Vocals"), (midi, "MIDI"), (sections, "Sections")):
             if present:
-                image = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU)
-                image.set_tooltip_text(label)
-                box.pack_end(image, False, False, 0)
-                image.show()
                 names.append(label)
         description = " · ".join(names) or "Backing only"
         if bpm:
@@ -389,6 +507,7 @@ class SongLibrary(Playlist):
             # Imported song IDs can end in /full. Search the displayed song and artist.
             row.terms = searchable(row.get_accessible().get_name())
             row.title_label, *details = row.get_child().get_children()
+            row.artist_label = details[0] if details else None
             row.title_label.set_width_chars(1)
             row.title_label.set_max_width_chars(1)
             for label in details:

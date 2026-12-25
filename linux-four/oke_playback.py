@@ -54,8 +54,28 @@ class MicCues:
             rack.suspended.add(ident)
             if ident not in rack.active and room_key not in lanes[lane]:
                 lanes[lane][room_key] = self.desk.get_lane_control(lane, room_key)
-            self.initial[lane, key] = self.desk.get_lane_control(lane, key)
+            self.initial.setdefault((lane, key), self.desk.get_lane_control(lane, key))
         self.apply(seconds)
+
+    def replace(self, rack, lanes, seconds):
+        """Release deleted automation and keep knobs untouched by this edit."""
+        previous = rack.cues
+        if previous:
+            for target, value in previous.initial.items():
+                lane, key = target
+                room_key = "tal_params" if key.startswith("tal.") else key
+                rack.suspended.discard(f"mic.{lane+1}.{room_key}")
+                if target not in self.tracks:
+                    self.desk.set_lane_control(lane, key, value)
+                else:
+                    self.initial[target] = value
+                    if self.tracks[target] == previous.tracks[target]:
+                        self.position[target] = previous.position.get(target, 0)
+                    else:
+                        self.position[target] = -1
+        rack.cues = self if self.tracks else None
+        self.cursor = -1
+        self.start(rack, lanes, seconds)
 
     def apply(self, seconds):
         sample = round(seconds * 48000)

@@ -157,6 +157,29 @@ class OkeArrangement(unittest.TestCase):
         self.assertEqual(splice(old, new, None)[0], new)
         with self.assertRaisesRegex(ValueError, "No complete chant"):
             splice(old, new, 999)
+        # During a musical break, do not treat lines after the break as already cued.
+        rest_old = dict(
+            bpm=120,
+            rows={"lead": [
+                (["call"], [[1000, 3000]]),
+                (["call"], [[20000, 22000]]),
+                (["call"], [[22000, 24000]]),
+            ]},
+            recordedPhrases=[("guide", 0, 2, 1.0, 3.0, 1.0, 3.0), ("guide", 0, 2, 20.0, 24.0, 20.0, 24.0)],
+        )
+        rest_new = dict(
+            bpm=120,
+            rows={"lead": [
+                (["answer"], [[1000, 3000]]),
+                (["answer"], [[20000, 22000]]),
+                (["answer"], [[30000, 32000]]),
+            ]},
+            recordedPhrases=[("guide", 0, 2, 1.0, 3.0, 1.0, 3.0), ("guide", 0, 2, 20.0, 22.0, 20.0, 22.0),
+                             ("guide", 0, 2, 30.0, 32.0, 30.0, 32.0)],
+        )
+        _, end_break, start_break = splice(rest_old, rest_new, 5.0)
+        self.assertEqual(end_break, 5.0)
+        self.assertEqual(start_break, 20.0)
 
     def test_chart_rests_and_short_last_pass_use_musical_boundaries(self):
         import oke
@@ -182,6 +205,45 @@ class OkeArrangement(unittest.TestCase):
         self.assertEqual(list(oke.audio._project(source, backing, part, section,
                                                 [(a, b, w) for w, a, b in section["words"]])),
                          [(0., 1., "Call"), (1., 2., "again"), (2., 3., "Call")])
+
+    def test_implicit_duet_and_single_window_share_one_recorded_clock(self):
+        import oke
+        from oke_recordings import RATE, prepare_turns, read, write
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        guide = write(folder / "voices.flac", .15*np.sin(np.arange(10*RATE)[:,None]*.08))
+        # Seven uneven lines, including a held call across its answer and
+        # three lines with no repeated accents. There is a pickup before bar 2.
+        source = dict(title="Test", bars=[0., 2., 4., 6., 8., 10.], sections=[], _stems={"guide":guide},
+                      leadWords=[dict(text=f"word{i}", start=a, end=b, line=i)
+                                 for i,(a,b) in enumerate([(1.8,3.6), (2.8,3.7), (3.8,4.6), (4.8,5.6),
+                                                           (5.9,7.5), (7.4,7.9), (8.3,9.7)])])
+        lead = dict(bars=[i*2.5 for i in range(10)], seconds=22.5)
+        projections = []
+        for singers in ("C + D loop", "C loops"):
+            text = f'{singers} "word0" ... "word6" in Test\n  carrier piano\nA leads Master.full'
+            _, _, (loop,), _ = oke.parse(text)
+            section = oke.phrase(source, loop)
+            self.assertEqual(section["cycleBars"], 4)
+            parts = []
+            for mic, lane in oke.aligned_sections(source, section, loop, lead):
+                source["sections"].append(lane)
+                parts.append(dict(mic=mic, section=lane["id"], sourceSong="donor", startBar=1, endBar=9,
+                                  repeat=True))
+            score = oke.audio.compile_draft(lead, {"donor": source | {"voices":[{"id":"v"}]}},
+                                            {"leadLayout":"shared","parts":[dict(p, voice="v") for p in parts]}, words_only=True)
+            words = score["words"]
+            self.assertEqual([w["text"] for w in words], [f"word{i}" for i in range(7)] * 2)
+            self.assertEqual([w["mic"] for w in words], ([2,3,2,3,2,3,2]*2 if loop.partner else [2]*14))
+            self.assertGreater(words[0]["end"], words[1]["start"])
+            self.assertAlmostEqual(words[0]["start"], 2.25)
+            self.assertAlmostEqual(words[7]["start"] - words[0]["start"], 10.)
+            projections.append([(w["start"], w["end"]) for w in words])
+        self.assertEqual(projections[0], projections[1])
+        prepare_turns(source, folder)
+        call, reply, solo = (read(source["_stems"][s["clips"][0]["stem"]], 1)
+                             for s in source["sections"])
+        np.testing.assert_allclose(call+reply, solo, atol=2/32768)
+        self.assertGreater(float(np.max(abs(reply))), .01)
 
     def test_duet_keeps_pickups_and_unstretched_answer_on_independent_mics(self):
         import oke
@@ -658,6 +720,12 @@ A leads playlist-fixture.full
         self.wait_for(lambda: d.chant_choice.selected == "Call")
         self.assertEqual([(r.start, r.end) for r in d.sections.repeats[-2:]], [(3., 3.5), (3.5, 4.)])
         self.assertIn("bars 13–14", d.sections.repeats[-2].label)
+        # Seeking after a live switch promotes the selected chant across the whole song immediately.
+        self.assertTrue(d.chant_choice.spliced)
+        d.seek_to(0.5)
+        self.assertFalse(d.chant_choice.spliced)
+        self.assertEqual(d.songs[red]["rows"]["lead"][0][0], ["Call"])
+        self.assertEqual(d.sections.repeats[0].end, .5)
         d.audio.call("transport", 0, 0)
         d.chant_choice.combo.set_active_id("Reply")
         self.wait_for(lambda: d.chant_choice.selected == "Reply")
@@ -775,6 +843,163 @@ A leads LibraryMaster.full
         self.assertEqual(d.playlist.current["version"], version)
         self.assertEqual(view.editor_text(), path.read_text())
         self.assertEqual(len(d.playlist.entries), 1)
+
+    def play_editor(self):
+        from copy import deepcopy
+        import oke
+        songs, path = self.oke_fixture()
+        self.enterContext(patch.dict(os.environ, KARAOKE_MIDI_ZONE=str(path.parent)))
+        self.enterContext(patch.object(oke.audio, "catalog", return_value=songs.values()))
+        self.enterContext(patch.object(oke.audio, "load_song", side_effect=lambda _, k: deepcopy(songs[k])))
+        d = self.desk
+        d.open_audio = lambda: True
+        d.tab_compose.clicked()
+        view = d.compose_view
+        view.new_btn.clicked()
+        text = path.read_text()
+        view.editor.get_buffer().set_text(text)
+        view.save_btn.clicked()
+        d.play.clicked()
+        self.wait_for(lambda: view._pending is None and d.preparing_version is None and d.ready)
+        self.assertTrue(d.audio.call("playing"))
+        return view, text
+
+    def test_live_cues_wait_for_quiet_and_for_beat_recover_from_error_and_restore_dial(self):
+        import oke_live
+        d = self.desk
+        view, text = self.play_editor()
+        buf = view.editor.get_buffer()
+        original = d.playlist.current["version"]
+        d.seek_to(1.2)
+        start = d.audio.call("active")
+        d.lane_controls[3]["reverb"].set_value(12)
+        with patch.object(oke_live, "build", wraps=oke_live.build) as compile_edit:
+            for typo in ("  reverb =", "  reverb = 2", "  reverb = loud"):
+                buf.set_text(text + typo)
+            self.assertFalse(compile_edit.called)
+            self.wait_for(lambda: "Line " in view.live.status.get_text())
+            self.assertEqual(compile_edit.call_count, 1)
+            self.assertEqual(d.strips[3]["reverb"], 12)
+            self.assertTrue(d.audio.call("playing"))
+            self.assertEqual(d.audio.call("active"), start)
+            good = text + "  reverb = 28%\n"
+            buf.set_text(good)
+            buf.place_cursor(buf.get_iter_at_offset(19))
+            self.wait_for(lambda: view.live.staged)
+            self.assertFalse("Line " in view.live.status.get_text())
+            self.assertEqual(d.strips[3]["reverb"], 12)
+            self.play_frames(.18)
+            d.tick()
+            self.assertEqual(d.strips[3]["reverb"], 28)
+            self.assertEqual(view._loaded_text, good)
+            self.assertEqual(buf.get_property("cursor-position"), 19)
+            self.assertEqual(d.audio.call("active"), start)
+            self.assertEqual(d.playlist.current["version"], original)
+            self.assertEqual(self.store.read(original)["oke"], text)
+            self.assertEqual(d.session["oke_pieces"][view._piece]["text"], text)
+            self.assertFalse(view.live.status.get_visible())
+            d.play.clicked()
+            pos = d.elapsed()
+            buf.set_text(text)
+            self.wait_for(lambda: view._loaded_text == text)
+            self.assertFalse(d.audio.call("playing"))
+            self.assertEqual(d.elapsed(), pos)
+            self.assertEqual(d.strips[3]["reverb"], 12)
+
+    def test_live_edit_replaces_recorded_singers_on_running_loop_with_implicit_duet(self):
+        d = self.desk
+        view, text = self.play_editor()
+        d.seek_to(.3)
+        d.sections.loop.clicked()
+        d.test.all_button.clicked()
+        self.wait_for(lambda: not any(d.test.pending))
+        d.lane_controls[0]["reverb"].set_value(23)
+        d.strips[2]["muted"] = True
+        d.apply_mutes()
+        original = d.audio.call("active")
+        key = d.playlist.current["id"]
+        duet = ('B + C loop "call" ... "echo" in donor\n  carrier arp\n  during = bars 1..3\n'
+                'A leads LibraryMaster.full\n  drums -3 dB\n')
+        buf = view.editor.get_buffer()
+        buf.set_text(duet)
+        self.wait_for(lambda: view.live.staged or view.live.status.get_text().startswith("⚠"))
+        self.assertTrue(view.live.staged, view.live.status.get_text())
+        self.assertEqual(d.audio.call("active"), original)
+        self.assertTrue(d.audio.call("playing"))
+        self.play_frames(.2)
+        d.tick()
+        self.assertNotEqual(d.audio.call("active"), original)
+        self.assertTrue(d.audio.call("playing"))
+        self.assertEqual(d.playlist.current["id"], key)
+        self.assertEqual(len(d.playlist.entries), 1)
+        self.assertEqual(view._loaded_text, duet)
+        self.assertTrue(d.sections.loop.get_active())
+        self.assertAlmostEqual(d.sections.position(), .5, places=4)
+        self.assertEqual(d.strips[0]["reverb"], 23)
+        self.assertTrue(d.strips[2]["muted"])
+        self.assertEqual(d.test.active, [True, True, False, True])
+        self.assertFalse(any(d.test.pending))
+        for i, first in enumerate((["Call", "and"], ["echo"])):
+            song = d.songs[d.strips[i]["lyrics"]]
+            self.assertEqual(song["rows"]["lead"][0][0], first)
+            self.assertTrue(np.any(d.test.dry_sources[song["id"]]))
+        self.assertEqual(self.store.read(d.playlist.current["version"])["oke"], duet)
+        self.assertTrue(np.any(self.play_frames(1.)))
+        self.assertTrue(d.audio.call("playing"))
+
+        # A single declaration owns both lanes. Use the new take's clocks
+        # for mic-only edits, even after a pause and a playlist reload.
+        d.play.clicked()
+        tweaked = duet + "  reverb = 42%\n"
+        with patch("oke.arrange", side_effect=AssertionError("Rebuilt recordings for a dial")):
+            buf.set_text(tweaked)
+            self.wait_for(lambda: view._loaded_text == tweaked or view.live.status.get_text().startswith("⚠"))
+            self.assertEqual(view._loaded_text, tweaked, view.live.status.get_text())
+        self.assertEqual(d.strips[3]["reverb"], 42)
+        self.assertFalse(d.audio.call("playing"))
+        d.playlist.activate(key, False)
+        self.wait_for(lambda: d.preparing_version is None and d.ready)
+        self.assertEqual(view.editor_text(), tweaked)
+        self.assertEqual(d.strips[3]["reverb"], 42)
+        self.assertEqual(self.store.read(d.playlist.current["version"])["oke"], duet)
+
+    def test_live_preview_superseded_while_building_or_waiting_for_a_beat(self):
+        import oke_live
+        d = self.desk
+        view, text = self.play_editor()
+        start = d.audio.call("active")
+        entered, release = threading.Event(), threading.Event()
+        def late(*args):
+            entered.set()
+            release.wait(5)
+            raise ValueError("obsolete error")
+        buf = view.editor.get_buffer()
+        with patch.object(oke_live, "build", side_effect=late):
+            buf.set_text(text + "  reverb = 72%\n")
+            self.wait_for(entered.is_set)
+            buf.set_text(text)
+            release.set()
+        buf.set_text(text.replace("-6 dB", "-8 dB"))
+        self.wait_for(lambda: view.live.staged)
+        buf.set_text("invalid")
+        self.play_frames(.45)
+        d.tick()
+        self.wait_for(lambda: "Unsupported instruction" in view.live.status.get_text())
+        self.assertEqual(d.audio.call("active"), start)
+        self.assertEqual(view._loaded_text, text)
+        self.assertTrue(d.audio.call("playing"))
+        with patch("oke.render_text", side_effect=OSError("Unavailable recording")):
+            buf.set_text(text.replace("-6 dB", "-9 dB"))
+            self.wait_for(lambda: "Unavailable recording" in view.live.status.get_text())
+            self.assertEqual(d.audio.call("active"), start)
+            self.assertEqual(view._loaded_text, text)
+            self.assertTrue(d.audio.call("playing"))
+        buf.set_text(text + "  reverb = 42%\n")
+        self.wait_for(lambda: view.live.staged)
+        view.new_btn.clicked()
+        self.assertFalse(view.live.staged)
+        self.assertIn("New piece", view.editor_text())
+        self.assertFalse(d.audio.call("playing"))
 
     def open_oke(self, repeat=""):
         from copy import deepcopy

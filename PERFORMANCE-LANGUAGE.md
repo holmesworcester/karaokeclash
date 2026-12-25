@@ -6,11 +6,28 @@ Open Compose with **Tab**. The stacked tracks icon beside search opens **Arrange
 
 On a desk with the [folder library](LIBRARY.md), place [Sweet Dreams](examples/sweet-dreams-through.oke) in `Arrangements` and double-click its row. **Sweet Dreams — Arp · Full hook.oke** is already installed on the operator desk. Each file appears once, including files inside subfolders. Changes on disk refresh the browser without interrupting playback. Reopen the row to pick up changes.
 
-To start from the recording, drag **Sweet Dreams** into a new editor. This inserts `A leads SweetDreams.full`. Use the timed lyrics in the center to drag in a quoted phrase for a loop. Pause and press **Play** to run the edited text, then use **Save** or **Save As** to keep the arrangement.
+To start from the recording, drag **Sweet Dreams** into a new editor. This inserts `A leads SweetDreams.full`. Use the timed lyrics in the center to drag in a quoted phrase for a loop. Press **Play** to start a new draft. Use **Save** or **Save As** to keep the arrangement.
+
+Once a song is loaded, edit the right-hand text while it plays. Compose waits 350 ms after the last keystroke, checks the text and prepares changed recordings in the background. The edit enters on the next beat after preparation. A paused song stays paused at its current position. A change to the loop range can move the playhead if it falls outside that range.
+
+The line below the editor shows progress or the error. Hover for the full message. Keep typing to correct it. The last good take continues, and only the newest edit can replace it. A different backing recording requires pausing and pressing **Play**. Live edits are previews until you save.
 
 - Use the microphone-and-play icon next to mute and solo on each mic row to hear that part’s test vocal. Turn it off to sing live. The test button on **Backing** switches all assigned singers together.
 - Blue sings the lead. Red sings Technologic over the arp. When the arp rests, Gold calls and Green answers over bass, pad and piano. Each singer has a separate pane.
 - **Full** plays the drum stem with a passage of the original instrumental during the break. **Stripped** plays drums throughout. The lead recording follows the Blue mic in either mix.
+
+### Tag and star arrangements
+
+Put top-level `status` and `tags` directives anywhere in an `.oke` file to mark approved arrangements and organize them in **Arrangements**:
+
+```oke
+status = star
+tags = party, duet, 80s
+```
+
+- `status = star`, `status = approved` and shorthand `star` all mark the arrangement as starred (`★`) in **Arrangements**. Other status names such as `status = draft` or `status = review` are also accepted.
+- `tags = ...` (or repeatable `tag ...` lines) add comma-separated tags.
+- **Arrangements** displays `★` and `Tags` columns, sorts by either column (clicking `★` puts starred arrangements at the top), and matches `star`, `approved`, status names, and tag names in search.
 
 ### Skip and loop sections on the desk
 
@@ -59,7 +76,17 @@ Jumping to the duet includes the pickup. **Loop** keeps the same number of bars,
 
 Use one `A leads Title.full` and any number of non-overlapping loops on B, C and D. A, B, C and D map to Blue, Red, Gold and Green. Use a unique title without spaces or a recording ID from MIDI Zone. For finished playlist recordings, use the full `playlist-…` ID. The backing needs a drum stem and guide. Each chant needs a recorded guide, timed words and a vocal note track.
 
-A loop selects the first matching words. Write `"first words" ... "last words"` for a range. Set `every N bars`, name existing carrier tracks with `carrier` and `+`, and optionally exclude bars with `when arp rests`. A chart declaration names a reviewed local chart for the backing. The example uses `linux-four/sweet-dreams-arp.json`.
+A loop selects the first matching words. Write `"first words" ... "last words"` for a range. Name existing carrier tracks with `carrier` and `+`, and optionally exclude bars with `when arp rests`. A chart declaration names a reviewed local chart for the backing. The example uses `linux-four/sweet-dreams-arp.json`.
+
+For the Teardrop chords, choose the words once. The following part alternates recorded lines between two mic windows.
+
+```oke
+C + D loop "to the window" ... "crawl" in get-low-970afa
+  carrier = chords
+  during = bars 16..107
+```
+
+Change `C + D loop` to `C loops` for one singer with all the words. Both forms use the same timing. Without `every`, the desk counts from the nearest source downbeat through the last release, rounding up to a whole bar. This excerpt takes four bars, including a pickup before the first downbeat. The desk fits the recording as a whole to the backing tempo before separating the voices. The singers keep their relative timing, including overlapping releases. Each pass starts on the backing grid. Use `fit off` to keep the original speed.
 
 You can use a vocal MIDI track from A's recording as the carrier. For an a cappella intro, try `carrier = "Backing vocals"`. To add an instrument, use `carrier = "Backing vocals" + piano`. Use the track's unique display name, ignoring case. The track needs notes and can be wordless. The loop still supplies the words and test vocal.
 
@@ -73,9 +100,9 @@ B loops "buy it" in technologic-cd4715 every 2 bars
 
 A note activates the bar containing its midpoint and each full bar it spans. The loop repeats from the first downbeat of each run of eligible bars and stops when the run ends. A part with no playable bars fails import.
 
-- `align downbeat` is the default. The closest source downbeat lines up with each repetition on the backing. A pickup can start before that beat. The guide and highlighted words keep the same offsets in seconds from that beat.
+- Add `every N bars` to specify the repeat period yourself. For a solo loop with an explicit period, `align downbeat` is the default. The closest source downbeat lines up with each repetition on the backing. A pickup can start before that beat. The guide and highlighted words keep the same offsets in seconds from that beat.
 - `align first word` puts the first word on the beat and fits the phrase as one clip. Add `fit off` on its own indented line to keep the original speed. Use a longer period if the words cannot fit. Existing saved takes keep their timing. When importing an older text with no alignment setting, add `align first word` to retain that entrance.
-- `C + D loop` alternates the source lines, starting with C. In the example, `align "window" + "wall" every 2 beats` places one accented word per line on the backing and preserves the timing around it. The lines must fill one loop at the chosen spacing. When a held word overlaps a reply in a mono guide, the importer estimates the sustained frequencies from the solo vowel and assigns the remainder to the reply. Some bleed can remain. The caller can hold the vowel until their own next pickup. If necessary the importer shortens its middle while retaining the recorded release.
+- `C + D loop` alternates the source lines, starting with C. For exact accents, `align "window" + "wall" every 2 beats` places one matching word per line on the backing. Only use that override when each line has exactly one named accent and the lines fill the loop at that spacing. When a held word overlaps a reply in a mono guide, the importer estimates the sustained frequencies from the solo vowel and assigns the remainder to the reply. Some bleed can remain. The caller can hold the vowel until their own next pickup. If necessary the importer shortens its middle while retaining the recorded release.
 - MIDI supplies the notes for robot parts. The desk disables pitch correction on those mics. Omit the blend setting on a new loop to get the default robot sound. The existing `robot 0% vocal` and `wet = 100%` forms use this same default. A written dry blend such as `robot 25% vocal` uses the built-in vocoder at 75% wet. Explicit Song Builder voice presets also keep their selected engine.
 
 ### Sing the parts of one recording

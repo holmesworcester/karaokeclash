@@ -6,6 +6,7 @@ import re
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo
 
 from oke_library import ComposeCatalog, original_lines
+from oke_live import LiveEdits
 from routing import SONG
 
 OKE_TARGET = Gtk.TargetEntry.new("application/x-karaoke-oke", Gtk.TargetFlags.SAME_APP, 9)
@@ -15,12 +16,18 @@ EDITOR_DROP_TARGETS = [OKE_TARGET, SONG, TEXT_TARGET]
 
 
 def _markup_oke_block(text):
-    """Render raw .oke text with subtle syntax tinting (comments, inline ? options, quoted words)."""
+    """Render raw .oke text with subtle syntax tinting (comments, metadata, inline ? options, quoted words)."""
+    import oke
     out = []
     for line in text.split("\n"):
         stripped = line.lstrip()
+        meta_kind = oke.is_metadata_line(line)
         if stripped.startswith("//"):
             out.append(f'<span foreground="#7c8584">{GLib.markup_escape_text(line)}</span>')
+        elif meta_kind == "status":
+            out.append(f'<span foreground="#f4b46d">{GLib.markup_escape_text(line)}</span>')
+        elif meta_kind == "tags":
+            out.append(f'<span foreground="#87c8b8">{GLib.markup_escape_text(line)}</span>')
         elif stripped.startswith("?"):
             out.append(f'<span foreground="#f4b46d">{GLib.markup_escape_text(line)}</span>')
         else:
@@ -66,11 +73,12 @@ def _copy(ctx, w, h):
 
 
 def _cue_lines(text):
-    """Return 0-based line indices of playable cue lines (non-empty, non-comment, non-option)."""
+    """Return 0-based line indices of playable cue lines (non-empty, non-comment, non-option, non-metadata)."""
+    import oke
     cues = []
     for idx, raw in enumerate(text.split("\n")):
         s = raw.strip()
-        if not s or s.startswith("//") or s.startswith("?"):
+        if not s or s.startswith("//") or s.startswith("?") or oke.is_metadata_line(raw):
             continue
         cues.append(idx)
     return cues
@@ -155,6 +163,8 @@ class OkeComposeView(Gtk.Box):
         self._file_text = None
         self._loaded_text = None
         self._pending = None
+        self._playing_item = None
+        self.live = LiveEdits(self)
         self.selected_key = None
         self._active_line = None
         self._active_span = None
@@ -331,6 +341,7 @@ class OkeComposeView(Gtk.Box):
         stage.pack_start(self.gutter, False, False, 0)
         stage.pack_start(self.editor_scroll, True, True, 0)
         col3.pack_start(stage, True, True, 0)
+        col3.pack_start(self.live.status, False, False, 3)
 
         panes_right = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         panes_right.pack1(col2, True, False)
@@ -372,8 +383,7 @@ class OkeComposeView(Gtk.Box):
             self.arrangements = arrangements
             self.originals_btn.set_active(not arrangements)
             self.arrangements_btn.set_active(arrangements)
-            lib.title_column.set_title("Source" if arrangements else "Song")
-            lib.artist_column.set_title("Arrangement" if arrangements else "Artist")
+            lib.set_arrangements_mode(arrangements)
             query = self.search.get_text()
             key, offset = self._modes.get(arrangements, (None, 0))
             self._related = None
@@ -388,6 +398,7 @@ class OkeComposeView(Gtk.Box):
             self.refresh()
             def restore():
                 if not self.desk.closed and self.arrangements == arrangements:
+                    lib.align_titles()
                     if select:
                         lib.reveal()
                     else:
@@ -447,6 +458,8 @@ class OkeComposeView(Gtk.Box):
         self.sync_playhead()
 
     def _set_now_playing_text(self, title, text, piece=None, version=None):
+        self.live.stop()
+        self._playing_item = (self.desk.playlist.current or {}).get("id")
         if self.desk.versions.library and version:
             work = self.catalog.works.get(piece)
             if not work:
@@ -482,12 +495,18 @@ class OkeComposeView(Gtk.Box):
         if item.get("version") != version:
             item = {}
         piece = item.get("piece", f"arr:{version}")
+        work = self.catalog.works.get(piece)
+        if not work and self.desk.versions.library and version:
+            piece = next((k for k, v in self.catalog.works.items() if v.get("version") == version), piece)
+            work = self.catalog.works.get(piece)
         title = item.get("pieceTitle") or take.get("builderVersionName") or take.get("title") or "Untitled mix"
-        text = take.get("okeText")
+        # An unsaved preview must never be replaced by the older text on disk.
+        text = (work.get("text") if work and work.get("version") == version
+                and "liveCues" not in item else None) or take.get("okeText")
         if text:
             self._set_now_playing_text(title, text, piece, version)
 
-    def _editor_changed(self, *_):
+    def _editor_changed(self, widget=None):
         if getattr(self, "_syncing_editor", False):
             return
         if self._pending:
@@ -496,6 +515,10 @@ class OkeComposeView(Gtk.Box):
             self.desk.info = ""
         self.desk.session["oke_current_name"] = self.piece_name.get_text()
         self.desk.session["oke_current_text"] = self.editor_text()
+        if widget is not self.piece_name:
+            if self.desk.info.startswith("Check the arrangement · "):
+                self.desk.info = ""
+            self.live.changed()
         self.desk.save()
         self.gutter.queue_draw()
 
@@ -530,9 +553,13 @@ class OkeComposeView(Gtk.Box):
             dialog.destroy()
 
     def _save_piece(self, *_, copy_name=None):
+        import oke
         title = copy_name or self.piece_name.get_text().strip() or "Untitled mix"
         text = self.editor_text()
-        version = self._version if text == self._loaded_text else None
+        same_audio = (self._loaded_text is not None
+                      and oke.strip_metadata(text) == oke.strip_metadata(self._loaded_text))
+        preview = "liveCues" in (self.desk.playlist.current or {})
+        version = self._version if same_audio and not preview else None
         try:
             key = self.catalog.write(None if copy_name else self._piece, title, text, version, self._file_text)
             self._file_text = text
@@ -560,6 +587,7 @@ class OkeComposeView(Gtk.Box):
         if not key:
             return False
         d = self.desk
+        self.live.stop()
         self._pending = None
         if key in d.broken_songs:
             d.info = d.broken_songs[key]["artist"]
@@ -584,9 +612,31 @@ class OkeComposeView(Gtk.Box):
 
     def play_edits(self):
         """Resolve the editor on Play. A paused unedited performance just resumes."""
+        import oke
         d = self.desk
         text = self.editor_text()
         if text == self._loaded_text:
+            return False
+        if self.live.active() and (self.live.timer or self.live.job or self.live.staged):
+            # Resume the last good take while the preview finishes.
+            try:
+                directory = self.catalog.directory(self._piece)
+                lead = oke.parse(text, directory=directory)[0]
+            except ValueError as exc:
+                d.info = f"Check the arrangement · {exc}"
+                return True
+            try:
+                if lead == oke.parse(self._loaded_text, directory=directory)[0]:
+                    return False
+            except ValueError:
+                pass  # The original dependencies may have changed on disk.
+        self.live.stop()
+        if self._loaded_text is not None and oke.strip_metadata(text) == oke.strip_metadata(self._loaded_text):
+            try:
+                oke.metadata(text)
+            except ValueError as exc:
+                d.info = f"Check the arrangement · {exc}"
+                return True
             return False
         if self._pending:
             self._pending.cancel()
@@ -626,15 +676,7 @@ class OkeComposeView(Gtk.Box):
                 d.info = f"Check the arrangement · {exc}"
                 return False
             work = self.catalog.works.get(piece)
-            if d.versions.library and work and work["text"] == text:
-                try:
-                    files.remember(d.versions.library, work["path"], draft["id"], text)
-                    work["version"] = draft["id"]
-                except OSError as error:
-                    d.info = f"Could not cache playback: {error}"
-            saved = d.session.get("oke_pieces", {}).get(piece)
-            if saved and saved["text"] == text:
-                saved["version"] = draft["id"]
+            self.cache_take(piece, text, draft["id"])
             song = self.catalog.by_id.get(draft["song"], draft["song"])
             target, label = piece, title
             if d.versions.library and work and work["song"] and work["song"] != song:
@@ -647,6 +689,19 @@ class OkeComposeView(Gtk.Box):
             return False
         job.add_done_callback(lambda _: GLib.idle_add(ready))
         return True
+
+    def cache_take(self, piece, text, version):
+        d = self.desk
+        work = self.catalog.works.get(piece)
+        if d.versions.library and work and work["text"] == text:
+            try:
+                files.remember(d.versions.library, work["path"], version, text)
+                work["version"] = version
+            except OSError as error:
+                d.info = f"Could not cache playback: {error}"
+        saved = d.session.get("oke_pieces", {}).get(piece)
+        if saved and saved["text"] == text:
+            saved["version"] = version
 
     def _active_oke_section_line(self, lines):
         """Map the current playing .oke section stop onto its top-level loop/lead line."""

@@ -13,6 +13,10 @@ B loops "shake that ting" ... "miss annabella" in playlist-sean-paul-get-busy--b
   elide at bar 61 = 70%
   tal.release = 18%
   tal.source = 12%
+  delay = on
+  delay.time = 1/8
+  delay.feedback = 22%
+  delay.mix = 22%
   wet = 100%
 
 C + D sing "to the window" ... in get-low-970afa
