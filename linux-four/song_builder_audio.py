@@ -586,27 +586,78 @@ def recorded_phrases(song, sources, parts, mic):
                        a, b, max(a, first), min(b, last))
 
 
-def _carrier_notes(track, lo, hi, hold):
+def _elide_at(bars, default_elide, changes, time):
+    if changes and bars:
+        pos = bar_phase(bars, time)
+        before = bisect_right(changes, (math.floor(pos + 1e-8), math.inf))
+        if before:
+            return changes[before - 1][1]
+    return 1.0 if default_elide is None else default_elide
+
+
+def _chord_onsets(notes, cluster_s=0.030):
+    """Group simultaneous chord attacks so polyphonic notes share the next chord's onset."""
+    onsets = []
+    for a, _, _, _ in sorted(notes, key=lambda n: n[0]):
+        if not onsets or a - onsets[-1] >= cluster_s:
+            onsets.append(a)
+    return onsets
+
+
+def _carrier_notes(track, lo, hi, hold, *, bars=None, elide=None, elide_by_bar=None):
     notes = track['notes']
-    if not hold:
+    if elide is None and not elide_by_bar:
+        if not hold:
+            for a, b, key, velocity in notes:
+                if a >= hi:
+                    break
+                if b > lo:
+                    yield max(lo, a), min(hi, b), key, velocity
+            return
+        # Stretch rests after a chord as a group. A long written note can cross later attacks.
+        onsets = sorted({a for a, _, _, _ in notes})
         for a, b, key, velocity in notes:
             if a >= hi:
                 break
-            if b > lo:
-                yield max(lo, a), min(hi, b), key, velocity
+            # A held syllable may bridge rests inside this part. A completed note
+            # from an earlier part cannot supply its first chord.
+            if b <= lo:
+                continue
+            j = bisect_right(onsets, a)
+            end = max(b, onsets[j] if j < len(onsets) else hi)
+            if end > lo:
+                yield max(lo, a), min(hi, end), key, velocity
         return
-    # Stretch rests after a chord as a group. A long written note can cross later attacks.
-    onsets = sorted({a for a, _, _, _ in notes})
+
+    changes = sorted((int(bar), float(val)) for bar, val in (elide_by_bar or ()))
+    chords = _chord_onsets(notes)
     for a, b, key, velocity in notes:
         if a >= hi:
             break
-        # A held syllable may bridge rests inside this part. A completed note
-        # from an earlier part cannot supply its first chord.
         if b <= lo:
             continue
-        j = bisect_right(onsets, a)
-        end = max(b, onsets[j] if j < len(onsets) else hi)
-        if end > lo:
+        e = max(0.0, min(1.0, float(_elide_at(bars, elide, changes, a))))
+        j = bisect_right(chords, a + 0.030)
+        next_onset = min(hi, chords[j] if j < len(chords) else hi)
+        if e >= 0.9999:
+            end = max(b, next_onset)
+        else:
+            ioi = max(0.0, next_onset - a)
+            written = max(0.0, min(hi, b) - a)
+            min_hit = min(written, 0.065)
+            max_clean = max(min_hit, ioi - 0.015) if ioi > 0.015 else written
+            dur50 = min(written, max(min_hit, 0.61 * ioi), max_clean)
+            if e <= 0.5:
+                duty_cap = (0.22 + 0.78 * e) * ioi
+                dur = min(written, max(min_hit, duty_cap), max_clean)
+            else:
+                # Cap intermediate rest-bridging so an isolated hit before a long breakdown
+                # doesn't turn into a multi-bar drone unless elide reaches 100%.
+                dur100 = max(written, min(ioi, max(written, 1.5)))
+                t = (e - 0.5) / 0.5
+                dur = dur50 + t * (dur100 - dur50)
+            end = min(hi, a + dur)
+        if end > lo and end > a:
             yield max(lo, a), min(hi, end), key, velocity
 
 
@@ -634,7 +685,9 @@ def _events(song, part, track, windows, changes):
     hi = min(song['seconds'], song['bars'][part['endBar']])
     starts = [w[0] for w in windows]
     events = []
-    for a, b, pitch, velocity in _carrier_notes(track, lo, hi, part.get('mode') == 'hold'):
+    for a, b, pitch, velocity in _carrier_notes(
+            track, lo, hi, part.get('mode') == 'hold',
+            bars=song.get('bars'), elide=part.get('elide'), elide_by_bar=part.get('elideByBar')):
         i = max(0, bisect_right(starts, a)-1)
         while i < len(windows) and windows[i][0] < b:
             start, end = max(windows[i][0], a), min(windows[i][1], b)

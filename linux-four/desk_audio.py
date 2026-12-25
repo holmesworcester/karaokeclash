@@ -377,7 +377,7 @@ class DeskAudio(Audio):
         local = {}
         if song.get("playlist"):
             backing = song["bed"]
-            local["all"] = backing.with_name("all-parts.mid")
+            local["all"] = song.get("midi", backing.with_name("all-parts.mid"))
             if song["guide"]:
                 local["melody"] = backing.with_name("vocals.mid")
         if backing and backing.name in ("backing.wav", "backing.wv"):
@@ -414,7 +414,8 @@ class DeskAudio(Audio):
                         continue
                     raise
             else:
-                part = model_part(self.zone.site / "assets" / (asset + ".mid"), asset, offset, duration)
+                site = self.zone.finished.disk.library / "Scores" if self.zone.finished.disk else self.zone.site
+                part = model_part(site / "assets" / (asset + ".mid"), asset, offset, duration)
             mode = version["id"] if i else "all"
             ident = self.load_backing_score(key, song, "", part, False, family_key(song),
                                             version=mode, corrections=False)

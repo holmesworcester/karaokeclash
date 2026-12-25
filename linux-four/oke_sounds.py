@@ -147,6 +147,27 @@ def read_value(key, value, line):
         raise ValueError(f"Line {line}: {key} = {value}, {error}") from error
 
 
+def import_file(directory, filename):
+    """Imports are beside the piece, then under the library's Sounds or Chants."""
+    from karaoke_files import root
+    if not directory or not re.fullmatch(r'[\w .-]+\.(sound|chant|oke)', filename):
+        raise ValueError("Expected a local sound or chant filename")
+    choices = [Path(directory)]
+    if filename.endswith((".sound", ".chant")):
+        kind = "Sounds" if filename.endswith(".sound") else "Chants"
+        for parent in [Path(directory), *Path(directory).parents]:
+            if parent.name == "Arrangements":
+                choices.append(parent.parent / kind)
+                break
+        if library := root():
+            choices.append(library / kind)
+    for folder in choices:
+        path = folder / filename
+        if not folder.is_symlink() and not path.is_symlink() and path.is_file():
+            return path
+    raise ValueError(f"Cannot find {filename}")
+
+
 def definitions(lines, directory=None):
     """Consume sound blocks, retaining source line numbers for the regular parser."""
     sounds = {}
@@ -161,14 +182,12 @@ def definitions(lines, directory=None):
             if current in sounds:
                 raise ValueError(f"Line {i+1}: Duplicate sound {current}")
             sounds[current] = {}
-        elif m := re.fullmatch(r'import ([\w-]+) from "([\w.-]+\.oke)"', raw):
+        elif m := re.fullmatch(r'import ([\w-]+) from "([\w .-]+\.(?:sound|oke))"', raw):
             name, filename = m.groups()
             if not directory or name in sounds:
                 raise ValueError(f"Line {i+1}: Invalid or duplicate sound import {name}")
             try:
-                path = Path(directory) / filename
-                if path.is_symlink() or not path.is_file():
-                    raise ValueError("expected a local .oke file")
+                path = import_file(directory, filename)
                 library = definitions([line.rstrip() for line in path.read_text(encoding="utf-8").splitlines()])
                 sounds[name] = library[name]
             except (OSError, KeyError, ValueError) as error:

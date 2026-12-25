@@ -16,6 +16,8 @@ SHARED = {"2Fly - Rap": "2Fly", "Doin' It Right - Vocoder": "Doin' It Right",
 
 
 def playback_files(song):
+    if song.get("drums"):
+        return song["bed"], song["drums"]
     if song.get("playlist"):
         return song["bed"], song["bed"].with_name("drums.wv")
     if song.get("cuts"):

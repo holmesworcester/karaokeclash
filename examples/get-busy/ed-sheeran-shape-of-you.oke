@@ -1,0 +1,30 @@
+// Shape of You — Ed Sheeran
+// Sean Paul "shake dat ting" loops every 2 beats (0, 3, 6 | 8, 11, 14) on the pure xylophone/marimba riff,
+// with staccato carrier release (elide = 25%) so adjacent vocoder lines never bleed together.
+// Get Low full hook carries the piano and electric bass chord lifts when xylophone rests.
+B loops "shake dat ting" in playlist-sean-paul-get-busy--b6a58939c5bd08 every 2 beats
+  carrier = "xylophone"
+  align downbeat
+  warp = tempo
+  shift = auto
+  fit = 100%
+  articulation = 80%
+  max_stretch = 1.25
+  elide = 25%
+  tal.release = 15%
+  tal.source = 10%
+  wet = 100%
+
+C + D sing "to the window" ... in get-low-970afa
+  carrier = "piano" + "electric bass"
+  when "xylophone" rests
+  align downbeat
+  fit = 45%
+  articulation = 30%
+  wet = 100%
+
+A leads playlist-ed-sheeran-shape-of-you--2304853c0442aa.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -2 dB

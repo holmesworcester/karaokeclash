@@ -1,0 +1,28 @@
+// Wonderwall — Oasis
+// Sean Paul "shake dat ting" loops every 2 beats on the syncopated acoustic guitar strum; Get Low full hook covers the electric guitar, piano and bass choruses.
+B loops "shake dat ting" in playlist-sean-paul-get-busy--b6a58939c5bd08 every 2 beats
+  carrier = "acoustic guitar"
+  align downbeat
+  warp = tempo
+  shift = auto
+  fit = 100%
+  articulation = 80%
+  max_stretch = 1.25
+  elide = 35%
+  tal.release = 18%
+  tal.source = 12%
+  wet = 100%
+
+C + D sing "to the window" ... in get-low-970afa
+  carrier = "electric guitar" + "piano" + "double bass"
+  when "acoustic guitar" rests
+  align downbeat
+  fit = 50%
+  articulation = 30%
+  wet = 100%
+
+A leads playlist-oasis-wonderwall--30f46d86bc0f2c.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -2 dB

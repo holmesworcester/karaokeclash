@@ -1,0 +1,28 @@
+// Heaven (feat. Do) — DJ Sammy & Yanou
+// Sean Paul "shake dat ting" loops every 2 beats on the synth lead drops; Get Low full hook carries the ambient string ensemble, piano and guitar verses.
+B loops "shake dat ting" in playlist-sean-paul-get-busy--b6a58939c5bd08 every 2 beats
+  carrier = "synth lead"
+  align downbeat
+  warp = tempo
+  shift = auto
+  fit = 100%
+  articulation = 80%
+  max_stretch = 1.25
+  elide = 45%
+  tal.release = 18%
+  tal.source = 12%
+  wet = 100%
+
+C + D sing "to the window" ... in get-low-970afa
+  carrier = "string ensemble" + "piano" + "acoustic guitar"
+  when "synth lead" rests
+  align downbeat
+  fit = 50%
+  articulation = 30%
+  wet = 100%
+
+A leads playlist-dj-sammy-yanou-feat-do-heaven--3c355b8eb8186f.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -2 dB

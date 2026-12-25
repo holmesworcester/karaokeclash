@@ -1,10 +1,11 @@
 """Compose and play in one editor, alongside a searchable library and read-only preview."""
 import math
+import karaoke_files as files
 import re
 
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo
 
-from oke_library import ComposeCatalog, original_lines, save_piece
+from oke_library import ComposeCatalog, original_lines
 from routing import SONG
 
 OKE_TARGET = Gtk.TargetEntry.new("application/x-karaoke-oke", Gtk.TargetFlags.SAME_APP, 9)
@@ -151,6 +152,7 @@ class OkeComposeView(Gtk.Box):
         self._related = None
         self._piece = None
         self._version = None
+        self._file_text = None
         self._loaded_text = None
         self._pending = None
         self.selected_key = None
@@ -366,20 +368,22 @@ class OkeComposeView(Gtk.Box):
         scroll = lib.scroll.get_vadjustment()
         self._switching = True
         try:
-            self._modes[self.arrangements] = (self.search.get_text(), self.selected_key,
-                                               scroll.get_value(), self._related)
+            self._modes[self.arrangements] = (self.selected_key, scroll.get_value())
             self.arrangements = arrangements
             self.originals_btn.set_active(not arrangements)
             self.arrangements_btn.set_active(arrangements)
             lib.title_column.set_title("Source" if arrangements else "Song")
             lib.artist_column.set_title("Arrangement" if arrangements else "Artist")
-            query, key, offset, self._related = self._modes.get(arrangements, ("", None, 0, None))
+            query = self.search.get_text()
+            key, offset = self._modes.get(arrangements, (None, 0))
+            self._related = None
             if related:
                 query, key, offset, self._related = self.desk.songs[related]["title"], None, 0, related
             if select:
                 query, key, offset, self._related = "", select, 0, None
             self.selected_key = lib.current = key
-            self.search.set_text(query)
+            if self.search.get_text() != query:
+                self.search.set_text(query)
             lib.filter()
             self.refresh()
             def restore():
@@ -443,6 +447,15 @@ class OkeComposeView(Gtk.Box):
         self.sync_playhead()
 
     def _set_now_playing_text(self, title, text, piece=None, version=None):
+        if self.desk.versions.library and version:
+            work = self.catalog.works.get(piece)
+            if not work:
+                piece = next((k for k,v in self.catalog.works.items() if v["version"] == version), None)
+                work = self.catalog.works.get(piece)
+            if work:
+                title = work["title"]
+        if piece != self._piece or piece is None:
+            self._file_text = self.catalog.works.get(piece, {}).get("text")
         self._piece = piece
         self._version = version
         self._loaded_text = text
@@ -517,15 +530,12 @@ class OkeComposeView(Gtk.Box):
             dialog.destroy()
 
     def _save_piece(self, *_, copy_name=None):
-        import desk as desk_mod
-
         title = copy_name or self.piece_name.get_text().strip() or "Untitled mix"
         text = self.editor_text()
-        pieces = self.desk.session.setdefault("oke_pieces", {})
         version = self._version if text == self._loaded_text else None
         try:
-            key = save_piece(desk_mod.STATE.parent / "pieces", pieces, None if copy_name else self._piece,
-                             title, text, version)
+            key = self.catalog.write(None if copy_name else self._piece, title, text, version, self._file_text)
+            self._file_text = text
         except (OSError, ValueError) as exc:
             self.desk.info = f"Could not save arrangement · {exc}"
             return
@@ -551,9 +561,18 @@ class OkeComposeView(Gtk.Box):
             return False
         d = self.desk
         self._pending = None
+        if key in d.broken_songs:
+            d.info = d.broken_songs[key]["artist"]
+            return False
         work = self.catalog.works.get(key)
         if not work:
             return d.playlist.perform(key)
+        self._file_text = work.get("text")
+        if work.get("error"):
+            d.info = work["error"]
+            self._set_now_playing_text(work["title"], work["text"], key)
+            self._loaded_text = None
+            return False
         if work.get("version"):
             return d.playlist.perform(work["song"], work["version"], key, work["title"])
         if d.audio.call("playing"):
@@ -578,8 +597,7 @@ class OkeComposeView(Gtk.Box):
         piece = self._piece
         try:
             import oke
-            from desk import STATE
-            directory = STATE.parent / "pieces"
+            directory = self.catalog.directory(piece)
             lead, charts, loops, settings = oke.parse(text, directory=directory)
             if not (charts or loops or settings):
                 song = self.catalog.resolve(lead)
@@ -607,11 +625,25 @@ class OkeComposeView(Gtk.Box):
             except Exception as exc:
                 d.info = f"Check the arrangement · {exc}"
                 return False
+            work = self.catalog.works.get(piece)
+            if d.versions.library and work and work["text"] == text:
+                try:
+                    files.remember(d.versions.library, work["path"], draft["id"], text)
+                    work["version"] = draft["id"]
+                except OSError as error:
+                    d.info = f"Could not cache playback: {error}"
             saved = d.session.get("oke_pieces", {}).get(piece)
             if saved and saved["text"] == text:
                 saved["version"] = draft["id"]
             song = self.catalog.by_id.get(draft["song"], draft["song"])
-            d.playlist.perform(song, draft["id"], piece, title)
+            target, label = piece, title
+            if d.versions.library and work and work["song"] and work["song"] != song:
+                # A pasted performance on a different lead is a new piece. A
+                # subsequent Save cannot silently replace the previous one.
+                target = None
+                if title == work["title"]:
+                    label = d.songs.get(song, {}).get("title", "Untitled mix")
+            d.playlist.perform(song, draft["id"], target, label)
             return False
         job.add_done_callback(lambda _: GLib.idle_add(ready))
         return True
@@ -819,7 +851,9 @@ class OkeComposeView(Gtk.Box):
             self.inspect_title.set_text("")
             return
 
-        if key in self.catalog.works:
+        if key in self.desk.broken_songs:
+            self.inspect_title.set_text(self.desk.broken_songs[key]["artist"])
+        elif key in self.catalog.works:
             work = self.catalog.works[key]
             self.inspect_title.set_text(work["title"])
             try:
@@ -845,7 +879,8 @@ class OkeComposeView(Gtk.Box):
                           f'<span foreground="{color}">{GLib.markup_escape_text(text)}</span>')
                 self._preview_block(markup, self._quote(text, label) if lyric else
                                     f"// {stamp} · {text} in {label}")
-        self.inspect_title.set_tooltip_text(self.inspect_title.get_text())
+        path = self.catalog.works.get(key, {}).get("path")
+        self.inspect_title.set_tooltip_text(str(path) if path else self.inspect_title.get_text())
         self.oke_view_box.show_all()
 
     @staticmethod

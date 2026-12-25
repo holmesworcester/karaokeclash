@@ -498,10 +498,13 @@ class DeskChainsAndCompose(unittest.TestCase):
         expected = works["Midnight"]["oke"]
         self.assertEqual(comp.catalog.text(chosen), expected)
         self.assertNotIn("Midnight mix", comp.editor_text())
+        # Switching between Originals and Arrangements preserves the search query.
         comp.originals_btn.clicked()
-        self.assertEqual(comp.search.get_text(), "new order")
-        self.assertEqual(desk.library.selected_key(), "blue")
+        self.assertEqual(comp.search.get_text(), "midnight mix")
+        comp.search.set_text("new order")
         self.assertEqual(visible(), {"blue"})
+        desk.library.rows.select_row(desk.library.items["blue"])
+        self.assertEqual(desk.library.selected_key(), "blue")
         self.assertEqual(parse(comp.catalog.text("blue")), ("BlueMonday", {}, [], {}))
         # Original activation ignores the preferred built arrangement.
         comp.search.emit("activate")
@@ -509,7 +512,11 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(comp.editor_text(), "A leads BlueMonday.full\n")
         comp.arrangements_btn.clicked()
         self.assertEqual([c.get_title() for c in desk.library.header.get_columns()], ["Source", "Arrangement", "BPM"])
-        self.assertEqual(comp.search.get_text(), "midnight mix")
+        self.assertEqual(comp.search.get_text(), "new order")
+        self.assertEqual(visible(), {"arr:" + w["id"] for w in works.values()})
+        comp.search.set_text("midnight mix")
+        self.assertEqual(visible(), {chosen})
+        desk.library.rows.select_row(desk.library.items[chosen])
         self.assertEqual(desk.library.selected_key(), chosen)
         self.assertEqual(comp.editor_text(), "A leads BlueMonday.full\n")
         comp.search.emit("activate")

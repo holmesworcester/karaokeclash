@@ -3,6 +3,7 @@ from collections import defaultdict
 from pathlib import Path
 import re
 import tempfile
+import karaoke_files as files
 
 from desk_catalog import SectionLoop
 from song_builder_store import VersionStore, database_path
@@ -78,6 +79,48 @@ class ComposeCatalog:
         self.by_title = defaultdict(list)
         for key in d.browser_songs:
             self.by_title[normalized(d.songs[key]["title"])].append(key)
+        if d.versions.library:
+            works = files.scan(d.versions.library, d.versions.details)
+        else:
+            works = self._legacy_works()
+        self.works = works
+        self.using.clear()
+        rows = {}
+        for key, work in works.items():
+            text = work.get("text") or ""
+            lead = self.by_id.get(work.get("lead"), work.get("lead"))
+            sources = {self.by_id.get(k, k) for k in work.get("sources", [])}
+            if not work.get("version"):
+                for label, part in re.findall(r"^A leads ([\w-]+)\.([\w-]+)", text, re.M):
+                    lead = self.resolve(label)
+                    if not lead and part != "full":
+                        options = [k for k in self.by_title[normalized(label)] if d.songs[k].get("playlist")]
+                        if len(options) == 1:
+                            lead = options[0]
+                for label in re.findall(r'" in ([\w-]+)', text):
+                    sources.add(self.resolve(label))
+            sources.discard(None)
+            if lead:
+                sources.add(lead)
+            work["song"] = lead
+            source = d.songs.get(lead) or d.versions.extra.get(lead, {})
+            words = [text, str(work.get("path", ""))]
+            for song in sources:
+                self.using[song].add(key)
+                s = d.songs.get(song) or d.versions.extra.get(song, {})
+                words.extend((song, s.get("artist", ""), s.get("title", ""), s.get("words", "")))
+            source_title = source.get("title", "")
+            rows[key] = dict(
+                title=source_title or work["title"],
+                artist=("⚠ " + work["error"] if work.get("error") else work["title"] if source_title else ""),
+                bpm=source.get("bpm"),
+                words=" ".join(words),
+                available=(False, False, False),
+            )
+        return rows
+
+    def _legacy_works(self):
+        d = self.desk
         works = {}
         for rec, options in d.versions.by_song.items():
             for vid, name, _ in options:
@@ -87,37 +130,46 @@ class ComposeCatalog:
         for key, piece in d.session.get("oke_pieces", {}).items():
             base = d.versions.details.get(piece.get("version"), {})
             works[key] = {**base, **piece}
-        self.works = works
-        self.using.clear()
-        rows = {}
-        for key, work in works.items():
-            text = work.get("text") or ""
-            lead = self.by_id.get(work.get("lead"), work.get("lead"))
-            sources = {self.by_id.get(k, k) for k in work.get("sources", [])}
-            if not work.get("version"):
-                for label in re.findall(r"^A leads ([\w-]+)\.", text, re.M):
-                    lead = self.resolve(label)
-                for label in re.findall(r'" in ([\w-]+)', text):
-                    sources.add(self.resolve(label))
-            sources.discard(None)
-            if lead:
-                sources.add(lead)
-            work["song"] = lead
-            source = d.songs.get(lead) or d.versions.extra.get(lead, {})
-            words = [text]
-            for song in sources:
-                self.using[song].add(key)
-                s = d.songs.get(song) or d.versions.extra.get(song, {})
-                words.extend((song, s.get("artist", ""), s.get("title", ""), s.get("words", "")))
-            source_title = source.get("title", "")
-            rows[key] = dict(
-                title=source_title or work["title"],
-                artist=work["title"] if source_title else "",
-                bpm=source.get("bpm"),
-                words=" ".join(words),
-                available=(False, False, False),
-            )
-        return rows
+        return works
+
+    def directory(self, piece):
+        path = self.works.get(piece, {}).get("path")
+        if path:
+            return path.parent
+        if self.desk.versions.library:
+            return self.desk.versions.library / "Arrangements"
+        from desk import STATE
+        return STATE.parent / "pieces"
+
+    def write(self, key, title, text, version, previous):
+        library = self.desk.versions.library
+        if not library:
+            return save_piece(self.directory(key), self.desk.session.setdefault("oke_pieces", {}),
+                              key, title, text, version)
+        directory = library / "Arrangements"
+        work = self.works.get(key)
+        if key and not work:
+            raise ValueError("This arrangement moved or was deleted. Reopen it or Save As.")
+        if work:
+            path = work["path"]
+            if previous is None:
+                raise ValueError("Reopen the current file or use Save As.")
+            target = path
+            if title != work["title"]:
+                prefix = path.stem.partition(" — ")[0] + " — " if " — " in path.stem else ""
+                target = path.with_name(prefix + files.safe_name(title) + ".oke")
+                if path.read_text() != previous:
+                    raise ValueError("This arrangement changed on disk. Reopen it or Save As.")
+            files.save_file(library, target, text, previous=previous if target == path else None)
+            if target != path:
+                files.revisions(library, path, path.read_bytes())
+                path.unlink()
+        else:
+            target = files.available(directory / (files.safe_name(title) + ".oke"))
+            files.save_file(library, target, text)
+        if version:
+            files.remember(library, target, version, text)
+        return "oke:" + str(target.relative_to(directory))
 
     def add_lyrics(self, rows):
         # Reuse the searchable recording sheets already indexed by SongLibrary.

@@ -1,0 +1,17 @@
+// Shared Window/Wall patch. Use individual wet and source sends for each singer.
+sound SynthChoir
+  voice = tal
+  hold_notes = on
+  tal.ess = 40%
+  tal.chorus = 100%
+  tal.release = 23%
+  tal.pulse = 28%
+  tal.harmonics = 10%
+  tal.pulse_fine = +0.36
+  tal.noise = 8%
+  tal.eq[7] = +0.16
+  tal.eq[8] = +0.36
+  tal.eq[9] = +0.44
+  tal.eq[10] = +0.20
+  tal.wet = 72%
+  tal.source = 30%

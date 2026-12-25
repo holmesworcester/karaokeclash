@@ -2,6 +2,7 @@
 import concurrent.futures
 import ctypes as C
 import json
+import karaoke_files as library_files
 import os
 from pathlib import Path
 import re
@@ -227,6 +228,15 @@ def settings():
         result.update(saved)
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    library = library_files.root()
+    if library and (library / "Mixes.json").is_file():
+        try:
+            mixes = library_files.read_json(library / "Mixes.json")
+            for key in library_files.MIX_KEYS:
+                if key in mixes:
+                    result[key] = mixes[key]
+        except (OSError, ValueError):
+            pass
     return result
 
 
@@ -267,18 +277,23 @@ def update_label(widget, text):
 
 class Desk:
     def __init__(self):
-        self.songs = calibrated_catalog(catalog())
         self.builder_songs = {}
+        self.broken_songs = {}
         self.builder_request = 0
         self.preparing_version = None
         self.session = settings()
         self.strips = self.session["strips"]
         self.scored_mics = {}
         self.audio = Audio()
+        disk = self.audio.zone.finished.disk
+        self.songs = disk.editions() if disk else calibrated_catalog(catalog())
+        self.disk_keys = set(self.songs) if disk else set()
         self.audio.resources()
         self.audio.import_scores(self.songs)
         self.recordings, self.playlist_songs = self.audio.zone.scan_library({})
         self.songs.update(self.playlist_songs)
+        if disk:
+            self._library_stamp = disk.signature()
         self.library_scan = None
         self.audio.call("buffer", self.session.get("gpu_hops", 4))
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -398,7 +413,7 @@ class Desk:
         self.midi_map.discover(self.audio_io_popover)
         self.midi_map.discover(outer)
         GLib.timeout_add_seconds(1, self.refresh_versions)
-        GLib.timeout_add_seconds(15, self.refresh_recordings)
+        GLib.timeout_add_seconds(2 if self.audio.zone.finished.disk else 15, self.refresh_recordings)
         self.window.show_all()
         self.configure()
         self.version_rack.select()
@@ -470,6 +485,12 @@ class Desk:
                                 vocoder=[room["wet"], *strips[lane]["vocoder"][1:]])
         tmp.write_text(json.dumps(dict(self.session, strips=strips), ensure_ascii=False))
         tmp.replace(STATE)
+        if self.versions.library:
+            mixes = {k:self.session[k] for k in library_files.MIX_KEYS if k in self.session}
+            if mixes != getattr(self, "_saved_mixes", None):
+                from copy import deepcopy
+                library_files.write_json(self.versions.library / "Mixes.json", mixes)
+                self._saved_mixes = deepcopy(mixes)
         return False
 
     def refresh_lists(self):
@@ -486,9 +507,18 @@ class Desk:
 
     def refresh_song_browser(self):
         extra = dict(self.versions.extra)
+        disk = self.audio.zone.finished.disk
+        if disk:
+            self.broken_songs = {"error:"+str(path): dict(title=path.parent.name,
+                artist="⚠ " + error, words=str(path), available=(False,False,False))
+                for path,error in disk.errors.items()}
+            extra.update(self.broken_songs)
         extra.update(self.compose_view.catalog.refresh())
         self.library.show_catalog(self.songs, self.browser_songs, self.has_midi, extra)
         self.compose_view.catalog.add_lyrics(self.library.items)
+        for key, item in self.compose_view.catalog.works.items():
+            if path := item.get("path"):
+                self.library.items[key].set_tooltip_text(str(path) + ("\n"+item["error"] if item.get("error") else ""))
         self.library.rows.invalidate_filter()
         if hasattr(self, "compose_view"):
             self.compose_view.refresh()
@@ -503,17 +533,38 @@ class Desk:
     def refresh_recordings(self):
         if self.closed:
             return False
+        if delayed := getattr(self, "_defer_song_reload", None):
+            assigned = {strip[field] for strip in self.strips for field in ("anchor", "lyrics")}
+            if delayed - assigned:
+                self._library_stamp = None
+                self._defer_song_reload = None
         if self.library_scan is None:
-            self.library_scan = self.pool.submit(self.audio.zone.scan_library, self.playlist_songs)
+            self.library_scan = self.pool.submit(self._scan_recordings, self.playlist_songs)
             self.library_scan.add_done_callback(lambda task: GLib.idle_add(self.recordings_ready, task))
         return True
+
+    def _scan_recordings(self, previous):
+        zone = self.audio.zone
+        disk = zone.finished.disk
+        if disk:
+            from migrate_library import receive_new
+            receive_new(disk.library, zone.site)
+            signature = disk.signature()
+            if signature == getattr(self, "_library_stamp", None):
+                return None
+        recordings, songs = zone.scan_library(previous)
+        editions = disk.editions(rescan=False) if disk else None
+        return recordings, songs, editions, signature if disk else None
 
     def recordings_ready(self, task):
         self.library_scan = None
         if self.closed:
             return False
         try:
-            recordings, songs = task.result()
+            result = task.result()
+            if result is None:
+                return False
+            recordings, songs, editions, signature = result
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.info = f"Recording scan failed · {exc}"
             return False
@@ -524,7 +575,19 @@ class Desk:
                 busy.add(target[0])
         for key in busy & self.playlist_songs.keys():
             songs[key] = self.playlist_songs[key]
-        if recordings != self.recordings or songs != self.playlist_songs:
+        disk = self.audio.zone.finished.disk
+        if disk:
+            self._library_stamp = signature
+            self._defer_song_reload = busy & (self.disk_keys | self.playlist_songs.keys())
+            # Leave the current cut playing even if the file is being replaced.
+            for key in busy & self.disk_keys:
+                editions[key] = self.songs[key]
+            for key in self.disk_keys - editions.keys():
+                self.songs.pop(key, None)
+            self.disk_keys = set(editions)
+            self.songs.update(editions)
+            self.audio.import_scores(editions)
+        if disk or recordings != self.recordings or songs != self.playlist_songs:
             for key in self.playlist_songs.keys() - songs.keys():
                 del self.songs[key]
             self.recordings, self.playlist_songs = recordings, songs
@@ -1033,7 +1096,9 @@ class Desk:
         task.add_done_callback(lambda _: GLib.idle_add(finished))
 
     def reload_songs(self):
-        self.songs = calibrated_catalog(catalog())
+        disk = self.audio.zone.finished.disk
+        self.songs = disk.editions() if disk else calibrated_catalog(catalog())
+        self.disk_keys = set(self.songs) if disk else set()
         self.songs.update(self.builder_songs)
         self.audio.import_scores(self.songs)
         self.songs.update(self.playlist_songs)

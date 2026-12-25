@@ -1,0 +1,27 @@
+// Wake Me Up — Avicii
+// Sean Paul "Get Busy" covers the syncopated acoustic guitar and synth lead; Get Low full hook covers the piano chords and electric bass.
+B loops "shake that ting" ... "miss annabella" in playlist-sean-paul-get-busy--b6a58939c5bd08 every 2 bars
+  carrier = "acoustic guitar" + "synth lead"
+  align downbeat
+  warp = tempo
+  shift = auto
+  fit = 40%
+  articulation = 80%
+  max_stretch = 1.25
+  elide = 40%
+  tal.release = 18%
+  tal.source = 12%
+  wet = 100%
+
+C + D sing "to the window" ... in get-low-970afa
+  carrier = "piano" + "electric bass"
+  align downbeat
+  fit = 50%
+  articulation = 30%
+  wet = 100%
+
+A leads playlist-avicii-wake-me-up--9afb6486c05157.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -2 dB

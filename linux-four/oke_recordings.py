@@ -48,7 +48,10 @@ def four_beat_bars(grid, seconds):
 def playlist_edition(song, folder, settings, editions):
     """Apply reviewed, recording-specific timing only to this version's snapshot."""
     if settings.get("meter") == 4:
-        analysis = json.loads((folder / "analysis.json").read_bytes())
+        manifest = folder / "song.json"
+        info = json.loads(manifest.read_bytes()) if manifest.exists() else {}
+        analysis = (json.loads((folder / info.get("analysis", "analysis.json")).read_bytes())
+                    if not info or "analysis" in info else info)
         song["bars"] = four_beat_bars(analysis["extraction"]["detectedGrid"], song["seconds"])
         # This explicit override gets its own clock. Never use the original
         # pulse indices with a different set of bar numbers.
@@ -208,7 +211,7 @@ def prepare(song, settings, data, output):
             stems[role] = str(target)
     if "continuous" in settings:
         folder = data / "chants-lbd/sources" / song["title"].replace(" ", "_")
-        continuous(song, folder, settings["continuous"], settings.get("guide", 0), output, settings.get("interpolate"))
+        continuous(song, Path(song.pop("_continuous", folder)), settings["continuous"], settings.get("guide", 0), output, settings.get("interpolate"))
     if "backing" in settings:
         bars = song["bars"]
         a, b = settings["backing"]
@@ -289,12 +292,20 @@ def prepare_continuous_duet(source, clip, output):
     """Fit the whole excerpt once so adjacent words stay on one recording clock."""
     a = clip["sourceStart"] + source.get("cutStart", 0)
     b = clip["sourceEnd"] + source.get("cutStart", 0)
-    filters = f"atrim=start={a}:end={b},asetpts=PTS-STARTPTS"
-    if clip["speed"] != 1.:
-        filters += f",apad,rubberband=tempo={clip['speed']}:pitch=1,atrim=end={clip['end']}"
-    samples = read(source["_stems"]["guide"], 1, "-af", filters)[:, 0]
-    if not len(samples):
-        raise ValueError("Empty duet guide")
+    if "warpMap" in clip:
+        from oke_fit import warp_audio_keyframes
+        raw = read(source["_stems"]["guide"], 1, "-ss", str(a), "-t", str(b - a))[:, 0]
+        if not len(raw):
+            raise ValueError("Empty duet guide")
+        src_kf, dst_kf = clip["warpMap"]
+        samples = warp_audio_keyframes(raw, src_kf, dst_kf, RATE)
+    else:
+        filters = f"atrim=start={a}:end={b},asetpts=PTS-STARTPTS"
+        if clip["speed"] != 1.:
+            filters += f",apad,rubberband=tempo={clip['speed']}:pitch=1,atrim=end={clip['end']}"
+        samples = read(source["_stems"]["guide"], 1, "-af", filters)[:, 0]
+        if not len(samples):
+            raise ValueError("Empty duet guide")
     stems = []
     for lane in distribute_turns(samples, clip["turns"]):
         name = f"duet-{uuid4().hex}"
@@ -311,13 +322,29 @@ def prepare_turns(source, output):
 
     splits = {}
     duets = {}
+    warped_cache = {}
     for section in source.get("sections", []):
         for i, clip in enumerate(section.get("clips", [])):
             if "turns" in clip:
-                key = (clip["sourceStart"], clip["sourceEnd"], clip["speed"])
+                wmap = clip.get("warpMap")
+                wkey = tuple(round(x, 4) for x in wmap[1]) if wmap else None
+                key = (clip["sourceStart"], clip["sourceEnd"], clip["speed"], wkey)
                 if key not in duets:
                     duets[key] = prepare_continuous_duet(source, clip, output)
                 clip["stem"] = duets[key][clip["channel"]]
+                continue
+            if "warpMap" in clip:
+                from oke_fit import warp_audio_keyframes
+                src_kf, dst_kf = clip["warpMap"]
+                wkey = (clip["sourceStart"], clip["sourceEnd"], tuple(round(x, 4) for x in dst_kf))
+                if wkey not in warped_cache:
+                    raw = extract(clip["sourceStart"], clip["sourceEnd"])
+                    warped = warp_audio_keyframes(raw, src_kf, dst_kf, RATE)
+                    key = f"fit-{section['id']}-{i}"
+                    target = output / f"fit-{uuid4().hex}.flac"
+                    source["_stems"][key] = write(target, warped[:, None])
+                    warped_cache[wkey] = key
+                clip["stem"] = warped_cache[wkey]
                 continue
             if not ("hold" in clip or "reply" in clip):
                 continue

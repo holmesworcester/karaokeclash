@@ -1,0 +1,27 @@
+// Lean On (feat. MØ & DJ Snake) — Major Lazer
+// Sean Paul "Get Busy" locks onto the syncopated synth lead; Get Low full hook carries the sustained synth bass and violin bed.
+B loops "shake that ting" ... "miss annabella" in playlist-sean-paul-get-busy--b6a58939c5bd08 every 2 bars
+  carrier = "synth lead"
+  align downbeat
+  warp = tempo
+  shift = auto
+  fit = 35%
+  articulation = 80%
+  max_stretch = 1.25
+  elide = 30%
+  tal.release = 15%
+  tal.source = 12%
+  wet = 100%
+
+C + D sing "to the window" ... in get-low-970afa
+  carrier = "synth bass" + "violin"
+  align downbeat
+  fit = 50%
+  articulation = 30%
+  wet = 100%
+
+A leads playlist-major-lazer-dj-snake-feat-m-lean-on--7d55df7eee37e7.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -2 dB

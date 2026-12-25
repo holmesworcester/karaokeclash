@@ -13,6 +13,8 @@ from recording_timing import timing_path, timing_stamp, read_timing, clock_bpm
 from lyric_sections import karaoke_data
 from midi_reference import read_parts
 import song_parts
+import karaoke_files
+from library_songs import SongFolders
 from song_builder_audio import catalog as original_catalog, lead_words, sections_from_cut, vocal_score
 
 PREFIX = "playlist-"
@@ -116,6 +118,7 @@ def midi_lane(identifier, label, tracks):
 class FinishedRecordings:
     def __init__(self, root, zone):
         self.root = Path(root)
+        self.disk = None
         self.zone = Path(zone)
         self.metadata = lru_cache(maxsize=1024)(self._metadata)
         self.list_identity = lru_cache(maxsize=1024)(self._list_identity)
@@ -124,11 +127,16 @@ class FinishedRecordings:
     @classmethod
     def for_zone(cls, zone, root=None):
         zone = Path(zone)
-        return cls(root or zone.parent.parent / "private/playlist-extraction/recordings", zone)
+        obj = cls(root or zone.parent.parent / "private/playlist-extraction/recordings", zone)
+        if root is None and (library := karaoke_files.root()) and (library / "Songs").is_dir():
+            obj.disk = SongFolders(library)
+        return obj
 
     def library(self):
         """Shared recording identities for Song Builder and the performance desk."""
         rows = []
+        if self.disk:
+            return self.disk.recordings()
         if (self.zone / "library.json").is_file():
             for row in original_catalog(self.zone):
                 manifest = self.zone / "songs" / (row["id"] + ".json")
@@ -141,6 +149,8 @@ class FinishedRecordings:
         return rows
 
     def folder(self, song):
+        if self.disk:
+            return self.disk.folder(song)
         name = song.removeprefix(PREFIX)
         if not song.startswith(PREFIX) or not name or name in (".", "..") or Path(name).name != name:
             raise KeyError("Unknown playlist recording")
@@ -148,6 +158,8 @@ class FinishedRecordings:
 
     def stamp(self, song):
         # The batch and lyric recovery workers publish their completion/analysis files atomically.
+        if self.disk:
+            return self.disk.revision(song)
         return max(self.media_stamp(song), timing_stamp(self.zone, song), self.parts_stamp(song))
 
     def parts_stamp(self, song):
@@ -159,12 +171,15 @@ class FinishedRecordings:
     def analysis(self, song):
         """The extractor's estimates with this recording's reviewed parts over them."""
         folder = self.folder(song)
+        if self.disk:
+            return song_parts.overlay(self.disk.analysis(song), folder/"parts/parts.json",
+                                      lambda: self.disk.source(song).get("sha256"))
         return song_parts.overlay(read(folder / "analysis.json"), song_parts.reviewed_path(self.root, folder.name),
                                   lambda: read(folder / "source.json").get("sha256"))
 
     def part(self, song, name):
         folder = self.folder(song)
-        stems = {"guide": str(folder / "guide.wv")}
+        stems = {"guide": str(folder / (self.disk.get(song)[1]["guide"] if self.disk else "guide.wv"))}
         return song_parts.resolve(self.analysis(song), self.sections(song, self.stamp(song)), stems, folder, name)
 
     def find(self, title):
@@ -180,6 +195,8 @@ class FinishedRecordings:
 
     def media_stamp(self, song):
         folder = self.folder(song)
+        if self.disk:
+            return self.disk.revision(song)
         return max((folder / f).stat().st_mtime_ns for f in ("complete.json", "analysis.json", "source.json"))
 
     @staticmethod
@@ -189,6 +206,9 @@ class FinishedRecordings:
 
     def _metadata(self, song, stamp):
         folder = self.folder(song)
+        if self.disk:
+            item = self.disk.get(song)[1]
+            return dict(id=song, title=item["title"], artist=item.get("artist",""), revision=str(stamp), playlist=True)
         if not isinstance(read(folder / "complete.json"), dict):
             raise ValueError("Invalid recording completion marker")
         analysis = read(folder / "analysis.json")
@@ -203,6 +223,8 @@ class FinishedRecordings:
         return source.get("track"), "chants" in source.get("manifest", {}).get("lists", [])
 
     def catalog(self):
+        if self.disk:
+            return [row for row in self.disk.recordings() if row.get("playlist")]
         chant_list = self.zone.parent / "chord-progressions" / "chants.md"
         try:
             chants = {line[2:].strip() for line in chant_list.read_text().splitlines() if line.startswith("- ")}
@@ -223,14 +245,15 @@ class FinishedRecordings:
     def recording_cut(self, song):
         folder = self.folder(song)
         data = self.analysis(song)
-        seconds = float(read(folder / "source.json")["seconds"])
+        source = self.disk.source(song) if self.disk else read(folder / "source.json")
+        seconds = float(source["seconds"])
         if not (math.isfinite(seconds) and seconds > 0 and math.isfinite(data["bpm"]) and data["bpm"] > 0):
             raise ValueError("Recording needs positive duration and tempo")
         grid = list(data["downbeats"])
         if len(grid) < 2 or not all(math.isfinite(t) for t in grid) or any(a >= b for a, b in zip(grid, grid[1:])):
             raise ValueError("Recording needs a usable bar grid before it can be arranged")
-        timing = read_timing(timing_path(self.zone, song), seconds, grid,
-                             read(folder / "source.json").get("sha256"))
+        timing = read_timing(folder / "timing.json" if self.disk else timing_path(self.zone, song),
+                             seconds, grid, source.get("sha256"))
         if timing:
             grid = timing["accepted"]
         # Extend only the partial bars at either end.
@@ -289,7 +312,7 @@ class FinishedRecordings:
                     leadWords=lead_words(lead_lines, seconds), otherLeads=extra, observedBeatsByBar=observed)
 
     def lyric_lines(self, song):
-        rows = read(self.folder(song) / "analysis.json").get("rows", [])
+        rows = self.analysis(song).get("rows", [])
         if isinstance(rows, dict):
             rows = rows.get("lead", next(iter(rows.values()), []))
         return [" ".join(words) for words, _ in rows]
@@ -315,7 +338,10 @@ class FinishedRecordings:
                 continue
             if vocals_only and not is_voice:
                 continue
-            tracks = read_parts(folder / source["midi"], with_banks=True)
+            path_midi = folder / source["midi"]
+            if self.disk and not path_midi.resolve().is_relative_to(folder.resolve()):
+                raise ValueError("MIDI file outside recording folder")
+            tracks = read_parts(path_midi, with_banks=True)
             drum_tracks = [t for t in tracks if t["channel"] == 9 or source.get("role") == "percussion"]
             pitched = [t for t in tracks if t["channel"] != 9 and source.get("role") != "percussion"]
             if drum_tracks and not vocals_only:
@@ -324,6 +350,9 @@ class FinishedRecordings:
                 (voices if is_voice else parts).append(midi_lane(ident, source["label"], pitched))
         voices.sort(key=lambda lane: lane["id"] != ext.get("lyricPart"))
         stems = {k: str(folder / (k + ".wv")) for k in ("guide", "drums") if (folder / (k + ".wv")).is_file()}
+        if self.disk:
+            info = self.disk.get(song)[1]
+            stems = {k: str(karaoke_files.local(folder,info[k])) for k in ("guide","drums")}
         for voice in voices:
             if "guide" in stems:
                 voice["sourceAudioLabel"] = "Recorded vocal guide"
@@ -332,8 +361,10 @@ class FinishedRecordings:
             parts, percussion = bed.lanes(path, 0, clock["seconds"])
         media = self.media_stamp(song) if clock.get('timing') or self.parts_stamp(song) else stamp
         media_revision = f"{media}-word-form-v1" if self._infer_word_form(data) else str(media)
+        if self.disk:
+            media_revision = info.get("mediaRevision",media_revision)
         return dict(**self.metadata(song, stamp), mediaRevision=media_revision, **clock, **vocal_score(data, 0, clock["seconds"]),
                     arrangement=arrangement, arrangements=choices,
                     key=song, cutStart=0, parts=parts, voices=voices, percussion=percussion, patterns=[],
                     stemStatus={k: k in stems for k in ("guide", "drums")},
-                    _stems=stems, _soundfont=str(self.zone / "soundfont.sf2"))
+                    _stems=stems, _soundfont=str((self.disk.library / "Scores" if self.disk else self.zone) / "soundfont.sf2"))

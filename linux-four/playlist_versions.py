@@ -1,5 +1,6 @@
 """Saved Song Builder versions indexed for the operator desk."""
 from pathlib import Path
+import karaoke_files as files
 import sqlite3
 
 from song_builder_audio import saved_lead_words
@@ -18,6 +19,8 @@ class VersionPane:
         self.revision = None
         self.by_song = {}
         self.details = {}
+        self.library = files.root()
+        self.files = None
 
     def catalog(self, recordings, songs):
         self.recordings = recordings
@@ -36,10 +39,11 @@ class VersionPane:
             return st.st_ino, st.st_size, st.st_mtime_ns
 
         revision = (path, stamp(path), stamp(Path(str(path) + "-wal")), self.installed)
-        if revision == self.revision:
+        listing = files.arrangement_stamp(self.library) if self.library else None
+        if revision == self.revision and self.files == listing:
             return False
         versions, missing, details = {}, {}, {}
-        if revision[1]:
+        if revision[1] or self.library:
             try:
                 versions, missing = VersionStore(path, read_only=True).performance_catalog(self.installed, details=details)
             except sqlite3.Error as exc:
@@ -53,7 +57,10 @@ class VersionPane:
                                   bool(snap.get("sections"))))
             for song, snap in missing.items()
         }
-        changed = versions != self.by_song or extra != self.extra
+        changed = versions != self.by_song or extra != self.extra or self.files != listing
+        self.files = listing
+        if self.library:
+            changed = changed or details != self.details
         self.by_song, self.extra, self.revision = versions, extra, revision
         self.details = details
         return changed

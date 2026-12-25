@@ -1,0 +1,28 @@
+// Sweet Nothing (feat. Florence Welch) — Calvin Harris
+// Sean Paul "Get Busy" covers the syncopated high-bass stem ("electric bass");
+// Get Low full hook covers the sustained whole-bar synth strings pad.
+B loops "shake that ting" ... "miss annabella" in playlist-sean-paul-get-busy--b6a58939c5bd08 every 2 bars
+  carrier = "electric bass"
+  align downbeat
+  warp = tempo
+  shift = auto
+  fit = 65%
+  articulation = 80%
+  max_stretch = 1.25
+  elide = 45%
+  tal.release = 18%
+  tal.source = 12%
+  wet = 100%
+
+C + D sing "to the window" ... in get-low-970afa
+  carrier = "synth strings"
+  align downbeat
+  fit = 50%
+  articulation = 25%
+  wet = 100%
+
+A leads playlist-calvin-harris-feat-florence-welch-sweet-nothing--1d75f771788197.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -2 dB

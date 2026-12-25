@@ -1,17 +1,10 @@
 # Writing a performance in `.oke`
 
-The desk can play [Sweet Dreams](examples/sweet-dreams.oke) and [39 arrangements with a chant picker](examples/arp) as saved versions. Use [the current instructions](#play-the-first-arrangement) to import them. The [wider language proposal](#wider-language-proposal) describes future syntax and behavior.
-
 ## Play the first arrangement
 
-From a provisioned Linux checkout with the three local recordings, run
+Open Compose with **Tab**. The stacked tracks icon beside search opens **Arrangements**. The record icon opens **Originals**. The center previews the selection and the right editor follows playback.
 
-```sh
-scripts/karaoke-playground-4 --import-oke examples/sweet-dreams.oke --name "Arp · Continuous"
-scripts/karaoke-playground-4
-```
-
-Press **Tab** to open the Compose screen. Choose the stacked tracks icon beside search for **Arrangements**. Search for **Sweet Dreams** and double-click **Arp · Continuous**. The center preview follows your selection and the right editor follows playback. Import once. Each import saves the text and source snapshots together. The record icon opens **Originals**.
+On a desk with the [folder library](LIBRARY.md), place [Sweet Dreams](examples/sweet-dreams-through.oke) in `Arrangements` and double-click its row. **Sweet Dreams — Arp · Full hook.oke** is already installed on the operator desk. Each file appears once, including files inside subfolders. Changes on disk refresh the browser without interrupting playback. Reopen the row to pick up changes.
 
 To start from the recording, drag **Sweet Dreams** into a new editor. This inserts `A leads SweetDreams.full`. Use the timed lyrics in the center to drag in a quoted phrase for a loop. Pause and press **Play** to run the edited text, then use **Save** or **Save As** to keep the arrangement.
 
@@ -45,13 +38,7 @@ The loop uses the recorded downbeats. Every mic, the backing and the lyric panes
 
 ### Sing through each arp break
 
-For the [full hook version](examples/sweet-dreams-through.oke), run
-
-```sh
-scripts/karaoke-playground-4 --import-oke examples/sweet-dreams-through.oke --name "Arp · Full hook"
-```
-
-Search **Arrangements** for **Sweet Dreams** and open **Arp · Full hook**. **Arp · Continuous** repeats the opening call and reply. **Arp · Full hook** starts at the same words each time the arp drops out, then moves forward through the recording. The two fourteen-bar breaks reach the next verse. The later instrumental break has no duet carrier, so it stays clear.
+Search **Arrangements** for **Sweet Dreams** and open **Arp · Full hook**. **Arp · Full hook** starts at the same words each time the arp drops out, then moves forward through the recording. The two fourteen-bar breaks reach the next verse. The later instrumental break has no duet carrier, so it stays clear.
 
 ```oke
 C + D sing "to the window" ... in GetLow
@@ -182,7 +169,19 @@ The first part's initial settings load before the first note so you can check th
 - `at start` uses the actual entrance. `at bar 3` counts bars from one within each continuous run of the part. Under `A leads` it counts from the start of the recording.
 - `at "words"` uses the first matching onset and `after "words"` uses the release. Add `#2` for the second match. A duet searches both singers' words. Choose bar cues on an interchangeable chant so a change of words can keep the same sound cues.
 - A cue absent in a short run is skipped. A cue missing from every run is an import error. Seeking and looping use the recording clock, independently of the head start on the lyric display. During playback, the desk applies changes on its next control update.
-- To share a sound, put the definition in `sounds.oke` and write `import Choir from "sounds.oke"` in place of the definition. The CLI looks beside the input file. Compose looks in the desk's `pieces` directory beside `session.json`. Import named definitions directly from a local file. A saved version retains the resolved settings even if the library changes.
+- To reuse the [Synth Choir preset](examples/sounds/Synth%20Choir.sound), put `import SynthChoir from "Synth Choir.sound"` above the parts and `sound = SynthChoir` under a singer. A preset can live beside the arrangement or in the library’s **Sounds** folder. A sibling `.oke` containing a sound still works for older arrangements. Reopening an arrangement after an imported file changes resolves the new settings.
+
+```oke
+import SynthChoir from "Synth Choir.sound"
+
+C + D sing "to the window" ... in GetLow
+  sound = SynthChoir
+  C.tal.wet = 71%
+  C.tal.source = 31%
+  D.tal.wet = 74%
+  D.tal.source = 28%
+```
+
 
 A named sound with `voice = tal` starts the plug-in from its factory patch. An individual `tal.ess` or EQ change adjusts just that control. TAL's return and source are independent sends. Use `tal.source = 0%` for a completely vocoded voice. The older `wet = 75%` still chooses the built-in blend. A scored voice needs carrier notes. A named singer such as `B sings Title.robot` can supply that part's own notes.
 
@@ -209,11 +208,7 @@ Solo, test inputs, hardware routing and calibration remain local to the desk. Ra
 
 ### Switch chants on the desk
 
-Import [Dreams](examples/arp/fleetwood-mac-dreams.oke) once on a machine with the referenced recordings. If **Arrangements** already lists **Arp · Chant** for this recording, open it directly.
-
-```sh
-scripts/karaoke-playground-4 --import-oke examples/arp/fleetwood-mac-dreams.oke --name "Arp · Chant"
-```
+Open [Dreams](examples/arp/fleetwood-mac-dreams.oke) from **Arrangements**. If the file is missing, copy it into the folder.
 
 Choose **Red chant**. Switch on Red’s test vocal to hear the recorded part. With them off, sing the chosen words live. The carrier, Blue lead, other mics and transport stay in place.
 

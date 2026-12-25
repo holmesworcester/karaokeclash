@@ -13,6 +13,8 @@ import threading
 from uuid import uuid4
 import zlib
 
+import karaoke_files as files
+
 
 VOCAL_MODES = {"autoharmony": "Autoharmony", "autotune": "Autotune", "off": "Off"}
 DEFAULT_VOCAL_MODE = "autoharmony"
@@ -36,8 +38,11 @@ class VersionStore:
         self.read_only = read_only
         self.path = Path(path)
         self._restore_lock = threading.Lock()
-        if read_only:
+        self.library = files.root() if self.path == database_path() else None
+        rebuild = self.library and (not self.path.exists() or not self.path.stat().st_size)
+        if read_only and not rebuild:
             return
+        self.read_only = False
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
             # Library navigation, lyrics and previews must remain readable while a
@@ -66,6 +71,11 @@ class VersionStore:
                 );
             """)
 
+            if rebuild:
+                files.index_versions(self.library, db)
+                db.commit()
+        self.read_only = read_only
+
     def connect(self):
         if self.read_only:
             db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.15)
@@ -81,6 +91,8 @@ class VersionStore:
 
     def archive(self, db, filename):
         path = Path(filename)
+        if self.library and path.parent == self.library / "History" / "Media" and path.is_file():
+            return path.name
         if path.parent == self.media_cache and db.execute(
                 "SELECT 1 FROM media WHERE digest=?", (path.name,)).fetchone():
             return path.name
@@ -88,7 +100,12 @@ class VersionStore:
             stamp = os.fstat(source.fileno())
             digest = file_digest(source, "sha256").hexdigest()
             source.seek(0)
-            if not db.execute("SELECT 1 FROM media WHERE digest=?", (digest,)).fetchone():
+            if self.library:
+                dest = self.library / "History" / "Media" / digest
+                if not dest.is_file():
+                    with files.atomic(dest) as out:
+                        shutil.copyfileobj(source, out, length=1024 * 1024)
+            elif not db.execute("SELECT 1 FROM media WHERE digest=?", (digest,)).fetchone():
                 row = db.execute("INSERT INTO media(digest, contents) VALUES (?,zeroblob(?))",
                                  (digest, stamp.st_size))
                 with db.blobopen("media", "contents", row.lastrowid) as blob:
@@ -103,6 +120,10 @@ class VersionStore:
             return self._restore(db, digest)
 
     def _restore(self, db, digest):
+        if self.library:
+            asset = files.local(self.library / "History" / "Media", digest)
+            if asset.is_file():
+                return str(asset)
         folder = self.media_cache
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         target = folder / digest
@@ -151,6 +172,15 @@ class VersionStore:
                 digest = sha256(score).hexdigest()
                 db.execute("INSERT OR IGNORE INTO snapshots VALUES (?,?)", (digest, zlib.compress(score, 3)))
                 db.execute("INSERT INTO sources VALUES (?,?,?)", (saved["id"], key, digest))
+            if self.library:
+                files.archive_version(self.library, self, db, saved)
+                if not saved.get("deskRender"):
+                    text = draft.get("oke")
+                    lead = sources[saved["song"]]
+                    if not text:
+                        from song_builder_desk import _synthesize_oke
+                        text = _synthesize_oke(saved, lead, sources)
+                    files.publish(self.library, text, saved["name"], saved["id"], lead["title"])
         return saved
 
     def list_versions(self, song=None):
@@ -229,6 +259,8 @@ class VersionStore:
                 db.execute("INSERT OR REPLACE INTO lyric_reviews VALUES (?,?,?,?)",
                            (song, section["id"], section["text"], json.dumps(tags, ensure_ascii=False)))
 
+            files.archive_reviews(self.library, db)
+
     def reviews(self, song):
         with closing(self.connect()) as db:
             return {section: (text, json.loads(tags)) for section, text, tags in db.execute(
@@ -241,6 +273,8 @@ class VersionStore:
             else:
                 db.execute("DELETE FROM favorites WHERE song=?", (song,))
 
+            files.archive_reviews(self.library, db)
+
     def favorites(self):
         with closing(self.connect()) as db:
             return {row[0] for row in db.execute("SELECT song FROM favorites")}
@@ -251,6 +285,8 @@ class VersionStore:
                 db.execute("DELETE FROM fun_ratings WHERE song=?", (song,))
             else:
                 db.execute("INSERT OR REPLACE INTO fun_ratings VALUES (?, ?)", (song, rating))
+
+            files.archive_reviews(self.library, db)
 
     def fun_ratings(self):
         with closing(self.connect()) as db:

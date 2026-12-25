@@ -105,6 +105,38 @@ class OkeArrangement(unittest.TestCase):
             self.assertEqual(len(chants), len({c[1] for c in chants}))
             self.assertTrue(all(p.mic == 2 and p.partner == 3 and p.during for p in parts[1:]))
 
+    def test_teardrop_and_heartbeats_play_their_own_instruments_over_drums_alone(self):
+        import oke
+        root = Path(__file__).resolve().parents[1]
+        read = lambda name: oke.parse((root/"examples/arp"/(name+".oke")).read_text())
+        _, charts, (arp, chords), levels = read("massive-attack-feat-elizabeth-fraser-teardrop")
+        self.assertNotIn("full", levels)
+        self.assertNotIn("backing", levels)
+        self.assertEqual((arp.carriers, chords.carriers), (["harpsichord"], ["chords"]))
+        _, _, (synth,), levels = read("the-knife-heartbeats-live")
+        self.assertNotIn("full", levels)
+        self.assertEqual(synth.carriers, ["synth lead", "electric piano"])
+        if not all((root/"linux-four"/(file+".json")).is_file() for file in charts.values()):
+            self.skipTest("Teardrop's private charts are not installed")
+        notes = {role: oke.chart_track(root/"linux-four"/(file+".json"), role, 330.781)["notes"]
+                 for role, file in charts.items()}
+        # The sequenced song runs at 77 BPM. The riff is eight even notes in every bar it plays.
+        bar, start = 240/77.003, .541
+        riff = {}
+        for a, _, key, _ in notes["harpsichord"]:
+            at = (a-start)/bar*8
+            self.assertAlmostEqual(at, round(at), delta=.05)
+            riff.setdefault(round(at)//8, []).append(key)
+        self.assertEqual(len(riff), 65)
+        for keys in riff.values():
+            self.assertIn(keys, ([64,57,64,57,62,57,62,64], [57,57,64,57,62,57,62,57]))
+        # One low chord on each downbeat, with rests where the piano rests.
+        struck = {a for a, *_ in notes["chords"]}
+        self.assertEqual(len(struck), 55)
+        for a in struck:
+            self.assertAlmostEqual((a-start)/bar, round((a-start)/bar), delta=.02)
+            self.assertLess(min(n[2] for n in notes["chords"] if n[0] == a), 48)
+
     def test_live_chant_change_finishes_cued_pass_and_waits_for_a_free_pickup(self):
         from chant_choice import splice
         from audience import READING_LINES
@@ -1692,6 +1724,183 @@ A leads LibraryMaster.full
             while ctx.pending():
                 ctx.iteration(False)
             install.assert_not_called()
+
+
+class FolderLibrary(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.home / "Karaoke"
+        self.works = self.root / "Arrangements"
+        self.works.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, KARAOKE_LIBRARY=str(self.root),
+                                     KARAOKE_SONG_BUILDER_DB=str(self.home/"cache.sqlite3")))
+        self.enterContext(patch("desk.STATE", self.home/"session.json"))
+
+    def desk(self):
+        with patch("desk.catalog", return_value={}), patch.object(DeskAudio,"resources"):
+            desk = Desk()
+        self.addCleanup(desk.close)
+        desk.tab_compose.clicked()
+        desk.compose_view.arrangements_btn.clicked()
+        return desk
+
+    def test_folder_replaces_session_overlays_and_stale_takes(self):
+        store, old = database()
+        full = "A leads fixture.full\n  reverb = 20%\n"
+        take = store.save(dict(old, name="Full hook", oke=full), store.sources(old["id"]))
+        store.save(dict(old, name="Temporary", oke=full, deskRender=True), store.sources(old["id"]))
+        path, = self.works.glob("*Full hook.oke")
+        d = self.desk()
+        d.session["oke_pieces"] = {"arr:"+take["id"]:dict(title="Full hook", text="A leads Other.full")}
+        d.refresh_song_browser()
+        view = d.compose_view
+        def work():
+            return next(row for row in view.catalog.works.values() if row["title"] == "Full hook")
+        self.assertEqual(work()["version"], take["id"])
+        self.assertEqual(work()["text"], full)
+        self.assertEqual(len(view.catalog.works), 2)
+        folder = self.works / "Set one"
+        folder.mkdir()
+        new = path.rename(folder / "Full hook.oke")
+        d.refresh_versions()
+        self.assertEqual(work()["version"], take["id"])
+        self.assertEqual(work()["path"], new)
+        new.write_text("A leads fixture.full\n  reverb = 25%\n")
+        d.refresh_versions()
+        self.assertIsNone(work()["version"])
+        self.assertIn("25%", work()["text"])
+        key = "oke:Set one/Full hook.oke"
+        view._set_now_playing_text("Full hook",work()["text"],key)
+        new.write_text("// outside edit\n"+full)
+        view.editor.get_buffer().set_text("// editor change\n"+full)
+        d.refresh_versions()
+        view._save_piece()
+        self.assertIn("changed on disk",d.info)
+        self.assertEqual(new.read_text(),"// outside edit\n"+full)
+        view._save_piece(copy_name="Keep my changes")
+        self.assertEqual((self.works / "Keep my changes.oke").read_text(), view.editor_text())
+        view.editor.get_buffer().set_text(full)
+        view._save_piece()
+        self.assertEqual(next((self.root/"History/Edits").rglob("*.*oke/*")).read_text(),"// editor change\n"+full)
+        new.write_text("broken arrangement")
+        d.refresh_versions()
+        self.assertIn("Line 1", work()["error"])
+        self.assertIn(key,d.library.items)
+        new.unlink()
+        d.refresh_versions()
+        self.assertNotIn(key,d.library.items)
+        d.flush()
+        self.assertNotIn("Full hook", [p.stem for p in self.works.rglob("*.oke")])
+        self.assertEqual(len(view.catalog.works), 2)
+
+    def test_playing_another_recording_cannot_overwrite_the_previous_piece(self):
+        import oke
+        source = self.works / "First.oke"
+        source.write_text("A leads First.full\n  drums -3 dB\n")
+        d = self.desk()
+        view = d.compose_view
+        key = "oke:First.oke"
+        view.catalog.works[key]["song"] = "one"
+        view._set_now_playing_text("First",source.read_text(),key)
+        replacement = "A leads Second.full\n  drums -6 dB\n"
+        view.editor.get_buffer().set_text(replacement)
+        with patch.object(oke,"save_text",return_value=dict(song="two",id="temporary")), \
+                patch.object(d.playlist,"perform") as play:
+            view.play_edits()
+            end = time.monotonic() + 5
+            while not play.called and time.monotonic() < end:
+                GLib.MainContext.default().iteration(False)
+                time.sleep(.005)
+        self.assertIsNone(play.call_args.args[2])
+        view._set_now_playing_text(play.call_args.args[3],replacement,None,"temporary")
+        view._save_piece()
+        self.assertEqual(source.read_text(),"A leads First.full\n  drums -3 dB\n")
+        self.assertCountEqual([p.read_text() for p in self.works.glob("*.oke")],
+                              [source.read_text(),replacement])
+
+    def test_rebuild_from_copied_folder_uses_archived_audio_without_old_paths(self):
+        import shutil
+        import song_builder_desk
+        store, version = database()
+        store.favorite("fixture", True)
+        files = store.sources(version["id"])["fixture"]["_stems"]
+        expected = Path(files["guide"]).read_bytes()
+        dest = self.home / "Another machine"
+        self.root.rename(dest)
+        for audio in self.home.glob("*.wav"):
+            audio.unlink()
+        with patch.dict(os.environ,KARAOKE_LIBRARY=str(dest),KARAOKE_SONG_BUILDER_DB=str(self.home/"new/cache.db")):
+            second = VersionStore(database_path(),read_only=True)
+            self.assertEqual(second.favorites(),{"fixture"})
+            self.assertEqual(second.read(version["id"])["name"],version["name"])
+            guide = Path(second.sources(version["id"])["fixture"]["_stems"]["guide"])
+            self.assertTrue(guide.is_relative_to(dest))
+            self.assertEqual(guide.read_bytes(),expected)
+            reopened = song_builder_desk.prepare_version(database_path(),version["id"])
+            self.assertEqual(len(reopened),4)
+
+    def test_sound_and_chant_imports_are_live_and_do_not_add_library_rows(self):
+        import oke, karaoke_files
+        (self.root/"Sounds").mkdir()
+        (self.root/"Chants").mkdir()
+        preset = self.root/"Sounds/Synth Choir.sound"
+        preset.write_text((Path(__file__).resolve().parents[1]/"examples/sounds/Synth Choir.sound").read_text())
+        (self.root/"Chants/Late Set.chant").write_text('list Voices\n  "one" in First every 2 bars\n  "two" in Second every 4 bars\n')
+        nested = self.works/"Tour"/"Set"
+        nested.mkdir(parents=True)
+        path = nested/"Song.oke"
+        text = ('import SynthChoir from "Synth Choir.sound"\nimport Voices from "Late Set.chant"\n'
+                '? Chant = Voices\nB loops $Chant\n  sound = SynthChoir\n  carrier bass\nA leads fixture.full\n')
+        path.write_text(text)
+        _,_,loops,_ = oke.parse(text,directory=nested)
+        self.assertEqual(len(loops[0].choices),2)
+        self.assertEqual(loops[0].mic_settings[0]["targets"]["1"]["tal.esserintensity"],.4)
+        details = {"live": dict(text=text,lead="fixture",sources=["fixture"])}
+        karaoke_files.remember(self.root,path,"live",text)
+        def only():
+            row, = karaoke_files.scan(self.root,details).values()
+            return row
+        self.assertEqual(only()["version"],"live")
+        preset.write_text(preset.read_text().replace("40%", "44%"))
+        self.assertIsNone(only()["version"])
+        preset.unlink()
+        self.assertIn("Cannot import", only()["error"])
+        with self.assertRaises(ValueError):
+            oke.parse(text.replace("Synth Choir.sound","../outside.sound"),directory=nested)
+
+    def test_original_manifest_appears_updates_and_disappears_without_a_database_import(self):
+        import json, mido
+        folder = self.root / "Songs" / "Artist" / "Record"
+        folder.mkdir(parents=True)
+        d = self.desk()
+        def refresh():
+            d.recordings_ready(d.pool.submit(d._scan_recordings, d.playlist_songs))
+        path = folder/"song.json"
+        path.write_text('{"title":"unfinished"}')
+        refresh()
+        self.assertEqual(len(d.broken_songs),1)
+        self.assertIn(next(iter(d.broken_songs)),d.library.items)
+        for role in ("backing","drums","guide"):
+            with wave.open(str(folder/(role+".wav")),"wb") as f:
+                f.setparams((1,2,48000,0,"NONE",""))
+                f.writeframes(np.zeros(4*48000,"i2").tobytes())
+        midi = mido.MidiFile()
+        track = midi.add_track("Keys")
+        track.extend([mido.Message("note_on", note=61),mido.Message("note_off",note=61,time=480)])
+        midi.save(folder/"score.mid")
+        manifest = dict(id="studio",title="Signal",artist="A",backing="backing.wav",guide="guide.wav",
+                        drums="drums.wav",midi="score.mid",bpm=120,seconds=4,rows=[[["Start"],[[100,600]]]])
+        path.write_text(json.dumps(manifest))
+        refresh()
+        self.assertFalse(d.broken_songs)
+        self.assertEqual(d.songs["playlist-studio"]["title"],"Signal")
+        self.assertEqual(d.audio.zone.finished.load("playlist-studio",None)["parts"][0]["notes"][0][2],61)
+        path.write_text(json.dumps(dict(manifest,title="Edited")))
+        refresh()
+        self.assertEqual(d.songs["playlist-studio"]["title"],"Edited")
+        path.unlink()
+        refresh()
+        self.assertNotIn("playlist-studio",d.library.items)
 
 
 if __name__=='__main__':

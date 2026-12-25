@@ -66,7 +66,7 @@ class DeskCatalog:
     def __init__(self, site):
         self.site = Path(site)
         self.finished = FinishedRecordings.for_zone(self.site)
-        index = self.site / "desk-library.json"
+        index = (self.finished.disk.library / "Scores" if self.finished.disk else self.site) / "desk-library.json"
         self.entries = json.loads(index.read_bytes()) if index.is_file() else {}
         self.cuts = {}
         self.defaults = {}
@@ -85,6 +85,8 @@ class DeskCatalog:
             try:
                 songs[key] = self.playlist_song(entry)
             except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError) as exc:
+                if self.finished.disk:
+                    self.finished.disk.errors[self.finished.folder(key) / "song.json"] = str(exc)
                 logging.warning("Skipping playlist recording %s: %s", key, exc)
         self.recordings = recordings
         return recordings, songs
@@ -92,7 +94,8 @@ class DeskCatalog:
     def playlist_song(self, entry):
         key = entry["id"]
         folder = self.finished.folder(key)
-        for name in ("backing.wv", "drums.wv", "guide.wv", "all-parts.mid"):
+        info = self.finished.disk.get(key)[1] if self.finished.disk else {}
+        for name in (() if info else ("backing.wv", "drums.wv", "guide.wv", "all-parts.mid")):
             if not (folder / name).stat().st_size:
                 raise ValueError(f"Empty {name}")
         data, cut, rows, _ = self.finished.recording_cut(key)
@@ -108,11 +111,13 @@ class DeskCatalog:
                     start=0, end=cut["seconds"], loop=False, bpm=cut["bpm"], downbeats=cut["bars"],
                     beat_zero=cut["bars"][0], rows=rows, cue=["Instrumental"] if instrumental else [],
                     lyricPart=data.get("extraction", {}).get("lyricPart"), playlistSections=sections,
-                    bed=folder / "backing.wv", guide=None if instrumental else folder / "guide.wv",
+                    bed=folder / info.get("backing","backing.wv"), drums=folder / info.get("drums","drums.wv"),
+                    midi=folder / info.get("midi","all-parts.mid"),
+                    guide=None if instrumental else folder / info.get("guide","guide.wv"),
                     **{name: data[name] for name in fields if name in data}), cut.get("timing"))
 
     def bind(self, songs, families):
-        index = self.site / "desk-library.json"
+        index = (self.finished.disk.library / "Scores" if self.finished.disk else self.site) / "desk-library.json"
         if index.is_file():
             self.entries = json.loads(index.read_bytes())
         self.cuts.clear()
@@ -124,7 +129,7 @@ class DeskCatalog:
                 continue
             key = getattr(self, "recordings", {}).get(family)
             reviewed_cues = None
-            if key and timing_path(self.site, key).exists():
+            if key and timing_path(self.site, key).exists() and (self.site / "songs" / (key + ".json")).exists():
                 from song_builder_audio import _edition
                 data, cut = _edition(self.site, key)
                 offset = cut.get("start", 0)
