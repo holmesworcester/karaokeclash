@@ -187,6 +187,49 @@ h1 {
   min-height: 32px;
   margin-bottom: 8px;
 }
+.lead-setting, #lead-layout {
+  display: inline-flex;
+  align-items: center;
+}
+.lead-setting {
+  gap: 6px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+#lead-layout {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #101d18;
+  overflow: hidden;
+}
+#lead-layout label {
+  position: relative;
+  cursor: pointer;
+}
+#lead-layout input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+#lead-layout span {
+  display: block;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+#lead-layout input:checked + span {
+  background: #adf0bb;
+  color: #15251a;
+  font-weight: 700;
+}
+#lead-layout input:focus-visible + span {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+.mic-pane[data-role='lead'] .mic-name {
+  display: none;
+}
 .desk-head h2 {
   font-size: 19px;
   letter-spacing: -0.04em;

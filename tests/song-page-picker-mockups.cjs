@@ -324,6 +324,35 @@ async function check(page, layout, size) {
     await button.click();
     assert.deepEqual(await states(), before);
   }
+  const changeLeads = mode => page.click('#lead-layout input[value="' + mode + '"] + span');
+  const laneCount = count => page.waitForFunction(n =>
+    document.querySelectorAll('#mic-panes [data-role="lead"]').length === n &&
+    document.querySelectorAll('#lanes .lane-row').length === 4 - n, {}, count);
+  const thirdMic = data.mics.find(m => m.mic === 3);
+  const thirdAudio = thirdMic.options.find(o => o.id === thirdMic.defaultId).audio;
+  await page.select('#lead-mode', 'real');
+  await page.click('#play');
+  await audible([data.audio.lead, thirdAudio]);
+  const beforeSwitch = await markClock();
+  await changeLeads('duet');
+  await laneCount(2);
+  await audible([data.audio.lead], [thirdAudio]);
+  await changeLeads('trio');
+  await laneCount(3);
+  await assertPhase(beforeSwitch);
+  assert.equal(await page.$eval('#roll', el => el.dataset.mic), '1');
+  await page.click('#play');
+  await page.reload();
+  await page.waitForSelector('body[data-ready=true]');
+  await laneCount(3);
+  assert.equal(await page.$eval('#lead-layout :checked', el => el.value), 'trio');
+  assert.ok(await page.$eval('#mic-panes [data-mic="3"] .lyrics', el => el.textContent.includes('No lead line')));
+  await changeLeads('shared');
+  await laneCount(1);
+  await page.click('#play');
+  await audible([data.audio.lead, thirdAudio]);
+  await page.click('#play');
+  await page.screenshot({path: path.join(evidenceDir, 'lead-switch-' + layout + '-' + size + '.png')});
   return { layout, size, donor: choice.title, source: original.title, bar: bars[1].number, word: word.text,
     wordTime: t, mic3FirstTwoBarsRms: rms, openScreen, closedScreen, boxes };
 }
