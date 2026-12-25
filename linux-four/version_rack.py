@@ -3,6 +3,7 @@ from copy import deepcopy
 
 from gi.repository import GLib, GObject, Gtk, Pango
 
+from audience import MIC_NAMES
 from dial import Dial
 from performance_controls import COMP, CONTROLS
 
@@ -26,6 +27,9 @@ class VersionRack(Gtk.Grid):
         self.desk = desk
         self.scope = None
         self.active = {}
+        self.suspended = set()
+        self.robot_mics = ()
+        self.robot_labels = {}
         self.visible_dials = {}
         self.groups = []
         self.columns = 7
@@ -71,15 +75,36 @@ class VersionRack(Gtk.Grid):
 
     def capture(self):
         if self.scope is not None:
-            self.desk.session["version_sounds"][self.scope] = {
-                key: w.get_value() for key, w in self.active.items() if independent(key)
-            }
+            saved = self.desk.session["version_sounds"].setdefault(self.scope, {})
+            saved.update({key: w.get_value() for key, w in self.active.items()
+                          if independent(key) and key not in self.suspended})
+            # An ordinary mic can borrow another song's score. Its live
+            # levels belong to that score, not to the playlist recording.
+            for lane, (_, room) in self.desk.scored_mics.items():
+                saved[f"mic.{lane+1}.vocoder.0"] = room["wet"]
+                saved[f"mic.{lane+1}.tal_source_level"] = room["source"]
+            for mic in self.robot_mics:
+                strip = self.desk.strips[mic-1]
+                song = self.desk.songs.get(strip["lyrics"], {})
+                if song.get("builderVersion") == self.scope and song.get("builderRobotDefault"):
+                    bank = self.desk.session.setdefault("version_robots", {}).setdefault(self.scope, {})
+                    state = bank.setdefault(str(mic), {})
+                    if song.get("builderDuetHold"):
+                        state["midi_hold"] = strip["midi_hold"]
+                    if "robotVoice" not in song:
+                        continue
+                    state["voice"] = strip["voice"]
+                    if self.desk.audio.call("tal_ready", mic-1):
+                        state["params"] = dict(strip["tal_params"])
 
-    def select(self, scope=None, rows=(), *, title="", backing_mics=(1, 2, 3)):
+    def select(self, scope=None, rows=(), *, title="", backing_mics=(1, 2, 3), robot_mixes=None):
         d = self.desk
         maps = d.midi_map.maps
         maps.use_version()  # Release any held MIDI notes against their old bank.
         self.capture()
+        self.suspended.clear()
+        self.robot_mics = ()
+        self.robot_labels = {}
         targets = {key: maps.controls[key].w for key in CONTROLS if key in maps.controls}
         originals = d.session.pop("version_room_values", {})
         for key, value in originals.items():
@@ -93,9 +118,26 @@ class VersionRack(Gtk.Grid):
         if scope is not None:
             baseline = {k: w.get_value() for k, w in targets.items() if independent(k)}
             d.session["version_room_values"] = baseline
-            saved = d.session.setdefault("version_sounds", {}).get(scope, {})
+            saved = dict(d.session.setdefault("version_sounds", {}).get(scope, {}))
+            patches = d.session.get("version_robots", {}).get(scope, {})
+            # The score gives the starting mix. Moving a dial changes just
+            # this take and survives a reload. TAL has a separate dry send.
+            for mic, (wet, source) in (robot_mixes or {}).items():
+                wet_key, source_key = f"mic.{mic}.vocoder.0", f"mic.{mic}.tal_source_level"
+                song = d.songs.get(d.strips[mic-1]["lyrics"], {})
+                if song.get("robotFallback"):
+                    # The native fallback has one blend knob. Don't carry a
+                    # muted TAL return over to it or record over the TAL mix.
+                    self.suspended.update((wet_key, source_key))
+                elif ("robotVoice" in song and str(mic) not in patches and
+                      saved.get(wet_key) == 100 and saved.get(source_key, 0) == 0):
+                    # Older desks wrote the untouched native blend on every open.
+                    saved.pop(wet_key)
+                    saved.pop(source_key, None)
+                targets[wet_key].set_value(wet)
+                targets[source_key].set_value(source)
             for key, value in saved.items():
-                if key in baseline and key not in authored:
+                if key in baseline and key not in authored and key not in self.suspended:
                     targets[key].set_value(value)
             for key, row in authored.items():
                 targets[key].set_value(row["value"])
@@ -110,8 +152,30 @@ class VersionRack(Gtk.Grid):
 
         d.midi_map.select(None)
         d.midi_map.start()
-        groups = [(title, tuple(authored))] if authored else DEFAULT_ROWS
-        self.show_controls(groups, bool(authored))
+        self.base_groups = [(title, tuple(authored))] if authored else list(DEFAULT_ROWS)
+        self.authored = bool(authored)
+        self.robot_mics = tuple(robot_mixes or ())
+        self.refresh_robots(force=True)
+
+    def refresh_robots(self, force=False):
+        if not force and not self.robot_mics:
+            return
+        labels = {}
+        for mic in self.robot_mics:
+            panel = self.desk.vocoder_panels[mic-1]
+            color = MIC_NAMES[mic-1]
+            if panel.source_field.get_visible():
+                labels[f"mic.{mic}.tal_source_level"] = f"{color} · Source vocal"
+                labels[f"mic.{mic}.vocoder.0"] = f"{color} · Wet level"
+            elif panel.dry_wet:
+                labels[f"mic.{mic}.vocoder.0"] = f"{color} · Dry / Wet"
+        if not force and labels == self.robot_labels:
+            return
+        self.robot_labels = labels
+        existing = {key for _, keys in self.base_groups for key in keys}
+        extra = tuple(key for key in labels if key not in existing)
+        groups = self.base_groups + ([("Robot mics", extra)] if extra else [])
+        self.show_controls(groups, self.authored)
 
     def show_controls(self, groups, authored):
         for child in self.get_children():
@@ -135,6 +199,7 @@ class VersionRack(Gtk.Grid):
         elif caption.startswith("Mic 4 · "):
             caption = caption.replace("Mic 4 · ", "Lead · ", 1)
         cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        caption = self.robot_labels.get(key, caption)
         label = Gtk.Label(label=caption, ellipsize=Pango.EllipsizeMode.END)
         label.set_tooltip_text(caption)
         cell.add(label)
@@ -146,7 +211,7 @@ class VersionRack(Gtk.Grid):
         dial.linked_write = origin.linked_write
         origin.bind_property("mixed", dial, "mixed", GObject.BindingFlags.SYNC_CREATE)
         dial.get_accessible().set_name(CONTROLS[key][0])
-        dial.set_tooltip_text(CONTROLS[key][0])
+        dial.set_tooltip_text(origin.get_tooltip_text() if key in self.robot_labels else CONTROLS[key][0])
         self.desk.midi_map.register(dial)
         cell.add(dial)
         self.visible_dials[key] = dial

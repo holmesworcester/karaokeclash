@@ -90,7 +90,62 @@ def phrase_recording(song):
     return DATA / "chants-lbd/sources" / song["id"].replace(" ", "_") / "clean-vocal.wav"
 
 
+def recorded_vocal(song, cancelled):
+    """Fit each extracted take once, retaining the singer’s timing inside the phrase."""
+    rate = 48000
+
+    @lru_cache(maxsize=8)
+    def take(guide, start, duration, frames):
+        # Avoid a needless time stretch for equal-tempo passes.
+        original = round(duration * rate)
+        if original <= 0:
+            raise ValueError("Empty recorded phrase")
+        speed = original / frames
+        filters = []
+        while speed < .5:
+            filters.append("atempo=0.5")
+            speed *= 2
+        while speed > 2:
+            filters.append("atempo=2")
+            speed /= 2
+        if speed != 1:
+            filters.append(f"atempo={speed}")
+        command = ["ffmpeg", "-nostdin", "-v", "error", "-ss", str(start),
+                   "-t", str(duration), "-i", str(guide), "-ac", "1", "-ar", str(rate)]
+        if filters:
+            command.extend(["-af", ",".join(filters)])
+        raw = subprocess.check_output(command + ["-f", "s16le", "-"])
+        if not raw:
+            raise ValueError("Empty extracted vocal")
+        return np.frombuffer(raw, "<i2")
+
+    pcm = np.zeros(round(song["end"] * rate), "<i2")
+    for guide, start, duration, a, b, lo, hi in song["recordedPhrases"]:
+        if cancelled and cancelled.is_set():
+            raise CancelledError
+        frames = round((b - a) * rate)
+        first, last = round(lo * rate), round(hi * rate)
+        if frames > 0 and last > first:
+            offset = first - round(a * rate)
+            clip = take(guide, start, duration, frames)[offset:offset + last - first]
+            if song.get("naturalTakes"):
+                # Taper the splice only, keeping the rest of the recorded line intact.
+                clip = clip.copy()
+                edge = min(len(clip) // 2, round(rate * .005))
+                if edge:
+                    ramp = np.linspace(0., 1., edge)
+                    clip[:edge] = clip[:edge] * ramp
+                    clip[-edge:] = clip[-edge:] * ramp[::-1]
+            pcm[first:first + len(clip)] = clip
+    return pcm
+
+
 def prepare_vocal(song, cancelled=None, *, source="auto"):
+    if source != "computer" and song.get("continuousGuide"):
+        # Keep releases and breaths between rows of the lead sheet.
+        return decode(song["continuousGuide"], 1)
+    if source != "computer" and song.get("recordedPhrases"):
+        return recorded_vocal(song, cancelled)
     rows = [
         row
         for lane in song.get("rows", {}).values()

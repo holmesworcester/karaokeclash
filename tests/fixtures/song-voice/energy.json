@@ -1,0 +1,15 @@
+{
+  "listeningCue": "Listen to the six German words over the steady low pitch. The speech and the background drone are separately audible in the recording.",
+  "pitchChecks": [
+    {"label": "Hier · third harmonic", "window": [0.25, 0.57], "midi": 52.729550008653874, "cents": 30, "floorDb": -30},
+    {"label": "Spricht · fourth harmonic", "window": [0.96, 1.21], "midi": 57.71, "cents": 30, "floorDb": -30},
+    {"label": "Stimme · third harmonic", "window": [2.09, 2.36], "midi": 52.729550008653874, "cents": 30, "floorDb": -30},
+    {"label": "Energie · fifth harmonic", "window": [3.7, 4.0], "midi": 61.57313713864835, "cents": 30, "floorDb": -30}
+  ],
+  "attackChecks": [
+    {"label": "Hier", "window": [0, 0.44], "bandHz": 330, "toleranceMs": 40},
+    {"label": "Stimme", "window": [1.7, 2.22], "bandHz": 4500, "toleranceMs": 65},
+    {"label": "Final syllable", "window": [3.48, 3.9], "bandHz": 2800, "toleranceMs": 60}
+  ],
+  "minTimingCorrelation": 0.43
+}

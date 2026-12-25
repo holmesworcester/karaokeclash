@@ -7,6 +7,7 @@
 #include "BackingHarmony.h"
 #include "HarmonyMix.h"
 #include "VocalDelay.h"
+#include "VoiceGate.h"
 #include <array>
 #include <map>
 #include <memory>
@@ -20,6 +21,7 @@ struct Sample {
     std::vector<float> data;
 };
 struct Lane {
+    Lane() { dynamics.ceilingDB = 0; } // Per-mic limiter bypassed until selected.
     std::atomic<bool> live{false}, tuned{false}, pulse{false}, delayOn{false};
     std::atomic<int> voice{0}, token{0}, sampleID{-1};
     int renderedToken = -1;
@@ -44,6 +46,8 @@ struct Lane {
     TechnologicVoice shifter;
     bool shifting = false, strict = false;
     ScoredVoiceEffect effect;
+    VoiceGate idle, inputGate;
+    std::atomic<float> gateDB{-80};
     LiveDynamics compressor;
     DynamicsControls dynamics;
     VocalDelay delay, echo, sideDelay, sideEcho;
@@ -52,6 +56,8 @@ struct Lane {
     std::atomic<float> roomMix{0};
     std::atomic<float> talSourceLevel{0};
     std::atomic<float> volume{1};
+    std::atomic<float> testLevel{1};
+    float testGain = -1;
     float outputGain = -1; // Adopt the saved fader on the first callback.
     float sourceGain = 0;
     float filtered = 0, sideFiltered = 0;
@@ -62,6 +68,7 @@ struct Lane {
         shifter.prepare(rate);
         effect.prepare(rate);
         compressor.prepare(rate);
+        inputGate.reset();
         delay.prepare(rate);
         echo.prepare(rate);
         room.prepare(rate);
@@ -87,6 +94,12 @@ struct FourMixer {
     unsigned lastRevision = 0;
     Sample samples[10];
     std::map<std::string, Score> scores;
+    std::array<BuilderSound,voicePresetSlots> voicePresets{};
+    Score auditionPitch;
+    FourMixer() {
+        auditionPitch.notes.push_back({0, 1e9, 48}); // C3 for an unscored microphone.
+        auditionPitch.compile();
+    }
     LiveDynamics limiter;
     DynamicsControls master;
     float captured[lanes][quantum]{};
@@ -131,6 +144,7 @@ struct FourMixer {
                 if (!std::isfinite(roomBar)) l.effect.deselect();
             }
             bool testInput = testing & (1u << j);
+            if (!testInput) l.testGain = -1;
             int id = testInput ? -1 : l.sampleID.load();
             bool live = testInput || l.live.load();
             unsigned auditionFrames = 0;
@@ -142,8 +156,16 @@ struct FourMixer {
             const bool onClip = score && clip && !score->backingFamily.empty()
                 && score->backingFamily == clip->backingFamily;
             if (onClip) score = clip;
-            if (score) score = score->version(l.midiVersion.load());
+            const int version = l.midiVersion.load();
+            const VocalPart *vocal = score && version < 0 ? score->voice(version) : nullptr;
+            if (score) score = version < 0 ? (vocal ? vocal->score : nullptr) : score->version(version);
             const bool monitor = int(j) == carrierLane && score;
+            const float gateDB = l.gateDB.load();
+            const bool gateLive = live && !testInput && gateDB > -80;
+            if (!gateLive) l.inputGate.reset();
+            const auto *patch = namedVoice(voice) ? &voicePresets[firstVoicePreset-voice] : nullptr;
+            if (patch && !score)
+                score = &auditionPitch;
             if (!monitor && !live && id < 0 && !l.delayOn && !l.pulse && l.roomMix.load() == 0) {
                 l.room.process(nullptr, 0, 0);
                 l.sideRoom.process(nullptr, 0, 0);
@@ -158,9 +180,11 @@ struct FourMixer {
                 l.outputGain = l.volume.load();
                 continue;
             }
+            const VoiceGate::Threshold threshold(gateDB);
             for (unsigned i = 0; i < n; i++) {
                 float x = live ? captured[j][i] : 0;
-                float meter = x;
+                float meter = x; // Keep showing the raw room level with the gate shut.
+                if (gateLive) x *= l.inputGate.next(x, threshold);
                 if (id >= 0) {
                     const auto &s = samples[id];
                     size_t at = l.samplePos;
@@ -184,7 +208,7 @@ struct FourMixer {
             }
             l.peak = std::max(peak, l.peak.load() * .95f);
             Block backingVoice{};
-            const auto *line=clipHarmony[source];
+            const auto *line = version < 0 ? (vocal ? &vocal->harmonies : nullptr) : clipHarmony[source];
             const bool harmonize=voice!=rubberChord && l.addHarmony && line && !line->empty() && (live || id==0);
             const bool rubber=l.rubberBandTuning.load();
             const bool tune=l.tuned && !tunesChord(voice) && (rubber || l.tuner);
@@ -240,7 +264,13 @@ struct FourMixer {
                 std::copy_n(l.signal.begin(), n, l.wet.begin());
             const bool preview = !std::isfinite(roomBar);
             const bool vocode = (id <= 0 || l.strict) && usesCarrier(voice);
-            if ((monitor || vocode) && score && (!preview || live || id == 0)) {
+            // With the song stopped, only a singer or sample moves the score. An open
+            // mic otherwise keeps the carrier running over the sound of the room.
+            const bool resting = vocode && preview && id < 0 &&
+                !l.idle.process(l.signal.data(), n, l.dynamics.floorDB.load());
+            if (resting) {
+                std::fill_n(l.signal.data(), n, 0.f);
+            } else if ((monitor || vocode) && score && (!preview || live || id == 0)) {
                 double tempo = l.scoreBpm.load();
                 double start = sourceTime[source] >= 0 ? sourceTime[source] : time;
                 double speed = 1;
@@ -259,7 +289,8 @@ struct FourMixer {
                 if (preview && tempo > 0) speed = bpm.load()/tempo;
                 l.effect.process(l.signal.data(), n, start, *score, vocode ? voice : 0, speed,
                                  preview, monitor ? rawCarrier.data() : nullptr,
-                                 monitor ? carrierSide.data() : nullptr, side.data(), beat, j);
+                                 monitor ? carrierSide.data() : nullptr, side.data(), beat, j,
+                                 l.dynamics.floorDB.load(), patch);
                 if (monitor)
                     for (unsigned i = 0; i < n; ++i) {
                         backingLeft[i] = .5f * (rawCarrier[i]-carrierSide[i]);
@@ -319,8 +350,21 @@ struct FourMixer {
             const float gainStep = 1.f / (.015 * rate);
             for (unsigned i = 0; i < n; i++) {
                 l.outputGain += std::clamp(target - l.outputGain, -gainStep, gainStep);
-                left[i] += l.outputGain * (l.signal[i] - side[i]);
-                right[i] += l.outputGain * (l.signal[i] + side[i]);
+                const float mid = l.signal[i], width = side[i];
+                l.signal[i] = l.outputGain * (mid - width);
+                side[i] = l.outputGain * (mid + width);
+            }
+            l.compressor.finishMix(l.signal.data(), side.data(), n, l.dynamics, true);
+            // Trim after the strip limiter so it can't compensate for a quieter
+            // test singer. Use the saved setting from the first rehearsal sample.
+            const float testTarget = l.testLevel.load();
+            if (testInput && l.testGain < 0) l.testGain = testTarget;
+            for (unsigned i = 0; i < n; ++i) {
+                if (testInput)
+                    l.testGain += std::clamp(testTarget - l.testGain, -gainStep, gainStep);
+                const float gain = testInput ? l.testGain : 1.f;
+                left[i] += gain * l.signal[i];
+                right[i] += gain * side[i];
             }
         }
         time += n / rate;

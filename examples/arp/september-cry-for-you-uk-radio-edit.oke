@@ -1,0 +1,18 @@
+// Cry for You (UK Radio Edit) — September
+list Arps
+  "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 3 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 5 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+A leads playlist-september-cry-for-you-uk-radio-edit--c501f7aa200ec7.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -4 dB

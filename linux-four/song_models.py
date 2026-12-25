@@ -36,12 +36,18 @@ def separate(recording, dest):
     write(dest / "backing.wav", rate, (x-vocals).T.contiguous().numpy())
 
 
+def sung_rows(rows, language):
+    """Keep timed musical rests, but do not send standalone punctuation to the phoneme model."""
+    return [(t, [word for word in words if any(c.isalnum() for c in word)
+                 or (word == "&" and language.startswith("en"))]) for t, words in rows]
+
+
 def align_words(vocal, lrc, dest, kit, language):
     sys.path.insert(0, str(kit / "scripts"))
     from align import align, automatic_segments, infer, intervals, read_lrc
     from refine_releases import propose, vocal_spectrum
 
-    rows = read_lrc(lrc.read_text())
+    rows = sung_rows(read_lrc(lrc.read_text()), language)
     models = kit / "build/models"
     if language.startswith("en"):
         emissions = infer(vocal, models / "align.onnx")
@@ -66,6 +72,8 @@ def align_words(vocal, lrc, dest, kit, language):
         emissions = np.column_stack([emissions, emissions[:, 0] - 1])
 
     def pronunciation(word):
+        if word == "&" and language.startswith("en"):
+            return "and"
         if any(c.isdigit() for c in word):
             from num2words import num2words
             word = re.sub(r"\d+", lambda m: num2words(int(m[0]), lang=language), word)

@@ -1,0 +1,24 @@
+// The Time (Dirty Bit) — The Black Eyed Peas
+list Arps
+  "buy it" ... "quick erase it" in technologic-cd4715 every 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 5 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "synth bass" + "electric bass" + "electric guitar"
+  during = bars 31..70
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+A leads playlist-the-black-eyed-peas-the-time-dirty-bit--0f37109a50c1d0.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -2 dB

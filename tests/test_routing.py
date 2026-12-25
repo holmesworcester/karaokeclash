@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from desk import Desk, Gtk, settings, strip
+from desk_catalog import DeskCatalog
 from backing_loops import backing_loops, calibrated_catalog
 from dial import Dial
 from library import catalog
@@ -72,7 +73,7 @@ class MicControls(unittest.TestCase):
                               ("tipsy/full", ["Tipsy (Club Mix)", "J-Kwon"])):
             row = library.items[key]
             labels = [w.get_text() for w in descendants(row) if isinstance(w, Gtk.Label)]
-            self.assertEqual(labels, expected)
+            self.assertEqual(labels, [*expected, "—"])
             self.assertEqual(row.get_accessible().get_description(), "Backing only")
             self.assertEqual(row.get_accessible().get_name(), " · ".join(expected))
         self.assertIn(albums, library.items["work/full"].get_tooltip_text())
@@ -175,11 +176,14 @@ class MicControls(unittest.TestCase):
         desk.mix_controls = {}
         desk.session = {"presets": {}}
         desk.midi_controls = []
+        desk.vocal_controls = []
         desk.preset_controls = []
         desk.compressor_controls = []
+        desk.lane_controls = []
+        desk.dynamics_controls = []
         from test_mode import TestMode
-        desk.test = TestMode(desk)
         desk.audio = Mock()
+        desk.test = TestMode(desk)
         desk.audio.tal_parameters.return_value = []
         desk.audio.call.return_value = 0  # This fixture has no carrier.
         desk.assignment_changed = Mock()
@@ -192,7 +196,19 @@ class MicControls(unittest.TestCase):
             window.show_all()
             self.assertFalse(any(isinstance(w, SongTarget) for w in descendants(pane)))
             dials = [w for w in descendants(pane) if isinstance(w, Dial)]
-            self.assertEqual(len(dials), 17)
+            self.assertEqual(len(dials), 20)
+            desk.test.levels[index].set_value(50)
+            desk.audio.call.assert_called_with("test_level", index, .5)
+            self.assertEqual(desk.strips[index]["test_level"], 50)
+            for key, default_text, off_val, value in (
+                ("gate_db", "-68 dB", -80, -44),
+                ("limiter_db", "-1 dB", 0, -12),
+            ):
+                control = next(w for w in dials if w.get_name() == f"mic.{index+1}.{key}")
+                self.assertEqual(control.value_text(control.get_value()), default_text)
+                self.assertEqual(control.value_text(off_val), "Off")
+                control.set_value(value)
+                self.assertEqual(desk.strips[index][key], value)
             lead = next(w for w in dials if "vocal lead" in w.get_accessible().get_name())
             lead.set_value(35)
             self.assertEqual(desk.strips[index]["lead"], 35)
@@ -209,6 +225,9 @@ class MicControls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch("desk.catalog", return_value=songs), patch(
             "desk.STATE", Path(directory) / "state"
         ), patch("desk.Audio") as audio:
+            audio.return_value.zone = DeskCatalog(Path(directory) / "tracks/midi-zone")
+            audio.return_value.call.return_value = 0  # No MIDI score on either lyric sheet.
+            audio.return_value.tal_parameters.return_value = []
             desk = Desk()
             self.addCleanup(desk.window.destroy)
             try:
@@ -216,19 +235,33 @@ class MicControls(unittest.TestCase):
                 desk.strips[2].update(lyrics="verse", reverb=35)
                 before = deepcopy(desk.strips)
                 for window in (desk.window, desk.stage):
-                    labels = [w.get_text() for w in descendants(window) if isinstance(w, Gtk.Label)]
-                    for name in ("Red", "Blue", "Green", "Gold"):
+                    # The rehearsal toolbar has named setup buttons. Check
+                    # that the actual singer panes still use just their borders.
+                    labels = [w.get_text() for w in descendants(window)
+                              if isinstance(w, Gtk.Label) and not w.is_ancestor(desk.check)]
+                    for name in ("Red", "Gold", "Green", "Blue"):
                         self.assertNotIn(name, labels)
                         panel = next(w for w in descendants(window) if isinstance(w, Gtk.Box)
                                      and w.get_accessible().get_name() == name)
+                        if window is desk.window:
+                            i = ("Red", "Gold", "Green", "Blue").index(name)
+                            fader = desk.mic_mix.volumes[i]
+                            self.assertTrue(fader.is_ancestor(panel))
+                            self.assertEqual(tuple(round(c * 255) for c in fader.accent),
+                                             ((182,92,73),(173,125,48),(79,133,100),(71,123,163))[i])
+                            continue
                         style = panel.get_style_context()
                         self.assertEqual(style.get_border(Gtk.StateFlags.NORMAL).top, 7)
                         color = style.get_property("border-top-color", Gtk.StateFlags.NORMAL)
                         self.assertEqual(color.to_string(), {
-                            "Red": "rgb(182,92,73)", "Blue": "rgb(71,123,163)",
-                            "Green": "rgb(79,133,100)", "Gold": "rgb(173,125,48)",
+                            "Red": "rgb(182,92,73)", "Gold": "rgb(173,125,48)",
+                            "Green": "rgb(79,133,100)", "Blue": "rgb(71,123,163)",
                         }[name])
-                desk.midi_map.maps.controls["desk.mic_setup"].w.clicked()
+                self.assertEqual(
+                    [child.get_accessible().get_name() for child in desk.mic_mix.get_children()],
+                    ["Backing", "Red", "Gold", "Green", "Blue"],
+                )
+                desk.midi_map.maps.controls["mic.1.setup"].w.clicked()
                 menu = desk.pair_controls[0].get_popover()
                 menu.popup()
                 rows = next(w for w in descendants(menu) if isinstance(w, Gtk.ListBox))
@@ -241,7 +274,7 @@ class MicControls(unittest.TestCase):
                 with patch.object(desk, "assignment_changed"):
                     desk.cells[2][0].assign("verse")
                 self.assertEqual(desk.bar_pairs[0]["lyrics"], "verse")
-                room = next(w for w in descendants(desk.mic_setup) if isinstance(w, Dial)
+                room = next(w for w in descendants(desk.mic_setups[2]) if isinstance(w, Dial)
                             and w.get_accessible().get_name() == "Green room reverb")
                 room.set_value(40)
                 audio.return_value.call.assert_any_call("reverb", 2, .4)
@@ -261,6 +294,9 @@ class MicControls(unittest.TestCase):
         def launch():
             desk = Desk.__new__(Desk)
             desk.session = settings()
+            desk.dirty = 0
+            desk.strips = desk.session["strips"]
+            desk.scored_mics = {}
             desk.routes = [""] * 6
             desk.audio = Mock()
             desk.audio.ports.side_effect = lambda capture: [] if capture else ports
@@ -291,3 +327,33 @@ class MicControls(unittest.TestCase):
             self.assertEqual(launch().routes[4:], [disconnected, ""])
             desk.choose_route(5, "auto")
             self.assertEqual(launch().routes[4:], [disconnected, "Speakers:playback_FR"])
+
+    def test_motu_inputs_one_to_four_map_to_red_gold_green_blue(self):
+        from audience import MIC_COLORS, MIC_NAMES
+
+        self.assertEqual(MIC_NAMES, ("Red", "Gold", "Green", "Blue"))
+        self.assertEqual(MIC_COLORS, (0xB65C49, 0xAD7D30, 0x4F8564, 0x477BA3))
+        capture_ports = [
+            "MOTU M4 In:capture_AUX2",
+            "MOTU M4 In:capture_AUX0",
+            "MOTU M4 In:capture_AUX3",
+            "MOTU M4 In:capture_AUX1",
+            "MOTU M4 Out:monitor_AUX0",
+        ]
+        desk = Desk.__new__(Desk)
+        desk.session = settings()
+        desk.routes = [""] * 6
+        desk.audio = Mock()
+        desk.audio.ports.side_effect = lambda capture: capture_ports if capture else []
+        desk.audio.call.return_value = 0
+        desk.save = desk.flush
+        desk.autoroute()
+        self.assertEqual(
+            dict(zip(MIC_NAMES, desk.routes[:4])),
+            {
+                "Red": "MOTU M4 In:capture_AUX0",
+                "Gold": "MOTU M4 In:capture_AUX1",
+                "Green": "MOTU M4 In:capture_AUX2",
+                "Blue": "MOTU M4 In:capture_AUX3",
+            },
+        )

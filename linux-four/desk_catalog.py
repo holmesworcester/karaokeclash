@@ -2,15 +2,19 @@
 from dataclasses import dataclass
 import hashlib
 import json
+import logging
 import math
 from pathlib import Path
 import wave
 
 from backing_loops import Loop
 from clip_clock import grid_position
+from recording_timing import attach, read_timing, timing_path
 from lyric_sections import karaoke_data
-from midi_catalog import MODELS, exempt
+from midi_catalog import MODELS, desk_cues, exempt
 from midi_reference import read_parts
+from song_builder_playlist import FinishedRecordings
+from song_key import KEY_FIELDS
 
 
 def duration(path):
@@ -41,10 +45,51 @@ def add_sections(options, full, sections):
 class DeskCatalog:
     def __init__(self, site):
         self.site = Path(site)
+        self.finished = FinishedRecordings.for_zone(self.site)
         index = self.site / "desk-library.json"
         self.entries = json.loads(index.read_bytes()) if index.is_file() else {}
         self.cuts = {}
         self.defaults = {}
+
+    def scan_library(self, previous):
+        """Read the shared index. Only open the lyric sheets of new or edited recordings."""
+        recordings, songs = {}, {}
+        for entry in self.finished.library():
+            key = entry["id"]
+            if not entry.get("playlist"):
+                recordings[entry["key"]] = key
+                continue
+            if key in previous and previous[key]["revision"] == entry["revision"]:
+                songs[key] = previous[key]
+                continue
+            try:
+                songs[key] = self.playlist_song(entry)
+            except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError) as exc:
+                logging.warning("Skipping playlist recording %s: %s", key, exc)
+        self.recordings = recordings
+        return recordings, songs
+
+    def playlist_song(self, entry):
+        key = entry["id"]
+        folder = self.finished.folder(key)
+        for name in ("backing.wv", "drums.wv", "guide.wv", "all-parts.mid"):
+            if not (folder / name).stat().st_size:
+                raise ValueError(f"Empty {name}")
+        data, cut, rows, _ = self.finished.recording_cut(key)
+        for lane in rows.values():
+            for words, spans in lane:
+                if len(words) != len(spans) or not all(isinstance(w, str) for w in words):
+                    raise ValueError("Invalid timed lyric row")
+        instrumental = data.get("lyricTiming", {}).get("method") == "Instrumental edition"
+        sections = [dict(label=s["label"], start=s["lyricStart"]/1000, end=s["lyricEnd"]/1000)
+                    for s in cut["lyricSections"]]
+        fields = (*KEY_FIELDS, "keyChanges", "backingHarmonyMs", "backingHarmonyByLead")
+        return attach(dict(entry, track=key, label=entry["title"], loopFamily=key, loopScheme="song-sections-v1",
+                    start=0, end=cut["seconds"], loop=False, bpm=cut["bpm"], downbeats=cut["bars"],
+                    beat_zero=cut["bars"][0], rows=rows, cue=["Instrumental"] if instrumental else [],
+                    lyricPart=data.get("extraction", {}).get("lyricPart"), playlistSections=sections,
+                    bed=folder / "backing.wv", guide=None if instrumental else folder / "guide.wv",
+                    **{name: data[name] for name in fields if name in data}), cut.get("timing"))
 
     def bind(self, songs, families):
         index = self.site / "desk-library.json"
@@ -53,6 +98,32 @@ class DeskCatalog:
         self.cuts.clear()
         self.defaults.clear()
         for family, options in families.items():
+            full = songs[options["full"].source]
+            if full.get("playlist"):
+                add_sections(options, full, full["playlistSections"])
+                continue
+            key = getattr(self, "recordings", {}).get(family)
+            reviewed_cues = None
+            if key and timing_path(self.site, key).exists():
+                from song_builder_audio import _edition
+                data, cut = _edition(self.site, key)
+                offset = cut.get("start", 0)
+                timing = read_timing(timing_path(self.site, key), cut["seconds"], cut["bars"],
+                                     [data.get("key", key), offset])
+                if timing and not timing.get("review") and not full.get("downbeats"):
+                    # A legacy fixed-BPM desk edition can be on another phase
+                    # than the builder cut. Keep its calibrated start intact.
+                    period = 240/full["bpm"]
+                    phase = (timing["bars"][0]+offset-full.get("beat_zero",0))/period
+                    if abs(phase-round(phase))*period > .05:
+                        timing = None
+                if timing:
+                    attach(full, timing)
+                    full["eighths"] = [t+offset for t in full["eighths"]]
+                    if timing.get("review"):
+                        full["downbeats"] = [t+offset for t in timing["bars"]]
+                        if timing["bars"] != cut["bars"]:
+                            reviewed_cues = desk_cues(cut, timing)
             published = self.entries.get(family, {})
             for mode, cut in published.items():
                 if mode not in options:
@@ -70,6 +141,8 @@ class DeskCatalog:
                         abs(cut["seconds"] - (region["end"] - region["start"])) > .004):
                     continue
                 if mode == "full":
+                    if reviewed_cues:
+                        cut = dict(cut, **reviewed_cues)
                     add_sections(options, cut, cut.get("sections", []))
                     options["full"] = SectionLoop("Full song", song["id"], begin=cut["start"]+cut.get("opening",0),
                                                    finish=cut["start"]+cut["seconds"])
@@ -118,7 +191,7 @@ def model_part(path, asset, start, duration):
                  for a,b,k,_ in track["notes"]]
         spans = [n for n in spans if n[0] < n[1]]
         notes.extend(spans)
-        if "lead vocal" in track["name"].casefold():
+        if "lead vocal" in track["name"].casefold() or track["name"].casefold() == "vocals":
             lead.extend(spans)
         pan.update({k: (track["pan"]-64)/64 for _,_,k in spans})
     return dict(source=asset, duration=duration, notes=sorted(notes), leadMelody=sorted(lead), pan=pan)

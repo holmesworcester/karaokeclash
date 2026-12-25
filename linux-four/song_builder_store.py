@@ -1,4 +1,5 @@
 """Immutable song-builder versions shared by the browser and the operator desk."""
+from song_builder_keys import built_keys
 from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
@@ -39,6 +40,9 @@ class VersionStore:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
+            # Library navigation, lyrics and previews must remain readable while a
+            # performance is archiving its audio blobs in a write transaction.
+            db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS versions (
                     id TEXT PRIMARY KEY, song TEXT NOT NULL, name TEXT NOT NULL,
@@ -124,12 +128,22 @@ class VersionStore:
         if engine is not None and (not isinstance(engine, str) or engine not in VOCAL_ENGINES):
             raise ValueError("Choose a supported lead vocal engine")
         saved = {**draft, "vocalMode": vocal_mode(draft), "id": uuid4().hex, "created": created, "final": bool(draft.get("final"))}
+        if saved["song"] in sources:
+            saved["keyTimeline"] = built_keys(sources[saved["song"]], saved.get("keyChanges", []), saved.get("keyEvents"))
+        elif saved.get("keyChanges") or saved.get("keyEvents"):
+            raise ValueError("Timed key corrections require a recording")
+        else:
+            saved["keyTimeline"] = []
         with closing(self.connect()) as db, db:
             db.execute("INSERT INTO versions VALUES (?,?,?,?,?,?)",
                        (saved["id"], saved["song"], saved["name"], saved["final"], created,
                         json.dumps(saved, ensure_ascii=False, allow_nan=False)))
             for key, song in sources.items():
                 snap = {k: v for k, v in song.items() if k not in ("_stems", "_soundfont")}
+                if "matchSections" not in snap and any(p.get("sourceSong") == key and
+                        p.get("section", "").startswith("match-") for p in saved["parts"]):
+                    from song_builder_passages import match_sections
+                    snap["matchSections"] = match_sections(song)
                 snap["_media"] = {role: self.archive(db, path) for role, path in song.get("_stems", {}).items()}
                 if song.get("_soundfont"):
                     snap["_fontDigest"] = self.archive(db, song["_soundfont"])
@@ -142,9 +156,9 @@ class VersionStore:
     def list_versions(self, song=None):
         query = """SELECT id,song,name,created,final,
                    CASE WHEN json_type(draft,'$.example')='object' THEN json_extract(draft,'$.example') END AS example
-                   FROM versions"""
+                   FROM versions WHERE json_extract(draft,'$.deskRender') IS NULL"""
         if song is not None:
-            query += " WHERE song=?"
+            query += " AND song=?"
         with closing(self.connect()) as db:
             rows = db.execute(query + " ORDER BY created DESC,id", (song,) if song is not None else ())
             result = []
@@ -157,12 +171,19 @@ class VersionStore:
                 result.append(item)
             return result
 
-    def performance_catalog(self, installed):
+    def performance_catalog(self, installed, *, details=None):
         """Read one committed library view without extracting any archived audio."""
         by_song, missing = {}, {}
         with closing(self.connect()) as db:
             db.execute("BEGIN")
-            rows = db.execute("SELECT song,id,name,final FROM versions ORDER BY final DESC,created DESC,id")
+            if details is not None:
+                for vid, lead, text in db.execute("SELECT id,song,json_extract(draft,'$.oke') FROM versions"):
+                    details[vid] = dict(lead=lead, text=text, sources=[])
+                for vid, song in db.execute("SELECT version,song FROM sources"):
+                    details[vid]["sources"].append(song)
+            rows = db.execute("""SELECT song,id,name,final FROM versions
+                                 WHERE json_extract(draft,'$.deskRender') IS NULL
+                                 ORDER BY final DESC,created DESC,id""")
             for song, version, name, final in rows:
                 by_song.setdefault(song, []).append((version, name, bool(final)))
             for song in by_song.keys() - installed:

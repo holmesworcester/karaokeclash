@@ -1,10 +1,12 @@
 """Exercise the desk UI, two hot-plugged JACK controllers and the actual 48 kHz return."""
 import ctypes as C
 import json
+import sys
 import os
 from pathlib import Path
 from threading import Event as ThreadEvent
 import subprocess
+import tempfile
 import time
 import unittest
 import warnings
@@ -252,6 +254,155 @@ class VirtualDesk(unittest.TestCase):
         with patch("desk.catalog", return_value={}), patch.object(DeskAudio, "resources"):
             self.exercise()
 
+    def test_tal_pad_drags_change_the_recorded_voice_on_one_mic(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("desk.STATE", root / "session.json"))
+        guide = Path(__file__).resolve().parents[1] / "linux-four/homer-preview.flac"
+        song = dict(id="pad", title="Pad", label="Pad", track="pad", start=0, end=2,
+                    loop=True, bpm=120, rows={}, score=dict(events=[[0, [60]]], duration=2))
+        with patch("desk.catalog", return_value={"pad": song}), patch.object(DeskAudio, "resources"):
+            desk = Desk()
+        self.addCleanup(desk.window.destroy)
+        desk.open_audio = lambda: True  # Render the desk return synchronously.
+        desk.strips[0].update(anchor="pad", vocal_mode="off")
+        desk.voice(0, TAL_VOCODER)
+        window = desk.mic_setups[0]
+        window.present()
+        pad = desk.tal_panels[0].pad
+        pump(.15)
+        self.assertTrue(pad.get_mapped())
+        x, y = pad.translate_coordinates(window, 0, 0)
+        _, wx, wy = window.get_window().get_origin()
+        left, top, width, height = pad.bounds()
+
+        def point(edge, singer):
+            return [str(round(wx+x+left+width*edge)), str(round(wy+y+top+height*(1-singer)))]
+
+        def mouse(*args):
+            subprocess.run(["xdotool", *args], check=True)
+            pump(.05)
+
+        voice = decode_audio(guide, 1, start=.4, seconds=1.8, floating=True)
+        desk.audio.call("sample", 0, voice.ctypes.data_as(FP), len(voice))
+
+        def listen():
+            desk.cells[0][3].clicked()
+            self.assertTrue(desk.audio.call("hearing", 0))
+            left, right = np.zeros((2, 96000), "f4")
+            desk.audio.call("render", None, left.ctypes.data_as(FP), right.ctypes.data_as(FP), len(left))
+            self.assertFalse(desk.audio.call("hearing", 0))
+            self.assertGreater(left.std(), .001)
+            return left
+
+        mouse("mousemove", *point(0, 0), "mousedown", "1")
+        saw = listen()
+        mouse("mousemove", *point(1, 0))
+        edge = listen()
+        self.assertGreater(np.std(edge-saw), .15*saw.std())
+        mouse("mousemove", *point(1, 1), "mouseup", "1")
+        panel = desk.tal_panels[0]
+        values = {p.name: panel.value(i) for i, p in enumerate(panel.params)}
+        self.assertAlmostEqual(values[b"pulsevolume"], .60)
+        self.assertAlmostEqual(values[b"noisevolume"], .38)
+        self.assertAlmostEqual(values[b"harmonics"], .35)
+        self.assertEqual(desk.strips[0]["tal_source_level"], 70)
+        self.assertEqual(desk.strips[0]["vocoder"][0], 22)
+        self.assertGreater(np.std(listen()-edge), .01)
+        mouse("key", "Left")
+        self.assertAlmostEqual(pad.position()[0], .95, delta=.002)
+        self.assertEqual(desk.strips[0]["tal_source_level"], 70)
+        self.assertEqual(desk.strips[1]["tal_params"], {})
+        self.assertEqual(desk.strips[1]["tal_source_level"], 0)
+        desk.voice(0, 1)
+        self.assertFalse(pad.get_mapped())
+
+    def test_mics_open_with_the_desk_and_return_after_the_interface_is_replugged(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("desk.STATE", Path(directory) / "session.json"))
+        with patch("desk.catalog", return_value={}), patch.object(DeskAudio, "resources"):
+            desk = Desk()
+        self.addCleanup(desk.window.destroy)
+        lib = C.CDLL(desk.audio.lib._name)
+        desk.keep_mics_connected()
+        self.assertTrue(desk.audio.opened, desk.info)
+        self.assertFalse(desk.mic_connected(0))
+
+        def plugged():
+            desk.keep_mics_connected()
+            pump(.05)
+            return desk.mic_connected(0) and desk.audio.call("peak", 0) > .01
+
+        # The interface name is what the desk recognizes as an M-series MOTU.
+        interface = Controller(lib, "MOTU M4 In", sound=True)
+        until(plugged, "a late interface did not reach the mic")
+        interface.close()
+        until(lambda: desk.audio.call("peak", 0) < .001, "an unplugged mic kept its level")
+        desk.keep_mics_connected()
+        interface = Controller(lib, "MOTU M4 In", sound=True)
+        self.addCleanup(interface.close)
+        until(plugged, "a replugged interface stayed silent")
+        desk.mic_mix.mutes[0].set_active(True)
+        self.assertGreater(desk.audio.call("peak", 0), .01, "mute hid the input level")
+
+    def test_session_log_explains_dropouts_and_records_the_scene(self):
+        import session_log
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("desk.STATE", directory / "session.json"))
+        with patch("desk.catalog", return_value={}), patch.object(DeskAudio, "resources"):
+            desk = Desk()
+        self.addCleanup(desk.window.destroy)
+        for n in range(session_log.KEEP + 3):
+            (directory / f"session-20200101-0000{n:02}-1.jsonl").touch()
+        (directory / "notes.jsonl").touch()
+        log = session_log.SessionLog(desk, directory)
+        self.assertEqual(len(list(directory.glob("session-*.jsonl"))), session_log.KEEP)
+        self.assertTrue((directory / "notes.jsonl").exists())
+        rows = lambda event: [r for r in map(json.loads, log.path.read_text().splitlines()) if r["event"] == event]
+        desk.keep_mics_connected()
+        pump(.3)
+        log.poll()
+        pump(.3)
+        started = len([r for r in rows("problem") if r["kind"] == "dropout"])
+
+        # Hold up the real audio thread, as an overloaded machine does.
+        holder = subprocess.Popen([sys.executable, "-c",
+            "import os,signal,sys,time; p=int(sys.argv[1]); os.kill(p,signal.SIGSTOP); time.sleep(.15); os.kill(p,signal.SIGCONT)",
+            str(os.getpid())])
+        holder.wait()
+        pump(.2)
+        desk.mic_mix.mutes[1].set_active(True)
+        desk.tempo.set_value(101)
+        log.poll()
+        dropouts = [r for r in rows("problem") if r["kind"] == "dropout"][started:]
+        self.assertEqual(len(dropouts), 1)
+        row = dropouts[0]
+        self.assertEqual(row["cause"], "audio held up")
+        self.assertGreater(row["longest_gap_ms"], 100)
+        self.assertLess(row["slowest_ms"], 100)
+        self.assertEqual(row["scene"]["muted"], ["Gold"])
+        self.assertEqual(row["scene"]["bpm"], 101)
+        self.assertGreater(row["cores"], 0)
+        self.assertEqual(set(row["memory_pages_scanned"]), {"reclaim", "compaction"})
+        # rtkit hands out real-time priority with an extra flag beside the policy.
+        for policy, expected in ((os.SCHED_RR | os.SCHED_RESET_ON_FORK, True), (os.SCHED_OTHER, False)):
+            with patch("session_log.os.sched_getscheduler", return_value=policy):
+                self.assertIs(session_log.realtime(), expected)
+        self.assertEqual(rows("change")[-1]["muted"], ["Gold"])
+
+        # A lasting condition is one problem until it clears.
+        real = desk.audio.call
+        with patch.object(desk.audio, "call", lambda name, *a: 1. if name == "peak" and a[0] == 2 else real(name, *a)):
+            log.poll()
+            log.poll()
+        log.poll()
+        self.assertEqual(sum(r["kind"] == "Green mic clipping" for r in rows("problem")), 1)
+        self.assertEqual(sum(r["kind"] == "Green mic clipping" for r in rows("resolved")), 1)
+        log.close()
+        self.assertTrue(rows("busiest")[0]["processes"])
+        end = rows("end")[0]
+        self.assertGreaterEqual(end["problems"]["dropout"], 1)
+        self.assertEqual(end["mic_peaks"][2], 1)
+
     def exercise(self):
         desk = Desk()
         self.addCleanup(desk.window.destroy)
@@ -269,6 +420,11 @@ class VirtualDesk(unittest.TestCase):
 
         def click(w):
             window = w.get_toplevel()
+            if window is desk.all_mics:
+                desk.all_mics_button.clicked()
+                window.get_window().raise_()
+                pump(.15)
+            self.assertTrue(w.get_mapped(), w.get_name())
             point = w.translate_coordinates(window, w.get_allocated_width()//2, w.get_allocated_height()//2)
             _, left, top = window.get_window().get_origin()
             subprocess.run(["xdotool", "mousemove", str(left+point[0]), str(top+point[1]), "click", "1"], check=True)
@@ -280,7 +436,7 @@ class VirtualDesk(unittest.TestCase):
 
         def bind(w, controller, *msg):
             click(w)
-            self.assertEqual(ui.maps.armed, w.get_name())
+            until(lambda: ui.maps.armed == w.get_name(), "Could not arm " + w.get_name())
             controller.send(*msg)
             until(lambda: ui.maps.armed is None, "MIDI learn timed out")
             entry = ui.maps.entries[w.get_name()]
@@ -298,41 +454,39 @@ class VirtualDesk(unittest.TestCase):
         keyboard.send(0xb0, 11, 127)
         until(lambda: desk.routes[0] == "Virtual keyboard:tone", "first MIDI route never opened audio")
         desk.route(4, "Virtual keyboard:capture")
-        desk.cells[0][3].clicked()
-        self.assertTrue(desk.live[0], desk.info)
+        self.assertTrue(desk.mic_connected(0), desk.info)
 
         def face():
             surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, gain.get_allocated_width(), gain.get_allocated_height())
             gain.draw(cairo.Context(surface))
             return bytes(surface.get_data())
 
-        desk.mic_setup.present()
+        desk.mic_setups[0].present()
         pump(.15)
         plain = face()
         shortcut()
         self.assertNotEqual(face(), plain, "rotary dial is missing its learn-mode highlight")
-        desk.mic_setup.hide()
+        desk.mic_setups[0].hide()
         desk.window.present()
-        desk.settings_menu.set_active(True)
+        desk.tab_compose.clicked()
         imports = ui.maps.controls["library.import"].w
-        imports.set_expanded(True)
+        imports.set_active(True)
         desk.jobs.options.set_expanded(True)
         pump(.25)
         click(desk.jobs.custom)
         self.assertEqual(ui.maps.armed, "library.custom_import")
         self.assertFalse(desk.jobs.custom.get_active())
         desk.jobs.options.set_expanded(False)
-        imports.set_expanded(False)
-        desk.settings_menu.set_active(False)
+        imports.set_active(False)
         pump(.2)
         bind(desk.mute, keyboard, 0x90, 60, 100)
         self.assertFalse(desk.mute.get_active(), "learning a mute must leave the sound alone")
         ui.mode.set_active_id("momentary")
-        desk.mic_setup.present()
+        desk.mic_setups[0].present()
         pump(.15)
         bind(gain, keyboard, 0xb0, 1, 127)
         self.assertEqual(gain.get_value(), 0)
-        desk.mic_setup.hide()
+        desk.mic_setups[0].hide()
         desk.window.present()
         pump(.1)
         eq = Controller(lib, "Virtual EQ", sound=True)
@@ -424,7 +578,7 @@ class VirtualDesk(unittest.TestCase):
         until(lambda: not desk.mute.get_active(), "All Notes Off left a gate held")
 
         # Repeat one recorded vocal through the real Hear path at two wheel positions.
-        desk.cells[0][3].clicked()
+        desk.route(0, "")
         recording = Path(__file__).resolve().parents[1]/"linux-four/homer-preview.flac"
         voice = .6*decode_audio(recording, 1, start=.4, seconds=1.8, floating=True)
         desk.audio.call("sample", 0, voice.ctypes.data_as(FP), len(voice))
@@ -433,7 +587,7 @@ class VirtualDesk(unittest.TestCase):
             until(lambda: abs(gain.get_value()-100*value/127) < .01, "wheel did not settle")
             pump(.08)
             first = len(keyboard.blocks)
-            desk.cells[0][4].clicked()
+            desk.cells[0][3].clicked()
             self.assertTrue(desk.audio.call("hearing", 0))
             until(lambda: not desk.audio.call("hearing", 0), "recording did not finish")
             pump(.06)

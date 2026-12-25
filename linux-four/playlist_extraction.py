@@ -28,7 +28,7 @@ from published_lyrics import playlist_check
 from performance_midi import write_parts
 from playlist_harmonies import current as harmony_current, recover as recover_harmonies
 from labeled_lyrics import artist_key, get, title_key
-from published_clock import corroboration
+from published_clock import align_candidate
 from scripted_song import HERE, KIT, PLAN, lyrics, model_command, split_dettato, voice_edition
 from song_key import METHOD, KeyDetector, apply_detection, cached_measurement, migrate_midi_key
 import transcript_audit
@@ -323,6 +323,17 @@ def prepare(job, row, item):
     )
     if clock := aligned.get("publishedLyrics", {}).get("publishedAlignment"):
         summary["publishedAlignment"] = clock
+    if len(bars) >= 2:
+        from recording_timing import analyze, attacks, publish, read_timing
+        target = ROOT.parent / "recording-timing" / ("playlist-" + job.name + ".json")
+        old = read_timing(target, seconds, bars, master_hash, for_review=True)
+        peaks = attacks(master)
+        timing = analyze(seconds, bars, master_hash, grid, peaks, review=old and old.get("review"))
+        timing.update(seconds=seconds, source=master.name, detected=beats, offset=0,
+                      evidence=peaks.round(4).tolist())
+        if old and old.get("history"):
+            timing["history"] = old["history"]
+        publish(target, timing)
     save(job / "complete.json", summary)
     log(f"{row}: verified in {job.name}")
 
@@ -343,16 +354,8 @@ def align_published_edition(row, ident):
             raise ValueError("The published clock upgrade requires independent recognition rows")
         heard = [(a,b,t) for ws,spans in read(job/"rows.json") for w,(a,b) in zip(ws,spans)
                  for t in transcript_audit.tokens(w)]
-        with tempfile.TemporaryDirectory(dir=job) as work:
-            dest = Path(work)
-            (dest/"reference.lrc").write_text(section_sheet(candidate["syncedLyrics"])[0])
-            model_command([HERE/"song_models.py", "align", job/"guide.wv", dest, "--kit", KIT,
-                           "--lrc", dest/"reference.lrc", "--language", meta["lyricTiming"]["language"]])
-            rows = read(dest/"rows.json")
-            check_rows(rows,source["seconds"])
-            evidence = corroboration(rows,heard)
-            save(job/"published-clock.json", dict(**evidence, rows=rows, source=f"LRCLIB {ident}",
-                 recordingSha256=source["sha256"], ctc=read(dest/"ctc.json"), releases=read(dest/"releases.json")))
+        align_candidate(job,candidate,job/"guide.wv",source["seconds"],meta["lyricTiming"]["language"],
+                        heard,source["sha256"])
         playlist_check(job)
         recover_harmonies(job, locked=True)
 
@@ -370,7 +373,13 @@ def verified(row, item):
             "stems-verified.json", "vocals-notes.json"))
     except FileNotFoundError:
         return False
-    return verified_chart(job, stamps)
+    if not verified_chart(job, stamps):
+        return False
+    summary = read(job / "complete.json")
+    if summary["lyrics"] == "Whisper word-timing estimates" and summary["wordCount"]:
+        return (job/"published-clock-review.json").is_file() or (job/"published-clock.json").is_file()
+    return True
+
 
 def failed_attempt(row, item, error):
     path = output(row, item) / "error.json"
@@ -461,3 +470,6 @@ if __name__ == "__main__":
         attempt(args.one, batch_items()[args.one])
     else:
         run(args.workers)
+    review_page = DATA/"tracks/chord-progressions/lyric-review.html"
+    if review_page.parent.is_dir():
+        subprocess.run([HERE.parent/"scripts/playlist-lyric-report", ROOT/"recordings", review_page], check=True)

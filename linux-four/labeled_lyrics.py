@@ -25,20 +25,36 @@ class LyricContainers(HTMLParser):
         super().__init__()
         self.depth = 0
         self.parts = []
+        self.excluded_div = 0
+        self.instrumental = False
 
     def handle_starttag(self, tag, attrs):
+        if tag == "meta":
+            attrs = dict(attrs)
+            if attrs.get("property") == "og:description" and attrs.get("content", "").strip().lower() == "[instrumental]":
+                self.instrumental = True
+            return
+        if self.excluded_div:
+            self.excluded_div += tag == "div"
+            return
+        if self.depth and tag == "div" and dict(attrs).get("data-exclude-from-selection") == "true":
+            self.excluded_div = 1
+            return
         if tag == "div" and (self.depth or dict(attrs).get("data-lyrics-container") == "true"):
             self.depth += 1
         if self.depth and tag in ("br", "div", "p"):
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
+        if self.excluded_div:
+            self.excluded_div -= tag == "div"
+            return
         if self.depth and tag == "div":
             self.depth -= 1
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if self.depth:
+        if self.depth and not self.excluded_div:
             self.parts.append(data)
 
 
@@ -150,7 +166,7 @@ def labeled_sheet(artist, title):
     page = LyricContainers()
     page.feed(get(url))
     page.close()
-    return dict(source=url, text="".join(page.parts))
+    return dict(source=url, text="".join(page.parts), parserVersion=3, instrumental=page.instrumental)
 
 
 HEADER = re.compile(r"^\s*\[(verse|chorus|pre[- ]?chorus|post[- ]?chorus|hook|refrain|bridge|intro|outro)"

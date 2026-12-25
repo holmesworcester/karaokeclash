@@ -97,7 +97,9 @@ def labeled_regions(regions):
 
 
 def karaoke_data(song, cut):
-    lanes = song.get("rows") or {}
+    from vocal_leads import cut_voices, lead_lanes
+    leads = song.get("vocalLeads", {})
+    lanes = lead_lanes(leads) if leads else song.get("rows") or {}
     grid = cut["bars"]
     bar_ms = 240000/cut["bpm"] if cut.get("bpm") else 1000*median(b-a for a,b in zip(grid,grid[1:]))
     rows = sorted((row for lane in lanes.values() for row in lane if row[1]),
@@ -136,7 +138,10 @@ def karaoke_data(song, cut):
                 for h in pattern["occurrences"] if offset <= h["startMs"] < h["endMs"] <= stop]
         if hits:
             patterns.append(dict(pattern, occurrences=hits))
-    return dict(lyricLines=lines, lyricSections=sections, lyricPatterns=patterns)
+    result = dict(lyricLines=lines, lyricSections=sections, lyricPatterns=patterns)
+    if leads:
+        result["vocalLeads"] = cut_voices(leads, cut["start"], cut["seconds"])
+    return result
 
 
 _SECTION = re.compile(r"\[(intro|verse|pre[- ]?chorus|chorus|bridge|instrumental|outro|refrain)(?:\s+\d+)?(?:\s*:[^\]]*)?\]", re.I)
@@ -223,7 +228,9 @@ def fill_section_form(song, cut, midi=None):
     if any(not s["label"].casefold().startswith("lyric section") for s in existing):
         data["lyricSections"] = existing
         return data
-    lanes = song.get("rows") or {}
+    from vocal_leads import cut_voices, lead_lanes
+    leads = song.get("vocalLeads", {})
+    lanes = lead_lanes(leads) if leads else song.get("rows") or {}
     sung = sorted((r for r in lanes.get("lead", []) if r[1]), key=lambda r:r[1][0][0])
     if not sung:
         return data

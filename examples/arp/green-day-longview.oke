@@ -1,0 +1,18 @@
+// Longview — Green Day
+list Arps
+  "buy it" ... "quick erase it" in technologic-cd4715 every 5 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 5 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "electric bass"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+A leads playlist-green-day-longview--ad10317a9cfee6.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -3 dB

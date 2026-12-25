@@ -31,6 +31,10 @@ async function run() {
       },
       [String(val), type],
     );
+  async function openSave() {
+    if (!(await page.$eval('#save-version', (e) => e.matches(':popover-open'))))
+      await page.click('#open-save');
+  }
   async function readyAudio() {
     await page.waitForFunction(() => {
       const a = document.querySelector('#audio');
@@ -38,13 +42,32 @@ async function run() {
     });
   }
   async function pick(term) {
-    await input('#lyrics-search', term, 'input');
-    await page.waitForSelector('.result');
+    await input('#lyrics-search', 'firework ' + term, 'input');
+    await page.waitForFunction(
+      (term) =>
+        document.querySelectorAll('.result').length === 1 &&
+        document.querySelector('.result').textContent.includes(term),
+      {},
+      term,
+    );
     await page.click('.result');
     await readyAudio();
   }
   try {
     await page.goto(base + '?song=' + encodeURIComponent(song) + '&arrangement=2&bar=2');
+    await page.waitForSelector('#match-chants option[value="donor:rhythm-donor"]');
+    await page.waitForFunction(() => document.querySelector('#name').value === 'Pulse calls · Matched phrases');
+    assert.equal(await page.$eval('#prefer-chants', (el) => el.checked), true);
+    await page.click('#play');
+    await readyAudio();
+    await page.click('#stop');
+    await page.click('#preferences > summary');
+    await page.click('#prefer-chants');
+    await page.waitForSelector('#match-sources option[value="donor:rhythm-donor"]');
+    assert.equal(await value('#name'), 'Pulse calls · Matched phrases', 'changing the preference keeps the open take');
+    await page.goto(base + '?song=' + encodeURIComponent(song) + '&arrangement=2&bar=2');
+    await page.waitForFunction(() => document.querySelector('#name').value === 'Same song 1');
+    assert.equal(await page.$eval('#prefer-chants', (el) => el.checked), false);
     await page.waitForSelector('#match optgroup[label="This song"] option[value="1"]');
     assert.equal(await value('#jump'), '2', 'retains pickup bar numbering from MIDI Zone');
     assert.ok(await page.$('.block'), 'first attempt arranges the full song');
@@ -89,34 +112,7 @@ async function run() {
     await page.select('#voice', voices[0]);
     await readyAudio();
     await page.click('#stop');
-    await page.click('#lyric-review summary');
-    await input('#moods', 'hopeful, playful');
-    await input('#themes', 'home, leaving');
-    const section = await page.$eval('.result.selected', (e) => e.dataset.section);
-    await Promise.all([
-      page.waitForResponse((r) => r.url().endsWith('api/matches') && r.ok()),
-      page.click('#save-tags'),
-    ]);
-    const annotated = await (await fetch(base + 'api/songs/' + song + '?arrangement=2')).json();
-    assert.deepEqual(annotated.sections.find((s) => s.id === section).review, {
-      mood: ['hopeful', 'playful'],
-      themes: ['home', 'leaving'],
-    });
-    assert.equal(
-      (await page.$$('.block')).length,
-      0,
-      'tag review refreshes suggestions but preserves the blank draft',
-    );
-    await Promise.all([
-      page.waitForResponse((r) => r.url().endsWith('api/matches') && r.ok()),
-      page.click('#reset-tags'),
-    ]);
-    assert.equal(
-      (await (await fetch(base + 'api/songs/' + song + '?arrangement=2')).json()).sections.find(
-        (s) => s.id === section,
-      ).review,
-      undefined,
-    );
+    assert.equal(await page.$('#lyric-review, #moods, #themes'), null, 'picking a vocal opens no lyric tag controls');
     assert.equal(
       await page.$eval('#fit-hint', (el) => el.hidden),
       true,
@@ -168,7 +164,24 @@ async function run() {
     await page.select('#delay', '.5');
     await input('#decay', 37);
     await input('#reset', 7);
+    await page.click('#song-voices > summary');
+    await page.select('#song-voice-global', 'hide-and-seek');
+    await page.select('#song-voice-mic', 'voice-of-energy');
+    await page.select('#song-voice-lead', 'fragments-of-time');
+    await page.click('#song-voice-global-on');
+    assert.match(await text('#song-voice-effective'), /Song override.*Hide and Seek/);
+    await page.click('#song-voice-fold-defaults');
+    assert.match(await text('#song-voice-effective'), /Copied to 0 parts/);
+    await page.click('#song-voice-global-on');
+    assert.match(await text('#song-voice-effective'), /The Voice of Energy/);
+    await page.select('#song-voice-mic', '');
+    await page.select('#song-voice-part', 'desk-clear');
+    await page.click('#song-voice-fold-defaults');
+    assert.match(await text('#song-voice-effective'), /Copied to 1 part/);
+    assert.equal(await value('#song-voice-part'), 'desk-clear', 'preserve explicitly selected default');
+    await page.click('#song-voice-global-on');
     await input('#name', 'Browser arrangement');
+    await openSave();
     await page.click('#final');
     await page.click('#desk-controls summary');
     await page.waitForSelector('#desk-target option');
@@ -182,6 +195,7 @@ async function run() {
     await page.select('#desk-knobs select', 'note');
     await page.$eval('#desk-knobs input', n => {n.value = 42; n.dispatchEvent(new Event('change'));});
     await page.click('#desk-controls summary');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved Browser arrangement'),
@@ -200,6 +214,9 @@ async function run() {
         [2, 5, 9],
       ],
     );
+    assert.deepEqual(lane.map(p => p.voicePreset), ['hide-and-seek', 'desk-clear']);
+    assert.equal(saved.globalVoiceOn, true);
+    assert.equal(saved.micVoices[4], 'fragments-of-time');
     assert.equal(lane[0].rate, 2);
     assert.equal(lane[0].mode, 'hold');
     assert.equal(lane[1].delay.beats, 0.5);
@@ -215,9 +232,47 @@ async function run() {
     assert.ok((await direct.json()).words.some((w) => w.mic === 2 && w.text === 'First'));
     await page.click('#loop');
     await page.select('#range', '1');
-    await page.select('#solo', '2');
+    await page.click('#playback-mixer summary');
     await page.click('#play');
     await readyAudio();
+    await page.$eval('#audio', audio => {
+      window.mixInterruptions = [];
+      for (const event of ['pause', 'emptied'])
+        audio.addEventListener(event, () => window.mixInterruptions.push(event), { once: true });
+    });
+    // Meter the Web Audio outputs while keeping the real browser routing intact.
+    await page.evaluate(() => {
+      const connect = AudioNode.prototype.connect;
+      window.mixMeters = [];
+      AudioNode.prototype.connect = function(destination, ...args) {
+        if (this instanceof GainNode && destination instanceof AudioDestinationNode) {
+          const meter = this.context.createAnalyser();
+          connect.call(this, meter);
+          window.mixMeters.push(meter);
+        }
+        return connect.call(this, destination, ...args);
+      };
+    });
+    await page.click('#mix-tracks [aria-label="Solo Keys"]');
+    await page.waitForFunction(() => {
+      const levels = window.mixMeters.map(meter => {
+        const data = new Float32Array(meter.fftSize);
+        meter.getFloatTimeDomainData(data);
+        return data.some(sample => Math.abs(sample) > .0001);
+      });
+      return levels[0] && levels[1] === false;
+    });
+    await page.click('#mix-tracks [aria-label="Solo Keys"]');
+    const isolatedMic = page.waitForResponse(response =>
+      response.url().endsWith('/api/preview') && JSON.parse(response.request().postData()).solo === 2);
+    await page.click('#mix-tracks [aria-label="Solo Mic 2"]');
+    assert.equal((await isolatedMic).status(), 200);
+    await page.waitForFunction(() => !document.querySelector('#mix-status').textContent);
+    await page.click('#mix-tracks [aria-label="On Mic 2"]');
+    await page.click('#mix-tracks [aria-label="Solo Mic 2"]');
+    assert.equal(await page.$eval('#mix-tracks [aria-label="On Mic 2"]', b => b.getAttribute('aria-pressed')), 'false');
+    assert.deepEqual(await page.evaluate(() => window.mixInterruptions), []);
+    assert.equal(await page.$eval('#audio', a => a.paused), false);
     assert.equal(await page.$eval('#audio', (a) => a.loop), true);
     await page.click('#stop');
     await page.click('#blank');
@@ -234,7 +289,18 @@ async function run() {
     await input('#jump', 5);
     await page.select('#mic', '2');
     assert.equal(await value('#glide'), '145');
-    await page.select('#source-filter', 'all');
+    assert.match(await text('#song-voice-effective'), /Song override.*Hide and Seek/);
+    await page.click('#song-voices > summary');
+    assert.equal(await value('#song-voice-lead'), 'fragments-of-time');
+    await page.click('#song-voice-global-on');
+    assert.match(await text('#song-voice-effective'), /Mic 2 · Desk default/);
+    await page.select('#song-voice-global', 'fragments-of-time');
+    await page.click('#song-voice-fold-all');
+    assert.match(await text('#song-voice-effective'), /Copied to 2 parts/);
+    assert.equal(await value('#song-voice-part'), 'fragments-of-time');
+    assert.equal(await page.$eval('#song-voice-global-on', el => el.checked), false);
+    await page.click('#song-voices > summary');
+    assert.equal(await page.$('#source-filter'), null);
     await input('#lyrics-search', 'firework Come', 'input');
     await page.waitForFunction(
       () =>
@@ -251,27 +317,15 @@ async function run() {
       );
     }
     await setStar(false);
-    await page.select('#source-filter', 'favorites');
     await input('#lyrics-search', '', 'input');
-    await page.waitForFunction(() =>
-      document.querySelector('#sections').textContent.includes('Star a lead recording'),
-    );
+    await page.waitForSelector('.result[data-song="rhythm-donor"]');
     await setStar(true);
-    await page.waitForFunction(
-      (id) =>
-        document.querySelectorAll('.result').length === 2 &&
-        [...document.querySelectorAll('.result')].every((el) => el.dataset.song === id),
-      {},
-      song,
-    );
-    await input('#lyrics-search', 'come', 'input');
-    await page.waitForFunction(
-      () =>
-        document.querySelectorAll('.result').length === 1 &&
-        document.querySelector('.result').textContent.includes('Come'),
-    );
+    await page.waitForSelector('.result[data-song="rhythm-donor"]');
     await setStar(false);
-    await page.waitForFunction(() => !document.querySelector('.result'));
+    await input('#lyrics-search', 'no such lyric in this fixture', 'input');
+    await page.waitForFunction(
+      () => document.querySelector('#sections').textContent === 'No matching vocal sections.',
+    );
 
     await page.setViewport({ width: 390, height: 844, isMobile: true, deviceScaleFactor: 1 });
     await page.waitForSelector('#match optgroup[label="This song"] option[value="1"]');
@@ -281,6 +335,7 @@ async function run() {
     );
     await page.click('#blank');
     await input('#name', 'Empty version');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved Empty version'),
@@ -301,6 +356,7 @@ async function run() {
       window.delayRoute = 'api/versions';
     });
     await input('#name', 'Save while editing');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() => typeof window.releaseResponse === 'function');
     await input('#glide', 270);
@@ -404,7 +460,7 @@ async function run() {
     assert.equal(await page.$eval('#rhythm-apply', (el) => el.disabled), true);
     await input('#rhythm-search', 'Fixture vocalist', 'input');
     await page.select('#rhythm-song', 'rhythm-donor');
-    assert.match(await text('#rhythm-fit'), /% matched section fit.*× vocal speed/);
+    assert.match(await text('#rhythm-fit'), /% matched section fit.*× original pace/);
     assert.equal(
       await value('#rhythm-sequence'),
       'matched',
@@ -443,6 +499,7 @@ async function run() {
     assert.equal(await text('#title'), 'Firework fixture');
     assert.equal(await value('#version'), '', 'choosing a cross-song option does not save a version');
     await input('#name', 'One external vocal source', 'input');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved One external'),
@@ -474,9 +531,9 @@ async function run() {
     await input('#jump', audible.startBar);
     await page.select('#mic', String(audible.mic));
     assert.match(await text('#source-name'), /Pulse calls/);
-    assert.ok(await page.$('#source-filter option[value="donor:rhythm-donor"]'));
+    await input('#lyrics-search', 'firework Come', 'input');
+    await page.waitForSelector('.result[data-song="' + song + '"]');
     await page.select('#range', '1');
-    await page.select('#solo', '');
     await page.click('#play');
     await readyAudio();
     await page.click('#stop');
@@ -644,13 +701,15 @@ async function run() {
     await page.evaluate(() => window.releaseGrid());
     await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, id);
     // The player ranks vocal sources automatically while keeping saved performances playable.
-    const rankedOption = '#match optgroup[label="Other vocal recordings"] option[value="donor:rhythm-donor"]';
+    await page.evaluate(() => localStorage.setItem('builder/prefer-chants', 'true'));
+    const rankedOption = '#match-chants option[value="donor:rhythm-donor"]';
     const savedRows = async () => (await fetch(base + 'api/versions?song=' + song)).json();
     const readTake = async (key) => (await fetch(base + 'api/versions/' + key)).json();
     const originals = await Promise.all([readTake(id), readTake(externalId)]);
     const beforeMatches = await savedRows();
-    const builds = [];
+    const builds = [], chantRequests = [];
     const trackBuild = (r) => {
+      if (r.url().endsWith('/api/chant-match')) chantRequests.push(r.url());
       if (r.url().endsWith('/api/rhythm-draft')) builds.push(JSON.parse(r.postData()));
     };
     page.on('request', trackBuild);
@@ -669,10 +728,8 @@ async function run() {
     await page.waitForSelector(rankedOption);
     assert.equal((await page.$$('.block')).length, 0);
     assert.deepEqual(builds, [], 'loading ranked donor titles preserves a blank start');
-    await input('#match-filter', 'unavailable title', 'input');
-    assert.equal(await page.$(rankedOption), null);
-    await input('#match-filter', 'Pulse calls', 'input');
-    await page.waitForSelector(rankedOption);
+    assert.deepEqual(chantRequests, [], 'saved performances and blank starts skip the automatic chant');
+    assert.equal(await page.$('#match-filter'), null);
     assert.match(await text(rankedOption), /Fixture vocalist/);
     const draftResponse = page.waitForResponse((r) => r.url().endsWith('/api/rhythm-draft') && r.ok());
     await page.select('#match', 'donor:rhythm-donor');
@@ -687,14 +744,12 @@ async function run() {
     await page.waitForFunction((name) => document.querySelector('#name').value === name, {}, proposed.name);
     const grid = await (await fetch(base + 'api/songs/' + song + '?arrangement=2')).json();
     assert.equal(proposed.song, song);
-    for (const micId of [1, 2, 3]) {
-      const lane = proposed.parts.filter((part) => part.mic === micId);
-      assert.ok(lane.every((p) => p.sourceSong === 'rhythm-donor' && p.instruments.length));
-      assert.equal(lane[0]?.startBar, 0);
-      assert.equal(lane.at(-1).endBar, grid.bars.length - 1);
-      assert.ok(lane.every((part, i) => !i || part.startBar === lane[i - 1].endBar));
-      assert.ok(await page.$('.rail.m' + micId + ' .block'));
-    }
+    assert.equal(builds[0].mic, 1);
+    assert.ok(proposed.parts.length);
+    assert.ok(proposed.parts.every((p) => p.mic === 1 && p.sourceSong === 'rhythm-donor' && p.instruments.length));
+    assert.ok(await page.$('.rail.m1 .block'));
+    assert.equal(await page.$('.rail.m2 .block'), null);
+    assert.equal(await page.$('.rail.m3 .block'), null);
     assert.equal(await value('#version'), '');
     assert.equal(new URL(page.url()).searchParams.get('version'), null);
     assert.equal(await value('#range'), 'whole');
@@ -712,6 +767,7 @@ async function run() {
     await page.click('#stop');
     assert.deepEqual(await savedRows(), beforeMatches, 'previewing a match creates no version');
     await input('#name', 'Player suggested Pulse calls', 'input');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved Player suggested'),
@@ -721,6 +777,33 @@ async function run() {
     assert.deepEqual((await readTake(playerTake)).parts, proposed.parts);
     assert.equal((await savedRows()).length, beforeMatches.length + 1);
     assert.deepEqual(await Promise.all([readTake(id), readTake(externalId)]), originals);
+    const micOptions = page.waitForResponse(r => r.url().endsWith('/api/rhythm-candidates') &&
+      r.request().postData() && JSON.parse(r.request().postData()).mic === 2 && r.ok());
+    await page.select('#match-mic', '2');
+    await micOptions;
+    await page.waitForSelector(rankedOption);
+    const twoMics = page.waitForRequest(r => r.url().endsWith('/api/lyrics') &&
+      JSON.parse(r.postData()).draft.parts.some(p => p.mic === 2));
+    await page.select('#match', 'donor:rhythm-donor');
+    const combined = JSON.parse((await twoMics).postData()).draft;
+    assert.deepEqual(combined.parts.filter(p => p.mic === 1), proposed.parts);
+    assert.ok(combined.parts.some(p => p.mic === 2));
+    assert.equal(combined.parts.some(p => p.mic === 3), false);
+    // A timeline selection confines the new take to the chosen bars and mic.
+    const selection = await page.$eval('#original-sections .section-choice', (button) => ({
+      firstBar: Number(button.dataset.start), endBar: Number(button.dataset.end),
+    }));
+    const scopedRank = page.waitForResponse(r => r.url().endsWith('/api/rhythm-candidates') &&
+      JSON.parse(r.request().postData()).firstBar === selection.firstBar && r.ok());
+    await page.$eval('#original-sections .section-choice', (button) => button.click());
+    await scopedRank;
+    await page.waitForSelector(rankedOption);
+    const scopedRequest = page.waitForResponse(r => r.url().endsWith('/api/rhythm-draft') && r.ok());
+    await page.select('#match', 'donor:rhythm-donor');
+    const scoped = await (await scopedRequest).json();
+    assert.equal(builds.at(-1).endBar, selection.endBar);
+    assert.ok(scoped.parts.length && scoped.parts.every(p => p.mic === 2 &&
+      p.startBar >= selection.firstBar && p.endBar <= selection.endBar));
     page.off('request', trackBuild);
     async function holdPlayerDonor() {
       await page.goto(base + '?song=' + song + '&arrangement=2&blank=1');
@@ -808,6 +891,7 @@ async function run() {
     await page.goto(donorPage + '&version=' + alternate.id);
     await page.waitForFunction((id) => document.querySelector('#version').value === id, {}, alternate.id);
     await input('#name', 'My new rehearsal', 'input');
+    await openSave();
     await page.click('#save');
     await page.waitForFunction(() =>
       document.querySelector('#save-status').textContent.startsWith('Saved My new rehearsal'),
@@ -846,7 +930,246 @@ async function run() {
       mounted.closeAllConnections();
       await new Promise((resolve) => mounted.close(resolve));
     }
+    await page.goto(base + '?song=' + encodeURIComponent(song) + '&blank=1');
+    const soloButton = '#original-parts [data-kind="instrument"] button:not(:disabled)';
+    await page.click('.source-details details:first-child > summary');
+    await page.waitForSelector(soloButton, {visible: true});
+    assert.equal(await value('#midi-release'), '0');
+    for (const ms of [0, 5, 120]) {
+      await input('#midi-release', ms);
+      const response = page.waitForResponse((res) => res.url().includes('api/original-part?'));
+      await page.click(soloButton);
+      const wav = await response;
+      assert.equal(wav.status(), 200);
+      assert.equal(new URL(wav.url()).searchParams.get('releaseMs'), String(ms));
+      await readyAudio();
+      await page.click('#stop');
+    }
     assert.deepEqual(errors, []);
+    await page.goto(base + '?song=' + song + '&blank=1');
+    async function changeKey(bar, key) {
+      const selector = '.bar-key[data-bar="' + bar + '"] select';
+      await page.focus(selector);
+      await page.select(selector, key);
+    }
+    await page.waitForSelector('.key-lane');
+    assert.equal(await page.$('#song-keys'), null);
+    await changeKey(2, 'G minor');
+    await changeKey(3, 'F major');
+    await changeKey(3, 'remove');
+    assert.match(await page.$eval('.bar-key[data-bar="3"]', (e) => e.title), /G minor/);
+    await page.click('#open-save');
+    await input('#name', 'Key editor browser take', 'input');
+    await openSave();
+    await page.click('#save');
+    await page.waitForFunction(() =>
+      document.querySelector('#save-status').textContent.includes('Saved Key editor browser take'),
+    );
+    const keyTake = await value('#version');
+    await page.goto(base + '?version=' + keyTake);
+    await page.waitForSelector('.bar-key.authored[data-bar="2"]');
+    if (!(await page.$('.bar-key[data-bar="5"]'))) await page.click('#next');
+    assert.match(await page.$eval('.bar-key[data-bar="5"]', (e) => e.title), /Ab major/);
+    {
+      await page.setViewport({ width: 1440, height: 900, isMobile: false });
+      await page.goto(base + '?song=' + song + '&arrangement=2&blank=1');
+      await page.waitForSelector('#original-sections .section-choice');
+      await page.waitForSelector('.result');
+      const bounds = (selector) =>
+        page.$eval(selector, (el) => {
+          const r = el.getBoundingClientRect();
+          return { x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom };
+        });
+      const stage = await bounds('.stage-column'),
+        list = await bounds('#picker'),
+        arrangement = await bounds('.arrangement-view');
+      assert.ok(stage.x < list.x && list.x < arrangement.x);
+      assert.ok(
+        Math.abs(stage.width - stage.height) < 2 &&
+          Math.abs(stage.bottom - list.bottom) < 2 &&
+          Math.abs(stage.bottom - arrangement.bottom) < 2,
+      );
+      const geometry = await page.$eval('.list-scroll', (e) => ({
+        width: e.clientWidth,
+        full: e.scrollWidth,
+        height: e.clientHeight,
+      }));
+      assert.ok(geometry.height > stage.height * 0.7 && geometry.full > geometry.width);
+      await page.$eval('.list-scroll', (e) => (e.scrollLeft = 100));
+      assert.ok(await page.$eval('.list-scroll', (e) => e.scrollLeft > 0));
+      await page.$eval('.list-scroll', (e) => (e.scrollLeft = 0));
+      async function dragBy(selector, dx) {
+        const h = await page.$(selector);
+        await h.scrollIntoView();
+        const b = await h.boundingBox();
+        const x = b.x + b.width / 2,
+          y = b.y + b.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + dx, y, { steps: 5 });
+        await page.mouse.up();
+      }
+      await dragBy('[aria-label="Resize arrangement"]', -65);
+      assert.ok((await bounds('.arrangement-view')).width > arrangement.width + 55);
+      const titleCol = await bounds('[data-field=title]');
+      await dragBy('[aria-label="Resize Song column"]', 40);
+      assert.ok((await bounds('[data-field=title]')).width > titleCol.width + 35);
+      await page.focus('[data-field=title] button');
+      await page.keyboard.down('Alt');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.up('Alt');
+      assert.equal(await page.$eval('#pick-columns .column-heading', (e) => e.dataset.field), 'artist');
+      const target = await page.$eval('#original-sections .section-choice', (e) => ({
+        id: e.dataset.id,
+        first: +e.dataset.start,
+        end: +e.dataset.end,
+      }));
+      await page.click('#original-sections .section-choice');
+      assert.equal(await value('#range'), 'selection');
+      await input('#lyrics-search', 'Come', 'input');
+      await page.click('.result span:first-child');
+      await page.waitForFunction(() => !document.querySelector('#place-choice').disabled);
+      await page.click('#place-choice');
+      assert.equal(await value('#end'), String(target.end + grid.firstBar - 1));
+      const headings = await page.$$eval('#original-patterns .pattern-name', (rows) =>
+        rows.map((row) => Array.from(row.children, (el) => el.textContent)),
+      );
+      assert.deepEqual(headings, [
+        ['Keys', 'Single channel', '1 unbroken run'],
+        ['Keys + Lead vocal melody', '2 channels', '1 unbroken run'],
+      ]);
+      const patternButtons = '#original-patterns li:first-child .pattern-hits button';
+      assert.deepEqual(await page.$$eval(patternButtons, (buttons) => buttons.map((b) => b.textContent)), [
+        (grid.firstBar + 3) + '–' + (grid.firstBar + 6),
+      ]);
+      const separated = await page.evaluate(async () => {
+        const { patternGroups } = await import('./recording.js');
+        const [group] = patternGroups({
+          bars: Array(12), parts: [], patterns: [{ instruments: [], length: 2, hits: [9, 2, 1, 4] }],
+        });
+        return group.runs.map(({ startBar, endBar }) => [startBar, endBar]);
+      });
+      assert.deepEqual(separated, [[1, 6], [9, 11]]);
+      await page.click('#original-patterns .pattern-hits button');
+      assert.equal(
+        await page.$eval('#original-patterns .pattern-hits button', (e) => e.getAttribute('aria-pressed')),
+        'true',
+      );
+      assert.equal(await page.$('#original-sections [aria-pressed=true]'), null);
+      assert.equal(await value('#range'), 'selection');
+      await page.click('.result span:first-child');
+      await page.waitForFunction(() => !document.querySelector('#place-choice').disabled);
+      await page.click('#place-choice');
+      assert.equal(await value('#jump'), String(grid.firstBar + 3));
+      assert.equal(await value('#end'), String(grid.firstBar + 6));
+      await page.click('#lead-layout label:has([value=duet])');
+      assert.equal(await text('#karaoke [data-mic="3"] h3'), 'Lead 2');
+      await page.click('#karaoke', { clickCount: 2 });
+      await page.waitForFunction(
+        () =>
+          document.fullscreenElement?.id === 'karaoke' || document.querySelector('#karaoke.preview-overlay'),
+      );
+      await page.evaluate(() =>
+        document.fullscreenElement
+          ? document.exitFullscreen()
+          : document.querySelector('#karaoke').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })),
+      );
+      await input('#name', 'Duet section take', 'input');
+      await openSave();
+      await page.click('#save');
+      await page.waitForFunction(() =>
+        document.querySelector('#save-status').textContent.includes('Saved Duet section take'),
+      );
+      const duetId = await value('#version');
+      await page.goto(base + '?version=' + duetId);
+      await page.waitForSelector('#lead-layout [value=duet]:checked');
+      assert.equal(await page.$eval('#pick-columns .column-heading', (e) => e.dataset.field), 'artist');
+      await page.click('#back-songs');
+      await page.waitForSelector('#song-list');
+    }
+    // Exercise the normal Songs entry point with more than two pages of recordings.
+    await page.setRequestInterception(true);
+    page.on('request', (req) => {
+      if (new URL(req.url()).pathname.endsWith('/api/songs')) {
+        const songs = Array.from({ length: 145 }, (_, i) => ({
+          id: 's' + i,
+          title: 'Track ' + String(i).padStart(3, '0'),
+          artist: 'Test',
+        }));
+        req.respond({ contentType: 'application/json', body: JSON.stringify(songs) });
+      } else req.continue();
+    });
+    await page.goto(base);
+    await page.waitForSelector('#song-list a[data-song="s0"]');
+    for (const id of [60, 120]) {
+      await page.$eval('#song-list-end', (e) => e.scrollIntoView());
+      await page.waitForSelector('#song-list a[data-song="s' + id + '"]');
+    }
+    assert.equal(
+      await page.$$eval('#song-list a', (rows) => new Set(rows.map((r) => r.dataset.song)).size),
+      145,
+    );
+    await input('#song-search', '144', 'input');
+    assert.equal(await page.$$eval('#song-list a', (rows) => rows.map((r) => r.dataset.song).join()), 's144');
+    const cues = await page.evaluate(async () => {
+      const { createAudience } = await import('./player.js');
+      const host = document.createElement('div'),
+        audience = createAudience(host);
+      const bars = [0, 2, 4, 6.2, 8.2, 10.4];
+      audience.setLane(
+        1,
+        [{ text: 'Come', start: 8.2, end: 8.6, line: 0 }],
+        [{ title: 'Singer', start: 0, end: 10.4 }],
+        '',
+        [{ start: 0, end: 8.2, returns: true }],
+        bars,
+      );
+      return [1, 4.01, 7.9, 8.3].map((t) => {
+        audience.update(t);
+        const lane = host.querySelector('[data-mic="1"]');
+        return [
+          lane.querySelector('.mic-countdown')?.textContent,
+          lane.querySelector('.sung-word')?.textContent,
+          !!lane.querySelector('.current'),
+        ];
+      });
+    });
+    assert.deepEqual(cues, [
+      ['Back in 4 bars', null, false],
+      [null, 'Come', false],
+      [null, 'Come', false],
+      [null, 'Come', true],
+    ]);
+    const swap = await page.evaluate(async (songId) => {
+      const { createLiveVox } = await import('./live-vox.js');
+      // The fixture's recorded drums supply both the clock and a decodable sample at offset zero.
+      const clip = 'api/original-part?' + new URLSearchParams({
+        song: songId, arrangement: '2', kind: 'stem', part: 'drums', first: '1',
+      });
+      const clock = new Audio(clip);
+      const vox = createLiveVox(clock, clip + '&sample=');
+      const originalStart = AudioBufferSourceNode.prototype.start;
+      const scheduled = [];
+      AudioBufferSourceNode.prototype.start = function (when, offset, duration) {
+        scheduled.push(duration);
+        return originalStart.call(this, when, offset, duration);
+      };
+      try {
+        await vox.resume();
+        await vox.setScore([[0, 1, 0, 90, 1]], 0);
+        await clock.play();
+        const start = clock.currentTime;
+        scheduled.length = 0;
+        await vox.setScore([[start, start + .24, 0, 90, 2]], start);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        return { playing: !clock.paused && clock.currentTime > start, durations: scheduled };
+      } finally {
+        clock.pause();
+        AudioBufferSourceNode.prototype.start = originalStart;
+      }
+    }, song);
+    assert.ok(swap.playing);
+    assert.ok(swap.durations.some(duration => duration > 0 && duration <= .241), 'new score sounds on the running clock');
     console.log('Song builder browser tests passed.');
   } catch (err) {
     const out = process.env.BUILDER_TEST_EVIDENCE || 'build/evidence/song-builder';

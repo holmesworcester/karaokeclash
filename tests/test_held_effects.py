@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 import wave
 
@@ -40,18 +41,21 @@ class HeldEffects(unittest.TestCase):
                    len(stereo) if recorded else 0)
 
     def render(self, voice, recorded=False, seek=0, rehearsal=False, controls=None, input_signal=None,
-               score_notes=None, load_score=None, key=b"chords", stereo=False):
+               score_notes=None, load_score=None, key=b"chords", stereo=False, backing_seconds=1,
+               harmony_register=None, midi_hold=False):
         audio = DeskAudio()
         self.addCleanup(audio.close)
-        song = dict(track="bed", start=0, end=1, loop=True, bpm=120)
+        song = dict(track="bed", start=0, end=backing_seconds, loop=True, bpm=120)
         if load_score is None:
             self.load_fixture(audio, key, score_notes, recorded)
         else:
             key = load_score(audio) or key
-        audio.prepare_track(np.zeros(2*self.rate, "i2"), None, song)
+        audio.prepare_track(np.zeros(2*round(backing_seconds*self.rate), "i2"), None, song)
         audio.call("launch_at", -1, 0)
         values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
-        audio.call("config", 0, voice, key, 0, 0, values)
+        audio.call("config", 0, voice, key, 0, 8 if midi_hold else 0, values)
+        if harmony_register is not None:
+            audio.call("harmony_register", 0, harmony_register)
         if controls:
             for lane, knobs in controls.items():
                 audio.call("vocoder", lane, *knobs[:4])
@@ -167,6 +171,33 @@ class HeldEffects(unittest.TestCase):
             self.assertGreater(vowel_ratio(wet[32000:46000]), 20*vowel_ratio(wet[8000:22000]))
             self.assertGreater(self.level(wet,.2,.44,440*2**((pitch-69)/12)), .001)
 
+    def test_vocoder_levels_the_mic_before_applying_the_output_fader(self):
+        # The regular strip compressor is off in render(). Compare identical
+        # vowels 24 dB apart, then check the actual stereo return sample by sample.
+        from song_builder_desk import install_scores
+        for mode, builder in ((1, False), (VOCODER_HOLD, False), (TAL_VOCODER, False), (1, True)):
+            with self.subTest(mode=mode, builder=builder):
+                def output(level, fader):
+                    def setup(audio):
+                        if builder:
+                            install_scores(audio, {"chords": dict(builderNotes=[[0, 1, 62, 62, 0, .5]],
+                                                                  builderEffects=[], downbeats=[0, 2], bpm=120)})
+                        else:
+                            self.load_fixture(audio, b"chords", [(0, 1, 62)], False)
+                        audio.call("mic_volume", 0, fader)
+                    pcm = self.render(mode, load_score=setup, stereo=True,
+                                      input_signal=lambda t: level*self.sung_vowel(t))
+                    return np.asarray(pcm)[:, 24000:43200]
+
+                quiet = output(.125, 1)
+                loud = output(2, 1)
+                self.assertGreater(quiet.std(), .001)
+                self.assertLess(abs(20*np.log10(loud.std()/quiet.std())), 2)
+                np.testing.assert_allclose(output(.125, .25), quiet*.25, atol=1e-6)
+                np.testing.assert_array_equal(output(2, 0), 0)
+                # A signal below the default room floor must not be lifted.
+                self.assertLess(output(.01, 1).std(), quiet.std()*.05)
+
     def test_tal_level_scales_only_the_wet_chord_and_scored_bass(self):
         def score(audio):
             for pitch in (55, 62, 65):
@@ -255,6 +286,32 @@ class HeldEffects(unittest.TestCase):
         audio.call("config", 0, TAL_VOCODER, b"missing", 0, 3, values)
         np.testing.assert_array_equal(render(), 0)
 
+    def test_open_mic_leaves_the_stopped_score_silent_until_someone_sings(self):
+        t = np.arange(self.rate) / self.rate
+        # The wireless mic's measured room pickup, and a singer over it.
+        room = np.random.default_rng(5).normal(0, 10**(-58/20), self.rate).astype("f4")
+        sung = (room + self.sung_vowel(t)).astype("f4")
+        for voice in (1, VOCODER_HOLD, TAL_VOCODER, CHORD_TUNE):
+            with self.subTest(voice=voice):
+                audio = DeskAudio()
+                self.addCleanup(audio.close)
+                self.load_fixture(audio, b"chords", [(0, .95, 57), (0, .95, 64)], False)
+                values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
+                audio.call("config", 0, voice, b"chords", 0, 4, values)
+                audio.call("live", 0, 1)
+
+                def render(mic):
+                    left, right = np.zeros((2, self.rate), "f4")
+                    inputs = (FP * 4)(mic.ctypes.data_as(FP))
+                    audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), len(left))
+                    return left
+
+                for _ in range(2):
+                    np.testing.assert_array_equal(render(room), 0)
+                    self.assertGreater(render(sung)[12000:].std(), .005)
+                    # The phrase and its pause finish before the room is closed out.
+                    self.assertLess(abs(render(room)[24000:]).max(), 1e-6)
+
     def test_tal_native_controls_reach_the_audio_processor_on_one_mic(self):
         def render(params, lane=0, stereo=False):
             def setup(audio):
@@ -272,11 +329,20 @@ class HeldEffects(unittest.TestCase):
         self.assertGreater((render({b"vocoderband04": 0})-base).std(), .002)
         left, right = render({b"chorus": 1}, stereo=True)
         self.assertGreater((left-right).std(), .002)
-        # Internal routing must receive held score MIDI even when a single note
-        # starts in the same block as the routing edit.
-        synth = render({b"inputmode": 0})
-        self.assertGreater(synth.std(), .02)
-        self.assertGreater((synth-base).std(), .03)
+        # Even old client writes cannot route external audio into this patch.
+        for mode in (1/3, 2/3, 1):
+            np.testing.assert_allclose(render({b"inputmode": mode, b"sidechain": 1}), base, atol=1e-6)
+        np.testing.assert_array_equal(render({b"sawvolume": 0}), 0)
+        pulse = render({b"sawvolume": 0, b"pulsevolume": .45})
+        self.assertGreater(pulse.std(), .01)
+        self.assertGreater((pulse-base).std(), .02)
+        self.assertGreater((render({b"sawtune": .25})-base).std(), .02)
+        for transpose, pitch in ((0, 220), (1/3, 440), (2/3, 880), (1, 1760)):
+            note = render({b"osctranspose": transpose})
+            spectrum = abs(np.fft.rfft((note-note.mean())*np.hanning(len(note))))
+            self.assertAlmostEqual(np.argmax(spectrum)*self.rate/len(note), pitch, delta=3)
+        # Switching to mono in the block that starts a note must keep it sounding.
+        self.assertGreater(render({b"polymode": 0}).std(), .02)
 
     def test_missing_tal_mutes_only_its_strip(self):
         # Load the desk in a fresh process, before the host opens its module.
@@ -296,6 +362,45 @@ finally:
         subprocess.run([sys.executable, "-c", script], check=True,
                        env={**os.environ, "KARAOKE_TAL_VST3": "/missing/TAL-Vocoder-2.so"})
 
+    def test_tal_obeys_midi_hold_for_repeated_stabs_over_a_continuous_vowel(self):
+        # The first two short synth attacks on We Found Love, plus a closer
+        # retrigger to check that Glide=0 also leaves short rests silent.
+        notes = [(.182,.336,70), (.539,.677,70), (.76,.92,70)]
+        for rehearsal in (False, True):
+            args = dict(input_signal=self.sung_vowel, score_notes=notes, rehearsal=rehearsal,
+                        controls={0:(100,50,5,0,0,55,0,0)})
+            clipped = self.render(TAL_VOCODER, **args)
+            held = self.render(TAL_VOCODER, midi_hold=True, **args)
+            for start, end in ((.36,.52),(.69,.75)):
+                gap = slice(round(start*self.rate), round(end*self.rate))
+                np.testing.assert_array_equal(clipped[gap], 0)
+                self.assertGreater(held[gap].std(), .001)
+            for start in (.21,.56,.80):
+                self.assertGreater(clipped[round(start*self.rate):round((start+.07)*self.rate)].std(), .001)
+
+    def test_builder_hold_uses_each_parts_own_chord_on_pickup_and_releases_in_the_break(self):
+        from song_builder_desk import install_scores
+
+        def load(audio):
+            # Two isolated attacks, each with a pickup and a long sung release.
+            install_scores(audio, {"duet": dict(
+                builderNotes=[[.20,.26,60,60,0.,1.], [.60,.68,67,67,0.,1.]],
+                builderEffects=[[.05,.35,.35,0,0,0], [.46,.80,.80,0,0,0]],
+                downbeats=[0.,1.], bpm=240)})
+            return b"duet"
+
+        for rehearsal in (False, True):
+            args = dict(load_score=load, input_signal=self.sung_vowel, rehearsal=rehearsal,
+                        controls={0:(100,50,5,0,0,55,0,80)})
+            normal = self.render(TAL_VOCODER, **args)
+            held = self.render(TAL_VOCODER, midi_hold=True, **args)
+            for start, end in ((.09,.18), (.29,.34), (.49,.58), (.72,.79)):
+                self.assertGreater(held[round(start*self.rate):round(end*self.rate)].std(), .001)
+            for start, end in ((.38,.44), (.84,.97)):
+                np.testing.assert_array_equal(held[round(start*self.rate):round(end*self.rate)], 0)
+            np.testing.assert_array_equal(normal[:round(.18*self.rate)], 0)
+            self.assertGreater(self.level(held,.49,.58,392), self.level(held,.49,.58,261.626))
+
     def test_tal_tied_notes_do_not_restart_the_carrier(self):
         single = [(0,.8,52),(0,.8,59),(0,.8,64)]
         repeated = [(a,b,p) for a,b in [(0,.295),(.30,.8)] for p in (52,59,64)]
@@ -312,6 +417,17 @@ finally:
         for start, end in ((.75,.98), (1.005,1.095)):
             self.assertGreater(self.level(hold, start, end, 261.626), .00025)
         self.assertLess(self.level(hold,.8,.98,440), .00006)
+
+    def test_midi_hold_voices_repeated_notes_as_one_sustain_with_a_live_vocoder(self):
+        def listen(spans):
+            notes = [(a, b, key) for a, b in spans for key in (57, 64)]
+            return self.render(1, score_notes=notes, midi_hold=True)
+
+        held = listen([(.1, .8)])
+        pulsed_score = listen([(.1, .18), (.35, .43), (.6, .68)])
+        np.testing.assert_allclose(pulsed_score, held, atol=1e-6)
+        for hz in (220, 329.63):
+            self.assertGreater(self.level(pulsed_score, .46, .58, hz), .00025)
 
     def test_harmonizers_sing_the_scored_chord_and_preserve_a_single_sibilant(self):
         t = np.arange(round(self.rate*1.5))/self.rate
@@ -397,6 +513,190 @@ finally:
                 self.assertGreater(fundamental + self.level(pcm, start, stop, 2 * hz), .002, key)
         self.assertLess(self.level(pcm, .72, .99, 329.628), .0005)
 
+    def test_harmony_speech_range_revoices_instrumental_octaves_once(self):
+        # A low bass, its octave double, an inner voice and a high synth note.
+        # The singer should produce the same chord as a vocal arrangement.
+        def sing(effect, pitches, register):
+            return self.render(effect, input_signal=self.sung_vowel,
+                               score_notes=[(0, 1, p) for p in pitches],
+                               controls={0: (100, 50, 5, 40, 0, 55, register)})
+        for effect in (CHORD_TUNE, TUNELET):
+            with self.subTest(effect=effect):
+                scored = (28, 40, 56, 83)
+                vocal = sing(effect, (52, 56, 71), 0)
+                self.assertGreater(np.std(vocal[9600:33600]), .005)
+                np.testing.assert_allclose(sing(effect, scored, 1), vocal, atol=2e-6)
+                self.assertGreater(np.std(sing(effect, scored, 0) - vocal), .005)
+                np.testing.assert_allclose(sing(effect, (64, 68, 83), -1), vocal, atol=2e-6)
+
+    def test_score_harmony_keeps_the_written_bass_and_top_when_the_singer_changes_octave(self):
+        # Three successive voicings from the Doin' It Right backing-vocal MIDI.
+        chords = [(44, 54, 58), (44, 54, 59), (46, 54, 61)]
+        notes = [(i*.48, (i+1)*.48, key) for i, chord in enumerate(chords) for key in chord]
+        def score(audio):
+            for start, end, key in notes:
+                audio.call("note", b"chords", start, end, key)
+            audio.call("score", b"chords", 0, None, 0)
+
+        def singer(t):
+            # An octave jump half way through every chord leaves the score alone.
+            high = np.mod(t, .48) > .22
+            phase = 2*np.pi*np.cumsum(np.where(high, 257., 128.5))/self.rate
+            return sum(.08*np.sin(h*phase)/h for h in range(1, 12))
+        for effect in (CHORD_TUNE, TUNELET):
+            with self.subTest(effect=effect):
+                wet = self.render(effect, load_score=score, input_signal=singer,
+                                  harmony_register=2, backing_seconds=2,
+                                  controls={0: (100, 50, 5, 40, 0, 55, 0, 0)})
+                for i, chord in enumerate(chords):
+                    for start, end in ((.12, .215), (.36, .46)):
+                        for key in (chord[0], chord[-1]):
+                            hz = 440*2**((key-69)/12)
+                            level = self.level(wet, i*.48+start, i*.48+end, hz)
+                            self.assertGreater(level, .0005, (effect, i, start, key))
+
+    def test_singer_relative_midi_tracks_a_live_octave_change_against_the_same_score(self):
+        def singer(t):
+            phase = 2*np.pi*(144*t + 147*np.maximum(t-.55, 0))
+            return sum(.075*np.sin(h*phase)/h for h in range(1, 12))
+
+        # The score spans four octaves and doubles C. Near each sung D the
+        # carrier should choose the adjacent C and E and leave out G and dry D.
+        notes = [(0, 1, key) for key in (36, 60, 76, 91)]
+        for effect in (CHORD_TUNE, TUNELET):
+            with self.subTest(effect=effect):
+                wet = self.render(effect, score_notes=notes, input_signal=singer, harmony_register=3,
+                                  controls={0: (100, 50, 5, 40, 0, 55, -2, 0)})
+                for start, end, octave, dry in ((.22, .51, 1, 144), (.76, .98, 2, 291)):
+                    levels = [self.level(wet, start, end, f*octave) for f in (130.813, 164.814)]
+                    self.assertGreater(min(levels), .0007)
+                    self.assertLess(self.level(wet, start, end, dry), max(levels)*.20)
+                    self.assertLess(self.level(wet, start, end, 97.999*octave), min(levels)*.3)
+                silent = self.render(effect, score_notes=[], input_signal=singer, harmony_register=3)
+                np.testing.assert_array_equal(silent, 0)
+
+    def test_singer_relative_midi_resists_a_dominant_second_harmonic(self):
+        # September's sustained vowel has a weak 440 Hz fundamental beneath
+        # a loud second harmonic, with quieter odd harmonics at 1320 and 2200.
+        def vowel(t):
+            phase = 2*np.pi*440*t + .12*np.sin(2*np.pi*5*t)
+            return .09*(.07*np.sin(phase) + np.sin(2*phase) + .13*np.sin(3*phase) + .2*np.sin(5*phase))
+        for effect in (CHORD_TUNE, TUNELET):
+            args = dict(input_signal=vowel, controls={0: (100, 50, 5, 40, 0, 55, 0, 0)})
+            with self.subTest(effect=effect):
+                # Compare the harmonic balance to both possible target octaves
+                # through the same plugin, which can itself emphasize overtones.
+                def spectrum(register, key):
+                    wet = self.render(effect, score_notes=[(0,1,key)], harmony_register=register, **args)
+                    freq, power = signal.welch(wet[11000:44000], fs=self.rate, nperseg=4096,
+                                               scaling="spectrum")
+                    centers = 391.995 * np.arange(1, 7)
+                    return np.array([np.sqrt(power[abs(freq-hz) < max(30, .04*hz)].sum())
+                                     for hz in centers])
+                near = spectrum(3, 43)
+                correct = spectrum(0, 67)
+                octave_error = spectrum(0, 79)
+                self.assertGreater(np.linalg.norm(correct-octave_error), .001)
+                self.assertLess(np.linalg.norm(near-correct), .35*np.linalg.norm(correct-octave_error))
+
+    def test_switching_vocal_midi_does_not_revoice_a_vocoder_carrier(self):
+        args = dict(score_notes=[(0, 1, p) for p in (36, 55, 71)], input_signal=self.sung_vowel)
+        for effect in (TAL_VOCODER, VOCODER_HOLD):
+            with self.subTest(effect=effect):
+                scored = self.render(effect, harmony_register=0, **args)
+                self.assertGreater(np.std(scored[9600:33600]), .002)
+                np.testing.assert_array_equal(self.render(effect, harmony_register=3, **args), scored)
+
+    def test_chord_voicings_keep_initial_unvoiced_consonants(self):
+        rng = np.random.default_rng(92)
+        hiss = signal.sosfilt(signal.butter(4, 6500, fs=self.rate, btype="highpass", output="sos"),
+                              rng.normal(0, .08, round(1.5*self.rate)))
+        for effect in (CHORD_TUNE, TUNELET):
+            for register in (2, 3):
+                with self.subTest(effect=effect, register=register):
+                    wet = self.render(effect, score_notes=[(0, 1, 40)], input_signal=lambda t: hiss,
+                                      harmony_register=register)
+                    original = hiss[8000:13000]
+                    segment = wet[8000:18000]
+                    corr = signal.correlate(segment, original, "valid")
+                    lag = np.argmax(corr)
+                    similarity = corr[lag]/(np.linalg.norm(original)*np.linalg.norm(segment[lag:lag+len(original)]))
+                    self.assertGreater(similarity, .8)
+
+    def test_chorale_tracks_low_sung_vowels_without_dropping_the_voiced_return(self):
+        # A bass and a baritone sing the same scored D4. Energy alone cannot
+        # distinguish a pitched harmony from dry leakage or a doubled hiss.
+        for source_hz in (77, 98, 130):
+            with self.subTest(source_hz=source_hz):
+                def vowel(t):
+                    phase = 2*np.pi*source_hz*t
+                    return sum(.08*np.sin(h*phase)/h for h in range(1, 16))
+                wet = self.render(CHORD_TUNE, input_signal=vowel, score_notes=[(0, 1, 62)])
+                for start in (.18, .36, .54, .72):
+                    target = self.level(wet, start, start+.12, 293.665)
+                    self.assertGreater(target, .001)
+                    self.assertLess(self.level(wet, start, start+.12, source_hz), target/8)
+
+    @unittest.skipUnless(os.environ.get("KARAOKE_TEST_LIVE_DEADLINES"), "provisioned live desk")
+    def test_four_live_chorale_strips_fit_the_default_audio_period(self):
+        self.check_four_strips(CHORD_TUNE)
+
+    @unittest.skipUnless(os.environ.get("KARAOKE_TEST_LIVE_DEADLINES"), "provisioned live desk")
+    def test_four_live_rubber_band_strips_fit_the_default_audio_period(self):
+        self.check_four_strips(RUBBER_CHORD)
+
+    def check_four_strips(self, engine):
+        audio = DeskAudio()
+        self.addCleanup(audio.close)
+        notes = [(start, start+.25, key+shift) for start, shift in
+                 ((0, 0), (.25, 3), (.5, 5), (.75, 2)) for key in (48, 55, 60, 64)]
+        self.load_fixture(audio, b"live", notes, False)
+        audio.prepare_track(np.zeros(2*self.rate, "i2"), None,
+                            dict(start=0, end=1, loop=True, bpm=120))
+        audio.call("launch_at", -1, 0)
+        values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
+        block = 256
+        blocks = 750
+        t = np.arange(block*blocks)/self.rate
+        singers = []
+        for lane, hz in enumerate((87, 110, 147, 196)):
+            audio.call("config", lane, engine, b"live", 0, 4, values)
+            audio.call("harmony_register", lane, 2)
+            if engine == CHORD_TUNE:
+                self.assertTrue(audio.call("chorale_ready", lane))
+            elif engine == RUBBER_CHORD:
+                audio.call("rubber_chord", lane, 80, 4, -2, 15, 18, True)
+            audio.call("live", lane, 1)
+            phase = 2*np.pi*hz*t + .15*np.sin(2*np.pi*5*t)
+            singers.append(sum(.05*np.sin(h*phase)/h for h in range(1, 12)).astype("f4"))
+        audio.call("transport", 0, 1)
+        left, right = np.empty((2, block), "f4")
+        outputs = left.ctypes.data_as(FP), right.ctypes.data_as(FP)
+        costs, levels = [], []
+        for pos in range(0, len(t), block):
+            inputs = (FP*4)(*(s[pos:].ctypes.data_as(FP) for s in singers))
+            start = time.thread_time_ns()
+            audio.call("render", inputs, *outputs, block)
+            costs.append(time.thread_time_ns() - start)
+            levels.append(np.std(left))
+        self.assertGreater(min(levels[20:]), .001)
+        # Charge the callback's CPU work independently of CI scheduler stalls.
+        budget = block/self.rate*1e9
+        self.assertLess(np.percentile(costs[20:], 99.9), budget,
+                        f"four live mics, callback CPU p99.9 vs {budget/1e6:.2f} ms")
+
+    def test_live_singer_sustains_a_tied_note_across_a_backing_loop(self):
+        # A continuous mic sings through a backing wrap. The same MIDI key
+        # is held on both sides. A longer backing provides the reference.
+        args = dict(score_notes=[(0, 1, 64)], input_signal=self.sung_vowel)
+        for effect in (CHORD_TUNE, TUNELET, TAL_VOCODER):
+            with self.subTest(effect=effect):
+                wrapped = self.render(effect, **args)
+                straight = self.render(effect, backing_seconds=2, **args)
+                join = slice(self.rate, self.rate + 2400)
+                self.assertGreater(np.std(straight[join]), .003)
+                np.testing.assert_allclose(wrapped[join], straight[join], atol=2e-5)
+
     def test_chorale_releases_old_notes_through_a_fast_chord_progression(self):
         progression = [(0, .30, (52, 59, 64)), (.30, .56, (55, 62, 67)), (.56, .84, (57, 61, 69))]
         notes = [(start, end, key) for start, end, keys in progression for key in keys]
@@ -429,7 +729,7 @@ finally:
 
     def test_tal_makes_all_three_pitches_from_one_voice(self):
         for rehearsal in (False, True):
-            pcm = self.render(TAL_VOCODER, rehearsal=rehearsal, input_signal=self.sung_vowel)
+            pcm = self.render(TAL_VOCODER, rehearsal=rehearsal, input_signal=self.sung_vowel, midi_hold=True)
             for hz in (293.665, 349.228, 440):
                 self.assertGreater(self.level(pcm, .31, .51, hz), .005)
             self.assertLess(self.level(pcm,.31,.51,187), .001)
@@ -438,12 +738,12 @@ finally:
 
     def test_seeking_into_a_rest_recovers_notes_without_playing_the_attack(self):
         for mode in (TAL_VOCODER, VOCODER_HOLD):
-            pcm = self.render(mode, seek=.3, input_signal=self.sung_vowel)
+            pcm = self.render(mode, seek=.3, input_signal=self.sung_vowel, midi_hold=mode==TAL_VOCODER)
             for hz in (293.665, 349.228, 440):
                 self.assertGreater(self.level(pcm,.06,.21,hz), .00025)
 
     def test_audio_only_carrier_supplies_simultaneous_pitches(self):
-        pcm = self.render(TAL_VOCODER, recorded=True, input_signal=self.sung_vowel)
+        pcm = self.render(TAL_VOCODER, recorded=True, input_signal=self.sung_vowel, midi_hold=True)
         for hz in (293.665, 349.228, 440):
             self.assertGreater(self.level(pcm,.14,.18,hz), .004)
         self.assertGreater(self.level(pcm,.76,.92,261.626), .01)
@@ -534,6 +834,49 @@ finally:
             self.assertLess(abs(np.corrcoef(voice[hiss], wet[hiss])[0,1]), .05)
             self.assertLess(abs(wet[round(.84*self.rate):round(.98*self.rate)]).max(), 2e-5)
 
+    def test_chorale_near_singer_picks_up_a_raspy_live_rap_without_a_dry_bypass(self):
+        t = np.arange(round(self.rate * 1.5)) / self.rate
+        noise = np.random.default_rng(505).normal(size=len(t))
+        rasp = signal.sosfilt(signal.butter(2, (220, 1700), fs=self.rate, btype="bandpass", output="sos"), noise)
+        on = ((.035 < t) & (t < .25)) | ((.32 < t) & (t < .56)) | ((.63 < t) & (t < .83))
+        mic = (.18*rasp + .013*np.sin(2*np.pi*(115*t + 85*t*t))) * on
+        for key in (53, 57):
+            with self.subTest(key=key):
+                wet = self.render(CHORD_TUNE, input_signal=lambda _: mic, harmony_register=3,
+                                  score_notes=[(0, 1, key)])
+                aligned = wet[2048:]
+                lag = round(self.rate/(440*2**((key-69)/12)))
+                for first, last in ((.10, .24), (.39, .55), (.70, .82)):
+                    region = slice(round(first*self.rate), round(last*self.rate))
+                    src, voice = mic[region], aligned[region]
+                    self.assertGreater(np.std(voice), .2*np.std(src))
+                    # A louder dry signal would retain the rasp's low periodicity at both targets.
+                    self.assertGreater(np.corrcoef(voice[lag:], voice[:-lag])[0,1], .45)
+                    self.assertLess(abs(np.corrcoef(src[lag:], src[:-lag])[0,1]), .2)
+                self.assertLess(np.max(abs(wet[self.rate:])), 1e-5)
+
+    def test_chorale_near_singer_keeps_get_low_syllables_audible(self):
+        from audio import decode
+        from library import catalog
+        guide = catalog().get("Get Low", {}).get("guide")
+        if guide is None or not guide.is_file():
+            self.skipTest("Get Low guide available on the provisioned desk")
+        band = signal.butter(3, (90, 1800), fs=self.rate, btype="bandpass", output="sos")
+        def levels(x):
+            body = signal.sosfilt(band, x)
+            frames = np.lib.stride_tricks.sliding_window_view(body, 1920)[::960]
+            return np.sqrt(np.mean(frames**2, axis=1))
+
+        for start in (29.180, 96.026, 101.696, 222.5):
+            with self.subTest(start=start):
+                mic = decode(guide, 1, start=start, seconds=1.5, floating=True)
+                wet = self.render(CHORD_TUNE, input_signal=lambda _: mic, harmony_register=3,
+                                  score_notes=[(0, 1, 55)])
+                dry, tuned = levels(mic[:67200]), levels(wet[2048:2048+67200])
+                active = dry > .025
+                self.assertGreater(active.sum(), 30)
+                self.assertLess(np.mean(tuned[active] < .1*dry[active]), .12)
+
     def test_get_low_spoken_and_shouted_words_follow_a_held_note(self):
         from audio import decode
         from library import catalog
@@ -559,6 +902,35 @@ finally:
             self.assertGreater(active.sum(), 15)
             self.assertGreater(np.mean(periodicity(wet_body)>.5), .64, start)
             self.assertGreater(np.median(periodicity(wet_body))-np.median(periodicity(dry_body)), .3, start)
+
+    def test_release_controls_syllable_tails_even_on_held_and_builder_notes(self):
+        # Keep the MIDI key down while the singer stops. An authored gate extension
+        # must not override the singer's chosen release or add another 110 ms tail.
+        def builder(audio):
+            notes = (C.c_double*6)(0, 1, 65, 65, 0, .7)
+            fx = (C.c_double*6)(0, 1, 1, 0, 0, .110)
+            audio.call("builder_score", b"test", notes, 1, fx, 1, 120, (C.c_double*2)(0, 1), 2)
+            return b"test"
+
+        def with_bass(audio):
+            audio.call("bass_note", b"bass", 0, 1, 43)
+            self.load_fixture(audio, b"bass", [(0,1,65)], False)
+            return b"bass"
+
+        for mode, score in [(1, None), (VOCODER_HOLD, None), (1, builder), (1, with_bass)]:
+            with self.subTest(mode=mode, score=score):
+                tails = []
+                for ms in (0, 5, 100):
+                    samples = self.render(mode, score_notes=[(0,1,65)], load_score=score,
+                                          controls={0:(100,0,5,ms)},
+                                          input_signal=lambda t:self.sung_vowel(t)*(t < .32))
+                    self.assertTrue(np.isfinite(samples).all())
+                    body = samples[7200:14400].std()
+                    self.assertGreater(body, .003)
+                    tails.append(samples[15840:16320].std()/body)
+                self.assertLess(tails[0], .12)
+                self.assertLess(tails[0], .8*tails[1])
+                self.assertGreater(tails[2], 2*tails[1])
 
     def test_vocoder_controls_change_the_signal_on_the_addressed_strip(self):
         def syllables(t):

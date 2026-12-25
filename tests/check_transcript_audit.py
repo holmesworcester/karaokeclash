@@ -5,10 +5,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from transcript_audit import audit, compare
+from transcript_audit import audit, compare, recognition_words
 
 
 class TranscriptComparison(unittest.TestCase):
+    def test_annotations_split_across_real_decoder_rows(self):
+        fragments = ["", " (upbeat", " music)", "turn", "[no", "audio] up", "the audio"]
+        rows = [dict(text=t, offsets={"from": i*100, "to": i*100+90}) for i,t in enumerate(fragments)]
+        self.assertEqual(recognition_words(rows), [[300,390,"turn"],[500,590,"up"],
+                                                   [600,690,"the"],[600,690,"audio"]])
+
     def test_missing_retrigger_and_wrong_chorus(self):
         expected = [[800, 1100, "go", "lead"], [1200, 1450, "home", "lead"],
                     [12800, 13100, "go", "lead"], [13500, 13800, "now", "lead"]]

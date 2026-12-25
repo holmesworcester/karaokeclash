@@ -15,6 +15,8 @@ import wave
 
 import numpy as np
 
+from recording_timing import at_phase, phase_at, read_timing, timing_path
+
 SAMPLE_RATE = 24000
 
 
@@ -26,6 +28,14 @@ def bar_phase(bars, seconds):
 def bar_time(bars, phase):
     i = max(0, min(len(bars) - 2, math.floor(phase)))
     return bars[i] + (phase - i) * (bars[i + 1] - bars[i])
+
+
+def song_phase(song, seconds):
+    return phase_at(song["timing"], seconds) if song.get("timing") else bar_phase(song["bars"], seconds)
+
+
+def song_time(song, phase):
+    return at_phase(song["timing"], phase) if song.get("timing") else bar_time(song["bars"], phase)
 
 
 def catalog(zone_path):
@@ -70,8 +80,9 @@ def saved_lead_words(song):
     return sorted(result, key=lambda w: w["start"])
 
 
-def sections_from_cut(cut):
+def sections_from_cut(cut, timing=None):
     items = []
+    moved = timing and timing["bars"] != cut["bars"]
     words = [w for line in cut.get('lyricLines', []) for w in line]
     for section in cut.get('lyricSections', []):
         first, end = section['first'], section['end']
@@ -81,6 +92,11 @@ def sections_from_cut(cut):
         b = min(round(cut['seconds'] * 1000), section.get('lyricEnd', round(cut['bars'][end] * 1000)))
         if b <= a:
             continue
+        if moved:
+            # A pickup or release can cross a boundary after a bar edit.
+            # Keep the recorded words and section identities on their original clock.
+            first = max(0, math.floor(phase_at(timing, a/1000)))
+            end = min(len(timing["bars"])-1, math.ceil(phase_at(timing, b/1000)))
         sung = [[w, max(a, x)/1000, min(y, b)/1000] for w, x, y in words if x < b and a < y]
         items.append(dict(id=f's-{a}-{b}', label=section['label'], startBar=first,
                           endBar=end, start=a/1000, end=b/1000, words=sung,
@@ -103,8 +119,14 @@ def vocal_score(record, start, seconds):
     lo, hi = round(start * 1000), round((start + seconds) * 1000)
     harmony = [[max(a, lo) - lo, min(b, hi) - lo, notes]
                for a, b, notes in record.get("backingHarmonyMs", []) if a < hi and b > lo]
-    keys = [dict(row, startMs=max(lo, row["startMs"]) - lo, endMs=row["endMs"] - lo)
-            for row in key_timeline(vocal_key_source(record), hi) if row["endMs"] > lo and row["key"]]
+    tuning = vocal_key_source(record)
+    if "keyTimeline" in tuning or tuning.get("keyChanges"):
+        keys = [dict(row, startMs=max(lo, row["startMs"]) - lo, endMs=row["endMs"] - lo)
+                for row in key_timeline(tuning, hi) if row["endMs"] > lo and row["key"]]
+    else:
+        from song_builder_keys import source_keys
+        fallback = tuning.get("key") if tuning.get("keySource") != "detected" else None
+        keys = source_keys(tuning.get("keyDetection", {}), fallback, start, seconds)
     return dict(backingHarmonyMs=harmony, detectedKeys=keys)
 
 
@@ -190,7 +212,7 @@ def _find_stems(root, key, cut):
             roots.append(Path(runtime) / 'assets/chants')
             if key == 'Get Low':
                 guides.append(Path(runtime) / 'mockups/four-mics/media/get-low/guide.m4a')
-        if folder.name != 'Bellissima - Radio Mix':
+        if not (key == 'Bellissima' and folder.name == 'Bellissima - Radio Mix'):
             guides.extend(f / (key + ' - Guide.m4a') for f in roots)
     candidates = {'guide': guides, 'drums': [folder / 'drums.wav']}
     record = _import_vocal_score(imported, imports) if imported else {}
@@ -243,14 +265,51 @@ def _other_leads(zone, key, cut, stems):
     return sheets
 
 
+def lead_lanes(layout):
+    return {"shared": (0,), "duet": (0,3), "trio": (0,3,2)}[layout]
+
+
 def _tracks(zone, version):
     return json.loads((zone / 'assets' / (version['asset'] + '.json')).read_text())['tracks']
+
+
+def section_voice(section, voice_id):
+    words = section.get("wordsByVoice", {}).get(voice_id)
+    if words is None:
+        return section
+    return dict(section, words=words, text=" ".join(w[0] for w in words))
+
+
+def resolved_voices(root, key, cut):
+    if "vocalLeads" in cut:
+        return cut["vocalLeads"]
+    if not re.fullmatch(r"[\w-]+/[\w-]+", key):
+        return []
+    from prepare_vocal_leads import cached_leads, cache_dir, source_files
+    from vocal_leads import cut_voices
+    songs = Path(os.environ.get("KARAOKE_IMPORTS", root/"private/linux-four/songs"))
+    leads = cached_leads(cache_dir(root), songs, key)
+    if not leads and (songs/key.split("/")[0]/"song.json").is_file():
+        try:
+            song, _ = source_files(songs,key)
+        except StopIteration:
+            return []
+        leads = song.get("vocalLeads", {})
+    return cut_voices(leads, cut.get("start",0), cut["seconds"])
 
 
 def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
     zone = Path(zone_path)
     data, cut = _edition(zone, song_id)
-    versions = cut['versions']
+    import backing_midi as bed
+    versions = list(cut['versions'])
+    stems, score = ({}, {}) if vocals_only and arrangement != bed.OPTION else _find_stems(
+        Path(os.environ.get('KARAOKE_DATA', zone.parent.parent)), data.get('key', song_id), cut)
+    guide = bed.guide_path(zone, song_id)
+    if 'drums' in stems and guide.is_file():
+        path = Path(stems['drums']).with_name(bed.SCORE)
+        if path.is_file():
+            versions.append(dict(id=bed.OPTION, label=bed.LABEL, asset=bed.OPTION + '-' + song_id))
     version = next((v for v in versions if v['id'] == (arrangement or 'dettato')), None)
     if version is None:
         if arrangement or not versions:
@@ -276,8 +335,16 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
             if not vocal_only and not drum:
                 by_track[i] = lane['id']
 
-    read_version(version, vocal_only=vocals_only)
-    if not voices:
+    if version['id'] == bed.OPTION:
+        if not vocals_only:
+            parts, percussion = bed.lanes(path, cut.get('start', 0), cut['seconds'])
+        notes = [[a/1000, b/1000, k, v] for a,b,k,v in json.loads(guide.read_bytes())]
+        if notes:
+            voices.append(dict(id='bed-vocals', label='Isolated vocals', notes=notes,
+                               channel=0, bank=0, program=52))
+    else:
+        read_version(version, vocal_only=vocals_only)
+    if not voices and version['id'] != bed.OPTION:
         # An instrumental arrangement can borrow the edition's scored vocal on the same cut clock.
         for alternate_id in ('dettato', 'melody'):
             alternate = next((v for v in versions if v['id'] == alternate_id and v != version), None)
@@ -293,16 +360,26 @@ def load_song(zone_path, song_id, arrangement=None, *, vocals_only=False):
         ids = [by_track[i] for i in p.get('tracks', [p.get('track')]) if i in by_track]
         if ids:
             patterns.append(dict(length=p['length'], hits=p['hits'], instruments=ids))
-    stems, score = ({}, {}) if vocals_only else _find_stems(
-        Path(os.environ.get('KARAOKE_DATA', zone.parent.parent)), data.get('key', song_id), cut)
+    timing = read_timing(timing_path(zone, song_id), cut["seconds"], cut["bars"],
+                         [data.get("key", song_id),cut.get("start",0)])
+    sections = sections_from_cut(cut, timing)
+    root = Path(os.environ.get("KARAOKE_DATA", zone.parent.parent))
+    resolved = resolved_voices(root, data.get("key", song_id), cut)
+    if resolved:
+        for section in sections:
+            a,b = section["start"],section["end"]
+            section["wordsByVoice"] = {
+                v["id"]: [[w,max(a,x),min(b,y)] for w,x,y in v["words"] if x < b and a < y]
+                for v in resolved}
+        voices = [{k:v[k] for k in ("id","label","notes")} for v in resolved] + voices
     if 'guide' in stems:
         for voice in voices:
             voice['sourceAudioLabel'] = 'Recorded vocal guide (may include other singers)'
-    return dict(**score, id=song_id, title=data['title'], artist=data.get('artist', ''), arrangement=version['id'],
+    return dict(**score, timing=timing, id=song_id, title=data['title'], artist=data.get('artist', ''), arrangement=version['id'],
                 arrangements=[dict(id=v['id'], label=v['label']) for v in versions],
-                key=data.get('key', song_id), asset=version['asset'], bars=cut['bars'],
+                key=data.get('key', song_id), asset=version['asset'], bars=timing['bars'] if timing else cut['bars'],
                 firstBar=cut.get('firstBar', 1), seconds=cut['seconds'], cutStart=cut.get('start', 0),
-                parts=parts, voices=voices, percussion=percussion, sections=sections_from_cut(cut), patterns=patterns,
+                parts=parts, voices=voices, percussion=percussion, sections=sections, patterns=patterns,
                 leadWords=lead_words(cut.get("lyricLines", []), cut["seconds"]),
                 otherLeads=_other_leads(zone, data.get("key", song_id), cut, stems),
                 stemStatus={k: k in stems for k in ('guide', 'drums')}, _stems=stems,
@@ -316,30 +393,186 @@ def _find(items, identifier, what):
     raise ValueError(f'Unavailable {what}: {identifier}')
 
 
-def _project(source, song, part, section, pairs):
+def find_section(song, identifier):
+    for section in song['sections']:
+        if section['id'] == identifier:
+            return section
+    from song_builder_passages import match_sections
+    return _find(match_sections(song), identifier, 'lyric section')
+
+
+def choose_chant(draft, option):
+    """Swap only the singer's words and guide. All choices use one carrier score."""
+    binding = {k: option[k] for k in ("sourceSong", "voice", "section")}
+    return dict(draft, parts=[dict(p, **binding) if p.get("chantChoice") else p
+                              for p in draft["parts"]])
+
+
+def chant_passes(song, part, section):
+    """Share the exact placement of each continuous clip between lyrics and test audio."""
+    bars = song["bars"]
+    offset = section["chantOffset"]
+    length = section["end"] - section["start"]
+    period = section["cycleBars"]
+    stop = min(song["seconds"], bars[part["endBar"]])
+    first = part["startBar"]
+    if bars[first] < 0 and first + 1 < part["endBar"]:
+        first += 1
+    for index in range(first, part["endBar"] - period + 1, period):
+        # Never speed up a partial pass to cram it into the tail of a run.
+        start = max(0., bars[index] + offset)
+        following = min(stop, bars[index + period] + offset)
+        if start >= stop or following <= start:
+            continue
+        if following < start + length and not section["fitPeriod"]:
+            raise ValueError("Chant overlaps its next pickup. Extend the period or set overflow = fit_period")
+        if index + period == part["endBar"] and stop < bars[index + period] and start + length > stop:
+            continue
+        yield index, start, min(start + length, following), stop
+
+
+def turn_beat(song, index, beats):
+    timing = song.get("timing")
+    if timing:
+        position = timing["starts"][index] + beats
+        if position >= len(timing["pulses"]):
+            return math.inf  # A partial final pass has no such beat.
+        return timing["pulses"][position]
+    return bar_time(song["bars"], index+beats/4)
+
+
+def _turn_start(song, index, take):
+    bars = song["bars"]
+    if "accentBeats" in take:
+        return turn_beat(song, index, take["accentBeats"]) + take["pickup"]
+    if "accent" in take:
+        return bar_time(bars, index + take["accent"]) + take["pickup"]
+    return bars[index] + take["offset"]
+
+
+def _project(source, song, part, section, pairs, *, clip=True, notes=False):
     """Map the entire phrase from its source bar, including any silence before its entrance."""
-    source_bars, dest_bars = source['bars'], song['bars']
+    if section.get("clips") and "wordOffsets" in section["clips"][0]:
+        pairs = list(pairs)
+        payloads = iter(value for _, _, value in pairs)
+        turns = []
+        for take in section["clips"]:
+            if notes:
+                # Singer mode projects the source melody, which may have
+                # several notes per word and notes outside this singer's turn.
+                lo = take.get("sourceStart", take["start"])
+                speed = take.get("speed", 1.)
+                if "turns" in take:
+                    ranges = [(lo + a*speed, lo + b*speed)
+                              for a, _, b in take["turns"][take["channel"]::2]]
+                else:
+                    ranges = [(lo, take["end"])]
+                offsets = [((max(x,a)-lo)/speed, (min(y,b)-lo)/speed, value)
+                           for x,y in ranges for a,b,value in pairs if a < y and b > x]
+            else:
+                offsets = [(a, b, next(payloads)) for a, b in take["wordOffsets"]]
+            turns.append((take, offsets))
+        stop = min(song["seconds"], song["bars"][part["endBar"]] + part.get("stopOffset", 0))
+        for index in range(part["startBar"], part["endBar"], section["cycleBars"]):
+            for take, offsets in turns:
+                at = _turn_start(song, index, take)
+                for a, b, value in offsets:
+                    x, y = max(0., at + a), min(stop, at + b)
+                    if x < y:
+                        yield x, y, value
+        return
+    if part.get("chantChoice"):
+        pairs = [(max(a,section["start"]), min(b,section["end"]), value)
+                 for a,b,value in pairs if a < section["end"] and b > section["start"]]
+        for _, start, end, stop in chant_passes(song, part, section):
+            scale = (end-start)/(section["end"]-section["start"])
+            for a, b, payload in pairs:
+                x = start + (a-section["start"])*scale
+                y = start + (b-section["start"])*scale
+                if x < stop and y > x:
+                    yield x, min(stop,y) if clip else y, payload
+        return
+    dest_bars = song['bars']
     rate = float(part.get('rate', 1))
     if not math.isfinite(rate) or rate <= 0:
         raise ValueError('Phrase speed must be positive')
     origin = part.get('phraseStartBar', part['startBar']) + float(part.get('offsetBeats', 0))/4
     repeats = part.get('repeat', False)
-    stride = max(1, section['endBar'] - section['startBar']) / rate
-    target_end = min(song['seconds'], dest_bars[part['endBar']])
-    target_start = max(0, dest_bars[part['startBar']])
+    from song_builder_passages import cycle, origin as source_origin
+    stride = cycle(section) / rate
+    # A selected phrase can be fitted inside an explicit loop period.
+    rate *= section.get("fitRate", 1)
+    anchor = source_origin(section)
+    def project(point):
+        phase = song_phase(source, point)
+        value = shift + (phase-anchor) / rate
+        return song_time(song, value)
+    target_end = min(song['seconds'], dest_bars[part['endBar']] + part.get("stopOffset", 0))
+    target_start = max(0, dest_bars[part['startBar']] + part.get("pickup", 0))
     # Keep complete phrases a constant number of musical beats even when tempo varies.
     mapped = [(max(a, section['start']), min(b, section['end']), payload) for a, b, payload in pairs
               if a < section['end'] and b > section['start']]
     shift = origin
-    while shift < part['endBar']:
+    passes = 0
+    while shift < part['endBar'] and ('sourcePasses' not in part or passes < part['sourcePasses']):
+        passes += 1
+        # A first-word fit changes the speed of one uncut clip as a unit.
+        # Use the identical two endpoints for its interior words and notes.
+        fitted = section.get("firstWordFit")
+        if fitted:
+            lo, hi = section["start"], section["end"]
+            base, finish = project(lo), project(hi)
+            scale = (finish-base)/(hi-lo)
         for a, b, payload in mapped:
-            start = max(target_start, bar_time(dest_bars, shift + (bar_phase(source_bars, a)-section['startBar'])/rate))
-            end = min(target_end, bar_time(dest_bars, shift + (bar_phase(source_bars, b)-section['startBar'])/rate))
+            if fitted:
+                start, end = base+(a-lo)*scale, base+(b-lo)*scale
+            else:
+                start, end = project(a), project(b)
+            if clip:
+                start, end = max(target_start, start), min(target_end, end)
             if end > start:
                 yield start, end, payload
         if not repeats or not mapped:
             break
         shift += stride
+
+
+def recorded_phrases(song, sources, parts, mic):
+    """Keep full loop timing separate from the cut so a partial pass plays at normal speed."""
+    for part in parts:
+        if part["mic"] != mic:
+            continue
+        source = sources[part["sourceSong"]]
+        section = find_section(source, part["section"])
+        start, end = section["start"], section["end"]
+        first = max(0., song["bars"][part["startBar"]])
+        last = min(song["seconds"], song["bars"][part["endBar"]])
+        guide = source["_stems"]["guide"]
+        if part.get("chantChoice"):
+            for _, a, b, stop in chant_passes(song, part, section):
+                yield (guide, start + source.get("cutStart", 0), end - start,
+                       a, b, a, min(b, stop))
+            continue
+        if section.get("clips"):
+            # Lock each entrance to the backing. Never stretch an individual
+            # call to make up the difference between two beat grids.
+            last = min(song["seconds"], song["bars"][part["endBar"]] + part.get("stopOffset", 0))
+            for bar in range(part["startBar"], part["endBar"], section["cycleBars"]):
+                for take in section["clips"]:
+                    a = _turn_start(song, bar, take)
+                    duration = take["end"] - take["start"]
+                    b = a + duration
+                    if min(b, last) > max(a, 0):
+                        if "stem" in take:
+                            recording, offset = source["_stems"][take["stem"]], 0.
+                        else:
+                            recording, offset = guide, take["start"] + source.get("cutStart", 0)
+                        yield recording, offset, duration, a, b, max(0, a), min(b, last)
+            continue
+        for a, b, _ in _project(source, song, part, section, [(start, end, None)], clip=False):
+            if a < last and b > first:
+                yield (guide, start + source.get("cutStart", 0), end - start,
+                       a, b, max(a, first), min(b, last))
 
 
 def _carrier_notes(track, lo, hi, hold):
@@ -413,7 +646,8 @@ def _events(song, part, track, windows, changes):
     return events
 
 
-def _echoes(events, delay, bars, edge, lo, hi):
+def _echoes(events, delay, song, edge, lo, hi):
+    bars = song["bars"]
     if not delay:
         return
     step, decay = delay.get('beats', 0)/4, delay.get('decay', 0)
@@ -425,21 +659,17 @@ def _echoes(events, delay, bars, edge, lo, hi):
     cutoff = min(edge, bars[reset]) if reset is not None else edge
     last_onset = min(cutoff, hi)
     for event in events:
-        a, b, gain = bar_phase(bars, event['start']), bar_phase(bars, event['end']), decay
+        a, b, gain = song_phase(song, event['start']), song_phase(song, event['end']), decay
         # Recompute from the recording grid for each tap so echoes follow tempo changes.
-        index = max(1, math.floor((bar_phase(bars, lo)-b)/step) + 1)
+        index = max(1, math.floor((song_phase(song, lo)-b)/step) + 1)
         gain = decay ** index
         while gain >= .02:
-            start = bar_time(bars, a + index*step)
+            start = song_time(song, a + index*step)
             if start >= last_onset:
                 break
-            yield dict(event, start=start, end=min(cutoff, bar_time(bars, b + index*step)), gain=gain, echo=True)
+            yield dict(event, start=start, end=min(cutoff, song_time(song, b + index*step)), gain=gain, echo=True)
             gain *= decay
             index += 1
-
-
-def lead_lanes(layout):
-    return {"shared": (0,), "duet": (0,3), "trio": (0,3,2)}[layout]
 
 
 def _arranged_parts(song, sources, draft, lo, hi, solo=None):
@@ -457,34 +687,51 @@ def _arranged_parts(song, sources, draft, lo, hi, solo=None):
         source = sources.get(part['sourceSong'])
         if source is None:
             raise ValueError('Source recording unavailable')
-        section = _find(source['sections'], part['section'], 'lyric section')
+        section = find_section(source, part['section'])
         voice = _find(source['voices'], part['voice'], 'vocal line')
-        yield part, source, section, voice
+        yield part, source, section_voice(section, voice['id']), voice
 
 
 def _note_events(song, draft, arranged, lo, hi):
     changes = {str(mic): sorted((int(b), float(ms)) for b, ms in edits.items())
                for mic, edits in draft.get('glideByBar', {}).items()}
     for part, source, section, voice in arranged:
-        gates = _project(source, song, part, section, ((a,b,k) for a,b,k,_ in voice['notes']))
         edge = min(song['seconds'], song['bars'][part['endBar']])
-        windows = _gates(gates, part.get('sustainMs', 0)/1000, part.get('mode') == 'hold', edge)
-        if not windows:
-            continue
-        for identifier in dict.fromkeys(part['instruments']):
-            track = _find(song['parts'], identifier, 'instrument')
+        if part.get('mode') == 'singer':
+            projected = _project(source, song, part, section,
+                                 ((a, b, (k, v)) for a, b, k, v in voice['notes'] if v > 0), notes=True)
+            notes = sorted((a, b, k, v) for a, b, (k, v) in projected)
+            tracks = [dict(id=voice['id'], notes=notes)]
+            windows = [(max(0., song['bars'][part['startBar']]), edge)]
+        elif part.get("chantChoice") or (section.get("clips") and "wordOffsets" in section["clips"][0]):
+            # Changing the chant must never retime the carrier or retrigger its envelope.
+            windows = [(max(0., song['bars'][part['startBar']]), edge)]
+            tracks = [_find(song['parts'], identifier, 'instrument') for identifier in dict.fromkeys(part['instruments'])]
+        else:
+            gates = _project(source, song, part, section, ((a,b,k) for a,b,k,_ in voice['notes']))
+            windows = _gates(gates, part.get('sustainMs', 0)/1000, part.get('mode') == 'hold', edge)
+            if not windows:
+                continue
+            tracks = [_find(song['parts'], identifier, 'instrument') for identifier in dict.fromkeys(part['instruments'])]
+        for track in tracks:
             direct = _events(song, part, track, windows, changes.get(str(part['mic']), []))
             yield from (e for e in direct if e['end'] > lo and e['start'] < hi)
-            yield from _echoes(direct, part.get('delay'), song['bars'], edge, lo, hi)
+            yield from _echoes(direct, part.get('delay'), song, edge, lo, hi)
 
 
 def compile_draft(song, sources, draft, *, words_only=False):
     result = dict(events=[], words=[])
     arranged = list(_arranged_parts(song, sources, draft, 0, song['seconds']))
     for part, source, section, _ in arranged:
-        word_spans = [(a, b, w) for w, a, b in section['words']]
-        for a, b, w in _project(source, song, part, section, word_spans):
-            result['words'].append(dict(mic=part['mic'], start=a, end=b, text=w))
+        breaks = set(section.get("lineStarts", ()))
+        word_spans = [(a, b, (w, i)) for i, (w, a, b) in enumerate(section['words'])]
+        for a, b, (w, i) in _project(source, song, part, section, word_spans):
+            word = dict(mic=part['mic'], start=a, end=b, text=w)
+            if section.get("clips") or part.get("chantChoice"):
+                word["anchored"] = True
+            if i in breaks:
+                word["lineStart"] = True
+            result['words'].append(word)
     result['words'].sort(key=lambda e: (e['start'], e['mic']))
     if not words_only:
         result['events'] = sorted(_note_events(song, draft, arranged, 0, song['seconds']),
@@ -513,6 +760,10 @@ def singer_cues(song, score):
 
     cues = []
     for word in score['words']:
+        if word.get("anchored"):
+            # Deliberately sung pickups can precede the first carrier note.
+            cues.append(word)
+            continue
         mic, start, end = word['mic'], word['start'], word['end']
         gaps = rests[mic]
         i = bisect_right(rest_ends[mic], start)
@@ -543,6 +794,7 @@ class _Vox:
             ('fluid_synth_sfload', integer, [ptr, char, integer]),
             ('fluid_synth_program_select', integer, [ptr, integer, integer, integer, integer]),
             ('fluid_synth_noteon', integer, [ptr, integer, integer, integer]),
+            ('fluid_synth_all_sounds_off', integer, [ptr, integer]),
             ('fluid_synth_noteoff', integer, [ptr, integer, integer]),
             ('fluid_synth_write_float', integer, [ptr, integer, ptr, integer, integer, ptr, integer, integer]),
         ]:
@@ -713,7 +965,7 @@ def render_preview(song, sources, draft, first, end, solo, output_path):
 
 
 def render_phrase(song, section_id, voice_id, output_path):
-    section = _find(song['sections'], section_id, 'lyric section')
+    section = find_section(song, section_id)
     voice = _find(song['voices'], voice_id, 'vocal line')
     start, end = section['start'], section['end']
     notes = [dict(start=max(start, a), end=min(end, b), pitch=k, velocity=v,
@@ -760,7 +1012,37 @@ def _written_notes(track):
         raise ValueError('The written MIDI sound is unavailable for this saved part')
 
 
-def _render_written(song, track, start, end, mix):
+def _render_pitched(lib, synth, notes, first, mix, scratch, tail):
+    # Isolate each pitch so a held chord tone never masks another key's note-off.
+    # Keep the patch sounding through the chosen fade instead of stacking its own release.
+    last = first + len(mix)
+    for onset, off, key, velocity in notes:
+        stop = off + tail
+        fade = tail or min(off - onset, round(.002 * SAMPLE_RATE))
+        if lib.fluid_synth_noteon(synth, 0, key, velocity):
+            raise RuntimeError('Written MIDI attack failed')
+        position = onset
+        while position < min(stop, last):
+            # Consume full FluidSynth blocks so the next attack cannot inherit buffered audio.
+            n = min(len(scratch), min(stop, last) - position)
+            block = (n + 63) // 64 * 64
+            if lib.fluid_synth_write_float(synth, block, scratch.ctypes.data, 0, 2, scratch.ctypes.data, 1, 2):
+                raise RuntimeError('Written MIDI render failed')
+            left = max(position, first)
+            right = position + n
+            if right > left:
+                samples = scratch[left-position:n]
+                if right > stop - fade:
+                    samples *= np.minimum(1., (stop - np.arange(left, right)) / fade)[:, None]
+                mix[left-first:right-first] += samples
+            position = right
+        lib.fluid_synth_all_sounds_off(synth, 0)
+        # Drain the internal voice shutdown before starting another key.
+        if lib.fluid_synth_write_float(synth, 256, scratch.ctypes.data, 0, 2, scratch.ctypes.data, 1, 2):
+            raise RuntimeError("Written MIDI reset failed")
+
+
+def _render_written(song, track, start, end, mix, release_ms=0):
     """Render real MIDI velocities, note-offs and drum tails with the recording's soundfont."""
     # Use a separate synth. Original-instrument solos must never change the
     # cached reference waveforms or SF2 program heard on the three singer mics.
@@ -771,11 +1053,15 @@ def _render_written(song, track, start, end, mix):
     last = first + len(mix)
     for bank, program, notes in _written_notes(track):
         events = []
+        tail = 0 if bank == 128 else round(release_ms * SAMPLE_RATE / 1000)
         for a, b, key, velocity in notes:
-            if a < end and b > start and b > a and velocity > 0:
+            if a < end and b + tail / SAMPLE_RATE > start and b > a and velocity > 0:
                 onset = round(a * SAMPLE_RATE)
                 release = max(onset + 1, round(b * SAMPLE_RATE))
-                events.extend(((onset, velocity, key), (release, 0, key)))
+                if bank == 128:
+                    events.extend(((onset, velocity, key), (release, 0, key)))
+                else:
+                    events.append((onset, release, key, velocity))
         if not events:
             continue
         synth = lib.new_fluid_synth(engine.settings)
@@ -786,6 +1072,9 @@ def _render_written(song, track, start, end, mix):
             channel = 9 if bank == 128 else 0
             if font < 0 or lib.fluid_synth_program_select(synth, channel, font, bank, program) != 0:
                 raise ValueError(f'Written MIDI sound unavailable in this soundfont (bank {bank}, program {program})')
+            if bank != 128:
+                _render_pitched(lib, synth, events, first, mix, scratch, tail)
+                continue
             # Render any held pickup before the excerpt so it does not reattack
             # at the selected bar. Bound temporary PCM to a fixed block size.
             position = min(first, min(t for t, _, _ in events))
@@ -810,7 +1099,7 @@ def _render_written(song, track, start, end, mix):
             lib.delete_fluid_synth(synth)
 
 
-def render_original_part(song, kind, identifier, first, output_path):
+def render_original_part(song, kind, identifier, first, output_path, *, release_ms=0):
     """Audition four original bars of a single score part or recorded stem."""
     bars = song['bars']
     start = max(0., bars[first])
@@ -830,14 +1119,14 @@ def render_original_part(song, kind, identifier, first, output_path):
         if kind not in groups:
             raise ValueError('Unknown original part')
         track = _find(song.get(groups[kind], []), identifier, 'original MIDI part')
-        _render_written(song, track, start, end, mix)
+        _render_written(song, track, start, end, mix, release_ms)
     _write(output_path, mix)
 
 
 
 def render_source_phrase(song, section_id, voice_id, output_path):
     """Audition the recording's vocal guide on the same clock as its displayed lyrics."""
-    section = _find(song['sections'], section_id, 'lyric section')
+    section = find_section(song, section_id)
     voice = _find(song['voices'], voice_id, 'vocal line')
     source = song.get('_stems', {}).get('guide')
     if not source or not voice.get('sourceAudioLabel'):

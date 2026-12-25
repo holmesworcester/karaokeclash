@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Install the private editor on this desk's tailnet, alongside existing review pages.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+data=${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}
+runtime=${KARAOKE_RUNTIME:-}
+if [[ -z $runtime ]]; then
+    IFS= read -r runtime < "${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime"
+fi
+mapfile -t config < <(tailscale status --json | python3 -c '
+import sys,json
+s=json.load(sys.stdin)
+print(s["Self"]["DNSName"].rstrip("."))
+print(s["User"][str(s["Self"]["UserID"])]["LoginName"])')
+host=${config[0]:?missing Tailscale host}
+owner=${config[1]:?missing Tailscale identity}
+origin="https://$host:8444"
+path=/karaoke/timing/
+units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$units"
+cat > "$units/karaoke-timing-review.service" <<EOF
+[Unit]
+Description=Karaoke Playground recording timing review
+After=network.target
+[Service]
+WorkingDirectory=$PWD
+Environment="PYTHONPATH=$PWD/linux-four:$runtime/linux-four"
+Environment=OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 "$PWD/linux-four/timing_review.py" --data "$data" --origin "$origin" --owner "$owner" --port 8788
+Restart=on-failure
+UMask=0077
+[Install]
+WantedBy=default.target
+EOF
+systemctl --user daemon-reload
+systemctl --user enable karaoke-timing-review.service
+systemctl --user restart karaoke-timing-review.service
+serve=(tailscale serve --bg --https=8444 --set-path="$path" http://127.0.0.1:8788)
+if ! "${serve[@]}" >/dev/null 2>&1; then
+    sudo -n "${serve[@]}" >/dev/null
+fi
+curl -fsS --retry 4 --retry-all-errors "$origin$path" | cmp - linux-four/timing_review.html
+echo "$origin$path"

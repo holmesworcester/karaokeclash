@@ -1,0 +1,18 @@
+// Black Beatles — Rae Sremmurd feat. Gucci Mane
+list Arps
+  "work it harder" ... "makes us stronger" in studio-stronger-daft-punk-full-40a567 every 2 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 3 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+A leads playlist-rae-sremmurd-feat-gucci-mane-black-beatles--6be806733b7128.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -4 dB

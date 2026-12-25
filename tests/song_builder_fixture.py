@@ -16,7 +16,9 @@ shutil.copyfile("/usr/share/sounds/sf2/TimGM6mb.sf2", zone / "soundfont.sf2")
 edition = root / "private/linux-four/songs/studio-firework"
 audio = edition / "recording"
 audio.mkdir(parents=True)
-(edition / "song.json").write_text(json.dumps({"cuts": [{"id": "full", "audio": "recording"}]}))
+(edition / "song.json").write_text(json.dumps({"cuts": [{"id": "full", "audio": "recording", "keyDetection": {"key":"E major", "sections":[
+    {"startMs":0,"endMs":4000,"key":"E major","confidence":.96},
+    {"startMs":4000,"endMs":9000,"key":"Ab major","confidence":.94}]}}]}))
 rate = 24000
 t = np.arange(8 * rate) / rate
 beat = np.maximum(0, 1 - (t % .25) / .04)
@@ -33,11 +35,12 @@ for manifest in (zone / "songs").glob("*.json"):
         # From 2.5 to 6.5 seconds, Keys repeats the same quarter-second pulses
         # through two consecutive two-bar passages on the recording grid.
         voice["patterns"] = [{"track": 0, "length": 2, "hits": [3, 5]}]
+        voice["groupPatterns"] = [{"tracks": [0, 1], "length": 2, "hits": [3, 5]}]
         cut["versions"].append(dict(voice, id="dettato"))
     manifest.write_text(json.dumps(book))
 
 # A second playable, word-timed recording for cross-library draft/reload checks.
-donor = {"id": "rhythm-donor", "key": "rhythm-donor/full", "title": "Pulse calls", "artist": "Fixture vocalist"}
+donor = {"id": "rhythm-donor", "key": "rhythm-donor/full", "title": "Pulse calls", "artist": "Fixture vocalist", "lists": ["songs", "chants"]}
 book = json.loads((zone / "songs/firework-test.json").read_text())
 book.update(donor)
 for cut in book["cuts"]:

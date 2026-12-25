@@ -8,6 +8,13 @@ struct SingerClock {
     double start, end, bpm, origin, cycle;
     int loop;
     std::vector<double> bars;
+    // Negative counts carry eighth notes. Positive counts preserve old snapshots.
+    int subdivisions = 1;
+    void grid(const double* times, int count) {
+        subdivisions = count < 0 ? 8 : 1;
+        if (count) bars.assign(times, times + std::abs(count));
+        else bars.clear();
+    }
     double position(double elapsed) const {
         double length = end - start;
         if (length <= 0)
@@ -19,16 +26,17 @@ struct SingerClock {
             return (t - origin) * bpm / 240;
         auto i = std::clamp<long>(std::upper_bound(bars.begin(), bars.end(), t) - bars.begin() - 1, 0,
                                   bars.size() - 2);
-        return i + (t - bars[i]) / (bars[i + 1] - bars[i]);
+        return (i + (t - bars[i]) / (bars[i + 1] - bars[i])) / subdivisions;
     }
     double secondsPerBar(double t) const {
         if (bars.size() < 2) return 240 / bpm;
         auto i = std::clamp<long>(std::upper_bound(bars.begin(), bars.end(), t) - bars.begin() - 1, 0, bars.size()-2);
-        return bars[i+1]-bars[i];
+        return (bars[i+1]-bars[i]) * subdivisions;
     }
     double seconds(double bar) const {
         if (bars.size() < 2)
             return origin + bar * 240 / bpm;
+        bar *= subdivisions;
         auto i = std::clamp<long>(long(bar), 0, bars.size() - 2);
         return bars[i] + (bar - i) * (bars[i + 1] - bars[i]);
     }

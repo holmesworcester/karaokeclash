@@ -22,6 +22,25 @@ from song_builder_store import VersionStore
 class ServiceTest(unittest.TestCase):
     song = "firework-test"
 
+    def test_song_page_can_open_and_prepare_matches_during_a_version_write(self):
+        from song_builder import Builder
+        with tempfile.TemporaryDirectory() as folder:
+            app = Builder(os.environ["BUILDER_TEST_ZONE"], Path(folder)/"versions.db")
+            with closing(app.store.connect()) as writer:
+                writer.execute("BEGIN EXCLUSIVE")
+                writer.execute("INSERT INTO favorites VALUES (?)", (self.song,))
+                lead = app.source(self.song)
+                self.assertFalse(next(r["favorite"] for r in app.catalog() if r["id"] == self.song))
+                self.assertTrue(app.chant_match(lead)["parts"])
+                writer.commit()
+                self.assertTrue(next(r["favorite"] for r in app.catalog() if r["id"] == self.song))
+            # A contended optimization must not turn a successful ranking into HTTP 500.
+            with closing(app.prepared.connection()) as cache_writer:
+                cache_writer.execute("BEGIN IMMEDIATE")
+                rows = app.rhythm_candidates(lead, instrument=lead["parts"][0]["id"])
+                self.assertTrue(rows)
+                cache_writer.rollback()
+
     def req(self, path, data=None, *, base=None, **headers):
         host = urlsplit(base or os.environ["BUILDER_TEST_URL"])
         with closing(HTTPConnection(host.hostname, host.port, timeout=60)) as conn:
@@ -97,6 +116,26 @@ class ServiceTest(unittest.TestCase):
                 http.shutdown()
                 serving.join()
 
+    def test_audition_score_is_separate_from_audio_render_workers(self):
+        from song_builder import Builder
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            app = Builder(os.environ["BUILDER_TEST_ZONE"], Path(folder) / "score.db")
+            song = app.source(self.song, "2")
+            sec = next(s for s in song["sections"] if s["words"])
+            voice = next(v for v in song["voices"] if v["label"] == "Backing vocals")
+            part = dict(sourceSong=self.song, section=sec["id"], voice=voice["id"], mic=1,
+                        startBar=sec["startBar"], endBar=sec["endBar"], mode="singer",
+                        instruments=[song["parts"][0]["id"]])
+            draft = dict(song=self.song, arrangement="2", parts=[part])
+            with patch.object(app, "work", side_effect=AssertionError("audio worker requested")):
+                sheet = app.audition_score(draft, part["startBar"], part["endBar"])
+            expected = app.chart_lyrics(draft)
+            self.assertEqual(sheet["words"], expected["words"])
+            self.assertEqual(sheet["rests"], expected["rests"])
+            self.assertTrue(sheet["notes"])
+            self.assertTrue(all(start < end and mic == 1 for start, end, pitch, velocity, mic in sheet["notes"]))
+
     def test_saved_mix_is_seekable_and_lead_sheet_survives_unmarked_bars(self):
         manifest = Path(os.environ["BUILDER_TEST_ZONE"]) / "songs/firework-test.json"
         before = manifest.read_bytes()
@@ -151,6 +190,37 @@ class ServiceTest(unittest.TestCase):
                                        "-f", "s16le", "-ar", "24000", "-ac", "1", "pipe:1"], input=complete)
         self.assertGreaterEqual(len(pcm), round(7.87 * 24000) * 2)
         self.assertTrue(any(pcm[-48000:]))
+
+    def test_keys_are_frozen_per_version_and_correctable_by_passage(self):
+        source = self.req("api/songs/" + self.song)[1]
+        self.assertEqual([r["key"] for r in source["detectedKeys"]], ["E major", "Ab major"])
+        draft = dict(song=self.song, parts=[], name="Detected keys")
+        status, first = self.req("api/versions", draft)
+        self.assertEqual(status, 201)
+        boundary = source["detectedKeys"][1]["startMs"]
+        correction = dict(startMs=boundary, endMs=boundary+623, key="E major")
+        status, second = self.req("api/versions", dict(first, name="Bar-line correction", keyChanges=[correction],
+                                                       keyTimeline=[{"key":"invalid client score"}]))
+        self.assertEqual(status, 201)
+        self.assertEqual(second["keyTimeline"][1], dict(correction, source="edited"))
+        self.assertEqual(second["keyTimeline"][2]["key"], "Ab major")
+        self.assertEqual(first["keyTimeline"], self.req("api/versions/"+first["id"])[1]["keyTimeline"])
+        self.assertEqual(first["keyTimeline"], self.req("api/versions", dict(second,keyChanges=[]))[1]["keyTimeline"])
+        for changes in [[dict(correction,endMs=boundary-1)], [correction,correction], [dict(correction,key="junk")]]:
+            self.assertEqual(self.req("api/versions",dict(first,keyChanges=changes))[0], 400)
+
+    def test_bar_events_preserve_existing_changes_and_start_on_the_recording_grid(self):
+        source = self.req("api/songs/"+self.song)[1]
+        original = dict(song=self.song, arrangement=source["arrangement"],parts=[],name="Bar keys")
+        bars=source["bars"]
+        events=[{"bar":2,"key":"G minor"},{"bar":3,"key":"F major"}]
+        status,v=self.req("api/versions",dict(original,keyEvents=events))
+        self.assertEqual(status,201)
+        edits=[(r["startMs"],r["endMs"],r["key"]) for r in v["keyTimeline"] if r["source"]=="edited"]
+        self.assertEqual(edits,[(round(1000*bars[2]),round(1000*bars[3]),"G minor"),
+                                (round(1000*bars[3]),4000,"F major")])
+        self.assertEqual(v["keyTimeline"][-1]["key"],"Ab major")
+        self.assertEqual(self.req("api/versions",dict(original,keyEvents=events[::-1]))[0],400)
 
     def test_reopen_snapshot_and_duplicate(self):
         code, matches = self.req("api/matches", {"song": self.song})
@@ -313,6 +383,36 @@ class ServiceTest(unittest.TestCase):
             (folder / "complete.json").write_text('{}')
             self.assertIn(source_id, [r["id"] for r in self.req("api/songs")[1]])
             self.assertIn(source_id, [r["song"] for r in self.req("api/rhythm-candidates", {"song": self.song})[1]])
+            request = {"song": self.song}
+            raw = self.req("api/rhythm-candidates", dict(request, preferChants=False))[1]
+            # Simulate a playlist edit without changing either recording or its cached MIDI score.
+            source_file = folder / "source.json"
+            source_file.write_text(json.dumps({"seconds": 8, "track": "Test - The new demo", "manifest": {"lists": ["songs", "chants"]}}))
+            both = self.req("api/rhythm-candidates", request)[1]
+            self.assertTrue(next(r["chant"] for r in both if r["song"] == source_id))
+            self.assertEqual([(r["song"], r["score"]) for r in raw], [(r["song"], r["score"]) for r in both])
+            from song_builder_playlist import FinishedRecordings
+            with tempfile.TemporaryDirectory() as root:
+                records = FinishedRecordings(folder.parent, Path(root) / "midi-zone")
+                playlist = Path(root) / "chord-progressions" / "chants.md"
+                playlist.parent.mkdir()
+                playlist.write_text("# Chants\n- Test - The new demo (Remix)\n")
+                self.assertFalse(next(r["chant"] for r in records.catalog() if r["id"] == source_id))
+                playlist.write_text("# Chants\n- Test - The new demo\n")
+                self.assertTrue(next(r["chant"] for r in records.catalog() if r["id"] == source_id))
+            # Give just the lower-ranked recording membership. The default selection
+            # must change even when the process reuses a stored whole-song ranking.
+            from song_builder import Builder
+            from unittest.mock import patch
+            app = Builder(zone, Path(os.environ["KARAOKE_SONG_BUILDER_DB"]))
+            lead = app.source(self.song)
+            low = raw[-1]["song"]
+            edited = [dict(r, chant=r["id"] == low) for r in app.catalog()]
+            with patch.object(app, "catalog", return_value=edited):
+                self.assertEqual(app.rhythm_candidates(lead, limit=1)[0]["song"], low)
+                self.assertEqual(app.rhythm_candidates(lead, limit=1, prefer_chants=False)[0]["song"], raw[0]["song"])
+            with patch.object(app, "catalog", return_value=[dict(r, chant=False) for r in edited]):
+                self.assertIsNone(app.chant_match(lead))
             score = self.req("api/songs/" + source_id)[1]
             self.assertLessEqual(score["bars"][0], 0)
             self.assertGreaterEqual(score["bars"][-1], score["seconds"])
@@ -363,6 +463,125 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(singalong_estimate(timed_words)["estimate"], 4)
         self.assertIsNone(singalong_estimate(["the", "a", "the", "the"] * 30)["estimate"])
         self.assertIsNone(singalong_estimate(["[Instrumental]"] * 8)["estimate"])
+
+    def test_persistent_matches_and_first_play_audio(self):
+        from song_builder import Builder
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"builder.db"
+            app = Builder(os.environ["BUILDER_TEST_ZONE"], path)
+            lead = app.source(self.song)
+            options = app.same_song_matches(lead,{})
+            self.assertTrue(options)
+            app.prepared.render(lead,options[0])
+            ranked = app.rhythm_candidates(lead)
+            self.assertTrue(ranked)
+            reopened = Builder(app.zone,path)
+            with patch("song_builder.suggest",side_effect=AssertionError("Recalculated saved matches")), \
+                 patch.object(reopened,"_rank_library",side_effect=AssertionError("Re-ranked unchanged catalog")):
+                self.assertEqual(reopened.same_song_matches(lead,{}),options)
+                self.assertEqual(reopened.rhythm_candidates(lead),ranked)
+            chant = app.chant_match(lead)
+            self.assertEqual({p["sourceSong"] for p in chant["parts"]}, {"rhythm-donor"})
+            with patch.object(reopened, "match_lane", side_effect=AssertionError("Rebuilt stored mic matches")):
+                self.assertEqual(reopened.chant_match(lead), chant)
+            _, sources = app.resolve(chant)
+            app.prepared.render(lead, chant, sources)
+            self.assertTrue(reopened.prepared.audio_url(lead, chant))
+            self.assertFalse(reopened.prepared.audio_url(lead, dict(chant, sourceRevisions={"rhythm-donor": "updated"})))
+            stream = reopened.prepared.mix_path(lead,options[0])
+            self.assertGreater(stream.stat().st_size,10000)
+            pcm = subprocess.check_output(["ffmpeg","-v","error","-i",str(stream),"-f","s16le","-ac","1","pipe:1"])
+            self.assertTrue(any(pcm), "prepared whole-song audio is audible")
+            changed = next(r["song"] for r in ranked)
+            entries = [(r["id"],r["revision"] + ("x" if r["id"]==changed else ""))
+                       for r in reopened.catalog() if r["id"]!=lead["id"]]
+            with patch.object(reopened,"profile_cached", wraps=reopened.profile_cached) as profiles:
+                updated = reopened._rank_library(lead["id"],lead["arrangement"],lead["revision"],entries,None,0,None)
+            self.assertEqual([call.args[0] for call in profiles.call_args_list],[changed])
+            self.assertEqual(len({r["id"] for r in updated}),len(updated))
+
+    def test_worker_finishes_before_a_verified_transcript_repair(self):
+        import fcntl
+        import runpy
+        audit = runpy.run_path(str(Path(__file__).resolve().parents[1]/"scripts"/"audit-lyric-markers"))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source_hash = "568e9a626ec75c5b81abc02fe67b5a3792bdb7710fbc23eb4e57772cbe8f47e9"
+            rows = [[["audio"],[[100,400]]],[["no","audio"],[[177000,179430],[179430,181000]]]]
+            for name, data in (("rows",rows),("analysis",{"rows":rows,"lyricTiming":{"method":"Whisper"}}),
+                               ("source",{"sha256":source_hash})):
+                (folder/(name+".json")).write_text(json.dumps(data))
+            repair = audit["repair"]
+            repair(folder)
+            self.assertEqual(json.loads((folder/"rows.json").read_bytes()),rows)
+            (folder/"complete.json").write_text('{"wordCount":3}')
+            with (folder/".lease").open("a") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                repair(folder)
+                self.assertEqual(json.loads((folder/"rows.json").read_bytes()),rows)
+            repair(folder)
+            repair(folder)
+            self.assertEqual(json.loads((folder/"rows.json").read_bytes()),rows[:1])
+            self.assertEqual(json.loads((folder/"analysis.json").read_bytes())["rows"],rows[:1])
+            self.assertEqual(json.loads((folder/"complete.json").read_bytes())["wordCount"],1)
+
+    def test_playlist_word_form_survives_different_whisper_line_breaks(self):
+        from song_builder_playlist import FinishedRecordings
+        hook = "every night the street lights point my way home to you"
+        passages = ["watch the empty road", hook, "the first train passes", hook,
+                    hook, "rain runs down the window", hook]
+        rows = []
+        expected = []
+        t = 1000
+        for i, passage in enumerate(passages):
+            if i == 4:
+                t += 9000   # Instrumental break before the returning chorus.
+            start = t
+            for j, word in enumerate(passage.split()):
+                duration = 350 if j % 3 else 600
+                rows.append([[word], [[t, t + duration]]])
+                t += duration
+                if i == 6 and word == "to":
+                    t += 800   # Final word appears on its own display line.
+            expected.append((passage, start / 1000, t / 1000))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "test"
+            folder.mkdir()
+            analysis = dict(title="Return", bpm=120, downbeats=list(range(0, t//1000+2, 2)),
+                            rows=rows, lyricTiming={"method": "Whisper word-timing estimates"})
+            (folder / "source.json").write_text(json.dumps(dict(seconds=t/1000)))
+            (folder / "analysis.json").write_text(json.dumps(analysis))
+            recordings = FinishedRecordings(root, root)
+            sections = recordings.sections("playlist-test", 1)["sections"]
+            self.assertEqual([s["label"] for s in sections],
+                             ["Verse 1", "Chorus 1", "Verse 2", "Chorus 2", "Chorus 3", "Verse 3", "Chorus 4"])
+            self.assertEqual([(s["text"], s["start"], s["end"]) for s in sections], expected)
+
+            analysis["lyricRegions"] = [dict(kind="bridge", startMs=1000, endMs=t)]
+            (folder / "analysis.json").write_text(json.dumps(analysis))
+            reviewed = recordings.sections("playlist-test", 2)["sections"]
+            self.assertEqual([s["label"] for s in reviewed], ["Bridge 1"])
+
+    def test_complete_section_search_and_word_line_grouping(self):
+        from song_builder import Builder
+        from song_builder_playlist import phrase_rows
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            app=Builder(os.environ["BUILDER_TEST_ZONE"],Path(folder)/"builder.db")
+            entry=next(r for r in app.catalog() if r["id"]==self.song)
+            numerous=[dict(entry,id=str(i)) for i in range(145)]
+            with patch.object(app,"catalog",return_value=numerous), \
+                 patch("song_builder.audio.section_index",return_value=[dict(id="section",label="Chorus",
+                       text="Come home", startBar=0,endBar=4)]):
+                self.assertEqual(len(app.search("come")),145)
+        words=[[[w],[[t,t+200]]] for w,t in zip("come back to me now".split(),[0,220,440,680,2000])]
+        grouped=phrase_rows(words,120)
+        self.assertEqual([row[0] for row in grouped],[["come","back","to","me"],["now"]])
+        self.assertEqual([t for _,ts in grouped for t in ts],[ts[0] for _,ts in words])
+        self.assertEqual(phrase_rows(grouped,120),grouped)
 
     def test_blank_favorites_search_and_validation(self):
         draft = {"song": self.song, "arrangement": "2", "parts": [], "name": "Start empty"}

@@ -9,7 +9,14 @@ import time
 import numpy as np
 
 from audio import CharacterWorker, Hop, LAB, ROOT
+from character_priority import live_priority
 from homer_timbre import HomerTimbre, monitor_delay
+
+
+class LiveCharacterWorker(CharacterWorker):
+    def run(self):
+        with live_priority():
+            super().run()
 
 
 class HomerMonitor:
@@ -51,13 +58,16 @@ class LiveHomer:
         # A request is issued at the end of its 20 ms packet. Reserve time
         # before native playout to return the mic even when inference stalls.
         self.wait = (2 * packets - 1) * .020 - (.001 if packets == 1 else .004)
-        self.requests = deque(maxlen=6)
+        # Once a newer group is available, queued predictions for the old
+        # group cannot make playout. Catch up immediately after a stall.
+        self.requests = deque(maxlen=packets)
         self.results = deque(maxlen=6)
         self.stop_event = threading.Event()
         self.model = HomerMonitor(self, packets, model_delay)
-        self.worker = CharacterWorker(self.model, lane, "homer", epoch, notify, command=command, packets=packets)
+        self.worker = LiveCharacterWorker(self.model, lane, "homer", epoch, notify, command=command, packets=packets)
         self.timings = self.worker.timings
-        self.held = 0
+        self.held = self.converted = 0
+        self.recent = deque(maxlen=50)  # one second of 20 ms playout decisions
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
@@ -110,7 +120,6 @@ class LiveHomer:
                 source = np.ctypeslib.as_array(hop.audio)
                 predicted = monitor.hold(source, response, render=current is None)
                 if current is None:
-                    self.held += 1
                     # The GPU can still be reading this input. Keep its copy immutable.
                     result = Hop.from_buffer_copy(hop)
                     np.ctypeslib.as_array(result.audio)[:] = np.clip(predicted, -1, 1)
@@ -122,8 +131,28 @@ class LiveHomer:
                     n = monitor.step
                     samples[:n] = np.clip(samples[:n] + (last_sample - samples[0]) * (1 - monitor.fade), -1, 1)
                 last_sample, last_held = float(samples[-1]), held
-                self.audio.call("put", self.lane, C.byref(result))
+                if self.audio.call("put", self.lane, C.byref(result)):
+                    self.recent.append(held)
+                    if held:
+                        self.held += 1
+                    else:
+                        self.converted += 1
             self.stop_event.wait(.0006)
+
+    @property
+    def falling_back(self):
+        # Ignore isolated misses. Warn within 100 ms of a sustained stall.
+        return self.recent.count(True) >= 5
+
+    def counts(self):
+        return dict(converted=self.converted, filtered=self.held)
+
+    def status(self):
+        if not self.recent:
+            return "GPU ready · waiting for audio"
+        if self.falling_back:
+            return f"GPU behind · {self.recent.count(True) / len(self.recent):.0%} filtered mic"
+        return f"GPU live · {self.converted} converted · {self.held} filtered"
 
     def stop(self):
         self.stop_event.set()
@@ -138,4 +167,4 @@ def character_worker(audio, lane, voice, epoch, notify, command=None, packets=2)
             command = [LAB / "run-lab", LAB / "gpu/bin/python", Path(__file__).with_name("homer_live.py"),
                        ROOT / "tools/voice_transform", LAB / "framework-rvc", str(packets)]
         return LiveHomer(audio, lane, epoch, notify, command, packets, model_delay)
-    return CharacterWorker(audio, lane, voice, epoch, notify, command=command, packets=packets)
+    return LiveCharacterWorker(audio, lane, voice, epoch, notify, command=command, packets=packets)

@@ -57,6 +57,7 @@ export function createAudience(container) {
         ? ''
         : (lane.assignments.find((a) => a.end > t) || lane.assignments.at(-1))?.title || '';
       if (source !== lane.source.textContent) lane.source.textContent = source;
+      let leadIn = false;
       if (rest) {
         let text = rest.start === 0 ? 'No sung part' : 'Finished';
         if (rest.returns) {
@@ -71,15 +72,16 @@ export function createAudience(container) {
             return i + (at - lane.bars[i]) / (lane.bars[i + 1] - lane.bars[i]);
           };
           const left = Math.max(1, Math.ceil(phase(rest.end) - phase(t) - 1e-8));
+          leadIn = left <= 2;
           text = 'Back in ' + left + (left === 1 ? ' bar' : ' bars');
         }
-        if (lane.countdown !== text) {
+        if (!leadIn && lane.countdown !== text) {
           lane.body.replaceChildren(make('p', 'audience-rest mic-countdown', text));
           lane.countdown = text;
           lane.nodes = [];
           lane.rowIndex = -1;
         }
-        continue;
+        if (!leadIn) continue;
       }
       lane.countdown = null;
       let lo = 0,

@@ -1,0 +1,153 @@
+"""The recordings and arrangements visible in Compose, independent of the play queue."""
+from collections import defaultdict
+from pathlib import Path
+import re
+import tempfile
+
+from desk_catalog import SectionLoop
+from song_builder_store import VersionStore, database_path
+
+
+def normalized(text):
+    return "".join(re.findall(r"\w+", text.casefold()))
+
+
+def source_name(title):
+    return "".join(word[:1].upper() + word[1:] for word in re.findall(r"\w+", title))
+
+
+def original_lines(desk, key):
+    """Yield timed rows and named instrumental passages on the full recording clock."""
+    loops = desk.loops.get(key, {})
+    full = loops.get("full")
+    song = desk.songs[full.source if full else key]
+    start = song.get("start", 0)
+    events = []
+    for lane in song.get("rows", {}).values():
+        for words, spans in lane:
+            if words:
+                events.append((spans[0][0] / 1000 if spans else 0, 1, " ".join(words)))
+    for role, section in loops.items():
+        if role.startswith("section/") and isinstance(section, SectionLoop):
+            events.append((section.begin - start, 0, section.label))
+    for seconds, lyric, text in sorted(events, key=lambda e: e[:2]):
+        stamp = int(max(0, seconds))
+        yield f"{stamp // 60}:{stamp % 60:02}", bool(lyric), text
+
+
+def save_piece(directory, pieces, key, title, text, version=None):
+    """Keep a stable identity across renames, including copies with identical names."""
+    directory.mkdir(parents=True, exist_ok=True)
+    if key is None:
+        stem = re.sub(r"[^\w]+", "-", title.casefold()).strip("-") or "untitled"
+        stem = stem[:50]
+        slug = stem
+        n = 1
+        while "oke:" + slug in pieces or (directory / (slug + ".oke")).exists():
+            n += 1
+            slug = f"{stem}-{n}"
+        key = "oke:" + slug
+    # Reserve a separate folder for edits to imported arrangements.
+    if key.startswith("arr:"):
+        directory = directory / "imported"
+        directory.mkdir(exist_ok=True)
+    filename = key.split(":", 1)[-1] + ".oke"
+    if Path(filename).name != filename:
+        raise ValueError("Invalid arrangement name")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as handle:
+        temp = Path(handle.name)
+        try:
+            handle.write(text)
+            handle.close()
+            temp.replace(directory / filename)
+        finally:
+            temp.unlink(missing_ok=True)
+    pieces[key] = dict(title=title, text=text, version=version)
+    return key
+
+
+class ComposeCatalog:
+    def __init__(self, desk):
+        self.desk = desk
+        self.works = {}
+        self.using = defaultdict(set)
+
+    def refresh(self):
+        d = self.desk
+        self.by_id = {d.recordings.get(k, k): k for k in d.browser_songs}
+        self.by_title = defaultdict(list)
+        for key in d.browser_songs:
+            self.by_title[normalized(d.songs[key]["title"])].append(key)
+        works = {}
+        for rec, options in d.versions.by_song.items():
+            for vid, name, _ in options:
+                meta = d.versions.details.get(vid, {})
+                works["arr:" + vid] = dict(title=name, text=meta.get("text"), version=vid,
+                                           lead=rec, sources=meta.get("sources", [rec]))
+        for key, piece in d.session.get("oke_pieces", {}).items():
+            base = d.versions.details.get(piece.get("version"), {})
+            works[key] = {**base, **piece}
+        self.works = works
+        self.using.clear()
+        rows = {}
+        for key, work in works.items():
+            text = work.get("text") or ""
+            lead = self.by_id.get(work.get("lead"), work.get("lead"))
+            sources = {self.by_id.get(k, k) for k in work.get("sources", [])}
+            if not work.get("version"):
+                for label in re.findall(r"^A leads ([\w-]+)\.full\s*$", text, re.M):
+                    lead = self.resolve(label)
+                for label in re.findall(r'" in ([\w-]+)', text):
+                    sources.add(self.resolve(label))
+            sources.discard(None)
+            if lead:
+                sources.add(lead)
+            work["song"] = lead
+            source = d.songs.get(lead) or d.versions.extra.get(lead, {})
+            words = [text]
+            for song in sources:
+                self.using[song].add(key)
+                s = d.songs.get(song) or d.versions.extra.get(song, {})
+                words.extend((song, s.get("artist", ""), s.get("title", ""), s.get("words", "")))
+            rows[key] = dict(title=work["title"], artist=source.get("title", ""), bpm=source.get("bpm"),
+                             words=" ".join(words), available=(False, False, False))
+        return rows
+
+    def add_lyrics(self, rows):
+        # Reuse the searchable recording sheets already indexed by SongLibrary.
+        for song, keys in self.using.items():
+            if song in rows:
+                for key in keys:
+                    rows[key].terms += " " + rows[song].terms
+
+    def resolve(self, label):
+        if label in self.by_id:
+            return self.by_id[label]
+        candidates = self.by_title.get(normalized(label), ())
+        if len(candidates) == 1:
+            return candidates[0]
+        return None
+
+    def label(self, key):
+        title = self.desk.songs[key]["title"]
+        rec = self.desk.recordings.get(key, key)
+        name = source_name(title)
+        if not rec.startswith("playlist-") and name and self.resolve(name) == key:
+            return name
+        if re.fullmatch(r"[\w-]+", rec):
+            return rec
+        return name
+
+    def text(self, key):
+        if key not in self.works:
+            return f"A leads {self.label(key)}.full\n"
+        work = self.works[key]
+        if work.get("text") is None:
+            # Older Song Builder takes have a score but no authored text. Don't
+            # extract the media or interpret this approximation to play them.
+            from song_builder_desk import _synthesize_oke
+            store = VersionStore(database_path(), read_only=True)
+            draft = store.read(work["version"])
+            sources = store.sources(work["version"], audio=False)
+            work["text"] = _synthesize_oke(draft, sources[draft["song"]], sources)
+        return work["text"]

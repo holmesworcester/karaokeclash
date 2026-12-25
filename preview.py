@@ -25,6 +25,8 @@ def main():
     modes.add_argument("--prepare-carriers", action="store_true", help="transcribe all playable backings")
     modes.add_argument("--audit-carriers", action="store_true", help="compare all carrier scores with their audio")
     modes.add_argument("--add-song", metavar="RECORDING", help="import one recording with the current song recipe")
+    modes.add_argument("--import-oke", type=Path, metavar="FILE", help="add an .oke performance as a saved version")
+    parser.add_argument("--name", help="version name for --import-oke (defaults to the file stem)")
     parser.add_argument("--mode", choices=("scripted", "custom"), default="scripted")
     parser.add_argument("--bars", type=int, choices=(4, 8, 16, 32), default=32)
     parser.add_argument("--notes", default="", help="instructions for custom preparation")
@@ -36,6 +38,7 @@ def main():
     report = args.report.resolve() if args.report else None
     root = args.installation.resolve()
     desk_modules = Path(__file__).resolve().parent / "linux-four"
+    performance = args.import_oke.resolve() if args.import_oke else None
     source = args.add_song
     if source and Path(source).expanduser().is_file():
         source = str(Path(source).expanduser().resolve())
@@ -44,12 +47,20 @@ def main():
     # Add Song starts the importer in a child interpreter.
     os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [*sys.path[:2], os.environ.get("PYTHONPATH")]))
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-    os.environ.setdefault("PIPEWIRE_LATENCY", "64/48000")
+    os.environ.setdefault("PIPEWIRE_LATENCY", f"{os.environ.get('KARAOKE_PERIOD', '256')}/48000")
     os.environ.setdefault("PIPEWIRE_RATE", "1/48000")
     if (root / "karaoke-playground-4").is_file():
         data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
         os.environ.setdefault("KARAOKE_DATA", str(data_home / "karaoke-playground-4"))
 
+    if performance:
+        from oke import save_performance
+        try:
+            saved = save_performance(performance, args.name)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        print(f"Saved {saved['name']} under {saved['song']} ({saved['id']})")
+        return
     if source:
         from import_job import run
         run(source, "", args.bars, args.notes, mode=args.mode)
@@ -59,11 +70,19 @@ def main():
         run(args.workers, args.audit_carriers, report)
         return
 
-    from desk import Desk, Gtk
+    from desk import Desk, GLib, Gtk
+    from session_log import SessionLog
 
     app = Desk()
     present_desk(app)
-    Gtk.main()
+    app.keep_mics_connected()
+    log = SessionLog(app)
+    GLib.timeout_add_seconds(1, log.poll)
+    GLib.timeout_add_seconds(2, app.keep_mics_connected)
+    try:
+        Gtk.main()
+    finally:
+        log.close()
 
 
 if __name__ == "__main__":

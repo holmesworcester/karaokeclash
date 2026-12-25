@@ -21,7 +21,7 @@ from clip_clock import ClipClock, launch_origin
 from desk_audio import DeskAudio as Audio
 from backing_loops import backing_loops, calibrated_catalog, family_key
 from desk_catalog import SectionLoop
-from character_monitor import character_worker
+from character_monitor import LiveHomer, character_worker
 from audio import IDS, PARAMS, VOICES, decode
 from audience import Audience, MIC_NAMES, grid_position, mic_panel, transport_bar
 from playback import catalog, playback_files
@@ -34,18 +34,24 @@ from song_import import SongImport
 from song_builder_store import DEFAULT_VOCAL_MODE, VOCAL_ENGINES, VOCAL_MODES
 import song_builder_desk
 from test_mode import TestMode, VOCAL_SOURCES
+from mic_check import MicCheck
+from section_controls import SectionControls
 from dial import Dial
 from harmony_mix import HarmonyMix, mix_values
 from dj_controls import DjControls
+from number_field import NumberField
 from mic_mix import COMPRESSOR_FIELDS
-from tal_controls import TalControls, TITLES
+from performance_controls import COMP
+from tal_controls import TalControls, TITLES, ROBOT_LEVELS
+from tal_pad import TalPad
 from vocoder_controls import VocoderControls, VOCODER_PARAMS, VOCODER_HINTS, VOCODER_PRESETS
 from midi_map_ui import MidiMap
 from midi_versions import VERSIONS
+from vocal_leads import colour
 from midi_catalog import current_song
 from pane_presets import PanePresets
+from song_voice_presets import LIVE_VOICES, SOUNDS, VOICE_IDS
 from library import lyric_position, position, resolve
-from key_editor import KeyEditor
 from song_key import playback_key, vocal_key_source, vocal_scale_mask
 
 BACKING_MIXES = {"full": "Full", "stripped": "Stripped", "carrier": "MIDI carrier",
@@ -110,6 +116,17 @@ def picker(label, items, select, current, disabled=lambda _: False):
     return b
 
 
+DESK_PARAMS = [
+    *PARAMS[:8],
+    *((PARAMS[8 + idx][0], lo, hi, default) for idx, (_, _, lo, hi, default) in enumerate(COMP)),
+]
+
+MIC_DYNAMICS = (
+    ("gate_db", "Gate", -80, -12, -68, -80, "Noise gate before effects. Raise until the room goes quiet between phrases."),
+    ("limiter_db", "Limiter", -36, 0, -1, 0, "Peak ceiling after mic volume and effects. Lower to cap loud peaks."),
+)
+
+
 def strip(lyrics):
     return dict(
         lyrics=lyrics,
@@ -120,10 +137,13 @@ def strip(lyrics):
         **mix_values({}),
         playback_mode="full",
         midi_version="all",
+        vocal_parts={},
         midi_hold=False,
         test_source="auto",
+        test_level=100,
         muted=False,
         mic_muted=False,
+        mic_solo=False,
         voice=0,
         semitones=3,
         pitch_wet=100,
@@ -131,6 +151,7 @@ def strip(lyrics):
         pulse=False,
         delay=False,
         compressor=True,
+        **{key: default for key, _, _, _, default, _, _ in MIC_DYNAMICS},
         volume=100,
         reverb=0,
         lead=70,
@@ -139,7 +160,7 @@ def strip(lyrics):
         tal_source_level=0,
         tal_params={},
         vocoder=[default for _, _, _, _, default in VOCODER_PARAMS],
-        values=[p[3] for p in PARAMS],
+        values=[p[3] for p in DESK_PARAMS],
     )
 
 
@@ -156,6 +177,7 @@ VOICE_OPTIONS[PITCH_SHIFT] = "Pitch Shift (Rubber Band)"
 VOICE_OPTIONS.update({VOCODER_HOLD: "Vocoder Hold", TAL_VOCODER: "TAL Vocoder"})
 VOICE_OPTIONS.update({key: f"Chord Tune ({label})" for key, label in CHORD_ENGINES.items()})
 SCORE_VOICES = (1, VOCODER_HOLD, TAL_VOCODER, *CHORD_ENGINES)
+VOICE_OPTIONS.update({voice: SOUNDS[key].label for voice, key in LIVE_VOICES.items()})
 
 
 def carrier_id(source, audio):
@@ -173,7 +195,7 @@ def settings():
     result = dict(
         strips=[strip(None) for _ in range(4)],
         presets={},
-        ceiling=-6,
+        ceiling=-1,
         routes=[""] * 6,
     )
     try:
@@ -192,7 +214,7 @@ def settings():
             s.pop("autotune", None)
             s.pop("harmonize", None)
             s.update(mix_values(s))
-            for name, low, high in (("semitones", -12, 12), ("pitch_wet", 0, 100)):
+            for name, low, high in (("semitones", -12, 12), ("pitch_wet", 0, 100), ("test_level", 0, 100)):
                 value = s.get(name)
                 if isinstance(value, (int, float)) and np.isfinite(value):
                     s[name] = max(low, min(high, round(value)))
@@ -202,11 +224,11 @@ def settings():
             ms = s.get("retune_ms", 40)
             s["retune_ms"] = max(0, min(400, ms)) if isinstance(ms, (float, int)) else 40
             s["anchor"] = "autotune" if s["vocal_mode"] != "off" else "natural"
-            if len(s["values"]) != len(PARAMS):
+            if len(s["values"]) != len(DESK_PARAMS):
                 raise ValueError()
             s["values"] = [
                 max(lo, min(hi, float(v)))
-                for (_, lo, hi, _), v in zip(PARAMS, s["values"])
+                for (_, lo, hi, _), v in zip(DESK_PARAMS, s["values"])
             ]
             if s.get("playback_mode") not in BACKING_MIXES:
                 s["playback_mode"] = "stripped" if saved.get("playback_mode") == "stripped" else "full"
@@ -214,7 +236,10 @@ def settings():
                 s.pop("test_source", None)
             if s.get("midi_version") not in VERSIONS:
                 s["midi_version"] = "all"
+            if not isinstance(s.get("vocal_parts"), dict):
+                s["vocal_parts"] = {}
             s["midi_hold"] = s.get("midi_hold") is True
+            s["mic_solo"] = s.get("mic_solo") is True
             knobs = s.get("vocoder")
             defaults = [spec[-1] for spec in VOCODER_PARAMS]
             if isinstance(knobs, list) and len(knobs) == 4:
@@ -237,6 +262,9 @@ def settings():
             s["stereo_width"] = max(0, min(100, width)) if isinstance(width, (int, float)) else 100
             dry = s.get("tal_source_level", 0)
             s["tal_source_level"] = max(0, min(100, dry)) if isinstance(dry, (int, float)) else 0
+            for key, _, lo, hi, default, _, _ in MIC_DYNAMICS:
+                value = s.get(key, default)
+                s[key] = value if isinstance(value, (int, float)) and lo <= value <= hi else default
             lead = s.get("lead", 70)
             s["lead"] = max(0, min(100, lead)) if isinstance(lead, (int, float)) else 70
             saved["strips"][i] = {**strip(s["lyrics"]), **s}
@@ -246,6 +274,8 @@ def settings():
             raise ValueError()
         if not isinstance(saved.get("presets"), dict):
             saved["presets"] = {}
+        if not isinstance(saved.get("splitVocalViews"), dict):
+            saved["splitVocalViews"] = {}
         result.update(saved)
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -295,16 +325,21 @@ class Desk:
         self.preparing_version = None
         self.session = settings()
         self.strips = self.session["strips"]
+        self.scored_mics = {}
         self.audio = Audio()
         self.audio.resources()
         self.audio.import_scores(self.songs)
+        self.recordings, self.playlist_songs = self.audio.zone.scan_library({})
+        self.songs.update(self.playlist_songs)
+        self.library_scan = None
         self.audio.call("buffer", self.session.get("gpu_hops", 4))
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        self.live = [False] * 4
+        self.known_ports = None
         self.workers = [None] * 4
         self.worker_requests = [None] * 4
         self.epochs = [0] * 4
         self.worker_status = [""] * 4
+        self.worker_start = [(0, 0)] * 4
         self.routes = [""] * 6
         self.ports_known = False
         self.loading = None
@@ -336,8 +371,11 @@ class Desk:
         self.source_buttons = {}
         self.mix_controls = {}
         self.midi_controls = []
+        self.vocal_controls = []
         self.preset_controls = []
         self.compressor_controls = []
+        self.dynamics_controls = []
+        self.lane_controls = []
         self.closed = False
         self.dirty = 0
         self.muted = False
@@ -373,13 +411,15 @@ class Desk:
         self.library.browse_song = self.versions.show_song
         self.version_rack = VersionRack(self)
         self.test = TestMode(self)
+        self.check = MicCheck(self)
+        self.sections = SectionControls(self)
         self.window.connect("key-press-event", self.transport_key)
         self.stage.connect("key-press-event", self.transport_key)
         self.mute = Gtk.ToggleButton(label="Mute all")
         self.mute.set_name("master.mute")
         self.mute.set_active(self.session.get("muted", False))
         self.mute.connect("toggled", self.master)
-        self.ceiling = Dial("Output ceiling", -24, -1, -6, -6, " dBFS", performance=True)
+        self.ceiling = Dial("Output ceiling", -24, -1, -1, -1, " dBFS", performance=True)
         self.ceiling.set_name("master.ceiling")
         self.ceiling.set_value(self.session["ceiling"])
         self.ceiling.connect("value-changed", self.master)
@@ -411,13 +451,10 @@ class Desk:
                             (self.room_forward, "Move all panes forward one bar")):
             arrow.get_accessible().set_name(hint)
             arrow.set_tooltip_text(hint + " on the launch grid")
-        self.tempo = Dial("Global tempo", 20, 999, 126, 126, " BPM", step=.1, performance=True,
-                          formatter=lambda bpm: f"{bpm:.1f}".removesuffix(".0") + " BPM")
-        self.tempo.set_size_request(84, 74)
+        self.tempo = NumberField("Global BPM", 20, 999, 126)
         self.tempo.set_name("transport.bpm")
-        self.tempo.set_digits(1)
-        self.tempo.get_accessible().set_name("Global BPM")
-        self.tempo.set_tooltip_text("Tempo for all songs and panes")
+        self.tempo.set_tooltip_text("Tempo for all songs and panes. Drag up or down, or click and type. "
+                                    "Hold Shift for 0.1 BPM steps.")
         saved_bpm = self.session.get("bpm", 126)
         self.tempo.set_value(saved_bpm if isinstance(saved_bpm, (int, float)) else 126)
         self.audio.call("tempo", self.tempo.get_value())
@@ -432,16 +469,16 @@ class Desk:
         if not self.quant.set_active_id(self.session.get("quantization", "cycle")):
             self.quant.set_active_id("cycle")
         self.quant.connect("changed", self.quant_changed)
-        self.key_editor_button = button("Edit song keys…", self.edit_keys, "desk.edit_keys")
-        self.key_editor_button.set_sensitive(False)
         self.jobs = SongImport(self)
-        import_button = Gtk.Expander(label="Add song…")
-        import_button.set_name("library.import")
-        import_button.add(self.jobs)
         self.status = Gtk.Label(xalign=0)
-        arrange(self, outer, header, import_button)
-        self.library.rows.connect("row-selected", lambda _, row: self.versions.show_song(row.key)
-                                  if row and hasattr(row, "key") else None)
+        arrange(self, outer, header)
+        self.library.rows.connect(
+            "row-selected",
+            lambda _, row: (
+                self.versions.show_song(row.key),
+                self.compose_view.show_song(row.key) if hasattr(self, "compose_view") else None,
+            ) if row and hasattr(row, "key") else None,
+        )
         self.notice = Gtk.Label(xalign=0, ellipsize=3)
         self.notice.set_no_show_all(True)
         outer.pack_start(self.notice, False, False, 0)
@@ -452,6 +489,7 @@ class Desk:
         self.midi_map.discover(self.device_dialog)
         self.midi_map.discover(outer)
         GLib.timeout_add_seconds(1, self.refresh_versions)
+        GLib.timeout_add_seconds(15, self.refresh_recordings)
         self.window.show_all()
         self.configure()
         self.version_rack.select()
@@ -464,17 +502,37 @@ class Desk:
         GLib.timeout_add(35, self.tick)
 
     def save(self):
+        if self.closed:
+            return
         if self.dirty:
             GLib.source_remove(self.dirty)
-        self.dirty = GLib.timeout_add(250, self.flush)
+        self.dirty = GLib.timeout_add(250, self.flush_pending)
+
+    def flush_pending(self):
+        self.dirty = 0
+        if not self.closed:
+            self.flush()
+        return False
 
     def flush(self):
-        self.dirty = 0
+        # An explicit save supersedes the timer. A stale callback could
+        # otherwise ask TAL for a scored mic after the engine was freed.
+        if self.dirty:
+            GLib.source_remove(self.dirty)
+            self.dirty = 0
         if hasattr(self, "version_rack"):
             self.version_rack.capture()
         STATE.parent.mkdir(parents=True, exist_ok=True)
         tmp = STATE.with_name(STATE.name + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(self.session, ensure_ascii=False))
+        # Song assignments can be cleared on relaunch. Keep the original
+        # unscored strip in the room and its active sound with its song.
+        strips = list(self.strips)
+        for lane, (key, room) in self.scored_mics.items():
+            self.capture_scored_mic(lane, key)
+            strips[lane] = dict(strips[lane], voice=room["voice"], tal_params=room["params"],
+                                tal_source_level=room["source"],
+                                vocoder=[room["wet"], *strips[lane]["vocoder"][1:]])
+        tmp.write_text(json.dumps(dict(self.session, strips=strips), ensure_ascii=False))
         tmp.replace(STATE)
         return False
 
@@ -483,7 +541,7 @@ class Desk:
         self.audio.zone.bind(self.songs, self.loops)
         self.section_menus = {}
         self.browser_songs = {k:v for k,v in self.loops.items() if not self.songs[k].get("builderVersion")}
-        self.versions.catalog(self.audio.zone, self.browser_songs)
+        self.versions.catalog(self.recordings, self.browser_songs)
         self.refresh_song_browser()
         groups = {family_key(self.songs[group]): group for group in self.loops}
         self.song_families = {
@@ -492,9 +550,14 @@ class Desk:
 
     def refresh_song_browser(self):
         song, item = self.versions.song, self.versions.entry
-        self.library.show_catalog(self.songs, self.browser_songs, self.has_midi, self.versions.extra,
-                                  self.versions.options)
+        extra = dict(self.versions.extra)
+        extra.update(self.compose_view.catalog.refresh())
+        self.library.show_catalog(self.songs, self.browser_songs, self.has_midi, extra)
+        self.compose_view.catalog.add_lyrics(self.library.items)
+        self.library.rows.invalidate_filter()
         self.playlist.refresh()
+        if hasattr(self, "compose_view"):
+            self.compose_view.refresh()
         if song and song in self.library.items:
             self.versions.show_song(song, item)
 
@@ -505,7 +568,41 @@ class Desk:
             self.refresh_song_browser()
         return True
 
+    def refresh_recordings(self):
+        if self.closed:
+            return False
+        if self.library_scan is None:
+            self.library_scan = self.pool.submit(self.audio.zone.scan_library, self.playlist_songs)
+            self.library_scan.add_done_callback(lambda task: GLib.idle_add(self.recordings_ready, task))
+        return True
+
+    def recordings_ready(self, task):
+        self.library_scan = None
+        if self.closed:
+            return False
+        try:
+            recordings, songs = task.result()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.info = f"Recording scan failed · {exc}"
+            return False
+        # Never replace clocks or remove a section under a live mic or pending launch.
+        busy = {strip[field] for strip in self.strips for field in ("anchor", "lyrics")}
+        for target in (self.request, self.selected_mix, self.pending and self.pending["target"]):
+            if target:
+                busy.add(target[0])
+        for key in busy & self.playlist_songs.keys():
+            songs[key] = self.playlist_songs[key]
+        if recordings != self.recordings or songs != self.playlist_songs:
+            for key in self.playlist_songs.keys() - songs.keys():
+                del self.songs[key]
+            self.recordings, self.playlist_songs = recordings, songs
+            self.songs.update(songs)
+            self.refresh_lists()
+        return False
+
     def has_midi(self, key):
+        if self.songs[key].get("playlist"):
+            return True
         score = self.audio.backing_ids.get(key, self.songs[key].get("scoreId", key))
         return self.audio.zone.reference(key, "full") or (score and self.audio.call("has_carrier", score.encode()))
 
@@ -536,6 +633,7 @@ class Desk:
         return anchor if anchor in self.songs else mic["lyrics"]
 
     def assignment_changed(self, slot):
+        self.check.finish()
         key = self.source_key(slot)
         current = self.slot_clocks.get(slot)
         if current and current[0] != key:
@@ -649,11 +747,18 @@ class Desk:
         song = self.songs[loop.source]
         files = playback_files(song)
         path = files[self.strips[slot - 1]["playback_mode"] in DRUM_MIXES]
-        seconds = self.source_seconds if self.ready and path == self.active_path else self.wave_duration(path)
+        if self.ready and path == self.active_path:
+            seconds = self.source_seconds
+        else:
+            seconds = song["end"] if song.get("playlist") else self.wave_duration(path)
         return self.scored_region(self.song_families[key], choice, song, seconds)
 
     def scored_region(self, family, choice, song, seconds):
+        if song.get("playlist"):
+            self.audio.default_model(song)
         region = self.loops[family][choice].region(song, seconds)
+        if choice == "full":
+            region = self.sections.limit(region, seconds)
         reference = self.audio.zone.reference(family, choice)
         if not reference and song["id"] in self.audio.zone.defaults:
             span, default = self.audio.zone.defaults[song["id"]]
@@ -714,6 +819,7 @@ class Desk:
         self.queue_moves((slot,), bars)
 
     def queue_moves(self, slots, bars, loop=None):
+        self.check.finish()
         self.builder_request += 1
         self.sync_launch()
         self.apply_slot_actions()
@@ -779,16 +885,19 @@ class Desk:
     def pane_transport(self, index):
         """Use the pane's own loop while another source supplies the audio."""
         slot = index + 1
-        if not self.ready or (slot == self.playing_slot and
+        current = self.slot_clocks.get(slot)
+        if not self.ready or (slot == self.playing_slot and not self.check.running and
+                              not (current and current[2].after_pickup) and
                               (not self.pending or self.pending["slot"] == slot)):
             return self.backing, self.elapsed(), self.pending
         key = self.source_key(slot)
-        current = self.slot_clocks.get(slot)
         move = self.actions.get(slot)
         if not current or current[0] != key:
             return self.backing, self.elapsed(), self.pending
         clock = current[2]
         now = self.conductor_bar()
+        if clock.after_pickup and now >= clock.after_pickup.origin:
+            clock = clock.after_pickup
         pending = None
         if move and move[0] == key:
             pending = dict(region=move[2].region, boundary=clock.seconds(move[3]),
@@ -805,6 +914,9 @@ class Desk:
             now = current[2] if current and current[0] == key else None
             then = move[2] if move and move[0] == key else None
             edge = move[3] if then else float("inf")
+            if now and now.after_pickup and not then:
+                then = now.after_pickup
+                edge = then.origin
             signature = (now, then, edge, part.get("track"))
             if self.native_panes.get(slot) != signature:
                 self.audio.call("pane_clock", lane, edge, *self.audio.clock_args(now, part.get("track")),
@@ -862,6 +974,7 @@ class Desk:
         self.info = ""
 
     def select_source(self):
+        self.check.finish()
         slot = next(i for i, w in self.source_buttons.items() if w.get_active())
         key = self.source_key(slot)
         backing_slot = slot if key else None
@@ -909,8 +1022,61 @@ class Desk:
         else:
             self.loading = self.pool.submit(decode, path, 2)
 
+    def mic_sound(self, lane):
+        s = self.strips[lane]
+        return dict(voice=s["voice"], params=dict(s["tal_params"]),
+                    wet=s["vocoder"][0], source=s["tal_source_level"])
+
+    def apply_mic_sound(self, lane, sound):
+        self.strips[lane]["voice"] = sound["voice"]
+        self.tal_panels[lane].restore(sound["params"])
+        panel = self.vocoder_panels[lane]
+        panel.controls[0].set_value(sound["wet"])
+        panel.source.set_value(sound["source"])
+
+    def capture_scored_mic(self, lane, key):
+        bank = self.session.setdefault("scored_voices", {}).setdefault(key, {})
+        sound = self.mic_sound(lane)
+        if not self.audio.call("tal_ready", lane):
+            sound["params"] = bank.get(str(lane), {}).get("params", {})
+        bank[str(lane)] = sound
+
+    def scored_mic(self, lane, key=None):
+        """Follow the actual assigned score, leaving explicit room voices alone."""
+        current = self.scored_mics.get(lane)
+        if current:
+            previous, room = current
+            if previous == key:
+                return
+            self.capture_scored_mic(lane, previous)
+            del self.scored_mics[lane]
+            self.apply_mic_sound(lane, room)
+        if not key or (self.version_rack.scope is None and
+                       self.session.get("room_voice_choices", {}).get(str(lane))):
+            return
+        saved = self.session.get("scored_voices", {}).get(key, {}).get(str(lane))
+        if not saved or saved.get("voice") not in VOICE_OPTIONS:
+            if self.version_rack.scope is None and self.strips[lane]["voice"] not in (0, TAL_VOCODER):
+                return
+            wet, source = ROBOT_LEVELS[lane+1]
+            # Recall existing per-recording mix edits from earlier desks.
+            mix = self.session.get("version_sounds", {}).get("original:" + key, {})
+            old = (mix.get(f"mic.{lane+1}.vocoder.0", 100), mix.get(f"mic.{lane+1}.tal_source_level", 0))
+            if old != (100, 0):
+                wet, source = old
+            saved = dict(voice=TAL_VOCODER, params=self.tal_panels[lane].robot_patch(),
+                         wet=wet, source=source)
+        if saved["voice"] == TAL_VOCODER and not self.audio.call("tal_ready", lane):
+            return
+        self.scored_mics[lane] = (key, self.mic_sound(lane))
+        self.apply_mic_sound(lane, saved)
+
+    def release_scored_mics(self):
+        for lane in list(self.scored_mics):
+            self.scored_mic(lane)
+
     def restore_builder_mix(self):
-        baseline = self.session.pop("builder_previous_mix", None)
+        baseline = self.session.get("builder_previous_mix")
         if baseline:
             if "leadVocalMode" in baseline:
                 self.vocal_modes[3].set_active_id(baseline["leadVocalMode"])
@@ -919,8 +1085,44 @@ class Desk:
                     rack.set_control(name, value)
             self.tempo.set_value(baseline["tempo"])
             self.source_buttons[baseline["slot"]].set_active(True)
+            del self.session["builder_previous_mix"]
+
+    def prepare_robot_mixes(self, version, songs, lanes):
+        """Pick the voice before activating the score, keeping room settings separate."""
+        saved = self.session.get("version_robots", {}).get(version, {})
+        mixes = {}
+        for song in songs.values():
+            if not song.get("builderBlends"):
+                continue
+            mic = song["builderMic"]
+            i = mic - 1
+            direct = next(v for v in song["builderBlends"] if v is not None)
+            mixes[mic] = (round(100 * (1 - direct)), 0)
+            if not song.get("builderRobotDefault"):
+                continue
+            previous = saved.get(str(mic), {})
+            if song.get("builderDuetHold"):
+                lanes[i]["midi_hold"] = self.strips[i]["midi_hold"]
+                self.preset_controls[i].set_control("midi_hold", previous.get("midi_hold", True))
+            voice = previous.get("voice", TAL_VOCODER)
+            if voice not in VOICE_OPTIONS:
+                voice = TAL_VOCODER
+            if not self.audio.call("tal_ready", i):
+                if voice == TAL_VOCODER:
+                    song["robotFallback"] = True
+                else:
+                    song["robotVoice"] = voice
+                continue
+            song["robotVoice"] = voice
+            panel = self.tal_panels[i]
+            lanes[i]["tal_params"] = dict(panel.saved)
+            panel.restore(previous.get("params", panel.robot_patch()))
+            if voice == TAL_VOCODER:
+                mixes[mic] = ROBOT_LEVELS[mic]
+        return mixes
 
     def load_built_version(self, version, *, playlist=False, play=False):
+        self.check.finish()
         self.builder_request += 1
         token = self.builder_request
         self.preparing_version = token
@@ -932,23 +1134,30 @@ class Desk:
                 return False
             try:
                 songs = task.result()
+                self.release_scored_mics()
                 self.version_rack.select()
                 self.restore_builder_mix()
                 controls = ("pulse.enabled", "delay.enabled", "reverb", "voice", "midi_version", "mix")
                 take = next(iter(songs.values()))
                 lead_mics = {song["builderMic"] for song in songs.values() if song["builderLead"]}
+                blended = {song["builderMic"] for song in songs.values() if song.get("builderBlends")}
                 lanes = [{key: rack.bindings[key][2]() for key in controls} for rack in self.preset_controls]
-                for mic in lead_mics:
+                for mic in lead_mics | blended:
                     lanes[mic - 1]["vocal_mode"] = self.vocal_modes[mic - 1].get_active_id()
-                    if take.get("leadVocalEngine"):
+                    if mic in lead_mics and take.get("leadVocalEngine"):
                         lanes[mic - 1]["vocal_engine"] = self.vocal_engines[mic - 1].get_active_id()
                 self.session["builder_previous_mix"] = dict(
                     lanes=lanes,
                     tempo=self.tempo.get_value(), slot=next(i for i,w in self.source_buttons.items() if w.get_active()))
+                robot_mixes = self.prepare_robot_mixes(version, songs, lanes)
                 song_builder_desk.activate(self, songs, playlist=playlist, play=self.version_autoplay)
+                self.chant_choice.reset(songs)
                 backing_mics = tuple(s["builderMic"] for s in songs.values() if not s["builderLead"])
                 self.version_rack.select(version, take["performanceControls"], title=take["builderVersionName"],
-                                         backing_mics=backing_mics)
+                                         backing_mics=backing_mics, robot_mixes=robot_mixes)
+                self.take_controls.set_visible(bool(robot_mixes or take["performanceControls"]))
+                if hasattr(self, "compose_view"):
+                    self.compose_view.show_now_playing_version(take)
             except Exception as exc:
                 self.info = "Built song unavailable · " + str(exc)
             self.preparing_version = None
@@ -959,6 +1168,7 @@ class Desk:
         self.songs = calibrated_catalog(catalog())
         self.songs.update(self.builder_songs)
         self.audio.import_scores(self.songs)
+        self.songs.update(self.playlist_songs)
         self.refresh_lists()
         self.configure()
 
@@ -1029,6 +1239,33 @@ class Desk:
         targets.add(self.loop_control(i + 1))
         targets.pack_end(self.source_button(i + 1), False, False, 0)
         box.pack_start(targets, False, False, 0)
+        vocal = Gtk.ComboBoxText()
+        vocal.set_name(f"mic.{i+1}.vocal_part")
+        vocal.get_accessible().set_name("Vocal part")
+        vocal.set_tooltip_text("Choose the sung MIDI for this microphone by lyric colour")
+        split = Gtk.ToggleButton(label="Split lyrics")
+        split.set_name(f"mic.{i+1}.split_vocals")
+        split.set_tooltip_text("Show each lyric colour in its own area for this song")
+        vocal.family = split.family = None
+        vocal.ids = ()
+        def choose_part(widget):
+            if widget.family and widget.get_active_id() is not None:
+                s["vocal_parts"][widget.family] = widget.get_active_id()
+                self.configure()
+                self.save()
+        def choose_layout(widget):
+            if widget.family:
+                self.session.setdefault("splitVocalViews", {})[widget.family] = widget.get_active()
+                self.configure()
+                self.save()
+        vocal.handler = vocal.connect("changed", choose_part)
+        split.handler = split.connect("toggled", choose_layout)
+        self.vocal_controls.append((vocal, split))
+        row = Gtk.Box(spacing=4)
+        for control in (vocal, split):
+            control.set_no_show_all(True)
+            row.pack_start(control, False, False, 0)
+        box.pack_start(row, False, False, 0)
         pairs = [(None, "Unbind panes")] + [
             (j, f"Alternate with {MIC_NAMES[j]}") for j in range(4) if j != i
         ]
@@ -1045,13 +1282,13 @@ class Desk:
 
         controls = Gtk.Box(spacing=5)
         effects = picker(
-            "", lambda: [(v, VOICE_OPTIONS[v]) for v in (0, *SCORE_VOICES, *range(2, len(VOICES)), PITCH_SHIFT)], lambda v: self.voice(i, v),
+            "", lambda: [(v, ("Follow song parts" if v == 1 and self.songs.get(s["lyrics"], {}).get("builderVersion")
+                               else VOICE_OPTIONS[v])) for v in (0, *SCORE_VOICES, *LIVE_VOICES, *range(2, len(VOICES)), PITCH_SHIFT)],
+            lambda v: self.voice(i, v),
             lambda: s["voice"])
         mode.set_name(f"mic.{i+1}.hear_mode")
         pairing.set_name(f"mic.{i+1}.alternate_bars")
         effects.set_name(f"mic.{i+1}.voice")
-        live = button("Live", lambda: self.monitor(i), f"mic.{i+1}.live")
-        live.midi_state = lambda: self.live[i]
         hear = button("Hear", lambda: self.audition(i), f"mic.{i+1}.hear")
         hear.midi_state = lambda: self.audio.call("hearing", i)
         meter = Gtk.LevelBar(min_value=0, max_value=1)
@@ -1085,7 +1322,7 @@ class Desk:
         mix.connect("changed", self.change_mix, i + 1)
         self.mix_controls[i + 1] = mix
         presets.bind("mix", "Backing mix", None, mix.get_active_id, mix.set_active_id)
-        for w in [mode, effects, hear, live, meter, pairing]:
+        for w in [mode, effects, hear, meter, pairing]:
             controls.add(w)
         rack.pack_start(controls, False, False, 0)
         vocals = Gtk.Box(spacing=4)
@@ -1122,6 +1359,9 @@ class Desk:
         retune.connect("value-changed", lambda w: change("retune_ms", round(w.get_value())))
         presets.bind("retune_ms", "Retune time", None, retune.get_value, retune.set_value)
         presets.attach_control("retune_ms", retune)
+        lane_ctl = {"retune_ms": retune, "pulse_dials": [], "delay_dials": []}
+        if hasattr(self, "lane_controls"):
+            self.lane_controls.append(lane_ctl)
         vocals.add(Gtk.Label(label="Retune"))
         vocals.add(retune)
         harmony_mix = HarmonyMix(self, i, presets)
@@ -1144,6 +1384,7 @@ class Desk:
             control.connect("value-changed", lambda w, k=key: change(k, round(w.get_value())))
             presets.bind(key, label, "pitch_shift", control.get_value, control.set_value, group_label="Pitch Shift")
             presets.attach_control(key, control)
+            lane_ctl[key] = control
             pitch.add(Gtk.Label(label=label))
             pitch.pack_start(control, True, True, 0)
         preserve = Gtk.CheckButton(label="Preserve formants")
@@ -1153,6 +1394,7 @@ class Desk:
         presets.bind("preserve_formants", "Preserve formants", "pitch_shift",
                      preserve.get_active, preserve.set_active, group_label="Pitch Shift")
         presets.attach_control("preserve_formants", preserve)
+        lane_ctl["preserve_formants"] = preserve
         pitch.add(preserve)
         pitch.show_all()
         pitch.set_no_show_all(True)
@@ -1188,13 +1430,17 @@ class Desk:
             if effect == "compressor":
                 compression["enabled"] = toggle
                 toggle.set_name(f"mic.{i + 1}.compressor.enabled")
+            elif effect == "pulse":
+                lane_ctl["pulse_enabled"] = toggle
+            elif effect == "delay":
+                lane_ctl["delay_enabled"] = toggle
             toggle.set_active(s[effect])
             toggle.connect("toggled", lambda b, k=effect: change(k, b.get_active()))
             presets.bind(effect + ".enabled", "Enabled", effect, toggle.get_active, toggle.set_active,
                          group_label=tab)
             knobs.attach(toggle, 0, group * 2, 1, 2)
             for pos, j in enumerate(parameters):
-                name, lo, hi, default = PARAMS[j]
+                name, lo, hi, default = DESK_PARAMS[j]
                 value = Dial(
                     f"{MIC_NAMES[i]} {name}", lo, hi, s["values"][j], default, units[j]
                 )
@@ -1203,6 +1449,10 @@ class Desk:
                     key = COMPRESSOR_FIELDS[j - 8][0]
                     compression[key] = value
                     value.set_name(f"mic.{i + 1}.compressor.{key}")
+                elif effect == "pulse":
+                    lane_ctl["pulse_dials"].append((name, value))
+                elif effect == "delay":
+                    lane_ctl["delay_dials"].append((name, value))
 
                 def adjusted(w, n=j):
                     s["values"][n] = w.get_value()
@@ -1222,12 +1472,27 @@ class Desk:
                 )
                 knobs.attach(caption, pos + 1, group * 2, 1, 1)
                 knobs.attach(value, pos + 1, group * 2 + 1, 1, 1)
+        dynamics = {}
+        if hasattr(self, "dynamics_controls"):
+            self.dynamics_controls.append(dynamics)
+        for column, (key, label, lo, hi, default, off, hint) in enumerate(MIC_DYNAMICS, 4):
+            dial = Dial(f"{MIC_NAMES[i]} {label}", lo, hi, s[key], default, " dB",
+                        formatter=lambda v, off=off: "Off" if v == off else f"{v:.0f} dB")
+            dial.set_tooltip_text(hint + " Independent of Comp. Double-click to reset to default.")
+            dial.connect("value-changed", lambda w, k=key: change(k, w.get_value()))
+            dynamics[key] = dial
+            presets.bind(key, label, "dynamics", dial.get_value, dial.set_value)
+            presets.attach_control(key, dial)
+            knobs.attach(Gtk.Label(label=label), column, 2, 1, 1)
+            knobs.attach(dial, column, 3, 1, 1)
         room = Dial(f"{MIC_NAMES[i]} room reverb", 0, 65, s["reverb"], 0, "%")
         room.connect("value-changed", lambda w: change("reverb", round(w.get_value())))
+        lane_ctl["reverb"] = room
         knobs.attach(Gtk.Label(label="Reverb"), 6, 0, 1, 1)
         knobs.attach(room, 6, 1, 1, 1)
         lead = Dial(f"{MIC_NAMES[i]} vocal lead", 0, 100, s["lead"], 70, "%")
-        lead.set_tooltip_text("Level of the scored vocal melody in the vocoder carrier, when available")
+        lead.set_tooltip_text("Level of the extra scored melody. TAL plays this line at full strength "
+                              "above 0%. Set to 0% to remove it.")
         lead.connect("value-changed", lambda w: change("lead", round(w.get_value())))
         knobs.attach(Gtk.Label(label="Lead"), 6, 2, 1, 1)
         knobs.attach(lead, 6, 3, 1, 1)
@@ -1240,6 +1505,8 @@ class Desk:
         playback = Gtk.Box(spacing=5)
         playback.add(self.test.buttons[i])
         playback.add(self.test.sources[i])
+        playback.add(Gtk.Label(label="Test level"))
+        playback.add(self.test.levels[i])
         playback.add(mix)
         mappings = self.session.get("midi_mappings", {})
         tal = TalControls(self.audio, i, self.strips[i]["tal_params"], self.save, mappings)
@@ -1252,11 +1519,30 @@ class Desk:
             if widget:
                 presets.attach_control(key, widget)
         tal.bind_control = tal_binding
+        tal.pad = TalPad(MIC_NAMES[i])
+        rack.pack_start(tal.pad, False, False, 0)
+        rack.reorder_child(tal.pad, 1)
+        playback_position = len(rack.get_children())
+        rack.pack_start(playback, False, False, 0)
+
+        def show_pad(*_):
+            if not tal.params:
+                return
+            if not tal.pad.axes:
+                tal.pad.bind({tal.params[j].name: dial for j, dial in tal.sliders.items()}, vocoder)
+            tal.pad.show()
+            rack.reorder_child(playback, 2)
+
+        def hide_pad(*_):
+            tal.pad.hide()
+            rack.reorder_child(playback, playback_position)
+
+        tal.connect_after("show", show_pad)
+        tal.connect("hide", hide_pad)
         tal.set_no_show_all(True)
         self.tal_panels.append(tal)
         playback.add(vocoder.menu)
         playback.pack_start(status, True, True, 0)
-        rack.pack_start(playback, False, False, 0)
         arrangement = Gtk.Box(spacing=6)
         arrangement.add(Gtk.Label(label="MIDI"))
         arrangement.add(midi)
@@ -1269,13 +1555,13 @@ class Desk:
                      tal.restore, group_label="TAL Vocoder")
         for index, param in enumerate(tal.params):
             name = param.name.decode()
-            if name.startswith("MIDI CC "):
+            if index in tal.fixed or name.startswith("MIDI CC "):
                 continue
             tal_binding(index)
         if any(k.startswith(f"mic.{i+1}.tal.") for k in mappings):
             tal.build()
         presets.open()
-        self.cells.append((lyrics, anchor, effects, live, hear, meter, status))
+        self.cells.append((lyrics, anchor, effects, hear, meter, status))
         return box
 
     def set_song_assignment(self, lane, field, value):
@@ -1287,11 +1573,16 @@ class Desk:
             self.playlist.remember_assignment(lane, field, value)
 
     def load_playlist_item(self, item, play):
+        self.check.finish(resume=False)
+        self.sections.reset()
+        self.chant_choice.reset()
+        self.take_controls.hide()
         # A playlist change starts a new performance from its downbeat. Discard
         # outstanding section launches and decodes on the outgoing song clock.
         self.builder_request += 1
         self.preparing_version = None
         self.audio.call("transport", 0, False)
+        self.release_scored_mics()
         self.version_rack.select()
         self.restore_builder_mix()
         self.cancel_launch()
@@ -1330,41 +1621,11 @@ class Desk:
             self.resume_playing = play and self.open_audio()
             for slot in self.source_buttons:
                 self.assignment_changed(slot)
+            if hasattr(self, "compose_view"):
+                self.compose_view.show_now_playing(key)
         elif item:
             self.info = "Unavailable · " + item["label"]
         self.refresh_loop_controls()
-
-    def edit_keys(self):
-        clip = self.backing
-        if not self.ready or not clip or clip.get("id") not in self.songs:
-            return
-        song = self.songs[clip["id"]]
-        if song.get("builderVersion") or not song.get("carrierBacking"):
-            return
-        audio = song["carrierBacking"]
-        playhead = clip["start"] + position(clip, self.elapsed())
-        try:
-            duration_ms = round(self.wave_duration(audio) * 1000)
-            if duration_ms < 1:
-                return
-            dialog = KeyEditor(self.window, song, duration_ms, round(playhead * 1000))
-        except (OSError, ValueError, wave.Error) as exc:
-            self.info = str(exc)
-            return
-        try:
-            while dialog.run() == Gtk.ResponseType.OK:
-                try:
-                    edits = dialog.apply()
-                except (ValueError, OSError) as exc:
-                    dialog.message.set_text(str(exc))
-                    continue
-                song["keyChanges"][:] = edits
-                for entry in self.songs.values():
-                    if entry.get("keyChangeBacking", entry.get("carrierBacking")) == dialog.audio:
-                        entry["keyChanges"][:] = edits
-                break
-        finally:
-            dialog.destroy()
 
     def tuning_key(self, lane):
         source = resolve(self.strips, lane)
@@ -1393,9 +1654,37 @@ class Desk:
         flags = (int(strip["pulse"]) | int(strip["delay"]) << 1 |
                  int(strip["compressor"]) << 2 | int(strip["midi_hold"]) << 3 |
                  int(strip["vocal_engine"] == "rubberband") << 4)
-        self.audio.call("config", lane, strip["voice"], carrier.encode(), mask, flags,
+        self.audio.call("mic_dynamics", lane, strip["gate_db"], strip["limiter_db"])
+        song = self.songs.get(strip["lyrics"], {})
+        voice = strip["voice"]
+        if song.get("builderGlobalVoice"):
+            voice = VOICE_IDS[song["builderGlobalVoice"]]
+        audio_carrier = carrier
+        if voice in LIVE_VOICES and song.get("builderLead") and carrier == song.get("scoreId"):
+            audio_carrier = ""
+        self.audio.call("config", lane, voice, audio_carrier.encode(), mask, flags,
                         (C.c_float * 14)(*strip["values"]))
         self.tuning[lane] = (carrier, key)
+
+    def vocal_choice(self, i, carrier_song, lyric_song):
+        vocal, split = self.vocal_controls[i]
+        ids = tuple(carrier_song.get("vocalLeads", {}))
+        vocal.family = family_key(carrier_song) if ids else None
+        preferred = self.strips[i].get("vocal_parts", {}).get(vocal.family)
+        with vocal.handler_block(vocal.handler):
+            if ids != vocal.ids:
+                vocal.remove_all()
+                vocal.append("", "Arrangement")
+                for n, ident in enumerate(ids):
+                    vocal.append(ident, colour(n)[0])
+                vocal.ids = ids
+            vocal.set_active_id(preferred if preferred in ids else "")
+        vocal.set_visible(bool(ids))
+        split.family = family_key(lyric_song) if lyric_song and lyric_song.get("vocalLeads") else None
+        with split.handler_block(split.handler):
+            split.set_active(bool(self.session.get("splitVocalViews", {}).get(split.family)))
+        split.set_visible(bool(split.family))
+        return self.audio.voice_slots.get(preferred) if preferred in ids else None
 
     def show_midi_choices(self, lane, carrier, leader):
         if self.ready and carrier in self.songs:
@@ -1414,7 +1703,7 @@ class Desk:
                         midi.append(key, label)
                     midi.options = options
                 midi.set_active_id(selected)
-        midi.set_sensitive(len(options) > 1)
+        midi.set_sensitive(len(options) > 1 and not self.vocal_controls[lane][0].get_active_id())
 
     def show_vocoder_controls(self, lane):
         strip = self.strips[lane]
@@ -1435,8 +1724,18 @@ class Desk:
                 self.audio.default_model(self.songs[carrier])
             score_id = self.songs.get(carrier, {}).get("scoreId", carrier)
             loaded_id = self.audio.backing_ids.get(carrier, score_id)
-            self.audio.call("midi_version", i, list(VERSIONS).index(s["midi_version"]))
+            pair = self.bar_pairs.get(i)
+            lyrics_key = pair["lyrics"] if pair else s["lyrics"]
+            part_slot = self.vocal_choice(i, carrier_song, self.songs.get(lyrics_key))
+            midi_slot = part_slot or list(VERSIONS).index(s["midi_version"])
+            self.audio.call("midi_version", i, midi_slot)
             has_carrier = self.audio.call("has_carrier", loaded_id.encode())
+            if i < 3 and not self.session.get("builder_previous_mix"):
+                # A carrier can be registered with an empty arrangement. TAL
+                # needs pitched notes on the selected MIDI track to sing.
+                scored = (has_carrier and not carrier_song.get("builderVersion") and
+                          self.audio.call("export_notes", loaded_id.encode(), midi_slot, None, 0))
+                self.scored_mic(i, carrier if scored else None)
             display_key = carrier if carrier in self.audio.backing_ids else score_id
             self.carrier_names.append(display_key if has_carrier else None)
             # Imported full-length scores carry recording timestamps. Repeating
@@ -1502,7 +1801,28 @@ class Desk:
                         else "The TAL wet return is silent until a score is assigned.")
                 if not self.audio.call("tal_ready", i):
                     hint = "The TAL wet return is silent. Run scripts/install-tal-vst3 and reopen the desk."
+            patch = LIVE_VOICES.get(s["voice"])
+            own_song = self.songs.get(s["lyrics"], {})
+            global_patch = own_song.get("builderGlobalVoice")
+            fx.set_sensitive(not global_patch)
+            if global_patch:
+                fx.set_label("Song · " + SOUNDS[global_patch].label)
+                hint = "This saved version uses one voice for the song."
+            elif patch:
+                hint = SOUNDS[patch].source + (" · Assigned score" if has_carrier and
+                        not own_song.get("builderLead") else " · C3 audition pitch without a score")
+            elif s["voice"] == 1 and own_song.get("builderVersion"):
+                names = list(dict.fromkeys(own_song.get("builderPresets", [])))
+                fx.set_label(SOUNDS[names[0]].label if len(names) == 1 else "Follow song parts")
+                hint = "Saved part voices: " + ", ".join(SOUNDS[name].label for name in names)
             fx.set_tooltip_text(hint)
+        self.version_rack.refresh_robots()
+        if hasattr(self, "chains_view"):
+            sig = tuple((s["voice"], s["vocal_mode"], s["vocal_engine"]) for s in self.strips)
+            if sig != getattr(self, "_chain_voice_sig", None):
+                self._chain_voice_sig = sig
+                for i, chain in enumerate(self.chains_view.mic_chains):
+                    chain.rebuild()
 
     def master(self, *_):
         self.muted = self.mute.get_active()
@@ -1527,7 +1847,8 @@ class Desk:
             bed = task.result() if task else None
             seconds = len(bed) / 96000 if task else self.source_seconds
             region = self.scored_region(family, choice, song, seconds)
-            if self.playlist.current and choice == "full":
+            if self.playlist.current and choice == "full" and not (
+                    self.sections.window_span and self.sections.version == region.get("builderVersion")):
                 region["loop"] = False
             if not self.audio.prepare_track(bed, None, region):
                 raise ValueError("Backing contains no audio in this cut")
@@ -1568,7 +1889,7 @@ class Desk:
             if self.ready:
                 outgoing = boundary / 48000 if boundary >= 0 else self.elapsed()
                 region["turn_offset"] = transport_bar(self.backing, outgoing) - transport_bar(region, pos)
-            clock = ClipClock(region, edge - ClipClock(region).bar(pos))
+            clock = self.sections.clock(region, edge - ClipClock(region).bar(pos))
             if seek is not None:
                 pos = min(seek, length)
             self.audio.call("stage_lane", slot - 1)
@@ -1593,6 +1914,23 @@ class Desk:
         self.audio.call("backing_enabled", False)
         self.backing_slot = None
         self.info = message
+
+    def stage_clocks(self, clock, panes, position):
+        if not self.audio.prepare_track(None, None, clock.region):
+            raise ValueError("This backing has no playable bars")
+        self.slot_clocks = panes
+        self.master_clock, self.backing = clock, clock.region
+        self.duration = self.backing["end"] - self.backing["start"]
+        self.updating = True
+        self.seek.set_range(0, self.duration)
+        self.updating = False
+        self.audio.call("stage_lane", self.playing_slot - 1)
+        self.audio.call("stage_backing_enabled", self.backing_slot is not None)
+        mode = self.selected_mix[2]
+        self.audio.call("stage_backing_mix", mode != "carrier", mode in MIDI_MIXES)
+        self.audio.call("stage_clock", *self.audio.clock_args(clock))
+        self.audio.call("launch_at", -1, round(position*48000))
+        self.update_pane_audio()
 
     def sync_launch(self):
         p = self.pending
@@ -1620,12 +1958,31 @@ class Desk:
         try:
             self.audio.open()
             if not self.ports_known:
+                for lane in range(4):
+                    self.audio.call("live", lane, 1)
                 self.autoroute()
                 self.refresh_devices()
             return True
         except RuntimeError as error:
             self.info = str(error)
             return False
+
+    def keep_mics_connected(self):
+        """Open the audio with the desk, and again whenever an interface appears."""
+        if self.closed:
+            return False
+        if not self.audio.opened and self.open_audio():
+            self.info = ""
+        if self.audio.opened and not self.audio.call("status", 2):
+            ports = self.audio.ports(True), self.audio.ports(False)
+            if ports != self.known_ports:
+                self.autoroute()
+                self.refresh_devices()
+            self.known_ports = ports
+        return True
+
+    def mic_connected(self, lane):
+        return self.audio.opened and bool(self.routes[lane])
 
     def autoroute(self):
         self.ports_known = True
@@ -1637,12 +1994,18 @@ class Desk:
                 if re.search(r"motu|\bM4\b", p, re.I)
                 and "monitor" not in p.lower().split(":")[-1]
             ]
+            if motu and all(re.search(r"\d+$", p.rpartition(":")[2]) for p in motu):
+                motu.sort(key=lambda p: (p.rpartition(":")[0], int(re.search(r"\d+$", p.rpartition(":")[2])[0])))
             choices = motu if cap else (default_output_ports(ports) or motu)
             for i in range(4 if cap else 2):
                 idx = i if cap else i + 4
                 preferred = self.session["routes"][idx]
                 fallback = choices[i] if i < len(choices) else ""
-                name = preferred if preferred in ports else fallback
+                # A device that comes back takes its place again. Others appearing
+                # during a song leave a working or briefly missing route alone.
+                name = preferred if preferred in ports else self.routes[idx] or fallback
+                if name not in ports:
+                    continue
                 if preferred is not None and name:
                     self.route(idx, name, remember=False)
 
@@ -1756,6 +2119,14 @@ class Desk:
         return d
 
     def transport_key(self, window, event):
+        if (event.state & Gtk.accelerator_get_default_mod_mask() == Gdk.ModifierType.CONTROL_MASK
+                and not isinstance(window.get_focus(), (Gtk.Editable, Gtk.TextView)) and self.sections.get_visible()
+                and not self.check.running and self.sections.available()):
+            control = {Gdk.KEY_Left: self.sections.previous, Gdk.KEY_Right: self.sections.next,
+                       Gdk.KEY_l: self.sections.loop, Gdk.KEY_L: self.sections.loop}.get(event.keyval)
+            if control is not None:
+                control.clicked()
+                return True
         if window is self.window and event.keyval == Gdk.KEY_F11:
             if window.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
                 window.unfullscreen()
@@ -1767,7 +2138,12 @@ class Desk:
             toggle = self.midi_map.toggle
             toggle.set_active(not toggle.get_active())
             return True
-        if (event.keyval != Gdk.KEY_space or isinstance(window.get_focus(), Gtk.Editable)
+        if (window is self.window and event.keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab)
+                and not (event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK))
+                and hasattr(self, "set_screen")):
+            self.set_screen("compose" if getattr(self, "current_screen", "audio") == "audio" else "audio")
+            return True
+        if (event.keyval != Gdk.KEY_space or isinstance(window.get_focus(), (Gtk.Editable, Gtk.TextView))
                 or event.state & Gtk.accelerator_get_default_mod_mask()):
             return False
         self.play_pause()
@@ -1776,6 +2152,9 @@ class Desk:
     def play_pause(self):
         if self.preparing_version is not None and self.preparing_version == self.builder_request:
             self.version_autoplay = not self.version_autoplay
+            return
+        if (self.current_screen == "compose" and not self.audio.call("playing")
+                and self.compose_view.play_edits()):
             return
         self.builder_request += 1
         self.test.start_when_ready = False
@@ -1878,6 +2257,7 @@ class Desk:
                 if self.closed or self.epochs[i] != epoch:
                     return False
                 if msg == "ready":
+                    self.worker_start[i] = self.audio.call("wet", i), self.audio.call("misses", i)
                     self.worker_status[i] = "GPU live"
                     self.audio.call("character", i, epoch)
                 else:
@@ -1901,22 +2281,25 @@ class Desk:
             self.worker_status[i] = str(e)
 
     def voice(self, i, voice):
+        if self.songs.get(self.strips[i]["lyrics"], {}).get("builderGlobalVoice"):
+            return
+        sound = SOUNDS.get(LIVE_VOICES.get(voice))
+        if sound and sound.engine in ("Chorale", "TAL"):
+            if not self.audio.call("builder_plugin", i, int(sound.engine == "Chorale")):
+                self.info = f"{sound.engine} is unavailable on {MIC_NAMES[i]}."
+                return
         self.audio.call("hear", i, -1)
+        if i < 3 and self.version_rack.scope is None and not self.session.get("builder_previous_mix"):
+            # With no playlist item, a manual voice belongs to the mic and
+            # should stay selected even when the followed score changes.
+            if i in self.scored_mics:
+                key, _ = self.scored_mics.pop(i)
+                self.capture_scored_mic(i, key)
+            self.session.setdefault("room_voice_choices", {})[str(i)] = True
         self.strips[i]["voice"] = voice
         self.configure()
         self.test.refresh()
         self.save()
-
-    def monitor(self, i):
-        if not self.live[i]:
-            if not self.open_audio():
-                return
-            if not self.routes[i]:
-                self.info = f"Choose a physical input for {MIC_NAMES[i]} under Audio I/O."
-                return
-        self.live[i] = not self.live[i]
-        self.audio.call("live", i, self.live[i])
-        self.test.refresh()
 
     def audition(self, i):
         if not self.open_audio():
@@ -1954,6 +2337,8 @@ class Desk:
             self.info = f"Queued · {self.songs[family]['title']} · {self.loops[family][choice].label}{move} · {beats:.1f} beats"
         self.refresh_loop_controls()
         self.test.refresh()
+        self.check.refresh()
+        self.sections.refresh()
         self.audio.call("collect")
         self.updating = True
         pos = self.playhead_position()
@@ -1963,7 +2348,6 @@ class Desk:
         update_label(self.time, f"{int(pos) // 60}:{int(pos) % 60:02} / {duration // 60}:{duration % 60:02}")
         self.seek.set_sensitive(self.ready)
         song = self.songs.get((self.backing or {}).get("id"), {})
-        self.key_editor_button.set_sensitive(bool(self.ready and song.get("carrierBacking") and not song.get("builderVersion")))
         playing = self.resume_playing if self.loading and not self.ready else self.audio.call("playing")
         action = "Pause" if playing else "Play"
         if self.play.get_accessible().get_name() != action:
@@ -1972,14 +2356,12 @@ class Desk:
             self.play_icon.set_from_icon_name("media-playback-pause-symbolic" if playing else
                                              "media-playback-start-symbolic", Gtk.IconSize.BUTTON)
         self.backing_volume.show_level(self.audio.call("backing_peak"))
-        for i, (_, _, _, live, hear, meter, label) in enumerate(self.cells):
+        for i, (_, _, _, hear, meter, label) in enumerate(self.cells):
             if self.ready and self.carrier_names[i] in self.songs:
                 source = resolve(self.strips, i)
                 leader = next(j for j, strip in enumerate(self.strips) if strip is source)
                 self.show_midi_choices(i, self.carrier_names[i], leader)
-            live.set_sensitive(not self.test.active[i])
             hear.set_sensitive(not self.test.active[i])
-            update_label(live, "Stop live" if self.live[i] else "Live")
             update_label(
                 hear, "Stop sample" if self.audio.call("hearing", i) else "Hear"
             )
@@ -1992,7 +2374,12 @@ class Desk:
             elif self.strips[i]["voice"] == TAL_VOCODER and not self.audio.call("tal_ready", i):
                 status = "TAL-Vocoder-2 unavailable · muted"
             elif status == "GPU live":
-                status += f" · {self.audio.call('wet', i)} converted · {self.audio.call('misses', i)} late"
+                wet, missed = self.worker_start[i]
+                if isinstance(self.workers[i], LiveHomer):
+                    status = self.workers[i].status()
+                else:
+                    status += f" · {self.audio.call('wet', i) - wet} converted"
+                status += f" · {self.audio.call('misses', i) - missed} late"
             update_label(label, " · ".join(filter(None, (self.test.messages[i], status))))
         route = ""
         if self.audio.opened:
@@ -2031,6 +2418,11 @@ class Desk:
         if self.stage.get_visible():
             for pane in self.stage.panes:
                 pane.queue_draw()
+        if hasattr(self, "mic_mix") and hasattr(self.mic_mix, "previews"):
+            for pane in self.mic_mix.previews:
+                pane.queue_draw()
+        if hasattr(self, "compose_view"):
+            self.compose_view.sync_playhead()
         return True
 
     def close(self, *_):
@@ -2042,13 +2434,17 @@ class Desk:
         self.jobs.close()
         for i in range(4):
             self.stop_worker(i)
-        if self.dirty:
-            GLib.source_remove(self.dirty)
         self.flush()
         self.pool.shutdown(wait=True, cancel_futures=True)
+        # Programmatic shutdown can leave the operator window mapped. Destroy
+        # its UI while native labels and transport reads are still valid.
+        if not self.window.in_destruction():
+            self.window.destroy()
         self.audio.close()
         self.stage.destroy()
-        self.mic_setup.destroy()
+        for window in (*self.mic_setups, self.all_mics, getattr(self, "_aux_window", None)):
+            if window is not None:
+                window.destroy()
         if Gtk.main_level():
             Gtk.main_quit()
 

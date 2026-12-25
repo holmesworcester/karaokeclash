@@ -85,7 +85,7 @@ function timeAt(bars, phase) {
 // Match the renderer's bar-phase mapping, including pickups and both tempo maps.
 export function fitHints(lead, source, section, startBar, endBar, rate, offsetBeats) {
   const hints = [];
-  const project = (phase) => startBar + offsetBeats / 4 + (phase - section.startBar) / rate;
+  const project = (phase) => startBar + offsetBeats / 4 + (phase - (section.originPhase ?? section.startBar)) / rate;
   const from = phaseAt(source.bars, section.start),
     to = phaseAt(source.bars, section.end);
   const targetStart = timeAt(lead.bars, project(from)),
@@ -125,4 +125,19 @@ export function fitHints(lead, source, section, startBar, endBar, rate, offsetBe
     }
   }
   return hints;
+}
+
+// Replace only the selected bars. Keep the source phrase on its original clock on either side.
+export function placeRange(parts, part, first, end, remove = false) {
+  const next = [];
+  for (const old of parts) {
+    if (old.mic !== part.mic || old.endBar <= first || old.startBar >= end) next.push(old);
+    else {
+      if (old.startBar < first) next.push({ ...old, endBar: first });
+      if (old.endBar > end)
+        next.push({ ...old, startBar: end, phraseStartBar: old.phraseStartBar ?? old.startBar });
+    }
+  }
+  if (!remove) next.push({ ...part, startBar: first, endBar: end });
+  parts.splice(0, parts.length, ...next);
 }

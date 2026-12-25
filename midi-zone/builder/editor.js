@@ -1,12 +1,18 @@
 import { performanceEditor } from './performance.js';
+import { prepareWorkspace, createChoiceList, preference, remember as storePreference } from './workspace.js';
+import { createMixer } from './mixer.js';
+import { keyLane } from './song-keys.js';
 import { createAudience, clockLabel } from './player.js';
-import { showRecording } from './recording.js';
+import { patternGroups, showRecording } from './recording.js';
 import { isSongPage, searchKey, recordingEditions } from './library.js';
+import { voiceControls } from './voice-presets.js';
 import { createRhythmPicker } from './rhythm-picker.js';
-import { atBar, correspondingBars, fitHints, place, resize } from './grid.js';
+import { atBar, correspondingBars, fitHints, place, placeRange, resize } from './grid.js';
 
 const $ = (id) => document.getElementById(id);
 const audio = $('audio');
+const preferChants = $('prefer-chants');
+preferChants.checked = preference('prefer-chants', true);
 const audience = createAudience($('karaoke'));
 let position = 0,
   sheetController,
@@ -14,6 +20,9 @@ let position = 0,
   clockTick,
   reviewedSong,
   draggingBoundary = false;
+let targetRange = null;
+const targets = { section: new Map(), pattern: new Map() };
+const leadsFor = () => ({ shared: [0], duet: [0, 3], trio: [0, 3, 2] })[draft.leadLayout || 'shared'];
 const blankDrafts = new WeakSet();
 const params = new URLSearchParams(location.search);
 const opt = (text, value) => new Option(text, value);
@@ -52,7 +61,6 @@ let audioGeneration = 0,
   audioController;
 const edited = new WeakSet();
 const libraryMatches = new WeakSet();
-const primaryOrigins = new WeakMap();
 let rankedSources = [],
   rankingRequest,
   rankingKey,
@@ -66,8 +74,10 @@ const width = () => (innerWidth <= 680 ? 4 : 8);
 const count = () => song.bars.length - 1;
 const number = (index) => index + (song.firstBar ?? 1);
 const active = () => atBar(draft.parts, mic, bar);
-const sourceSection = (part) => sources.get(part?.sourceSong)?.sections.find((s) => s.id === part.section);
-const selectedSection = () => picked?.source.sections.find((s) => s.id === picked.sectionId);
+const findSection = (source, id) =>
+  source?.sections.find((s) => s.id === id) || source?.matchSections?.find((s) => s.id === id);
+const sourceSection = (part) => findSection(sources.get(part?.sourceSong), part?.section);
+const selectedSection = () => findSection(picked?.source, picked?.sectionId);
 const labelOf = (part) => sourceSection(part)?.label || part.section;
 const sourceTitle = (part) =>
   sources.get(part.sourceSong)?.title ||
@@ -75,12 +85,34 @@ const sourceTitle = (part) =>
   part.sourceSong;
 const placementLabel = (part) => labelOf(part) + ' – ' + sourceTitle(part);
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
-const matchesText = (query, value) => query.split(/\s+/).every((word) => searchKey(value).includes(word));
+const mixer = createMixer(audio, $('mix-tracks'), $('mix-status'), () =>
+  audioState?.kind === 'mix' ? { ...audioState, bars: song.bars } : null,
+  async (row, first, signal) => {
+    if (row.kind === 'mic') {
+      const result = await request('preview', { draft, first, end: Math.min(count(), first + 4), solo: row.id }, 'response', signal);
+      return result.arrayBuffer();
+    }
+    const query = new URLSearchParams({ song: song.id, arrangement: song.arrangement, first, kind: row.kind, part: row.id });
+    if (versionId || draft.baseVersion) query.set('version', versionId || draft.baseVersion);
+    return (await request('original-part?' + query, undefined, 'response', signal)).arrayBuffer();
+  });
+function mixTracks() {
+  return [
+    ...[1, 2, 3].map(id => ({ kind: 'mic', id, label: 'Mic ' + id, available: draft.parts.some(p => p.mic === id) })),
+    ...['guide', 'drums'].filter(id => song.stemStatus?.[id]).map(id => ({ kind: 'stem', id,
+      label: id === 'guide' ? 'Lead vocal recording' : 'Recorded drums', level: id === 'guide' ? .78 : .70 })),
+    ...[['instrument', song.parts], ['percussion', song.percussion || []]].flatMap(([kind, tracks]) =>
+      tracks.filter(p => (p.program != null || p.presets?.length) && p.notes.some(n => n[3] > 0))
+        .map(p => ({ kind, id: p.id, label: p.label }))),
+  ];
+}
 function blankDraft() {
   const value = {
     song: song.id,
     arrangement: song.arrangement,
+    leadLayout: 'shared',
     name: 'Blank arrangement',
+    previewAudio: song.blankPreview,
     parts: [],
     glideByBar: {},
     sourceRevisions: song.revision ? { [song.id]: song.revision } : {},
@@ -124,6 +156,7 @@ function action(fn) {
   };
 }
 function stopAudio() {
+  mixer.clear();
   audioGeneration++;
   audioController?.abort();
   audioController = undefined;
@@ -177,7 +210,7 @@ function syncMatchSelection() {
   $('match').value = pendingDonor ? 'donor:' + pendingDonor : String(index);
   if (!$('match').value && index >= 0) $('match').value = String(index);
   if (!$('match').value) $('match').value = '';
-  $('match').disabled = !drafts.length && !$('match-sources').children.length;
+  $('match').disabled = !drafts.length && !rankedSources.length;
 }
 function drawChoices() {
   const local = [],
@@ -194,26 +227,22 @@ function drawChoices() {
   $('version').value = versionId || '';
 }
 function drawRankedSources() {
-  const query = searchKey($('match-filter').value).trim();
-  const filtered = rankedSources.filter((row) =>
-    matchesText(query, recordingLabel(row.song, row.title, row.artist)),
-  );
-  items(
-    'match-sources',
-    filtered.map((row) =>
-      opt(
-        Math.round(row.score * 100) + '% · ' + recordingLabel(row.song, row.title, row.artist),
-        'donor:' + row.song,
-      ),
-    ),
-  );
-  $('match-sources').hidden = !filtered.length;
+  const chants = [], others = [];
+  for (const row of rankedSources) {
+    const group = preferChants.checked && row.chant ? chants : others;
+    group.push(opt(Math.round(row.score * 100) + '% · ' + recordingLabel(row.song, row.title, row.artist) +
+      (row.sectionLabel ? ' · ' + row.sectionLabel : ''),
+      'donor:' + row.song));
+  }
+  items('match-chants', chants);
+  items('match-sources', others);
+  $('match-chants').hidden = !chants.length;
+  $('match-sources').hidden = !others.length;
   $('match-count').textContent =
-    (query ? filtered.length + ' of ' : '') +
     rankedSources.length +
     ' source recording' +
     (rankedSources.length === 1 ? '' : 's') +
-    ' · Up to 8 sung attacks/sec';
+    ' for mic ' + mic;
   syncMatchSelection();
 }
 function cancelPrimaryBuild() {
@@ -222,18 +251,22 @@ function cancelPrimaryBuild() {
   pendingDonor = '';
   $('match-status').textContent = '';
 }
+function micReference() {
+  return { mic, instruments: active()?.instruments,
+    ...(targetRange ? { firstBar: targetRange.startBar, endBar: targetRange.endBar } : {}) };
+}
 async function loadRankedSources(force = false) {
   // Candidates describe the latest published grid, even when the member is listening to an older saved take.
-  const reference = { song: song.id, arrangement: song.arrangement };
-  const key = JSON.stringify([song.id, song.arrangement, catalog.find((s) => s.id === song.id)?.revision]);
+  const reference = { song: song.id, arrangement: song.arrangement, preferChants: preferChants.checked, ...micReference() };
+  const key = JSON.stringify([song.id, song.arrangement, catalog.find((s) => s.id === song.id)?.revision, reference.mic, reference.instruments, reference.firstBar, reference.endBar]);
   if (!force && rankingKey === key) return;
   const changed = key !== rankingKey;
+  if (changed && buildRequest) cancelPrimaryBuild();
   rankingKey = key;
   rankingRequest?.abort();
   const controller = new AbortController();
   rankingRequest = controller;
   if (changed) {
-    $('match-filter').value = '';
     rankedSources = [];
     drawRankedSources();
     $('match-count').textContent = '';
@@ -249,7 +282,7 @@ async function loadRankedSources(force = false) {
     if (!pendingDonor)
       $('match-status').textContent = rows.length
         ? ''
-        : 'No playable vocal matches. Auto matches allow up to eight sung attacks per second.';
+        : 'No singable matches for this mic.';
   } catch (err) {
     if (controller.signal.aborted) return;
     rankingKey = null;
@@ -358,8 +391,20 @@ function hydrateAudience() {
       end: song.bars[part.endBar],
     });
   const fill = (words, lead = leadWords(song), missingWords = 'No timed words', rests = {}) => {
-    audience.setLane(0, lead, assignments[0], 'No timed lead lyrics');
+    const leads = leadsFor();
+    for (const [j, lane] of leads.entries()) {
+      const sheet = j ? song.otherLeads?.[j - 1] : { words: lead, label: song.title };
+      const singer =
+        leads.length > 1 && song.otherLeads?.length ? sheet?.label.match(/\(([^()]+)\)$/)?.[1] : null;
+      audience.setLane(
+        lane,
+        sheet?.words || [],
+        sheet ? [{ title: singer || sheet.label, end: song.seconds }] : [],
+        sheet ? 'No timed lead lyrics' : 'No separate lead sheet',
+      );
+    }
     for (let i = 1; i <= 3; i++) {
+      if (leads.includes(i)) continue;
       const empty = assignments[i].length ? missingWords : 'No vocal assigned';
       audience.setLane(
         i,
@@ -392,10 +437,17 @@ function selectDraft(value, savedId = null) {
   deskKnobs(draft);
   versionId = savedId;
   draft.parts ||= [];
+  draft.leadLayout ||= 'shared';
+  mixer.reset(mixTracks());
+  renderLeadLayout();
   if (reviewedSong !== song) {
     reviewedSong = song;
-    showRecording(song, action(auditionOriginalPart), action(playFromSection));
+    targetRange = null;
+    const groups = patternGroups(song);
+    populateTargets(groups);
+    showRecording(song, groups, action(auditionOriginalPart), action(playFromSection), focusTarget);
   }
+  $('open-save').disabled = false;
   $('save-status').textContent = edited.has(draft) ? 'Unsaved edits' : '';
   $('lead-vocal-mode').value = draft.vocalMode ?? 'autoharmony';
   $('lead-vocal-engine').value = draft.vocalEngine ?? '';
@@ -408,7 +460,6 @@ function selectDraft(value, savedId = null) {
   const summary = typeof evidence === 'string' ? evidence : evidence?.description || evidence?.text || '';
   $('summary').textContent = summary;
   $('summary').hidden = !summary;
-  showSourceFilters();
   refreshSections();
   hydrateAudience();
   updateLink();
@@ -418,13 +469,15 @@ function dirty(audioChanged = true) {
   if (!drafts.includes(draft) && !versionId) drafts.push(draft);
   edited.add(draft);
   if (audioChanged) {
+    mixer.reset(mixTracks());
+    delete draft.previewAudio;
     delete draft.summary;
     $('summary').hidden = true;
   }
   drawChoices();
   $('save-status').textContent = 'Unsaved edits';
   if (audioChanged) {
-    if (audioState?.kind === 'mix' || pendingAudioKind === 'mix') stopAudio();
+    if (['mix', 'voice'].includes(audioState?.kind) || ['mix', 'voice'].includes(pendingAudioKind)) stopAudio();
     hydrateAudience();
   }
 }
@@ -447,11 +500,50 @@ async function matchSong(autoSelect = true) {
   if (generation !== matchGeneration || token !== songGeneration) return;
   const wasEditing = edited.has(original);
   drafts = [...options, ...drafts.filter((d) => edited.has(d) || libraryMatches.has(d))];
-  if (options.length && autoSelect && draft === original && !wasEditing && !pendingDonor) {
+  if (
+    options.length &&
+    autoSelect &&
+    draft === original &&
+    !wasEditing &&
+    !pendingDonor &&
+    !audioState &&
+    !pendingAudioKind
+  ) {
     stopAudio();
     selectDraft(options[0]);
   } else drawChoices();
   message(options.length ? '' : 'No same-song matches are available. You can start blank.');
+  return options;
+}
+async function openingMatch() {
+  if (!preferChants.checked || !catalog.some((entry) => entry.chant && entry.id !== song.id))
+    return matchSong();
+  const lead = song, original = { draft, editRevision }, audioToken = audioGeneration;
+  const untouched = () => song === lead && draft === original.draft && editRevision === original.editRevision &&
+    audioGeneration === audioToken && !pendingDonor && !buildRequest;
+  const reference = { song: lead.id, arrangement: lead.arrangement, leadRevision: lead.revision };
+  const [options, result] = await Promise.all([
+    matchSong(false),
+    request('chant-match', reference).then((take) => ({ take }), (error) => ({ error })),
+  ]);
+  if (!options || !untouched()) return;
+  if (result.take && preferChants.checked) {
+    const take = result.take;
+    try {
+      const ids = Object.keys(take.sourceRevisions).filter((id) => id !== lead.id);
+      const donors = await Promise.all(ids.map((id) => request('songs/' + enc(id))));
+      if (!untouched()) return;
+      if (preferChants.checked && donors.every((d) => d.revision === take.sourceRevisions[d.id])) {
+        installLibraryDraft(take, new Map([lead, ...donors].map(s => [s.id, s])), original);
+        return;
+      }
+    } catch (error) {
+      result.error = error;
+    }
+  }
+  if (!untouched()) return;
+  if (options.length) selectDraft(options[0]);
+  if (result.error) message('Could not load the chant match. ' + result.error.message);
 }
 function prefsFrom(value) {
   const p = value.preferences;
@@ -482,6 +574,7 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
   stopAudio();
   message('Loading recording…');
   $('workspace').hidden = song?.id !== id;
+  $('open-save').disabled = true;
   $('workspace').setAttribute('aria-busy', 'true');
   if (!saved && !initial.options && !initial.blank && (initial.version || !arrangement)) {
     let prefer = initial.version;
@@ -533,7 +626,6 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
   $('duration').textContent = clockLabel(song.seconds);
   $('seek').setAttribute('aria-valuetext', clockLabel(position) + ' of ' + clockLabel(song.seconds));
   $('range').value = 'whole';
-  $('solo').value = '';
   $('loop').checked = false;
   rhythmPicker.setLead(song);
   $('artist').textContent = [song.artist, editionLabels.get(song.id)].filter(Boolean).join(' · ');
@@ -548,7 +640,6 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
   $('workspace').hidden = false;
   $('workspace').removeAttribute('aria-busy');
   $('lyrics-search').value = '';
-  $('source-filter').value = 'current';
   if (saved && latestDrafts) drafts = latestDrafts;
   if (initial.options) drafts = initial.options;
   selectDraft(saved || initial.chosen || existing?.draft || blankDraft(), saved?.id ?? versionId);
@@ -569,7 +660,6 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
         for (const source of donors) pinnedSources.set(source.id, source);
         if (songGeneration !== token || draft !== saved) return;
         if (donors.length) {
-          showSourceFilters();
           drawTimeline();
           if (!pending) selectBar(bar, mic);
         }
@@ -577,14 +667,20 @@ async function openSong(id, arrangement, initial = {}, saved = null) {
     );
   }
   if (!existing && !initial.options && (!saved || !drafts.length))
-    work.push(matchSong(!saved && !initial.blank));
+    work.push(saved || initial.blank ? matchSong(false) : openingMatch());
   await Promise.all(work);
 }
+let soundControls;
 function selectBar(value, lane) {
   const oldBar = bar;
   bar = clamp(Math.round(value) || 0, 0, count() - 1);
   if (oldBar !== bar && audioState?.kind !== 'mix') displayTime(Math.max(0, song.bars[bar]));
-  mic = lane;
+  if (targetRange && (bar < targetRange.startBar || bar >= targetRange.endBar)) {
+    clearTarget();
+  }
+  const nextMic = leadsFor().includes(lane) ? 1 : lane;
+  if (mic !== nextMic && buildRequest) cancelPrimaryBuild();
+  mic = nextMic;
   rhythmPicker.setBar();
   if (bar < page || bar >= page + width()) page = Math.floor(bar / width()) * width();
   const part = active();
@@ -593,6 +689,9 @@ function selectBar(value, lane) {
   pending = false;
   ++pickGeneration;
   $('mic').value = mic;
+  $('match-mic').value = mic;
+  for (const option of $('match-mic').options) option.disabled = leadsFor().includes(Number(option.value));
+  loadRankedSources();
   drawTimeline();
   drawInspector();
 }
@@ -614,6 +713,11 @@ function drawTimeline() {
   const selected = active();
   $('timeline-selection').textContent =
     'Editing mic ' + mic + ' · Bar ' + number(bar) + ' · ' + (selected ? placementLabel(selected) : 'Empty');
+  paintRoll(size);
+  drawTargetTracks(size);
+  if (targetRange)
+    $('timeline-selection').textContent =
+      targetRange.label + ' · Bars ' + labelRange(targetRange) + ' · Mic ' + mic;
   for (let lane = 0; lane <= 3; lane++) {
     const row = node('div', '', 'lane'),
       rail = node('div', '', lane ? 'rail m' + lane : 'rail ticks');
@@ -623,12 +727,14 @@ function drawTimeline() {
       const b = page + i,
         cell = node('button', lane ? '' : number(b), lane ? 'cell' : 'tick');
       cell.classList.toggle('current', b === bar && (!lane || lane === mic));
+      cell.classList.toggle('in-scope', !!targetRange && b >= targetRange.startBar && b < targetRange.endBar);
+      if (lane && leadsFor().includes(lane)) cell.disabled = true;
       cell.dataset.bar = b;
       cell.setAttribute('aria-label', (lane ? 'Mic ' + lane + ', ' : '') + 'bar ' + number(b));
       cell.onclick = () => selectBar(b, lane || mic);
       rail.append(cell);
     }
-    if (lane)
+    if (lane && !leadsFor().includes(lane))
       for (const part of draft.parts.filter(
         (p) => p.mic === lane && p.startBar < page + size && p.endBar > page,
       )) {
@@ -658,6 +764,14 @@ function drawTimeline() {
         rail.append(block);
       }
     target.append(row);
+    if (!lane)
+      target.append(
+        keyLane(song, draft, page, size, number, (index) => {
+          dirty(false);
+          selectBar(index, mic);
+          target.querySelector('.bar-key[data-bar="' + index + '"] select')?.focus({ preventScroll: true });
+        }),
+      );
   }
 }
 function edge(rail, part, side, size) {
@@ -706,60 +820,6 @@ function inheritedGlide() {
   entries.sort((a, b) => Number(b[0]) - Number(a[0]));
   return entries[0]?.[1] ?? active()?.glideMs ?? 0;
 }
-function showReview(section) {
-  const review = section?.review || {},
-    analysis = section?.lyricAnalysis || {};
-  $('lyric-review').hidden = !section;
-  if (!section) return;
-  $('moods').value = (review.mood || analysis.mood || []).join(', ');
-  $('themes').value = (review.themes || analysis.themes || []).join(', ');
-  const reviewed = Object.keys(review).length > 0 || analysis.confidence === 'reviewed';
-  $('tag-evidence').textContent =
-    (reviewed
-      ? 'Reviewed tags'
-      : analysis.confidence === 'inferred'
-        ? 'Suggested tags'
-        : 'No confident automatic tags') +
-    (analysis.evidence?.length ? ' · ' + analysis.evidence.join(', ') : '');
-  $('reset-tags').disabled = !reviewed;
-  $('tag-status').textContent = '';
-}
-async function saveReview(reset = false) {
-  const section = selectedSection(),
-    source = picked?.source;
-  if (!section || !source) return;
-  const tags = (id) => [
-    ...new Set(
-      $(id)
-        .value.split(',')
-        .map((t) => t.trim().toLocaleLowerCase())
-        .filter(Boolean),
-    ),
-  ];
-  const data = reset ? { reset: true } : { mood: tags('moods'), themes: tags('themes') };
-  $('save-tags').disabled = true;
-  $('reset-tags').disabled = true;
-  try {
-    const result = await request('section-reviews', { song: source.id, section: section.id, ...data });
-    if (reset) delete section.review;
-    else section.review = { mood: data.mood, themes: data.themes };
-    if (result.lyricAnalysis) section.lyricAnalysis = result.lyricAnalysis;
-    else {
-      // Read the current review independently of the editor's saved musical snapshot.
-      const fresh = await request('songs/' + enc(source.id) + '?arrangement=' + enc(source.arrangement));
-      section.lyricAnalysis = fresh.sections.find((s) => s.id === section.id)?.lyricAnalysis;
-    }
-    if (selectedSection() === section) {
-      showReview(section);
-      $('tag-status').textContent = reset ? 'Using automatic tags.' : 'Tags saved for this lyric section.';
-    }
-    if (source.id === song.id) await matchSong(false);
-  } finally {
-    $('save-tags').disabled = false;
-    const current = selectedSection();
-    $('reset-tags').disabled = !current?.review && current?.lyricAnalysis?.confidence !== 'reviewed';
-  }
-}
 function showSheetNote() {
   const source = picked?.source,
     line = source?.voices.find((v) => v.id === $('voice').value);
@@ -794,6 +854,7 @@ function drawInspector() {
     section = selectedSection(),
     source = picked?.source;
   const editing = part && !pending;
+  soundControls.refresh();
   $('position').textContent = 'Bar ' + number(bar) + ' · Mic ' + mic;
   $('placed').textContent = part
     ? labelOf(part) + ' · bars ' + labelRange(part) + (part.reason ? ' · ' + part.reason : '')
@@ -813,9 +874,10 @@ function drawInspector() {
   $('audition').disabled = !section || !voices.length;
   $('hear-guide').hidden = !section || !source?.stemStatus?.guide;
   showSheetNote();
-  showReview(section);
   $('add').disabled = !section || !voices.length || !song.parts.length;
-  $('add').textContent = 'Place at bar ' + number(bar);
+  $('add').textContent = targetRange ? 'Place in ' + targetRange.label : 'Place at bar ' + number(bar);
+  $('place-choice').disabled = $('add').disabled;
+  $('place-choice').textContent = 'Place · ' + (targetRange ? labelRange(targetRange) : number(bar));
   const selected = new Set(part?.instruments || (song.parts.length ? [song.parts[0].id] : []));
   const anchors = $('anchors');
   anchors.replaceChildren();
@@ -862,8 +924,7 @@ function drawInspector() {
     }
   }
   drawReturns();
-  for (const row of $('sections').children)
-    row.classList.toggle('selected', row.dataset.song === source?.id && row.dataset.section === section?.id);
+  choices.highlight(source?.id, section?.id);
 }
 function inputPart() {
   const section = selectedSection();
@@ -900,8 +961,14 @@ function applySettings() {
   try {
     const values = inputPart();
     delete values.startBar;
-    Object.assign(part, values);
-    delete part.reason;
+    if (targetRange) {
+      const copy = { ...part, ...values, phraseStartBar: part.phraseStartBar ?? part.startBar };
+      delete copy.reason;
+      placeRange(draft.parts, copy, targetRange.startBar, targetRange.endBar);
+    } else {
+      Object.assign(part, values);
+      delete part.reason;
+    }
     dirty();
     drawReturns();
     message('');
@@ -944,85 +1011,41 @@ function drawReturns() {
   $('returns').hidden = !bars.length;
 }
 let searchTimer;
-function showSourceFilters() {
-  const filter = $('source-filter'),
-    previous = filter.value;
-  for (const option of filter.querySelectorAll('[data-source]')) option.remove();
-  const used = new Set(draft.parts.map((p) => p.sourceSong));
-  for (const id of used) {
-    if (id === song.id || !sources.has(id)) continue;
-    const option = opt('Vocal source · ' + sources.get(id).title, 'donor:' + id);
-    option.dataset.source = id;
-    filter.append(option);
-  }
-  if (previous && [...filter.options].some((o) => o.value === previous)) filter.value = previous;
-  const only = used.size === 1 ? [...used][0] : null;
-  if (only && only !== song.id && filter.value === 'current') filter.value = 'donor:' + only;
-}
 function refreshSections() {
   clearTimeout(searchTimer);
   const token = ++searchGeneration;
-  const query = searchKey($('lyrics-search').value).trim(),
-    filter = $('source-filter').value;
-  const local =
-    filter === 'current' ? song : filter.startsWith('donor:') ? sources.get(filter.slice(6)) : null;
-  if (local) {
-    const hits = local.sections.filter((s) =>
-      matchesText(query, s.label + ' ' + s.text + ' ' + local.title + ' ' + local.artist),
-    );
-    showResults(hits.map((s) => ({ ...s, song: local.id, title: local.title, artist: local.artist })));
-  } else {
-    searchTimer = setTimeout(
-      action(async () => {
-        const hits = await request(
-          'sections?q=' + enc(query) + (filter === 'favorites' ? '&favorites=1' : ''),
-        );
-        if (token === searchGeneration) showResults(hits);
-      }),
-      query ? 100 : 0,
-    );
-  }
+  const query = searchKey($('lyrics-search').value).trim();
+  searchTimer = setTimeout(
+    action(async () => {
+      const hits = await request('sections?q=' + enc(query));
+      if (token === searchGeneration) showResults(hits);
+    }),
+    query ? 100 : 0,
+  );
 }
 function showResults(rows) {
   const box = $('sections');
-  box.replaceChildren();
+  choices.set(rows);
   $('section-count').textContent = rows.length + ' found';
-  if (!rows.length) {
-    const favorites = $('source-filter').value === 'favorites';
-    const hint =
-      favorites && !catalog.some((s) => s.favorite)
-        ? 'Star a lead recording with ☆ Top song to browse its vocal sections here.'
-        : favorites
-          ? 'No vocal sections in your top songs match this search.'
-          : 'No matching vocal sections.';
-    box.append(node('p', hint, 'muted'));
-  }
-  for (const row of rows) {
-    const btn = node('button', '', 'result');
-    btn.dataset.song = row.song;
-    btn.dataset.section = row.id;
-    btn.classList.toggle('selected', row.song === picked?.source.id && row.id === picked.sectionId);
-    btn.append(
-      node('small', recordingLabel(row.song, row.title, row.artist)),
-      node('strong', row.label),
-      node('span', row.text),
-    );
-    btn.onclick = action(async () => {
-      const generation = ++pickGeneration;
-      let source = sources.get(row.song);
-      if (!source) source = await request('songs/' + enc(row.song));
-      if (generation !== pickGeneration) return;
-      sources.set(source.id, source);
-      picked = { source, sectionId: row.id };
-      pending = true;
-      drawInspector();
-      if ($('voice').value) await playPhrase();
-      else if (source.stemStatus?.guide) await playPhrase(true);
-      else message('This section has no usable sung MIDI line.');
-    });
-    box.append(btn);
-  }
+  if (!rows.length) box.append(node('p', 'No matching vocal sections.', 'muted'));
 }
+prepareWorkspace(message);
+const choices = createChoiceList(
+  action(async (row) => {
+    const generation = ++pickGeneration;
+    let source = sources.get(row.song);
+    if (!source) source = await request('songs/' + enc(row.song));
+    if (generation !== pickGeneration) return;
+    sources.set(source.id, source);
+    picked = { source, sectionId: row.id };
+    pending = true;
+    drawInspector();
+    if ($('voice').value) await playPhrase();
+    else if (source.stemStatus?.guide) await playPhrase(true);
+    else message('This section has no usable sung MIDI line.');
+  }),
+  () => (targetRange ? targetRange.endBar - targetRange.startBar : 0),
+);
 function updateKaraoke() {
   if (!audioState || audio.hidden) return;
   const state = audioState,
@@ -1099,6 +1122,7 @@ function updateTimelineClock(t) {
   }
 }
 function tick() {
+  mixer.update();
   updateKaraoke();
   if (!audio.paused && audioState) frameId = requestAnimationFrame(tick);
 }
@@ -1183,7 +1207,7 @@ async function playPhrase(guide = false) {
       blob: await res.blob(),
       start,
       lanes: grouped(
-        s.words.map(([text, start, end]) => ({ text, start, end, mic: 0 })),
+        (s.wordsByVoice?.[params.get('voice')] ?? s.words).map(([text, start, end]) => ({ text, start, end, mic: 0 })),
         null,
       ),
     };
@@ -1191,18 +1215,20 @@ async function playPhrase(guide = false) {
 }
 async function playMix(replace = false) {
   const whole = $('range').value === 'whole';
-  const first = whole ? 0 : bar;
-  const end = whole ? count() : Math.min(count(), bar + num('range')),
-    solo = num('solo') || null;
+  const selection = $('range').value === 'selection' ? targetRange : null;
+  const first = whole ? 0 : (selection?.startBar ?? bar);
+  const end = whole ? count() : (selection?.endBar ?? Math.min(count(), bar + num('range')));
   const start = whole ? 0 : Math.max(0, song.bars[first]);
   const current =
     !audio.ended && (whole || replace) && position < Math.min(song.seconds, song.bars[end])
       ? Math.max(0, position - start)
       : 0;
-  const selected = { draft, first, end, solo };
+  const selected = { draft, first, end };
   if (whole && versionId && !edited.has(draft)) {
-    const url = 'api/versions/' + enc(versionId) + '/mix.mp3' + (solo ? '?solo=' + solo : '');
+    const url = 'api/versions/' + enc(versionId) + '/mix.mp3';
     await startAudio('mix', { url, start, first, end }, current);
+  } else if (whole && draft.previewAudio) {
+    await startAudio('mix', { url: draft.previewAudio, start, first, end }, current);
   } else {
     await startAudio(
       'mix',
@@ -1214,6 +1240,12 @@ async function playMix(replace = false) {
     );
   }
 }
+function midiRelease() {
+  return Math.max(0, Math.min(500, Math.round($('midi-release').valueAsNumber || 0)));
+}
+$('midi-release').onchange = () => {
+  $('midi-release').value = midiRelease();
+};
 async function auditionOriginalPart(part) {
   let first = bar;
   if (part.notes) {
@@ -1232,6 +1264,7 @@ async function auditionOriginalPart(part) {
     song: song.id,
     arrangement: song.arrangement,
     kind: part.kind,
+    releaseMs: midiRelease(),
     part: part.id,
     first,
   });
@@ -1248,58 +1281,65 @@ async function auditionOriginalPart(part) {
 }
 async function playFromSection(section) {
   stopAudio();
-  selectBar(section.startBar, mic);
+  focusTarget('section', section.id);
   displayTime(section.start);
   $('range').value = 'whole';
-  $('solo').value = '';
   await playMix();
 }
 async function chooseMatch() {
   const value = $('match').value;
   cancelPrimaryBuild();
   if (!value) return;
-  let chosen = drafts[Number(value)];
+  const chosen = drafts[Number(value)];
   if (value.startsWith('donor:')) {
     const donor = value.slice(6),
       row = rankedSources.find((r) => r.song === donor);
     if (!row) return;
-    const key = JSON.stringify([song.id, song.arrangement, row.leadRevision, donor, row.sourceRevision]);
-    chosen = drafts.find((d) => primaryOrigins.get(d) === key && !edited.has(d));
-    if (!chosen) {
-      const controller = new AbortController(),
-        original = { draft, editRevision };
-      buildRequest = controller;
-      pendingDonor = donor;
-      $('match-retry').hidden = true;
-      $('match-status').textContent = 'Arranging vocals from ' + row.title + '…';
-      try {
-        const take = await rhythmPicker.prepareDraft(
-          row,
-          { song: song.id, arrangement: song.arrangement },
-          'matched',
-          controller.signal,
-        );
-        if (controller.signal.aborted) return;
-        primaryOrigins.set(take.draft, key);
-        pendingDonor = '';
-        const opened = installLibraryDraft(take.draft, take.sources, original);
-        $('match-status').textContent = opened
-          ? 'Using vocals from ' + row.title + '.'
-          : 'Ready in Working arrangements. Your current edit is still open.';
-      } catch (err) {
-        if (!controller.signal.aborted) {
-          $('match-status').textContent = err.message;
-          $('match-retry').hidden = false;
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          buildRequest = null;
-          pendingDonor = '';
-          syncMatchSelection();
-        }
+    const controller = new AbortController(),
+      original = { draft, editRevision };
+    const base = structuredClone(draft), baseSources = new Map(sources), reference = micReference();
+    buildRequest = controller;
+    pendingDonor = donor;
+    $('match-retry').hidden = true;
+    $('match-status').textContent = 'Arranging vocals from ' + row.title + '…';
+    try {
+      const take = await rhythmPicker.prepareDraft(
+        row,
+        { song: song.id, arrangement: song.arrangement, ...reference },
+        'matched',
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      if (baseSources.get(base.song)?.revision !== row.leadRevision)
+        throw Error('This saved grid has changed. Open the current song to match this mic.');
+      const keep = base.parts;
+      placeRange(keep, { mic: reference.mic }, reference.firstBar ?? 0, reference.endBar ?? count(), true);
+      const keptIds = new Set(keep.map(p => p.sourceSong));
+      if (keptIds.has(donor) && base.sourceRevisions?.[donor] && base.sourceRevisions[donor] !== row.sourceRevision)
+        throw Error('Another mic uses an older edition of this recording.');
+      const combined = { ...base, name: take.draft.name, parts: [...keep, ...take.draft.parts],
+        baseVersion: base.id || base.baseVersion, final: false,
+        sourceRevisions: { ...Object.fromEntries(Object.entries(base.sourceRevisions || {}).filter(([k]) => keptIds.has(k))),
+          ...take.draft.sourceRevisions } };
+      for (const field of ['id', 'summary', 'previewAudio', 'micMatches', 'rhythmMatch', 'example']) delete combined[field];
+      pendingDonor = '';
+      const opened = installLibraryDraft(combined, new Map([...baseSources, ...take.sources]), original);
+      $('match-status').textContent = opened
+        ? 'Using vocals from ' + row.title + '.'
+        : 'Ready in Working arrangements. Your current edit is still open.';
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        $('match-status').textContent = err.message;
+        $('match-retry').hidden = false;
       }
-      return;
+    } finally {
+      if (!controller.signal.aborted) {
+        buildRequest = null;
+        pendingDonor = '';
+        syncMatchSelection();
+      }
     }
+    return;
   }
   if (!chosen) return;
   const playing = audioState?.kind === 'mix' && !audio.paused;
@@ -1326,7 +1366,6 @@ $('favorite').onclick = action(async () => {
   try {
     await request('favorites', { song: current.id, favorite: !current.favorite });
     current.favorite = !current.favorite;
-    if ($('source-filter').value === 'favorites') refreshSections();
   } finally {
     favorites();
   }
@@ -1339,7 +1378,10 @@ $('blank').onclick = () => {
   message('');
 };
 $('match').onchange = action(chooseMatch);
-$('match-filter').oninput = drawRankedSources;
+preferChants.onchange = action(async () => {
+  storePreference('prefer-chants', preferChants.checked);
+  await Promise.all([loadRankedSources(true), rhythmPicker.refresh()]);
+});
 $('match-retry').onclick = () => loadRankedSources(true);
 $('rematch').onclick = action(async () => {
   message('Finding same-song matches…');
@@ -1355,6 +1397,7 @@ $('version').onchange = action(async () => {
     });
 });
 $('mic').onchange = () => selectBar(bar, num('mic'));
+$('match-mic').onchange = () => { cancelPrimaryBuild(); selectBar(bar, num('match-mic')); };
 function browseBar(index) {
   if (audioState?.kind === 'mix' && (index < page || index >= page + width()))
     $('follow-playback').checked = false;
@@ -1370,7 +1413,7 @@ addEventListener('resize', () => {
     drawTimeline();
   }
 });
-$('lyrics-search').oninput = $('source-filter').onchange = refreshSections;
+$('lyrics-search').oninput = refreshSections;
 $('seek').oninput = () => {
   const seek = num('seek');
   if (audioState && audioState.kind !== 'phrase') {
@@ -1382,6 +1425,7 @@ $('seek').oninput = () => {
   updateTimelineClock(seek);
 };
 $('play').onclick = action(async () => {
+  if (pendingAudioKind === 'mix') return;
   if (!audioState || audioState.kind === 'phrase' || audio.ended) await playMix();
   else if (audio.paused) await audio.play();
   else audio.pause();
@@ -1392,23 +1436,23 @@ $('stop').onclick = () => {
   if (start != null) displayTime(start);
   message('');
 };
+$('song-voice-hear').onclick = action(() => startAudio('voice', async (signal) => {
+  const res = await request('mic-preview', { draft, mic, bar }, 'response', signal);
+  return {blob: await res.blob(), start: 0, lanes: new Map()};
+}));
 $('audition').onclick = action(() => playPhrase());
 $('hear-guide').onclick = action(() => playPhrase(true));
-$('save-tags').onclick = action(() => saveReview(false));
-$('reset-tags').onclick = action(() => saveReview(true));
 $('loop').onchange = () => {
   if (audioState?.kind === 'mix') audio.loop = $('loop').checked;
 };
-$('solo').onchange = action(async () => {
-  if (audioState?.kind === 'mix') await playMix(true);
-});
 $('range').onchange = action(async () => {
   if (audioState?.kind === 'mix') await playMix();
 });
 $('add').onclick = action(() => {
   const part = inputPart();
   pinSource(picked.source);
-  place(draft.parts, part, count());
+  if (targetRange) placeRange(draft.parts, part, targetRange.startBar, targetRange.endBar);
+  else place(draft.parts, part, count());
   stopAudio();
   dirty();
   selectBar(bar, mic);
@@ -1443,7 +1487,8 @@ for (const [id, side] of [
 $('remove').onclick = () => {
   const part = active();
   if (!part) return;
-  draft.parts.splice(draft.parts.indexOf(part), 1);
+  if (targetRange) placeRange(draft.parts, { mic }, targetRange.startBar, targetRange.endBar, true);
+  else draft.parts.splice(draft.parts.indexOf(part), 1);
   dirty();
   selectBar(bar, mic);
 };
@@ -1495,6 +1540,7 @@ $('save').onclick = action(async () => {
   try {
     const copy = { ...draft, name, final: $('final').checked };
     delete copy.example;
+    delete copy.previewAudio;
     const saved = await request('versions', copy);
     if (generation !== songGeneration || original !== draft) return;
     await versions(saved.id);
@@ -1506,6 +1552,7 @@ $('save').onclick = action(async () => {
     }
     edited.delete(original);
     selectDraft(saved, saved.id);
+    $('save-version').hidePopover();
     $('save-status').textContent = 'Saved ' + name + (saved.final ? ' · Final for performance' : '');
   } finally {
     $('save').disabled = false;
@@ -1519,9 +1566,12 @@ const refreshLibrary = action(async () => {
     const was = song.id,
       old = catalog.find((s) => s.id === was)?.revision;
     const latest = await request('songs');
-    const oldRevisions = new Map(catalog.map((row) => [row.id, row.revision]));
+    const oldRows = new Map(catalog.map((row) => [row.id, row]));
     const catalogChanged =
-      oldRevisions.size !== latest.length || latest.some((row) => oldRevisions.get(row.id) !== row.revision);
+      oldRows.size !== latest.length || latest.some((row) => {
+        const old = oldRows.get(row.id);
+        return old?.revision !== row.revision || old?.chant !== row.chant;
+      });
     indexCatalog(latest);
     favorites();
     const fresh = latest.find((s) => s.id === was)?.revision;
@@ -1548,7 +1598,10 @@ addEventListener('focus', refreshLibrary);
 setInterval(() => {
   if (!document.hidden && song) refreshLibrary();
 }, 60000);
+$('place-choice').onclick = () => $('add').click();
+
 await action(async () => {
+  soundControls = voiceControls(await request('voice-presets'), () => ({ draft, mic, part: active() }), dirty);
   indexCatalog(await request('songs'));
   const explicitVersion = params.get('version');
   const requested =
@@ -1576,3 +1629,122 @@ await action(async () => {
     time: params.get('time'),
   });
 })();
+
+function renderLeadLayout() {
+  const leads = leadsFor();
+  for (const input of $('lead-layout').querySelectorAll('input')) {
+    input.checked = input.value === draft.leadLayout;
+    input.onchange = () => {
+      draft.leadLayout = input.value;
+      renderLeadLayout();
+      selectBar(bar, mic);
+      dirty();
+    };
+  }
+  for (const panel of $('karaoke').children) {
+    const lane = Number(panel.dataset.mic),
+      i = leads.indexOf(lane);
+    const name = i < 0 ? 'Mic ' + lane : leads.length === 1 ? 'Lead' : 'Lead ' + (i + 1);
+    panel.querySelector('h3').textContent = name;
+    panel.setAttribute('aria-label', name + ' lyrics');
+    panel.onclick = () => {
+      if (i < 0 && mic !== lane) selectBar(bar, lane);
+    };
+  }
+  for (const option of $('mic').options) option.disabled = leads.includes(Number(option.value));
+}
+function populateTargets(groups) {
+  targets.section.clear();
+  targets.pattern.clear();
+  for (const s of song.sections) targets.section.set(s.id, s);
+  for (const group of groups)
+    for (const run of group.runs) targets.pattern.set(run.id, run);
+  clearTarget();
+}
+function markTarget(kind, id) {
+  const host = $('original-recording');
+  host.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+  if (kind)
+    host
+      .querySelector('[data-target="' + kind + '"][data-id="' + CSS.escape(id) + '"]')
+      ?.setAttribute('aria-pressed', 'true');
+}
+function clearTarget() {
+  targetRange = null;
+  markTarget();
+  if ($('range').value === 'selection') $('range').value = 'whole';
+  $('range').querySelector('[value=selection]').hidden = true;
+  choices.render();
+}
+function focusTarget(kind, id) {
+  const target = targets[kind].get(id);
+  if (!target) return;
+  targetRange = { ...target, kind, id };
+  markTarget(kind, id);
+  choices.render();
+  stopAudio();
+  selectBar(targetRange.startBar, mic);
+  displayTime(Math.max(0, song.bars[bar]));
+  $('range').querySelector('[value=selection]').hidden = false;
+  $('range').value = 'selection';
+}
+function drawTargetTracks(size) {
+  const host = $('target-tracks');
+  host.replaceChildren();
+  for (const kind of ['section', 'pattern']) {
+    const lane = node('div', '', 'target-lane');
+    lane.setAttribute('aria-label', kind === 'section' ? 'Lyric sections' : 'Note patterns');
+    let previous = page;
+    const sorted = [...targets[kind]].sort(
+      (a, b) => a[1].startBar - b[1].startBar || b[1].endBar - a[1].endBar,
+    );
+    for (const [id, target] of sorted) {
+      const { startBar: start, endBar: end } = target;
+      const selected = targetRange?.kind === kind && targetRange.id === id;
+      if (end <= page || start >= page + size || (Math.max(page, start) < previous && !selected)) continue;
+      const left = Math.max(page, start),
+        right = Math.min(page + size, end);
+      const button = node('button', target.label);
+      button.style.left = ((left - page) * 100) / size + '%';
+      button.style.width = ((right - left) * 100) / size + '%';
+      button.setAttribute('aria-pressed', String(selected));
+      button.title = target.label + ' · ' + labelRange(target);
+      button.onclick = () => focusTarget(kind, id);
+      lane.append(button);
+      previous = right;
+    }
+    if (lane.children.length) host.append(lane);
+  }
+}
+function paintRoll(size) {
+  const canvas = $('piano-roll'),
+    ctx = canvas.getContext('2d');
+  const w = (canvas.width = Math.max(200, canvas.clientWidth)),
+    h = (canvas.height = 65);
+  const first = song.bars[page],
+    end = song.bars[page + size],
+    scale = w / (end - first);
+  ctx.fillStyle = '#334a3e';
+  for (const t of song.bars.slice(page, page + size + 1)) ctx.fillRect((t - first) * scale, 0, 1, h);
+  const visible = [];
+  for (const track of song.parts)
+    for (const n of track.notes) {
+      if (n[0] >= end) break;
+      if (n[1] > first) visible.push(n);
+    }
+  if (!visible.length) return;
+  let low = 127,
+    high = 0;
+  for (const n of visible) {
+    low = Math.min(low, n[2]);
+    high = Math.max(high, n[2]);
+  }
+  ctx.fillStyle = '#a0bdab';
+  for (const [a, b, pitch] of visible)
+    ctx.fillRect(
+      (a - first) * scale,
+      3 + ((high - pitch) * (h - 7)) / Math.max(1, high - low),
+      Math.max(2, (b - a) * scale),
+      2,
+    );
+}

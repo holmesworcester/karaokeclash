@@ -1,0 +1,25 @@
+// The full desk recording supplies the clock, drums and lead vocal.
+arp = chart "sweet-dreams-arp"
+
+B loops "buy it" ... "quick erase it" in Technologic every 4 bars
+  carrier arp
+  align downbeat
+  robot 0% vocal
+
+C + D loop "to the window" ... "to the wall to the wall" in GetLow every 2 bars
+  carrier "synth bass" + "synth pad" + "piano"
+  when arp rests
+  align "window" + "wall" every 2 beats
+  robot 0% vocal
+
+A leads SweetDreams.full
+  drums -10 dB
+  guide +3 dB
+  backing bars 121..128
+  // Follow the album within each passage. The desk edition repeats the bridge.
+  continuous guide 7.860s at bar 15 to 40.453s at bar 32
+  continuous guide 50.030s at bar 41 to 67.285s at bar 50
+  continuous guide 74.960s at bar 54 to 124.783s at bar 80
+  continuous guide 74.960s at bar 84 to 94.123s at bar 94
+  continuous guide 149.690s at bar 121 to 195.670s at bar 145
+  interpolate cue "I travel" #3

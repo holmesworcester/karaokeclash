@@ -1,0 +1,12 @@
+{
+  "listeningCue": "One middle-C syllable repeats at the recorded pulse times.",
+  "pitchChecks": [
+    {"label": "Opening pulse · C4", "window": [0.03, 0.165], "midi": 60, "cents": 47, "floorDb": -30},
+    {"label": "Later pulse · C4", "window": [3.25, 3.4], "midi": 60, "cents": 47, "floorDb": -30}
+  ],
+  "attackChecks": [
+    {"label": "Second ha", "window": [0.29, 0.56], "bandHz": 260, "toleranceMs": 20},
+    {"label": "Ninth ha", "window": [3.13, 3.42], "bandHz": 260, "toleranceMs": 20}
+  ],
+  "minTimingCorrelation": 0.85
+}

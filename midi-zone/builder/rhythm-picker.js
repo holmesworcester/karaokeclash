@@ -42,7 +42,8 @@ export function createRhythmPicker({ request, context, applyDraft, label, search
     if (row) {
       if (row.sectionLabel) facts.push(row.sectionLabel);
       if (row.voiceLabel) facts.push(row.voiceLabel);
-      facts.push(Math.round(row.score * 100) + '% matched section fit', row.rate + '× vocal speed');
+      facts.push(Math.round(row.score * 100) + '% matched section fit');
+      if (Number.isFinite(row.originalSpeed)) facts.push(row.originalSpeed.toFixed(2) + '× original pace');
       if (row.targetLabels?.length) facts.push('Rhythm from ' + row.targetLabels.join(' + '));
       if (Number.isFinite(row.attackCoverage)) {
         facts.push(Math.round(row.attackCoverage * 100) + '% of backing attacks align');
@@ -118,6 +119,7 @@ export function createRhythmPicker({ request, context, applyDraft, label, search
         arrangement: active.song.arrangement,
         leadRevision: active.song.revision,
         instrument: $('rhythm-instrument').value || undefined,
+        preferChants: $('prefer-chants').checked,
         ...bounds(),
       };
       const candidates = await request('rhythm-candidates', reference, 'json', controller.signal);
@@ -152,7 +154,7 @@ export function createRhythmPicker({ request, context, applyDraft, label, search
     );
     signal.throwIfAborted();
     if (!draft?.parts?.length)
-      throw Error('This recording has no usable whole-song arrangement. Choose another vocal source.');
+      throw Error('No singable passage fits this mic. Choose another vocal source.');
     const ids = [...new Set([draft.song, ...draft.parts.map((p) => p.sourceSong)])];
     const scores = await Promise.all(
       ids.map((id) => {

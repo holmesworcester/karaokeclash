@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export TMPDIR=${TMPDIR:-/mnt/storage/holmes-tmp} OPENBLAS_NUM_THREADS=1
+if [[ -z ${KARAOKE_RUNTIME:-} ]]; then
+    IFS= read -r KARAOKE_RUNTIME < "${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime"
+fi
+export KARAOKE_RUNTIME
+scripts/install-tal-vst3
+scripts/install-chorale-vst3
+KARAOKE_DESK_ENGINE=$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")
+export KARAOKE_DESK_ENGINE PYTHONPATH="$PWD/tests:$PWD/linux-four:$KARAOKE_RUNTIME/linux-four"
+fixtures=/mnt/storage/holmes-karaoke/private
+assets=${KARAOKE_VOICE_ASSETS:-$fixtures/voice-preset-references-v3}
+manifest=${KARAOKE_VOICE_REFERENCES:-tests/fixtures/song-voice/listening-catalog.json}
+if [[ -n ${KARAOKE_VOICE_REFERENCES:-} && -z ${KARAOKE_VOICE_ASSETS:-} ]]; then
+    assets=$(dirname "$manifest")
+fi
+if [[ -z ${KARAOKE_PRAAT:-} && -x "$assets/tools/praat_nogui" ]]; then
+    export KARAOKE_PRAAT="$assets/tools/praat_nogui"
+fi
+output=${1:-build/evidence/song-voices}
+/usr/bin/python3 tests/song_voice_review.py --require-matched --assets "$assets" "$manifest" "$output"
+neural=${KARAOKE_NEURAL_SCORES:-$assets/album-scores.json}
+if [[ ! -f "$neural" && -z ${KARAOKE_NEURAL_SCORES:-} ]]; then
+    neural=$fixtures/voice-regeneration-v2/manifest.json
+fi
+if [[ ! -f "$neural" && -z ${KARAOKE_NEURAL_SCORES:-} ]]; then
+    neural=$fixtures/voice-regeneration-v1/manifest.json
+fi
+if [[ -f "$neural" || -n ${KARAOKE_NEURAL_SCORES:-} ]]; then
+    model=${KARAOKE_PIPER_MODEL:-$(dirname "$neural")/en_US-libritts_r-medium.onnx}
+    /usr/bin/python3 tests/song_voice_regenerate.py "$neural" "$model" "$output/neural"
+fi

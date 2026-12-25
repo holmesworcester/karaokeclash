@@ -3,8 +3,11 @@
 #include "FourMixer.h"
 #include "DjEffects.h"
 #include "TempoWarp.h"
+#include "CharacterGate.h"
 #include "character.h"
 #include "TestSinger.h"
+#include <chrono>
+#include <ctime>
 #include <fstream>
 #include <jack/jack.h>
 #include <vector>
@@ -12,6 +15,23 @@ using namespace karaoke_four;
 struct Recording {
     std::vector<int16_t> bed, guide;
 };
+static void setHarmony(BackingLine &harmonies, const int *rows, int count) {
+    harmonies.clear();
+    for (int i=0;i<count;++i,rows+=6) {
+        double start=rows[0]*.001, end=rows[1]*.001;
+        double phraseStart=(!harmonies.empty() && harmonies.back().end==start)
+            ? harmonies.back().phraseStart : start;
+        BackingInterval row{start,end,{},phraseStart,end};
+        std::copy_n(rows+2,4,row.intervals.begin());
+        harmonies.push_back(row);
+    }
+    for (size_t i=harmonies.size(); i>1; --i) {
+        auto &previous=harmonies[i-2];
+        const auto &next=harmonies[i-1];
+        if (previous.end==next.start) previous.phraseEnd=next.phraseEnd;
+    }
+}
+
 // A pane can follow the shared beat while reading a different recording.
 struct SourceClock {
     SingerClock clip{};
@@ -22,26 +42,13 @@ struct SourceClock {
     double voiceStart = 0, voiceEnd = 0, albumBarOffset = 0;
     bool same = false;
     void set(const double *p, const double *grid, int n, const int *rows, int count, const int *keys, int sectionCount) {
-        harmonies.clear();
         key.root=unsigned(p[9]);
         key.sections.clear();
         for (int i=0;i<sectionCount;++i,keys+=3)
             key.sections.push_back({keys[0]*.001,keys[1]*.001,unsigned(keys[2])});
-        for (int i=0;i<count;++i,rows+=6) {
-            double start=rows[0]*.001, end=rows[1]*.001;
-            double phraseStart=(!harmonies.empty() && harmonies.back().end==start)
-                ? harmonies.back().phraseStart : start;
-            BackingInterval row{start,end,{},phraseStart,end};
-            std::copy_n(rows+2,4,row.intervals.begin());
-            harmonies.push_back(row);
-        }
-        for (size_t i=harmonies.size(); i>1; --i) {
-            auto &previous=harmonies[i-2];
-            const auto &next=harmonies[i-1];
-            if (previous.end==next.start) previous.phraseEnd=next.phraseEnd;
-        }
+        setHarmony(harmonies, rows, count);
         clip = {p[0], p[1], p[2], p[3], 0, 1, {}};
-        if (n) clip.bars.assign(grid, grid + n);
+        clip.grid(grid, n);
         origin = p[4];
         voiceStart = p[5];
         voiceEnd = p[6];
@@ -104,7 +111,13 @@ struct Track {
 struct Timeline {
     std::shared_ptr<Track> current, next;
     double origin = 0, boundary = INFINITY, offset = 0;
+    double seek = 0;
+    unsigned revision = 0;
     bool launched(double frame) const { return next && frame + 1e-7 >= boundary; }
+    void seekTo(int64_t frame) {
+        seek = origin + current->ticks(frame);
+        ++revision;
+    }
 };
 struct Engine {
     FourMixer mix;
@@ -112,34 +125,42 @@ struct Engine {
     // One post-DJ stereo fader for the whole desk, including queued songs.
     std::atomic<float> backingVolume{1}, backingPeak{0};
     float backingGain = -1;  // Owned by the audio thread.
+    std::vector<std::unique_ptr<VocalPart>> voices;
     CharacterLane characters[4];
+    CharacterGate characterGates[4];
     jack_client_t *client = nullptr;
     jack_port_t *in[4]{}, *out[2]{};
     std::atomic<unsigned> xruns{0}, period{0};
+    // The most processor time one callback used and the longest wait between two since the desk last read them.
+    std::atomic<unsigned> slowestUs{0}, gapUs{0};
+    std::chrono::steady_clock::time_point lastCallback{};
     std::atomic<bool> offline{false}, playing{false}, guide{false};
     // Only the control thread owns or retires plans. The callback reads an
     // immutable plan and splits a render block at its exact launch frame.
     std::atomic<Timeline *> timeline{nullptr};
     std::shared_ptr<Track> staged;
     int serial = 0;
-    std::atomic<unsigned> readers{0}, revision{0};
-    std::atomic<double> seek{0}, elapsed{0}, roomBpm{0};
+    std::atomic<unsigned> readers{0}, lastRevision{0};
+    std::atomic<double> elapsed{0}, roomBpm{0};
     TempoWarp backingWarp, guideWarp, singerWarp[lanes];
     std::vector<std::unique_ptr<Timeline>> plans;
     void publish(Timeline plan) {
         plans.push_back(std::make_unique<Timeline>(std::move(plan)));
         timeline.store(plans.back().get());
     }
-    double frame() const { return lastRevision.load() == revision.load() ? elapsed.load() : seek.load(); }
-    Timeline currentTimeline() const {
+    double frame(const Timeline &p) const { return lastRevision.load() == p.revision ? elapsed.load() : p.seek; }
+    Timeline currentTimeline(bool takeQueued = false) const {
         auto *p = timeline.load();
         if (!p)
             return {};
-        if (p->launched(frame()))
-            return {p->next, nullptr, p->boundary - p->offset};
-        return {p->current, nullptr, p->origin};
+        Timeline plan = *p;
+        if (plan.next && (takeQueued || plan.launched(frame(plan)))) {
+            plan.current = plan.next;
+            plan.origin = plan.boundary - plan.offset;
+        }
+        plan.next.reset();
+        return plan;
     }
-    std::atomic<unsigned> lastRevision{0};
     std::atomic<unsigned> testing{0}, mutedBackings{0};
     std::atomic<TestSinger *> singers[4]{};
     std::atomic<PanePlan *> pane[4]{};
@@ -152,7 +173,7 @@ struct Engine {
         if (!id || !*id) return nullptr;
         auto it = mix.scores.find(id);
         if (it == mix.scores.end()) return nullptr;
-        if (it->second.playable()) return &it->second;
+        if (it->second.playable() || it->second.voices.load()) return &it->second;
         for (const auto &variant : it->second.versions)
             if (variant.load()) return &it->second;
         return nullptr;
@@ -165,9 +186,9 @@ struct Engine {
     void render(const float *const *input, float *left, float *right, unsigned frames) {
         readers.fetch_add(1);
         auto *plan = timeline.load();
-        unsigned rev = revision.load();
-        if (rev != lastRevision.load())
-            clock = seek.load();
+        unsigned rev = plan ? plan->revision : 0;
+        if (plan && rev != lastRevision.load())
+            clock = plan->seek;
         float musicPeak = 0;
         for (unsigned at = 0; at < frames;) {
             bool launched = plan && plan->launched(clock);
@@ -192,12 +213,12 @@ struct Engine {
                 pos = t->start + (t->loop ? std::fmod(local, length) : std::min(local, length));
                 if (run && pos >= t->end) { playing = false; run = false; }
                 if (run) {
-                    // Split at a loop join and each measured downbeat. Inside
-                    // a measured bar the recording-to-room map is linear.
+                    // Split at every slope change in the recording-to-room map.
                     double next = t->ticks((std::floor(local/length) + 1)*length);
                     if (t->clock.length && !t->clock.clip.bars.empty()) {
                         double phase = t->clock.clip.bar(pos/48000.);
-                        double edge = t->clock.clip.seconds(std::floor(phase+1e-8)+1)*48000.;
+                        double scale = t->clock.clip.subdivisions;
+                        double edge = t->clock.clip.seconds((std::floor(phase*scale+1e-8)+1)/scale)*48000.;
                         next = std::min(next, t->ticks(local + edge - pos));
                     }
                     size = until(next - ticks);
@@ -273,7 +294,9 @@ struct Engine {
             Block musicLeft{}, musicRight{};
             mix.renderCaptured(
                 left + at, right + at, size,
-                [this](unsigned i, float *p, unsigned n) { characters[i].process(p, n); }, test,
+                [this](unsigned i, float *p, unsigned n) {
+                    characterGates[i].process(characters[i], p, n, mix.lane[i].dynamics.floorDB.load());
+                }, test,
                 audibleBed && t->carrierBacking ? owner : -1, musicLeft, musicRight);
             if (audibleBed && t->recordedBacking) {
                 bool vocal = guide.load();
@@ -321,11 +344,27 @@ struct Engine {
 };
 static int callback(jack_nframes_t n, void *arg) {
     auto &e = *static_cast<Engine *>(arg);
+    using Clock = std::chrono::steady_clock;
+    const auto started = Clock::now();
+    // Processor time leaves out any moment the machine gave this thread's core to other work.
+    const auto worked = [] {
+        timespec t{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+        return std::chrono::seconds(t.tv_sec) + std::chrono::nanoseconds(t.tv_nsec);
+    };
+    const auto before = worked();
+    const auto longest = [](std::atomic<unsigned> &value, Clock::duration span) {
+        const unsigned us = std::chrono::duration_cast<std::chrono::microseconds>(span).count();
+        if (us > value.load()) value = us;
+    };
+    if (e.lastCallback != Clock::time_point{}) longest(e.gapUs, started - e.lastCallback);
+    e.lastCallback = started;
     const float *inputs[4];
     for (unsigned i = 0; i < 4; i++)
         inputs[i] = static_cast<float *>(jack_port_get_buffer(e.in[i], n));
     e.render(inputs, static_cast<float *>(jack_port_get_buffer(e.out[0], n)),
              static_cast<float *>(jack_port_get_buffer(e.out[1], n)), n);
+    longest(e.slowestUs, worked() - before);
     return 0;
 }
 extern "C" {
@@ -406,6 +445,8 @@ int desk_route(Engine *e, int capture, int i, const char *name) {
     return result;
 }
 int desk_status(Engine *e, int which) {
+    if (which == 3) return e->slowestUs.exchange(0);
+    if (which == 4) return e->gapUs.exchange(0);
     return which == 0 ? e->period.load() : which == 1 ? e->xruns.load() : e->offline.load();
 }
 void desk_note(Engine *e, const char *id, double a, double b, int key) {
@@ -431,23 +472,44 @@ void desk_score(Engine *e, const char *id, double loop, const int16_t *pcm, int 
     s.findSpeechRegister();
 }
 // Build once on the control thread, before any mic can select this immutable score.
-void desk_builder_score(Engine *e, const char *id, const double *notes, int n,
-                        const double *effects, int count, double bpm, const double *bars, int m) {
+int desk_builder_plugin(Engine *e, int lane, int chorale) {
+    return e->mix.lane[lane].effect.prepareBuilderPlugin(chorale);
+}
+void desk_builder_score_carrier(Engine *e, const char *id, const double *notes, int n,
+                        const double *effects, int count, const double *patches, double bpm, const double *bars, int m,
+                        const double *partials,int partialCount) {
     auto [entry, inserted]=e->mix.scores.try_emplace(id);
     if (!inserted) return;
     Score &s=entry->second;
     s.builder=std::make_unique<BuilderScore>();
+    int partial=0;
     for (int i=0;i<n;++i) {
         auto p=notes+6*i;
-        s.builder->notes.push_back({p[0],p[1],int(p[2]),int(p[3]),float(p[4]),float(p[5])});
-        s.notes.push_back({p[0],p[1],int(p[2])});
+        const float key=std::clamp(float(p[2]),0.f,127.f), from=std::clamp(float(p[3]),0.f,127.f);
+        if (!std::isfinite(key) || !std::isfinite(from)) continue;
+        s.builder->notes.push_back({p[0],p[1],key,from,float(p[4]),float(p[5])});
+        s.notes.push_back({p[0],p[1],int(std::lround(key))});
+        while (partial<partialCount && partials[5*partial]<=i) {
+            const double *h=partials+5*partial++;
+            if (h[0]==i && h[1]>=1 && h[1]<=64 && h[2]>=0 && h[2]<ClearVoice::bands &&
+                    std::isfinite(float(h[3])) && std::isfinite(float(h[4])))
+                s.builder->notes.back().partials.push_back({unsigned(h[1]),unsigned(h[2]),float(h[3]),float(h[4])});
+        }
     }
     for (int i=0;i<count;++i) {
         auto p=effects+6*i;
-        s.builder->effects.push_back({p[0],p[1],p[2],p[3],p[4],p[5]});
+        s.builder->effects.push_back({p[0],p[1],p[2],p[3],p[4],p[5], patches ? BuilderSound(patches+16*i) : BuilderSound{}});
     }
     s.builder->compile(); s.compile(); s.recordingGrid.bpm=bpm;
-    s.recordingGrid.bars.assign(bars,bars+m);
+    s.recordingGrid.grid(bars, m);
+}
+void desk_builder_score_voiced(Engine *e, const char *id, const double *notes, int n,
+                        const double *effects, int count, const double *patches, double bpm, const double *bars, int m) {
+    desk_builder_score_carrier(e,id,notes,n,effects,count,patches,bpm,bars,m,nullptr,0);
+}
+void desk_builder_score(Engine *e, const char *id, const double *notes, int n,
+                        const double *effects, int count, double bpm, const double *bars, int m) {
+    desk_builder_score_voiced(e,id,notes,n,effects,count,nullptr,bpm,bars,m);
 }
 void desk_backing_score_with_melody(Engine *e, const char *id, const char *written, const char *family,
                        const int *notes, int count, double duration, double bpm, double origin,
@@ -463,7 +525,7 @@ void desk_backing_score_with_melody(Engine *e, const char *id, const char *writt
     }
     s.recordingGrid.bpm = bpm;
     s.recordingGrid.origin = origin;
-    if (n) s.recordingGrid.bars.assign(bars, bars+n);
+    s.recordingGrid.grid(bars, n);
     for (int i=0; i<count; ++i) {
         int start = notes[i*3], end = notes[i*3+1], pitch = notes[i*3+2];
         if (start >= 0 && end > start && pitch >= 0 && pitch < 128)
@@ -507,6 +569,19 @@ void desk_score_variant(Engine *e, const char *primary, int slot, const char *al
     auto it = e->mix.scores.find(primary);
     if (it != e->mix.scores.end() && slot > 0 && slot <= int(it->second.versions.size()))
         it->second.versions[slot-1] = e->carrier(alternate);
+}
+// Publish a fully built per-singer score on the control thread. Audio readers
+// can finish using an older chart while a corrected recording is published.
+void desk_score_voice(Engine *e, const char *parent, int slot, const char *score,
+                      const int *rows, int count) {
+    auto &base = e->mix.scores[parent];
+    auto voice = std::make_unique<VocalPart>();
+    voice->slot = slot;
+    voice->score = e->carrier(score);
+    voice->next = base.voices.load();
+    setHarmony(voice->harmonies, rows, count);
+    e->voices.push_back(std::move(voice));
+    base.voices.store(e->voices.back().get());
 }
 void desk_midi_version(Engine *e, int lane, int slot) {
     e->mix.lane[lane].midiVersion = slot;
@@ -561,9 +636,23 @@ void desk_mic_volume(Engine *e, int lane, float gain) {
         e->mix.lane[lane].volume = std::clamp(gain, 0.f, 2.f);
 }
 void desk_dj(Engine *e, int control, float value) { e->dj.set(control, value); }
+// Registered once during DeskAudio construction, before activating the audio client.
+void desk_register_voice_preset(Engine *e, int voice, const double *params) {
+    if (namedVoice(voice)) e->mix.voicePresets[firstVoicePreset-voice]=BuilderSound(params);
+}
 void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int flags, const float *v) {
     auto &l = e->mix.lane[i];
-    l.score = e->carrier(anchor);
+    const Score *score=e->carrier(anchor);
+    if (namedVoice(voice)) {
+        const auto engine=e->mix.voicePresets[firstVoicePreset-voice].engine;
+        if (usesTal(engine) || engine==BuilderEngine::Chorale)
+            l.effect.prepareBuilderPlugin(engine==BuilderEngine::Chorale);
+    }
+    if (score && score->builder && voice==1) {
+        if (score->builder->needsTal) l.effect.prepareBuilderPlugin(false);
+        if (score->builder->needsChorale) l.effect.prepareBuilderPlugin(true);
+    }
+    l.score = score;
     if (voice==chorale) l.effect.prepareChorale(); // Construct the VST on the control thread.
     l.voice = voice;
     l.tuned = mask != 0;
@@ -571,6 +660,7 @@ void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int 
     l.pulse = flags & 1;
     l.delayOn = flags & 2;
     l.dynamics.compressor = flags & 4;
+    l.effect.holdNotes = flags & 8;
     l.rubberBandTuning = flags & 16;
     for (int j = 0; j < 8; j++)
         l.knobs[j] = v[j];
@@ -581,6 +671,12 @@ void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int 
     d.releaseMs = v[11];
     d.maxLiftDB = v[12];
     d.floorDB = v[13];
+}
+void desk_mic_dynamics(Engine *e, int lane, float gate, float ceiling) {
+    if (lane < 0 || lane >= int(lanes)) return;
+    auto &l = e->mix.lane[lane];
+    l.gateDB = std::clamp(gate, -80.f, -12.f);
+    l.dynamics.ceilingDB = std::clamp(ceiling, -36.f, 0.f);
 }
 void desk_pitch_shift(Engine *e, int lane, int steps, int wet, int preserve) {
     if (lane < 0 || lane >= int(lanes)) return;
@@ -603,13 +699,16 @@ void desk_vocoder(Engine *e, int i, float mix, float clarity, float attack, floa
     effect.targetMix=std::clamp(mix*.01f,0.f,1.f);
     effect.targetClarity=std::clamp(clarity*.01f,0.f,1.f);
     effect.attackMs=std::clamp(attack,1.f,80.f);
-    effect.releaseMs=std::clamp(release,5.f,300.f);
+    effect.releaseMs=std::clamp(release,0.f,300.f);
 }
 void desk_vocoder_shape(Engine *e, int i, float formant, float harmonics, int registerMode) {
     auto &effect=e->mix.lane[i].effect;
     effect.synthRegister=std::clamp(registerMode,-2,1);
     effect.formant=std::clamp(formant,-12.f,12.f);
     effect.targetHarmonics=std::clamp(harmonics*.01f,0.f,1.f);
+}
+void desk_harmony_register(Engine *e, int lane, int mode) {
+    e->mix.lane[lane].effect.harmonyRegister=std::clamp(mode,-2,3);
 }
 void desk_stereo_width(Engine *e, int lane, float percent) {
     e->mix.lane[lane].effect.stereoWidth = std::clamp(percent * .01f, 0.f, 1.f);
@@ -669,6 +768,10 @@ void desk_tune_recording(int16_t *pcm, int frames, unsigned mask) {
     desk_tune_recording_at(pcm,frames,mask,40.f);
 }
 void desk_test_lanes(Engine *e, unsigned mask) { e->testing = mask; }
+void desk_test_level(Engine *e, int lane, float gain) {
+    if (lane >= 0 && lane < int(lanes) && std::isfinite(gain))
+        e->mix.lane[lane].testLevel = std::clamp(gain, 0.f, 1.f);
+}
 void desk_backing_enabled(Engine *e, int enabled) {
     auto plan = e->timeline.load();
     if (!plan) return;
@@ -701,7 +804,7 @@ void desk_test_source(Engine *e, int lane, const int16_t *pcm, int frames, int s
     if (frames > 0) {
         auto clock = [](const double *p, const double *bars, int n) {
             SingerClock c{p[0],p[1],p[2],p[3],p[4],int(p[5]),{}};
-            if (n) c.bars.assign(bars,bars+n);
+            c.grid(bars, n);
             return c;
         };
         source = std::make_unique<TestSinger>();
@@ -779,7 +882,7 @@ void desk_score_grid(Engine *e, const char *id, double bpm, double zero, const d
     auto &grid = e->mix.scores.at(id).recordingGrid;
     grid.bpm = bpm;
     grid.origin = zero;
-    if (n) grid.bars.assign(bars, bars+n);
+    grid.grid(bars, n);
 }
 void desk_carrier_clock(Engine *e, int lane, int leader, double bpm) {
     e->mix.lane[lane].scoreBpm = bpm;
@@ -790,19 +893,25 @@ void desk_transport(Engine *e, int op, int64_t arg) {
     case 0:
         e->playing = arg;
         break;
-    case 1:
-        if (auto plan = e->currentTimeline(); plan.current) e->seek = plan.origin + plan.current->ticks(arg);
-        ++e->revision;
+    case 1: {
+        // Publish the selected track and its new position together. A rewind
+        // before a previous handoff must never replay the outgoing track.
+        auto plan = e->currentTimeline(true);
+        if (plan.current) {
+            plan.seekTo(arg);
+            e->publish(std::move(plan));
+        }
         break;
+    }
     case 2:
         e->guide = arg;
         break;
     }
 }
 int64_t desk_clock(Engine *e) {
-    auto frame = e->frame();
     auto *p = e->timeline.load();
     if (!p) return 0;
+    auto frame = e->frame(*p);
     bool launched = p->launched(frame);
     auto *track = (launched ? p->next : p->current).get();
     return track ? std::llround(track->sourceFrame(frame - (launched ? p->boundary-p->offset : p->origin))) : 0;
@@ -818,16 +927,16 @@ int desk_launch_at(Engine *e, int64_t boundary, int64_t offset) {
         return 0;
     auto plan = e->currentTimeline();
     if (boundary >= 0 && plan.current) {
-        if (e->frame() >= plan.origin + plan.current->launchTicks(boundary))
+        if (e->frame(plan) >= plan.origin + plan.current->launchTicks(boundary))
             return 0;
         plan.offset = e->staged->ticks(offset);
         plan.next = e->staged;
         plan.boundary = plan.origin + plan.current->launchTicks(boundary);
     } else {
         e->playing = false;
-        e->seek = e->staged->ticks(offset);
-        ++e->revision;
-        plan = {e->staged, nullptr, 0};
+        plan.current = e->staged;
+        plan.origin = 0;
+        plan.seekTo(offset);
     }
     int id = e->staged->id;
     e->publish(std::move(plan));

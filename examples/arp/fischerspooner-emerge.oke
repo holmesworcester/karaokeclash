@@ -1,0 +1,24 @@
+// Emerge — Fischerspooner
+list Arps
+  "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 5 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "synth bass"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "synth lead" + "electric bass"
+  during = bars 91..94
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+A leads playlist-fischerspooner-emerge--30e54199abef2b.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -6 dB

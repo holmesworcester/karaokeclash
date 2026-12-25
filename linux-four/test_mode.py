@@ -6,6 +6,7 @@ from threading import Event
 from gi.repository import Gtk
 
 from audience import MIC_NAMES
+from dial import Dial
 from test_singing import prepare_vocal
 
 
@@ -23,8 +24,16 @@ class TestMode:
         self.messages = [""] * 4
         self.active = [False] * 4
         self.start_when_ready = False
+        self.all_button = Gtk.ToggleButton(label="Test vocals")
+        self.all_button.set_name("transport.test_vocals")
+        self.all_button.set_tooltip_text("Play the assigned test singers together. Use the mic faders and mutes to mix them.")
+        self.all_button.set_sensitive(False)
+        self.all_button.connect("toggled", self.toggle_all)
+        self.updating = False
+        self.assigned = []
         self.buttons = []
         self.sources = []
+        self.levels = []
         for lane in range(4):
             button = Gtk.ToggleButton(label="Test vocal")
             button.set_name(f"mic.{lane+1}.test_vocal")
@@ -41,6 +50,20 @@ class TestMode:
             source.set_tooltip_text("Choose the extracted recording or computer-sung lyrics. Auto prefers the recording.")
             source.connect("changed", self.change_source, lane)
             self.sources.append(source)
+            value = desk.strips[lane]["test_level"]
+            level = Dial(f"{MIC_NAMES[lane]} test vocal level", 0, 100, value, 100, "%")
+            level.set_name(f"mic.{lane+1}.test_level")
+            level.set_tooltip_text("Lower this test singer after effects. Live mic volume stays the same. "
+                                   "Double-click to reset to 100%.")
+            level.connect("value-changed", self.change_level, lane)
+            self.levels.append(level)
+            desk.audio.call("test_level", lane, value / 100)
+
+    def change_level(self, widget, lane):
+        value = round(widget.get_value())
+        self.desk.strips[lane]["test_level"] = value
+        self.desk.audio.call("test_level", lane, value / 100)
+        self.desk.save()
 
     def change_source(self, widget, lane):
         self.desk.strips[lane]["test_source"] = widget.get_active_id()
@@ -48,6 +71,17 @@ class TestMode:
             self.desk.configure()
             self.refresh()
         self.desk.save()
+
+    def discard_recording(self, song_id):
+        """A version may be reloaded with its original chant under the same mic ID."""
+        for key in list(self.dry_sources):
+            if key[0] == song_id:
+                del self.dry_sources[key]
+        for key in list(self.jobs):
+            if key[0] == song_id:
+                job, cancel = self.jobs.pop(key)
+                cancel.set()
+                job.cancel()
 
     def song_key(self, lane):
         d = self.desk
@@ -58,12 +92,33 @@ class TestMode:
             return song["id"]
         return None
 
+    def toggle_all(self, button):
+        if self.updating:
+            return
+        enabled = button.get_active()
+        if enabled and (not self.assigned or not self.desk.open_audio()):
+            button.set_active(False)
+            return
+        self.set_inputs([enabled and i in self.assigned for i in range(4)])
+
+    def set_inputs(self, inputs, *, start=None):
+        """Switch the input mask atomically, including when returning from mic check."""
+        self.updating = True
+        try:
+            for toggle, enabled in zip(self.buttons, inputs, strict=True):
+                toggle.set_active(enabled)
+        finally:
+            self.updating = False
+        if start is not None:
+            self.start_when_ready = start
+        self.apply()
+
     def toggle(self, button, lane):
         d = self.desk
         enabled = button.get_active()
         if enabled == self.active[lane]:
             return
-        if enabled and (not self.song_key(lane) or not d.open_audio()):
+        if enabled and not self.updating and (not self.song_key(lane) or not d.open_audio()):
             button.set_active(False)
             return
         self.active[lane] = enabled
@@ -72,6 +127,12 @@ class TestMode:
             self.start_when_ready = not d.audio.call("playing")
         elif not any(self.active):
             self.start_when_ready = False
+        if not self.updating:
+            self.apply()
+
+    def apply(self):
+        # Bind every input before allowing a cached singer to start transport.
+        d = self.desk
         d.audio.call("test_lanes", sum(1 << i for i, active in enumerate(self.active) if active))
         d.configure()
         self.refresh()
@@ -80,8 +141,13 @@ class TestMode:
         d = self.desk
         wanted = []
         worker_requests = []
+        self.assigned = []
         for lane, strip in enumerate(d.strips):
             name = self.song_key(lane)
+            song = d.songs.get(name, {})
+            if song.get("continuousGuide") or song.get("recordedPhrases") or (
+                    song.get("guide") and any(song.get("rows", {}).values())):
+                self.assigned.append(lane)
             self.buttons[lane].set_sensitive(bool(name) or self.active[lane])
             if not self.active[lane]:
                 name = None
@@ -89,9 +155,16 @@ class TestMode:
             wanted.append((name, strip["test_source"]) if name else None)
             # Both inputs use this strip's live converter. Invalidate outstanding
             # packets when the operator switches between a test source and a mic.
-            enabled = bool(name) and d.ready if self.active[lane] else d.live[lane]
+            enabled = bool(name) and d.ready if self.active[lane] else d.mic_connected(lane)
             worker_requests.append((voice, d.session.get("gpu_hops", 4), self.active[lane])
                                    if enabled and voice >= 3 else None)
+        self.updating = True
+        try:
+            self.all_button.set_sensitive(bool(self.assigned) or any(self.active))
+            self.all_button.set_active(any(self.active))
+            self.all_button.set_inconsistent(any(self.active) and not all(self.active[i] for i in self.assigned))
+        finally:
+            self.updating = False
         d.sync_character_workers(worker_requests)
         if any(self.active) and d.ready:
             songs = {key[0] for key in wanted if key}

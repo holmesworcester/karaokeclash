@@ -91,6 +91,8 @@ class DeskDJ(unittest.TestCase):
         values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
         self.audio.call("config", 0, 0, b"", 0, 0, values)
         self.audio.call("live", 0, 1)
+        # Measure the backing ramp independently of the mic gate opening.
+        self.audio.call("mic_dynamics", 0, -80, 0)
         mic = np.linspace(-.04, .04, 1024, dtype="f4")
         voices = mic + .8 * guide[:len(mic)].T
 

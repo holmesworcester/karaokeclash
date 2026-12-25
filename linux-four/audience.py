@@ -15,12 +15,16 @@ from gi.repository import Gtk, Gdk, Pango, PangoCairo
 
 from backing_loops import family_key
 from library import lyric_position
+from vocal_leads import colour, lead_lanes
 
 
 # The same 7-point bands identify the microphones on the Mac control and audience windows.
-MIC_NAMES = ("Red", "Blue", "Green", "Gold")
-MIC_COLORS = (0xB65C49, 0x477BA3, 0x4F8564, 0xAD7D30)
-PANE_BACKGROUNDS = (0x22100F, 0x0D1924, 0x0D1D14, 0x211908)
+MIC_NAMES = ("Red", "Gold", "Green", "Blue")
+MIC_COLORS = (0xB65C49, 0xAD7D30, 0x4F8564, 0x477BA3)
+PANE_BACKGROUNDS = (0x22100F, 0x211908, 0x0D1D14, 0x0D1924)
+BACKING_BACKGROUND = 0x1B1D1E
+BACKING_READY = 0x6F7475
+BACKING_SWEPT = 0xE6E8E7
 LYRIC_READY = 0x909090
 LYRIC_SWEPT = 0xFFFFFF
 
@@ -120,15 +124,16 @@ def transport_bar(backing, elapsed):
     return backing.get("turn_offset", 0) + rounds * count + bar_at(backing, start + elapsed) - first
 
 
-def draw_section(ctx, caption, width, height):
-    layout = fit(ctx, [caption], width - 8, height, min(24, height))
+def draw_section(ctx, caption, width, height, size=None):
+    max_size = size if size is not None else min(24, height)
+    layout = fit(ctx, [caption], width - 8, height, max(1, int(max_size)))
     _, h = layout.get_pixel_size()
     ctx.move_to(4, (height - h) / 2)
     PangoCairo.layout_path(ctx, layout)
-    ctx.set_line_width(2)
+    ctx.set_line_width(1.5 if size is not None else 2)
     ctx.set_source_rgb(0.12, 0.12, 0.12)
     ctx.stroke_preserve()
-    ctx.set_source_rgb(1, 1, 1)
+    ctx.set_source_rgb(0.62, 0.65, 0.64) if size is not None else ctx.set_source_rgb(1, 1, 1)
     ctx.fill()
 
 
@@ -166,7 +171,9 @@ class Pane(Gtk.DrawingArea):
         if key in self.sheets:
             return self.sheets[key][1]
         lanes = []
-        for kind, rows in song.get("rows", {}).items():
+        leads = song.get("vocalLeads", {})
+        sheet = lead_lanes(leads) if leads else song.get("rows", {})
+        for kind, rows in sheet.items():
             eligible = sorted((r for r in rows if r[0] and r[1] and (
                 not song.get("performance") and not song.get("cuts")
                 or song["start"] * 1000 <= r[1][0][0] < song["end"] * 1000
@@ -538,19 +545,27 @@ class Pane(Gtk.DrawingArea):
         return section, wait
 
     def draw_pane(self, widget, ctx):
+        # A queued repaint can outlive the native transport on desk shutdown.
+        if getattr(self.desk, "closed", False):
+            return False
         width, height = self.get_allocated_width(), self.get_allocated_height()
-        ctx.set_source_rgb(*rgb(PANE_BACKGROUNDS[self.index]))
+        monochrome = getattr(self, "monochrome", False)
+        bg = BACKING_BACKGROUND if monochrome else PANE_BACKGROUNDS[self.index]
+        ctx.set_source_rgb(*rgb(bg))
         ctx.paint()
         desk = self.desk
-        pair = getattr(desk, "bar_pairs", {}).get(self.index)
+        pair = None if monochrome else getattr(desk, "bar_pairs", {}).get(self.index)
         # The native mixer publishes the launch at an exact audio frame.
         if getattr(desk, "pending", None):
             desk.sync_launch()
-        backing, elapsed, pending = (desk.pane_transport(self.index) if hasattr(desk, "pane_transport")
-                                     else (desk.backing, desk.elapsed(), getattr(desk, "pending", None)))
+        backing, elapsed, pending = (
+            (desk.backing, desk.elapsed(), getattr(desk, "pending", None)) if monochrome
+            else (desk.pane_transport(self.index) if hasattr(desk, "pane_transport")
+                  else (desk.backing, desk.elapsed(), getattr(desk, "pending", None)))
+        )
         song = self.song_for(backing, pair)
         if song is None:
-            self.get_accessible().set_name(MIC_NAMES[self.index])
+            self.get_accessible().set_name("Backing" if monochrome else MIC_NAMES[self.index])
             return False
         backing = backing or song
         length = backing["end"] - backing["start"]
@@ -575,13 +590,26 @@ class Pane(Gtk.DrawingArea):
                 if self.entrance(incoming_song, target, pending.get("offset", 0), pair, pickup + warning):
                     # The queued entrance supersedes the partner's ordinary next-bar cue.
                     visible = []
-        rows = self.reading_window(song, backing, elapsed, pair, visible, pending)
+        roles = {} if monochrome else lead_lanes(song.get("vocalLeads", {}))
+        colours = {role: colour(i) for i, role in enumerate(roles)}
+        family = family_key(song) if roles else None
+        split = roles and getattr(desk, "session", {}).get("splitVocalViews", {}).get(family, False)
+        if split:
+            # Reserve the upper and lower half for the same singers through rests and seeks.
+            # For three or more parts, subdivide each half in source order.
+            count = (len(roles) + 1) // 2
+            capacity = 2 * count
+            now = {r[1]: r for r in visible}
+            rows = [(i // 2 + (i % 2) * count, now[role]) for i, role in enumerate(colours) if role in now]
+        else:
+            capacity = READING_LINES
+            rows = self.reading_window(song, backing, elapsed, pair, visible, pending)
         if pair:
             ctx.set_source_rgb(1, 1, 1)
             ctx.set_font_size(16)
             ctx.move_to(12, 21)
             ctx.show_text(turn)
-        description = [MIC_NAMES[self.index], song["label"]]
+        description = ["Backing" if monochrome else MIC_NAMES[self.index], song["label"]]
         if section:
             label, wait = section
             if wait is not None and hasattr(desk, "tempo") and length > 0:
@@ -595,16 +623,15 @@ class Pane(Gtk.DrawingArea):
             description.append(turn)
         for _, row in rows:
             _, role, words, _, _ = row
+            role = colours[role][0] if role in colours else role
             phrase = " ".join(words)
             description.append(f"{role} {phrase}".strip() if row in visible else f"Up next · {phrase}")
         accessible = self.get_accessible()
         description = " · ".join(description)
         if accessible.get_name() != description:
             accessible.set_name(description)
+        margin = 8 if width <= 220 else 14
         header = max(1, min(40, height // 6))
-        if section:
-            draw_section(ctx, caption, width, header)
-        capacity = READING_LINES
         available = max(1, height - header - 8)
         # Reserve the same four baselines through the count-in and the song.
         line_height = max(1, available * 0.90 / capacity)
@@ -612,31 +639,37 @@ class Pane(Gtk.DrawingArea):
         font_size = max(1, round(min(width / 12, line_height * 0.82)))
         # Choose type from the assigned lyric sheet once per pane size. A new
         # phrase or another trip around the loop must never reflow its neighbors.
-        key = pair["lyrics"] if pair else desk.strips[self.index]["lyrics"]
-        sheet = desk.songs.get(key, song)
+        key = None if monochrome else (pair["lyrics"] if pair else desk.strips[self.index]["lyrics"])
+        sheet = desk.songs.get(key, song) if key else song
         dimensions = width, line_height, font_size
         if not self.type_scale or self.type_scale[0] is not sheet or self.type_scale[1] != dimensions:
             shared_size = font_size
             for _, phrases, _, _ in self.lanes(sheet, False):
                 for words, _ in phrases:
-                    layout = fit(ctx, words, width - 28, line_height, shared_size)
+                    layout = fit(ctx, words, width - 2 * margin, line_height, shared_size)
                     shared_size = layout.get_font_description().get_size() // Pango.SCALE
             self.type_scale = sheet, dimensions, shared_size
         shared_size = self.type_scale[2]
+        if section:
+            draw_section(ctx, caption, width, header, size=shared_size if width <= 220 else None)
         for slot, row in rows:
-            _, _, words, spans, row_ms = row
+            _, role, words, spans, row_ms = row
+            if monochrome:
+                ready, swept = BACKING_READY, BACKING_SWEPT
+            else:
+                _, ready, swept = colours.get(role, ("", LYRIC_READY, LYRIC_SWEPT))
             top = first_y + slot * line_height
             key = (tuple(words), width, line_height, shared_size)
             if key not in self.cache:
                 if len(self.cache) >= 32:
                     self.cache.clear()
-                layout = fit(ctx, words, width - 28, line_height, shared_size)
+                layout = fit(ctx, words, width - 2 * margin, line_height, shared_size)
                 self.cache[key] = layout, word_boxes(layout, words)
             layout, boxes = self.cache[key]
             _, h = layout.get_pixel_size()
             y = top + (line_height - h) / 2
             ctx.push_group()
-            ctx.set_source_rgb(*rgb(LYRIC_READY))
+            ctx.set_source_rgb(*rgb(ready))
             ctx.paint()
             for runs, (start, end) in zip(boxes, spans):
                 if row_ms < start:
@@ -645,20 +678,46 @@ class Pane(Gtk.DrawingArea):
                 remaining = fraction * sum(abs(w) for _, _, w, _ in runs)
                 for x, top, w, height in runs:
                     filled = min(remaining, abs(w))
-                    ctx.rectangle(14 + x, y + top, filled if w >= 0 else -filled, height)
+                    ctx.rectangle(margin + x, y + top, filled if w >= 0 else -filled, height)
                     remaining -= filled
-            ctx.set_source_rgb(*rgb(LYRIC_SWEPT))
+            ctx.set_source_rgb(*rgb(swept))
             ctx.fill()
             fill = ctx.pop_group()
-            ctx.move_to(14, y)
+            ctx.move_to(margin, y)
             PangoCairo.layout_path(ctx, layout)
             ctx.set_line_join(cairo.LINE_JOIN_ROUND)
-            ctx.set_line_width(max(2, layout.get_font_description().get_size() / Pango.SCALE * 0.11))
+            ctx.set_line_width(max(1.5, layout.get_font_description().get_size() / Pango.SCALE * 0.11))
             ctx.set_source_rgb(0, 0, 0)
             ctx.stroke_preserve()
             ctx.set_source(fill)
             ctx.fill()
         return False
+
+
+class BackingPane(Pane):
+    """Monochrome backing-track lyric preview for the top desk row."""
+
+    monochrome = True
+
+    def __init__(self, desk):
+        super().__init__(desk, 0)
+
+    def song_for(self, backing, pair, fallback=None):
+        if backing:
+            song = self.desk.songs.get(backing.get("id"))
+            if song is not None:
+                return song
+            if backing.get("rows") or backing.get("vocalLeads"):
+                return backing
+        slot = getattr(self.desk, "playing_slot", None) or getattr(self.desk, "backing_slot", None)
+        if slot and 1 <= slot <= len(self.desk.strips):
+            key = self.desk.strips[slot - 1].get("lyrics")
+            if key in self.desk.songs:
+                return self.desk.songs[key]
+        for strip in self.desk.strips:
+            if strip.get("lyrics") in self.desk.songs:
+                return self.desk.songs[strip["lyrics"]]
+        return None
 
 
 class Audience(Gtk.Window):

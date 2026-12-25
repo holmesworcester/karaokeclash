@@ -56,6 +56,23 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
 
+def desk_cues(cut, timing=None):
+    """Use the same launch rules for an exported cut and a later beat review."""
+    bars = cut["bars"]
+    sections = cut.get("lyricSections", [])
+    if timing is not None:
+        from song_builder_audio import sections_from_cut
+        bars = timing["bars"]
+        sections = [dict(label=s["label"], first=s["startBar"], end=s["endBar"])
+                    for s in sections_from_cut(cut, timing)]
+    onset = cut.get("musicStart", 0)
+    opening = next((t for i, t in enumerate(bars)
+                    if i + cut.get("firstBar", 1) >= 1 and onset <= t < cut["seconds"]), onset)
+    return dict(opening=opening, sections=[
+        dict(label=s["label"], start=max(0, bars[s["first"]]), end=min(cut["seconds"], bars[s["end"]]))
+        for s in sections])
+
+
 def archive_catalog(site, archive):
     if archive.resolve().is_relative_to(site.resolve()):
         raise ValueError("Choose a private archive outside the published site")
@@ -101,13 +118,7 @@ def archive_catalog(site, archive):
             compact = dict(start=cut.get("start", 0), seconds=cut["seconds"],
                            versions=[{k:v[k] for k in ("id","asset","label")} for v in keep if allowed(v)])
             if cut["id"] == "full":
-                onset = cut.get("musicStart", 0)
-                compact["opening"] = next((t for i,t in enumerate(cut["bars"])
-                                           if i+cut.get("firstBar", 1) >= 1 and onset <= t < cut["seconds"]), onset)
-                compact["sections"] = [
-                    dict(label=s["label"], start=max(0, cut["bars"][s["first"]]),
-                         end=min(cut["seconds"], cut["bars"][s["end"]]))
-                    for s in cut.get("lyricSections", [])]
+                compact.update(desk_cues(cut))
             if "backingStamp" in cut:
                 compact["backingStamp"] = cut["backingStamp"]
             scores[cut["id"]] = compact

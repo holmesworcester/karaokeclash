@@ -72,10 +72,62 @@ def status(job):
     return read(path) if path.is_file() else {"state": "queued", "attempt": 0}
 
 
+STAGE_PROGRESS = (
+    ("Fetching", 0.12),
+    ("Codex is identifying", 0.10),
+    ("Measuring beats", 0.25),
+    ("Preparing aligned audio stems", 0.38),
+    ("Separating lead and backing", 0.50),
+    ("Recognizing the vocal guide", 0.60),
+    ("Force-aligning", 0.66),
+    ("Extracting Dettato MIDI", 0.74),
+    ("Transcribing vocal stems", 0.82),
+    ("Identifying verse", 0.88),
+    ("Measuring musical key", 0.90),
+    ("Comparing sung words", 0.92),
+    ("Finding recurring MIDI", 0.94),
+    ("Checking the grid", 0.96),
+    ("Fitting ", 0.97),
+)
+
+
+def job_progress(job, state):
+    """Return (fraction 0..1 or None, short stage text) for an active import job."""
+    if state == "queued":
+        return 0.05, "Queued"
+    if state != "running":
+        return None, ""
+    st = status(job)
+    if isinstance(st.get("progress"), (int, float)):
+        return max(0.0, min(1.0, float(st["progress"]))), str(st.get("stage", ""))
+    log = job / "worker.log"
+    if not log.is_file():
+        return 0.08, "Starting"
+    try:
+        text = log.read_text(errors="ignore")[-4096:]
+    except OSError:
+        return 0.08, "Importing"
+    best = 0.10
+    stage_label = "Importing"
+    for line in reversed(text.splitlines()):
+        s = line.strip()
+        if not s:
+            continue
+        for prefix, frac in STAGE_PROGRESS:
+            if s.startswith(prefix):
+                return frac, s
+    return best, stage_label
+
+
 def requests(imports):
     records = {}
     for path in job_root(imports).glob("*/request.json"):
         job = path.parent
+        if (job / "delete").exists():
+            with lease(job) as lock:
+                if lock is not None:
+                    shutil.rmtree(job, ignore_errors=True)
+            continue
         published = (imports / job.name / "song.json").is_file()
         try:
             item = read(path)
@@ -96,6 +148,8 @@ def requests(imports):
                 raise ValueError("Invalid import status")
             item["state"] = state["state"]
             item["attempt"] = state["attempt"]
+            if isinstance(state.get("message"), str):
+                item["message"] = state["message"]
         except (ValueError, TypeError, KeyError, OSError):
             item["state"] = "failed"
         if published:
@@ -105,6 +159,10 @@ def requests(imports):
         elif (job / "cancel").exists():
             with lease(job) as lock:
                 item["state"] = "cancelling" if lock is None else "cancelled"
+        if item["state"] in ("queued", "running"):
+            frac, stage_text = job_progress(job, item["state"])
+            item["progress"] = frac
+            item["stage"] = stage_text
         records[job] = item
     return dict(sorted(records.items(), key=lambda pair: pair[1]["created"]))
 
@@ -133,6 +191,19 @@ def retry(job):
 
 def cancel(job):
     save(job / "cancel", True)
+
+
+def delete(job):
+    """Cancel if active and remove the song request folder once idle."""
+    try:
+        save(job / "cancel", True)
+        save(job / "delete", True)
+    except OSError:
+        return False
+    with lease(job) as lock:
+        if lock is not None:
+            shutil.rmtree(job, ignore_errors=True)
+    return True
 
 
 def launch(job):

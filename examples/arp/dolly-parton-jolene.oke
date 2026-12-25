@@ -1,0 +1,18 @@
+// Jolene — Dolly Parton
+list Arps
+  "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 3 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 4 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "acoustic guitar"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+A leads playlist-dolly-parton-jolene--fb302615924943.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = +0 dB

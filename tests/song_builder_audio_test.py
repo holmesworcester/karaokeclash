@@ -109,6 +109,16 @@ class Audio(unittest.TestCase):
         self.assertEqual(np.max(abs(held[:SAMPLE_RATE])),0)
         self.assertGreater(np.max(abs(held[SAMPLE_RATE:])),.01)
 
+    def test_singer_mode_keeps_sung_pitch_and_rhythm_across_carrier_rests(self):
+        singer = dict(self.part, mode='singer')
+        score = compile_draft(self.song, {'source': self.source}, {'parts':[singer]})
+        self.assertEqual([e['pitch'] for e in score['events']], [72, 76])
+        output = self.render([singer])
+        intersection = self.render([self.part])
+        self.assertGreater(np.max(abs(self.segment(output, .87, .99))), .003)
+        self.assertEqual(np.max(abs(self.segment(intersection, .87, .99))), 0)
+        self.assertEqual(np.max(abs(self.segment(output, .53, .65))), 0)
+
     def test_sustain_extends_gated_note_without_creating_late_words(self):
         gated = self.render([self.part])
         sustained = self.render([dict(self.part,sustainMs=110)])
@@ -153,6 +163,18 @@ class Audio(unittest.TestCase):
             _, score = _find_stems(root, "test-edition/full", dict(start=.8, seconds=.8))
         self.assertEqual(score["backingHarmonyMs"], [[0, 50, [4]], [150, 600, [7]]])
         self.assertEqual(score["detectedKeys"], [dict(startMs=0, endMs=800, key="Db minor", source="provided")])
+
+    def test_cut_harmony_preserves_detected_confidence_and_unknown_section(self):
+        from song_builder_audio import vocal_score
+        record = dict(key="G major", keySource="detected", backingHarmonyMs=[[400, 1100, [3]]],
+                      keyDetection=dict(key="G major", confidence=.84, sections=[
+                          dict(startMs=1000, endMs=1400, key="Unknown", confidence=.1)]))
+        score = vocal_score(record, .5, 1.)
+        self.assertEqual(score["backingHarmonyMs"], [[0, 600, [3]]])
+        self.assertEqual(score["detectedKeys"], [
+            dict(startMs=0, endMs=500, key="G major", source="detected", confidence=.84),
+            dict(startMs=500, endMs=900, key="Unknown", source="unknown"),
+            dict(startMs=900, endMs=1000, key="G major", source="detected", confidence=.84)])
 
     def test_original_drum_stem_cut_offset_and_guide_phrase(self):
         stem = Path(self.folder.name) / 'guide.wav'
@@ -202,6 +224,28 @@ class Audio(unittest.TestCase):
         self.assertIn(dict(start=.5, end=3., returns=True), cues['rests'][2])
         self.assertEqual([w['text'] for w in cues['words'] if w['mic'] == 2], ['sing', 'again'])
         self.assertEqual([w['text'] for w in cues['words'] if w['mic'] == 3], ['sing', 'rest', 'again'])
+
+    def test_written_synth_release_is_per_note_and_crosses_preview_boundaries(self):
+        self.song.update(bars=[0.,1.,2.,3.,4.,5.], seconds=5.)
+        track = self.song['parts'][0]
+        track.update(program=80, notes=[[.1,.25,70,110], [3.8,3.98,78,110]])
+        def render(first=0, **opts):
+            render_original_part(self.song, 'instrument', 'keys', first, self.path, **opts)
+            return read(self.path)
+        dry = render()
+        self.assertGreater(np.max(abs(self.segment(dry,.12,.23))),.01)
+        self.assertFalse(self.segment(dry,.25,.5).any())
+        wet = render(release_ms=100)
+        self.assertGreater(np.max(abs(self.segment(wet,.27,.32))),.001)
+        self.assertFalse(self.segment(wet,.35,.5).any())
+        next_clip = render(4,release_ms=100)
+        self.assertGreater(np.max(abs(self.segment(next_clip,0,.05))),.001)
+        self.assertFalse(next_clip[round(.08*SAMPLE_RATE):].any())
+        track['notes'] = [[.1,.5,78,110]]
+        long_only = render()
+        track['notes'].append([.15,.25,70,110])
+        chord = render()
+        np.testing.assert_array_equal(self.segment(chord,.25,.5), self.segment(long_only,.25,.5))
 
     def test_original_part_solo_contains_only_its_written_notes(self):
         self.song['parts'].append(dict(id='other', notes=[[0., .3, 65, 90]]))
@@ -261,6 +305,66 @@ class Audio(unittest.TestCase):
             render_original_part(old,"instrument","keys",0,self.path)
         self.assertNotIn("percussion",old)
         self.assertEqual(store.sources(saved["id"],audio=False)["lead"],frozen)
+
+    def test_edge_audit_measures_late_release_and_ignores_masked_retriggers(self):
+        from midi_edges import audit
+        # Two distinct attacks measured every 2 ms, with a short quiet gap.
+        levels = np.zeros((500, 128))
+        levels[50:125, 70] = 1.0  # 100–250 ms
+        levels[152:222, 70] = .8
+        levels[:, 73] = 1.0
+        rows = audit(levels, [[.110,.284,70,100], [.298,.426,70,100], [.11,.28,73,80]])
+        self.assertEqual([(r['attackMs'], r['releaseMs']) for r in rows], [(10,34),(-6,-18)])
+        self.assertEqual(audit(levels, [[.11,.28,72,80]]), [])
+
+    def test_backing_arrangement_preserves_written_edges_and_separate_guide(self):
+        import mido
+        import backing_midi as bed
+        from song_builder_playlist import FinishedRecordings
+        root = Path(self.folder.name)
+        job = root / 'kit'
+        job.mkdir()
+        midi = mido.MidiFile(ticks_per_beat=500)
+        for name, channel, key in [('synth lead', 0, 61), ('voice', 1, 71), ('Drums', 9, 36)]:
+            track = midi.add_track(name)
+            track.extend([mido.Message('note_on', channel=channel, note=key, time=125),
+                          mido.Message('note_off', channel=channel, note=key, time=145)])
+        original = job / 'raw.mid'
+        midi.save(original)
+        raw = original.read_bytes()
+        guide = mido.MidiFile(ticks_per_beat=500)
+        guide.tracks.append(midi.tracks[1])
+        guide.save(job / 'vocals.mid')
+        parts = {'original': dict(label='Old', role='instrument', midi='raw.mid'),
+                 'vocals': dict(label='Stem', role='mixed-vocals', midi='vocals.mid')}
+        (job / 'analysis.json').write_text(json.dumps(dict(extraction=dict(parts=parts, lyricPart='vocals'))))
+        library = FinishedRecordings(root, root)
+        with patch.object(library, 'stamp', return_value=1), patch.object(library, 'metadata', return_value={}), \
+             patch.object(library, 'sections', return_value={'seconds': 4}):
+            with self.assertRaises(ValueError):
+                library.load('playlist-kit', bed.OPTION)
+            bed.publish(original, job / bed.SCORE)
+            before = library.load('playlist-kit', None)
+            song = library.load('playlist-kit', bed.OPTION)
+        self.assertEqual(original.read_bytes(), raw)
+        self.assertEqual(before['arrangement'], 'playlist-vocals')
+        self.assertEqual(before['arrangements'][-1]['id'], bed.OPTION)
+        self.assertEqual([t['label'] for t in song['parts']], ['synth lead'])
+        self.assertEqual(song['parts'][0]['notes'], [[.125, .270, 61, 64]])
+        self.assertEqual(song['voices'][0]['notes'], [[.125, .270, 71, 64]])
+        self.assertEqual(song['percussion'][0]['notes'][0][2], 36)
+        zone = root / 'tracks/midi-zone'
+        (zone / 'songs').mkdir(parents=True)
+        cut = dict(id='full', start=.2, seconds=1., bars=[0,1], versions=[dict(id='dettato',label='Original')])
+        (zone / 'songs/test.json').write_text(json.dumps(dict(title='Test',cuts=[cut])))
+        path = bed.guide_path(zone, 'test')
+        path.parent.mkdir(parents=True)
+        path.write_text('[[10, 80, 65, 100]]')
+        with patch('song_builder_audio._find_stems', return_value=({'drums':str(job/'drums.wav')}, {})):
+            legacy = load_song(zone, 'test', bed.OPTION)
+        self.assertAlmostEqual(legacy['parts'][0]['notes'][0][1], .07)
+        self.assertEqual(legacy['parts'][0]['notes'][0][0], 0)
+        self.assertEqual(legacy['voices'][0]['notes'], [[.01,.08,65,100]])
 
     def test_playlist_keeps_percussion_and_bank_changes_out_of_the_carrier_choices(self):
         import mido

@@ -101,6 +101,11 @@ class CatalogTest(unittest.TestCase):
         with wave.open(str(wav),"wb") as f:
             f.setparams((2,2,48000,0,"NONE",""))
             f.writeframes(bytes(5*48000*4))
+        isolated = mido.MidiFile(ticks_per_beat=500)
+        synth = isolated.add_track("Synth lead")
+        synth.append(mido.Message("note_on", note=70, time=2182))
+        synth.append(mido.Message("note_off", note=70, time=154))
+        isolated.save(self.root/"backing-only.mid")
         song = dict(id="Recording", title="Recording", artist="Artist", track="Recording", label="Recording",
                     carrierBacking=wav, bpm=240, beat_zero=0, start=0, end=5, fullStartMs=1000,
                     downbeats=list(range(6)), loop=False, rows={})
@@ -122,6 +127,9 @@ class CatalogTest(unittest.TestCase):
                              {(2250,2500,61),(2250,2500,65)})
             self.assertEqual({r[2] for r in export_notes(desk.audio,score,"dettato-raw")},{52,56})
             self.assertEqual({r[2] for r in export_notes(desk.audio,score,"earlier")},{61,65})
+            self.assertTrue(desk.midi_controls[0].set_active_id("backing-only"))
+            self.assertEqual([row[:3] for row in export_notes(desk.audio,score,"backing-only")],
+                             [[2182,2336,70]])
             desk.close()
 
     def test_edition_headings_are_silent_and_an_instrumental_change_can_support_a_bridge(self):

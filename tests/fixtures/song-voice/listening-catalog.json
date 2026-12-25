@@ -1,0 +1,557 @@
+{
+  "love-lockdown": {
+    "reference": "lock-ref.wav",
+    "matchedPhrase": "lock.json",
+    "performanceScore": {
+      "key": "lock",
+      "recipe": "album-phrases.json"
+    },
+    "micSource": "Six words recorded for Lingua Libre are assembled into the first refrain and retuned to its melody.",
+    "passage": "The separated vocal on the first refrain, 10.40–12.96 seconds into the album preview.",
+    "alignSamples": 1296,
+    "recordedMic": "recorded-lock.wav",
+    "micCredit": "Individual recorded pronunciations edited for timing, pitch and level.",
+    "credits": [
+      {
+        "label": "so · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-so.wav"
+      },
+      {
+        "label": "keep · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-keep.wav"
+      },
+      {
+        "label": "your · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-your.wav"
+      },
+      {
+        "label": "love · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-love.wav"
+      },
+      {
+        "label": "locked · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-locked.wav"
+      },
+      {
+        "label": "down · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-down.wav"
+      }
+    ],
+    "previousRender": "v8-love-lockdown.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset"
+  },
+  "hide-and-seek": {
+    "reference": "hide-ref.wav",
+    "matchedPhrase": "hide.json",
+    "performanceScore": {
+      "key": "hide",
+      "recipe": "album-phrases.json"
+    },
+    "micSource": "Anna Dellaria sings the title phrase from her acoustic performance with stories. Both desk versions use this take.",
+    "passage": "The exposed album vocal stack on the title phrase, 12.89–18.76 seconds into the album preview.",
+    "alignSamples": -864,
+    "recordedMic": "recorded-hide.wav",
+    "micCredit": "Lead estimated from the public 48 kHz Opus mix at about 1:09. The same continuous phrase was retimed and pitched to the album. Some guitar and room sound may remain.",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=NdseLN4RfDc",
+        "label": "Anna Dellaria with stories"
+      }
+    ],
+    "previousRender": "v9-hide-and-seek.wav",
+    "previousLabel": "Previous desk render",
+    "maxSibilanceErrorDb": 4,
+    "balanceChecks": [
+      {
+        "label": "E4 harmony relative to the A4 lead on “hide”",
+        "window": [
+          0.7,
+          1.55
+        ],
+        "bandHz": [
+          321,
+          338
+        ],
+        "relativeBandHz": [
+          432,
+          449
+        ],
+        "tolerance": 4
+      },
+      {
+        "label": "Upper harmonics relative to the body of “hide”",
+        "window": [
+          0.7,
+          1.55
+        ],
+        "bandHz": [
+          2100,
+          3500
+        ],
+        "relativeBandHz": [
+          300,
+          540
+        ],
+        "tolerance": 5
+      }
+    ],
+    "modulationCheck": {
+      "label": "Fast level variation on sustained “seek”",
+      "window": [
+        4.7,
+        5.43
+      ],
+      "tolerance": 3
+    }
+  },
+  "doin-it-right": {
+    "matchedPhrase": "doin-it-right-korg.json",
+    "performanceScore": {
+      "manifest": "recorded-carriers.json",
+      "key": "doin-it-right",
+      "fittedCarrier": true
+    },
+    "reference": "chant-stem.flac",
+    "passage": "Opening chant from the drumless edition. Its separated vocal estimate retains some bass synth.",
+    "micSource": "Elliot Wilson sings the opening chant in his independent a cappella cover. All four desk versions use the same excerpt.",
+    "micCredit": "A continuous passage from the public 48 kHz Opus performance, edited to the album word timings. The cover includes stacked voices.",
+    "recordedMic": "recorded-chant.wav",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=TPNAPuSf4Jw",
+        "label": "Elliot Wilson’s a cappella performance"
+      }
+    ],
+    "previousRender": "v8-doin-it-right.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 5
+  },
+  "fragments-of-time": {
+    "reference": "fragments-opening-focus.wav",
+    "matchedPhrase": "fragments.json",
+    "performanceScore": {
+      "manifest": "album-scores.json",
+      "key": "fragments-of-time"
+    },
+    "micSource": "Three sustained vowels from VocalSet singer F1 shape the three notes of the wordless solo.",
+    "passage": "The wordless lead at 2:44.36. The filtered album excerpt includes some backing.",
+    "context": {
+      "audio": "fragments-context.wav",
+      "cueSeconds": 6.89,
+      "caption": "The album clip starts at 2:37.6, as Todd Edwards finishes the chorus. At about 0:07 in the player, listen for the wordless lead rising three notes and wavering on the last one.",
+      "sourceUrl": "https://www.youtube.com/watch?v=ykcefQSaWDg&t=158s"
+    },
+    "alignSamples": -131,
+    "recordedMic": "recorded-fragments.wav",
+    "micCredit": "44.1 kHz human long tones, taken from the straight-tone recordings and crossfaded. The desk supplies the pitch bends.",
+    "credits": [
+      {
+        "url": "https://zenodo.org/records/1442513",
+        "label": "VocalSet · Wilkins, Seetharaman, Wahl and Pardo (CC BY 4.0)"
+      }
+    ],
+    "previousRender": "v8-fragments-of-time.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset"
+  },
+  "o-superman": {
+    "reference": "o-judge-complete.flac",
+    "matchedPhrase": "o-judge.json",
+    "passage": "Big Science, 14.70–19.35 seconds. The vocal estimate includes the low chord on the words, its high tail and the separate ha.",
+    "micSource": "A recorded “Oh” and “judge,” a sustained sung vowel and a separately recorded “ha” play the two mic parts.",
+    "micCredit": "The spoken words come from Grendelkhan. VocalSet singer F1 supplies the sustained vowel. The takes were trimmed, retimed and mixed onto the written notes. The recorded “judge” vowel was shifted later and a short high-frequency consonant from the same word was mixed into its onset. The sung comparison also matches the dip in the voiced consonant and the length of the opening vowel before feeding this mic into the live preset.",
+    "maxPresenceErrorDb": 2.5,
+    "recordedMic": "recorded-judge-balanced.wav",
+    "credits": [
+      {
+        "label": "oh · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-oh.wav"
+      },
+      {
+        "label": "judge · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-judge.wav"
+      },
+      {
+        "label": "ha · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-ha.wav"
+      },
+      {
+        "url": "https://zenodo.org/records/1442513",
+        "label": "VocalSet · Wilkins, Seetharaman, Wahl and Pardo (CC BY 4.0)"
+      }
+    ],
+    "recordedPulse": "recorded-judge-pulse.wav",
+    "previousRender": "per-mic-v1-o-superman.wav",
+    "previousLabel": "Previously heard O Judge",
+    "maxSibilanceErrorDb": 4,
+    "balanceChecks": [
+      {
+        "label": "“Judge” relative to “O”",
+        "window": [
+          0.98,
+          1.34
+        ],
+        "relativeWindow": [
+          0.64,
+          0.95
+        ],
+        "tolerance": 2
+      },
+      {
+        "label": "First 100 ms of “judge” relative to “O”",
+        "window": [
+          0.98,
+          1.08
+        ],
+        "relativeWindow": [
+          0.64,
+          0.95
+        ],
+        "tolerance": 2.5
+      },
+      {
+        "label": "Chord ring relative to the voiced onset of judge",
+        "window": [
+          0.98,
+          1.08
+        ],
+        "bandHz": [
+          950,
+          1500
+        ],
+        "relativeBandHz": [
+          175,
+          225
+        ],
+        "tolerance": 5
+      },
+      {
+        "label": "Consonant edge relative to the voiced onset of judge",
+        "window": [
+          0.98,
+          1.08
+        ],
+        "bandHz": [
+          2300,
+          3500
+        ],
+        "relativeBandHz": [
+          175,
+          225
+        ],
+        "tolerance": 4
+      },
+      {
+        "label": "Held A-flat relative to the ha pulse",
+        "window": [
+          1.68,
+          3.25
+        ],
+        "bandHz": [
+          395,
+          440
+        ],
+        "relativeBandHz": [
+          245,
+          275
+        ],
+        "tolerance": 4
+      }
+    ],
+    "extraPitchChecks": [
+      {
+        "label": "Voiced onset of judge",
+        "window": [
+          0.98,
+          1.069
+        ],
+        "midi": 55,
+        "floorDb": -24,
+        "cents": 78
+      }
+    ]
+  },
+  "voice-of-energy": {
+    "reference": "energy-ref.wav",
+    "matchedPhrase": "energy.json",
+    "performanceScore": {
+      "key": "energy",
+      "recipe": "album-phrases.json"
+    },
+    "micSource": "Native German speakers supply the six words, edited onto the recorded entrances.",
+    "passage": "The opening German line at 10.15–14.45 seconds on the 2009 remaster. The underlying drone remains audible.",
+    "alignSamples": -624,
+    "recordedMic": "recorded-energy-diction.wav",
+    "micCredit": "Recorded pronunciations, trimmed and time-stretched. Sources are 44.1 or 48 kHz, including four Vorbis recordings. The German excerpts are adapted under their linked licenses. The start of “spricht” has a 1.4 kHz high-pass signal mixed into the recorded take to restore its leading consonants.",
+    "credits": [
+      {
+        "label": "hier · Sebastian Wallroth (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q188_(deu)-Sebastian_Wallroth-hier.wav"
+      },
+      {
+        "label": "spricht · Natschoba (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q188_(deu)-Natschoba-spricht.wav"
+      },
+      {
+        "label": "die · joni (CC BY-SA 3.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-die.ogg"
+      },
+      {
+        "label": "Stimme · Jeuwre (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-Stimme.ogg"
+      },
+      {
+        "label": "der · joni (CC BY-SA 3.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-der.ogg"
+      },
+      {
+        "label": "Energie · Jeuwre (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-Energie.ogg"
+      }
+    ],
+    "previousRender": "v9-voice-of-energy.wav",
+    "previousLabel": "Previous desk render",
+    "maxSibilanceErrorDb": 4,
+    "fixedPitchCheck": {
+      "label": "Speech-band energy at the fixed-pitch harmonics (400–2,200 Hz)",
+      "frequencyHz": 57.33,
+      "tolerance": 8
+    }
+  },
+  "vp330-strings": {
+    "reference": "o-judge-complete.flac",
+    "matchedPhrase": "o-judge.json",
+    "passage": "Big Science, 14.70–19.35 seconds. The vocal estimate includes the low chord on the words, its high tail and the separate ha.",
+    "micSource": "A recorded “Oh” and “judge,” a sustained sung vowel and a separately recorded “ha” play the two mic parts.",
+    "micCredit": "The spoken words come from Grendelkhan. VocalSet singer F1 supplies the sustained vowel. The takes were trimmed, retimed and mixed onto the written notes. The recorded “judge” vowel was shifted later and a short high-frequency consonant from the same word was mixed into its onset.",
+    "recordedMic": "recorded-judge-balanced.wav",
+    "credits": [
+      {
+        "label": "oh · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-oh.wav"
+      },
+      {
+        "label": "judge · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-judge.wav"
+      },
+      {
+        "label": "ha · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-ha.wav"
+      },
+      {
+        "url": "https://zenodo.org/records/1442513",
+        "label": "VocalSet · Wilkins, Seetharaman, Wahl and Pardo (CC BY 4.0)"
+      }
+    ],
+    "recordedPulse": "recorded-judge-pulse.wav",
+    "previousRender": "v9-vp330-strings.wav",
+    "previousLabel": "Previous desk render",
+    "maxSibilanceErrorDb": 4,
+    "balanceChecks": [
+      {
+        "label": "“Judge” relative to “O”",
+        "window": [
+          0.98,
+          1.34
+        ],
+        "relativeWindow": [
+          0.64,
+          0.95
+        ],
+        "tolerance": 2
+      },
+      {
+        "label": "First 100 ms of “judge” relative to “O”",
+        "window": [
+          0.98,
+          1.08
+        ],
+        "relativeWindow": [
+          0.64,
+          0.95
+        ],
+        "tolerance": 2.5
+      }
+    ]
+  },
+  "vc10": {
+    "matchedPhrase": "doin-it-right-korg.json",
+    "performanceScore": {
+      "manifest": "recorded-carriers.json",
+      "key": "vc10",
+      "fittedCarrier": true
+    },
+    "reference": "chant-stem.flac",
+    "passage": "Opening chant from the drumless edition. Its separated vocal estimate retains some bass synth.",
+    "micSource": "Elliot Wilson sings the opening chant in his independent a cappella cover. All four desk versions use the same excerpt.",
+    "micCredit": "A continuous passage from the public 48 kHz Opus performance, edited to the album word timings. The cover includes stacked voices.",
+    "recordedMic": "recorded-chant.wav",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=TPNAPuSf4Jw",
+        "label": "Elliot Wilson’s a cappella performance"
+      }
+    ],
+    "previousRender": "v8-vc10.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 4
+  },
+  "ems2000": {
+    "reference": "energy-ref.wav",
+    "matchedPhrase": "energy.json",
+    "performanceScore": {
+      "key": "energy",
+      "recipe": "album-phrases.json"
+    },
+    "micSource": "Native German speakers supply the six words, edited onto the recorded entrances.",
+    "passage": "The opening German line at 10.15–14.45 seconds on the 2009 remaster. The underlying drone remains audible.",
+    "alignSamples": -624,
+    "recordedMic": "recorded-energy-diction.wav",
+    "micCredit": "Recorded pronunciations, trimmed and time-stretched. Sources are 44.1 or 48 kHz, including four Vorbis recordings. The German excerpts are adapted under their linked licenses. The start of “spricht” has a 1.4 kHz high-pass signal mixed into the recorded take to restore its leading consonants.",
+    "credits": [
+      {
+        "label": "hier · Sebastian Wallroth (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q188_(deu)-Sebastian_Wallroth-hier.wav"
+      },
+      {
+        "label": "spricht · Natschoba (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q188_(deu)-Natschoba-spricht.wav"
+      },
+      {
+        "label": "die · joni (CC BY-SA 3.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-die.ogg"
+      },
+      {
+        "label": "Stimme · Jeuwre (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-Stimme.ogg"
+      },
+      {
+        "label": "der · joni (CC BY-SA 3.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-der.ogg"
+      },
+      {
+        "label": "Energie · Jeuwre (CC BY-SA 4.0)",
+        "url": "https://commons.wikimedia.org/wiki/File:De-Energie.ogg"
+      }
+    ],
+    "previousRender": "v8-ems2000.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset"
+  },
+  "vsm201": {
+    "matchedPhrase": "doin-it-right-korg.json",
+    "performanceScore": {
+      "manifest": "recorded-carriers.json",
+      "key": "vsm201",
+      "fittedCarrier": false
+    },
+    "reference": "chant-stem.flac",
+    "passage": "Opening chant from the drumless edition. Its separated vocal estimate retains some bass synth.",
+    "micSource": "Elliot Wilson sings the opening chant in his independent a cappella cover. All four desk versions use the same excerpt.",
+    "micCredit": "A continuous passage from the public 48 kHz Opus performance, edited to the album word timings. The cover includes stacked voices.",
+    "recordedMic": "recorded-chant.wav",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=TPNAPuSf4Jw",
+        "label": "Elliot Wilson’s a cappella performance"
+      }
+    ],
+    "previousRender": "v8-vsm201.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset"
+  },
+  "juno-poly": {
+    "reference": "hide-ref.wav",
+    "matchedPhrase": "hide.json",
+    "performanceScore": {
+      "key": "hide",
+      "recipe": "album-phrases.json"
+    },
+    "micSource": "Anna Dellaria sings the title phrase from her acoustic performance with stories. Both desk versions use this take.",
+    "passage": "The exposed album vocal stack on the title phrase, 12.89–18.76 seconds into the album preview.",
+    "carrierTranspose": 12,
+    "alignSamples": -1632,
+    "recordedMic": "recorded-hide.wav",
+    "micCredit": "Lead estimated from the public 48 kHz Opus mix at about 1:09. The same continuous phrase was retimed and pitched to the album. Some guitar and room sound may remain.",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=NdseLN4RfDc",
+        "label": "Anna Dellaria with stories"
+      }
+    ],
+    "previousRender": "v8-juno-poly.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 4
+  },
+  "microkorg": {
+    "matchedPhrase": "doin-it-right-korg.json",
+    "performanceScore": {
+      "manifest": "recorded-carriers.json",
+      "key": "microkorg",
+      "fittedCarrier": true
+    },
+    "reference": "chant-stem.flac",
+    "passage": "Opening chant from the drumless edition. Its separated vocal estimate retains some bass synth.",
+    "micSource": "Elliot Wilson sings the opening chant in his independent a cappella cover. All four desk versions use the same excerpt.",
+    "micCredit": "A continuous passage from the public 48 kHz Opus performance, edited to the album word timings. The cover includes stacked voices.",
+    "recordedMic": "recorded-chant.wav",
+    "credits": [
+      {
+        "url": "https://www.youtube.com/watch?v=TPNAPuSf4Jw",
+        "label": "Elliot Wilson’s a cappella performance"
+      }
+    ],
+    "previousRender": "v8-microkorg.mp3",
+    "previousLabel": "Earlier desk example · previous mic and preset",
+    "maxSibilanceErrorDb": 4
+  },
+  "o-superman-ha": {
+    "reference": "exposed-ha.flac",
+    "matchedPhrase": "ha.json",
+    "performanceScore": {
+      "manifest": "album-scores.json",
+      "key": "o-superman-ha"
+    },
+    "micSource": "The desk captures one recorded human “ha” and repeats it on the album clock.",
+    "passage": "The repeated pulse at the beginning of O Superman. The lead enters in the longer album-context clip.",
+    "context": {
+      "audio": "anderson-ha-context.wav",
+      "cueSeconds": 7.3,
+      "cueLabel": "Hear the lead join",
+      "focusLabel": "Exposed ha pulse · album intro",
+      "caption": "Listen to the soft ha at the start. It keeps repeating under the separate “O Superman” lead, which enters about eight seconds in."
+    },
+    "bpm": 148.518528,
+    "pulseTolerance": {
+      "periodMs": 4,
+      "widthMs": 15,
+      "pitchHz": 12
+    },
+    "alignSamples": 4938,
+    "recordedMic": "recorded-ha.wav",
+    "micCredit": "Grendelkhan’s 48 kHz recording was trimmed and retimed. The loop plays the captured vowel and breath.",
+    "credits": [
+      {
+        "label": "ha · Grendelkhan (CC0)",
+        "url": "https://commons.wikimedia.org/wiki/File:LL-Q1860_(eng)-Grendelkhan-ha.wav"
+      }
+    ],
+    "previousRender": "v9-o-superman-ha.wav",
+    "previousLabel": "Previous desk render",
+    "balanceChecks": [
+      {
+        "label": "4–8.5 kHz relative to the body of the pulse",
+        "window": [
+          0.1,
+          4.65
+        ],
+        "bandHz": [
+          4000,
+          8500
+        ],
+        "relativeBandHz": [
+          140,
+          1000
+        ],
+        "tolerance": 4
+      }
+    ]
+  }
+}

@@ -187,7 +187,7 @@ def fits(lead, tracks, attacks, rendered):
 
 
 def evaluate(lead, source, part, tracks, *, saved, proposal=None):
-    sec = select(source["sections"], part["section"])
+    sec = audio.section_voice(audio.find_section(source, part["section"]), part["voice"])
     voice = select(source["voices"], part["voice"])
     sources = {source["id"]: source}
     if draft_speed_violations(lead, sources, [part]):

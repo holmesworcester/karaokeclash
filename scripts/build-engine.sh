@@ -16,7 +16,7 @@ if [[ "$pitch" -nt "$engine" || "$harmony" -nt "$engine" || ! -f "$engine" || "$
     [[ -n $(find "$repo/native" -type f -newer "$engine" -print -quit 2>/dev/null) ]]; then
     sdk=$("$repo/scripts/install-tal-vst3" --headers)
     tal="$repo/build/tal-vst3/TAL-Vocoder-2.vst3/Contents/x86_64-linux/TAL-Vocoder-2.so"
-    chorale="$repo/build/chorale-v1.3.0/Chorale.vst3/Contents/x86_64-linux/Chorale.so"
+    chorale="$repo/build/chorale-v1.2.0/Chorale.vst3/Contents/x86_64-linux/Chorale.so"
     output=$(mktemp "$build/transport.XXXXXXXX.so")
     trap 'rm -f "$output"' EXIT
     multi=$(gcc -print-multiarch)

@@ -66,8 +66,13 @@ class SongImport(Gtk.Box):
         self.poll()
         self.desk.library.scroll.get_vadjustment().set_value(0)
 
-    def change_request(self, job, state):
-        if state in ("failed", "cancelled"):
+    def change_request(self, job, state, command=None):
+        action = command or ("retry" if state in ("failed", "cancelled") else "cancel")
+        if action == "delete":
+            import_queue.delete(job)
+        elif action == "retry":
+            if state in ("queued", "running"):
+                import_queue.cancel(job)
             if not import_queue.retry(job):
                 self.progress.set_text("The worker is stopping. Retry in a moment.")
                 return

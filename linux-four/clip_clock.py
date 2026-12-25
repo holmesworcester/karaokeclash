@@ -2,16 +2,53 @@
 import bisect
 from dataclasses import dataclass
 import math
+from statistics import median
+
+
+def recording_bpm(recording):
+    """Whole BPM for the library and queue, independent of the live transport."""
+    tempo = recording.get("reviewedBpm") or recording.get("bpm")
+    if not tempo or not math.isfinite(tempo) or tempo <= 0:
+        return None
+    # Batch imports measured individual beats on a 50 Hz grid. Average over
+    # four bars only when most spans agree to within half a frame per beat.
+    # This preserves the chosen pulse if downbeats run at half or double time.
+    bars = recording.get("downbeats", ())
+    if recording.get("playlist") and not recording.get("reviewedBpm") and len(bars) >= 9:
+        period = 60 / tempo
+        spans = [(b - a) / 16 for a, b in zip(bars, bars[4:])]
+        if sum(abs(s - period) <= .01 for s in spans) > len(spans) / 2:
+            tempo = 60 / median(spans)
+    return int(tempo + .5)
+
+
+def bar_grid_bpm(bars):
+    """Representative tempo of a four-beat grid, without flattening its timing."""
+    if len(bars) < 2:
+        return None
+    seconds = median(b-a for a, b in zip(bars, bars[1:]))
+    return 240 / seconds if seconds > 0 else None
+
+
+def native_grid(song):
+    """The C clock API uses negative lengths for an eighth-note grid."""
+    if song.get("eighths"):
+        return song["eighths"], -len(song["eighths"])
+    grid = song.get("downbeats", [])
+    return grid, len(grid)
 
 
 def grid_position(song, value, inverse=False):
     """Convert between fractional bars and recording seconds on the runtime's grid."""
-    grid = song.get("downbeats")
+    grid, count = native_grid(song)
+    scale = 8 if count < 0 else 1
     if grid and len(grid) >= 2:
+        if inverse:
+            value *= scale
         i = math.floor(value) if inverse else bisect.bisect_right(grid, value) - 1
         i = max(0, min(len(grid) - 2, i))
         length = grid[i + 1] - grid[i]
-        return grid[i] + (value - i) * length if inverse else i + (value - grid[i]) / length
+        return grid[i] + (value - i) * length if inverse else (i + (value - grid[i]) / length) / scale
     origin, bar = song.get("beat_zero", 0), 240 / song.get("bpm", 120)
     return origin + value * bar if inverse else (value - origin) / bar
 
@@ -29,6 +66,7 @@ def launch_origin(choice, bar):
 class ClipClock:
     region: dict
     origin: float = 0.0  # global bar at the beginning of this pass
+    after_pickup: "ClipClock | None" = None
 
     def convert(self, value, inverse=False):
         r = self.region

@@ -30,6 +30,15 @@ For example, two overlapping lyric parts can share one recording clock.
 }
 ```
 
+## Reviewing a possible bridge
+
+1. Map the recurring verse, pre-chorus and chorus passages on the full recording. Use timed lyrics to find repeated phrases and the bar grid to locate their entrances. For an instrumental passage, follow the melody, chords and groove.
+2. Audition the passage between its neighbors. A pre-chorus regularly leads from a verse into the hook. A bridge interrupts an established cycle and sets up a return. Compare lead phrasing, harmony, bass movement, drum activity and instrumentation across those transitions. Reused words can serve either function. Position late in the song, unique words or a gap in the vocals alone provide insufficient evidence.
+3. Record the supported label for this edition. Keep an uncertain inference marked as estimated. For a MIDI Zone review, store the ordered region list under the edition ID in `midi-zone/section-reviews.json`. Use full-recording milliseconds for the region boundaries. Check that shorter cuts sharing the backing contain only the intersecting regions and retain their occurrence numbers.
+4. Audition the loop entrance and exit. The lyric region preserves the sung timing, while the player loops the surrounding measured bars. Check that the pickup is audible and that the loop returns before the next section starts.
+
+In September’s *Cry for You*, the repeated lead-in functions as a pre-chorus after each of the first two verses. Its later return between Chorus 2 and Chorus 3 has sparser bass and drums. The reviewed Bridge 1 lyric region spans 157468–170552 ms. The enclosing eight bars play from 155.935 to 170.704 seconds. The review uses existing transcriptions and listening checks. A dedicated bridge classifier is optional. The automatic lyric fallback can suggest repetitions, while assigning the bridge label here required comparing the surrounding sections.
+
 ## Scripted song-analysis environment
 
 The GTK Add Song button and `karaoke-playground-4 --add-song RECORDING` select `dettato-stem-vocals-v1`. Optional custom review uses the same baseline. Full stores this identifier in `extraction.plan`, the native MIDI in `rawMidi` and the vocal-inclusive performance in `arrangementMidi`. A practice cut retains its own projected `all-parts.mid`. All note and word endpoints follow the accepted bar map through cuts and repeats. Word timings and raw MIDI preserve their performed offsets.
@@ -50,3 +59,18 @@ The live desk uses the exported Full song section and lyric section boundaries i
 The MIDI Zone publisher keeps current pipeline arrangements and Dettato editions. An existing song defaults to Dettato with vocals when available. Daft Punk and Kanye West’s *Stronger* retain their earlier choices. Each removed catalog manifest and its content-addressed MIDI assets are saved under `$KARAOKE_DATA/private/midi-zone/arrangement-archive`. The song manifest under `songs/<edition-id>/` maps former cut and arrangement labels to the MIDI files under `assets/`. Pass `--archive PATH` to select another private directory. A MIDI-only entry without an eligible score is kept there until a new score is available.
 
 For an installed library, run the section stage again with `PYTHONPATH=linux-four:$KARAOKE_RUNTIME/linux-four /usr/bin/python3 linux-four/backfill_sections.py "$KARAOKE_DATA/tracks/midi-zone" "$KARAOKE_DATA/private/midi-zone/arrangement-archive"`, followed by `node midi-zone/export-patterns.mjs "$KARAOKE_DATA/tracks/midi-zone"`. This uses the installed words, MIDI and bars, preserves reviewed sections, and refreshes the desk index. Instrumentals without timed words keep Full song available.
+
+### Separate backing MIDI in Song Builder
+
+Choose **Instruments from backing + separate vocals** in the MIDI arrangement menu. The original arrangement remains the default. Dettato reads the vocal-removed backing and any residual track labeled voice is excluded. The playlist version uses its existing isolated-guide transcription. MIDI Zone editions use a separate Basic Pitch pass on the guide, with an empty vocal lane list for instrumentals without a guide. Percussion retains channel 10. A saved version keeps its own notes.
+
+Run the following from the project root with the provisioned Linux analysis environment, FFmpeg, Basic Pitch and the desk runtime. Choose the worker count to fit available RAM and CPU.
+
+```sh
+PYTHONPATH="$PWD/linux-four:$KARAOKE_RUNTIME/linux-four" OPENBLAS_NUM_THREADS=1 \
+  /usr/bin/python3 linux-four/backing_midi.py --library "$KARAOKE_DATA" --workers 2
+```
+
+Each completed backing-only.mid is published atomically beside the backing. Run the command again to pick up missing recordings. Failures return a nonzero exit code. After replacing audio, move its previous backing-only.mid aside and move any affected edition's private/backing-midi/<edition>.json aside before rerunning. The builder can cache song data for up to two minutes.
+
+For a timing check run `/usr/bin/python3 linux-four/midi_edges.py BACKING_AUDIO backing-only.mid` on matching full clocks. Positive values mean MIDI is late. This screens 70–350 ms notes in the C4–B6 range with a 40 ms Hann window every 2 ms. It uses the 35% peak amplitude crossing at the fundamental and omits indistinct edges or ones moving over 36 ms between the 20% and 50% thresholds. Dense chords, overtones and doubled parts can mask a note. Treat the results as candidates for review. Soundfont release tails, Hold, glide and gate sustain are separate playback effects.

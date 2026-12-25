@@ -25,12 +25,13 @@ public:
         release=1-std::exp(-1/(.035*rate));
         reset();
     }
-    float process(float mic, int pitch) {
+    float releaseStep() const { return release; }
+    float process(float mic, int pitch, float fall) {
         low+=lowCoef*(mic-low);
         mid+=midCoef*(mic-low-mid);
         body+=midCoef*(mid-body);
         float target=pitch<0 ? 0 : std::max(0.f,std::abs(body)-.0015f);
-        envelope+=(target>envelope ? attack : release)*(target-envelope);
+        envelope+=(target>envelope ? attack : fall)*(target-envelope);
         if (pitch>=0) step=steps[pitch];
         phase+=step;
         if (phase>=1) phase-=1;

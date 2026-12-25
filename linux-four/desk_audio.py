@@ -2,14 +2,19 @@
 import ctypes as C
 import hashlib
 import json
+import logging
+from functools import lru_cache
 import os
 from pathlib import Path
 import subprocess
 import weakref
 
 import numpy as np
+from clip_clock import native_grid
 
+from backing_midi import SCORE as BACKING_MIDI
 from backing_loops import PRESETS, family_key
+from song_voice_presets import LIVE_VOICES, SOUNDS
 from desk_catalog import DeskCatalog, model_part
 from midi_catalog import current_song, exempt
 from carrier import prepare_score
@@ -17,6 +22,11 @@ from midi_versions import VERSIONS, arrangements
 from vocoder_bass import PARTS
 from song_key import key_timeline, vocal_key_source, vocal_scale_mask
 from audio import Audio, BUILD, DATA, MEDIA, ROOT, D, F, FP, Hop, I, IDS, L, P, S, SP, U, decode
+
+
+@lru_cache(maxsize=128)
+def midi_digest(path, size, modified):
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:24]
 
 
 class TalParameter(C.Structure):
@@ -54,7 +64,12 @@ class DeskAudio(Audio):
             "note": (None, (P, S, D, D, I)),
             "score": (None, (P, S, D, SP, I)),
             "backing_score_with_melody": (None, (P, S, S, S, C.POINTER(I), I, D, D, D, C.POINTER(D), I, D, I, I, FP, C.POINTER(I), I)),
+            "builder_plugin": (I, (P, I, I)),
+            "register_voice_preset": (None, (P, I, C.POINTER(D))),
+            "builder_score_voiced": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, C.POINTER(D), D, C.POINTER(D), I)),
+            "builder_score_carrier": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, C.POINTER(D), D, C.POINTER(D), I, C.POINTER(D), I)),
             "builder_score": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, D, C.POINTER(D), I)),
+            "score_voice": (None, (P, S, I, S, C.POINTER(I), I)),
             "score_variant": (None, (P, S, I, S)),
             "midi_version": (None, (P, I, I)),
             "bass_note": (None, (P, S, D, D, I)),
@@ -74,11 +89,13 @@ class DeskAudio(Audio):
             "chorale_ready": (I, (P, I)),
             "tal_ready": (I, (P, I)),
             "has_carrier": (I, (P, S)),
+            "mic_dynamics": (None, (P, I, F, F)),
             "pitch_shift": (None, (P, I, I, I, I)),
             "harmony_mix": (None, (P, I, F, F, F)),
             "live_vocals": (None, (P, I, F, I, U)),
             "config": (None, (P, I, I, S, I, I, FP)),
             "live": (None, (P, I, I)),
+            "harmony_register": (None, (P, I, I)),
             "vocoder_shape": (None, (P, I, F, F, I)),
             "vocoder": (None, (P, I, F, F, F, F)),
             "reverb": (None, (P, I, F)),
@@ -100,6 +117,7 @@ class DeskAudio(Audio):
             "render": (None, (P, C.POINTER(FP), FP, FP, U)),
             "tune_recording_at": (None, (SP, I, I, F)),
             "test_lanes": (None, (P, U)),
+            "test_level": (None, (P, I, F)),
             "mute_lanes": (None, (P, U)),
             "stage_backing_enabled": (None, (P, I)),
             "export_notes": (I, (P, S, I, C.POINTER(I), I)),
@@ -128,14 +146,20 @@ class DeskAudio(Audio):
             "track": (L, (P, SP, I, SP, I, I, I, I, D)),
         }
         for name, (result, args) in specs.items():
+            if name == "builder_score_carrier" and not hasattr(self.lib, "desk_builder_score_carrier"):
+                continue
             f = getattr(self.lib, "desk_" + name)
             f.restype, f.argtypes = result, args
         self.ptr = self.lib.desk_new()
         self._free_engine = weakref.finalize(self, self.lib.desk_free, self.ptr)
+        for voice, key in LIVE_VOICES.items():
+            self.call("register_voice_preset", voice, (D * 16)(*SOUNDS[key].parameters()))
         self.opened = False
         self.imported = set()
         self.backing_ids = {}
         self.version_labels = {}
+        self.voice_slots = {}
+        self.voice_bindings = {}
         self.version_ids = {}
         self.catalog_loops = {}
         self.written = set()
@@ -278,9 +302,9 @@ class DeskAudio(Audio):
         super().import_scores(scores)
         for key in self.imported - previous:
             song = scores[key]
-            bars = song.get("downbeats", [])
+            bars, grid_size = native_grid(song)
             self.call("score_grid", key.encode(), song["bpm"], song.get("beat_zero", 0),
-                      (D * len(bars))(*bars), len(bars))
+                      (D * len(bars))(*bars), grid_size)
 
         # Each recorded cut can have a different backing, including cuts whose
         # written vocal line lives on an album MIDI clock.
@@ -306,18 +330,91 @@ class DeskAudio(Audio):
                 if duet.startswith(key + " / "):
                     self.load_arrangements(duet, song, duet, part, layers, True, "")
 
+        for key, song in songs.items():
+            if song.get("vocalLeads"):
+                base = self.bind_vocal_leads(song, self.backing_ids.get(key))
+                self.backing_ids[key] = song["backingScoreId"] = base
+
+    def bind_vocal_leads(self, song, base):
+        leads = song.get("vocalLeads")
+        if not leads:
+            return base
+        if not base:
+            empty = dict(notes=[], source="vocal parts", duration=song["end"])
+            base = self.load_backing_score(
+                song["id"] + " / vocal parts", song, "", empty, False, family_key(song), corrections=False
+            )
+        if self.voice_bindings.get(base) is leads:
+            return base
+        for ident, part in leads.items():
+            slot = self.voice_slots.setdefault(ident, -len(self.voice_slots) - 1)
+            notes = [note[:3] for note in part["notes"]]
+            source = dict(notes=notes, source=ident, duration=song["end"])
+            key = self.load_backing_score(
+                song["id"] + " / voice " + ident,
+                song,
+                "",
+                source,
+                False,
+                family_key(song),
+                corrections=False,
+            )
+            chart = song.get("backingHarmonyByLead", {}).get(ident, [])
+            if ident == next(iter(leads)) and not chart:
+                chart = song.get("backingHarmonyMs", [])
+            rows = [
+                n for a, b, chord in chart for n in [a, b, *chord[:4], *([128] * max(0, 4 - len(chord)))]
+            ]
+            self.call(
+                "score_voice", base.encode(), slot, key.encode(), (I * len(rows))(*rows), len(rows) // 6
+            )
+        self.voice_bindings[base] = leads
+        return base
+
     def model_score(self, song, reference):
         source, offset, duration, versions = reference
+        backing = song.get("carrierBacking")
+        local = {}
+        if song.get("playlist"):
+            backing = song["bed"]
+            local["all"] = backing.with_name("all-parts.mid")
+            if song["guide"]:
+                local["melody"] = backing.with_name("vocals.mid")
+        if backing and backing.name in ("backing.wav", "backing.wv"):
+            local["backing-only"] = backing.with_name(BACKING_MIDI)
+        for mode, path in local.items():
+            try:
+                st = path.stat()
+                digest = midi_digest(path, st.st_size, st.st_mtime_ns)
+            except FileNotFoundError:
+                if mode == "all":
+                    raise
+                continue
+            versions = [*versions, dict(id=mode, asset=digest, label=VERSIONS[mode])]
         assets = tuple((v["id"], v["asset"]) for v in versions)
-        signature = (source, offset, assets, song["bpm"], song.get("beat_zero", 0), tuple(song.get("downbeats", ())))
+        signature = (source, offset, duration, assets, song["bpm"], song.get("beat_zero", 0), tuple(song.get("downbeats", ())), tuple(song.get("eighths", ())))
         if signature in self.model_scores:
-            return self.model_scores[signature]
+            main, key = self.model_scores[signature]
+            return self.bind_vocal_leads(song, main), key
         set_id = hashlib.sha256(json.dumps(assets).encode()).hexdigest()[:24]
         key = f"{source} / {set_id} at {offset}"
         labels = {}
         for i, version in enumerate(versions):
             asset = version["asset"]
-            part = model_part(self.zone.site / "assets" / (asset + ".mid"), asset, offset, duration)
+            if version["id"] in local:
+                # Local scores already start at sample zero of this exact backing.
+                try:
+                    part = model_part(local[version["id"]], asset, 0, duration)
+                    # A valid drum-only transcription has no pitched vocoder notes.
+                    if i and not part["notes"]:
+                        continue
+                except (OSError, EOFError, ValueError, KeyError, IndexError) as exc:
+                    logging.warning("Cannot load %s: %s", local[version["id"]], exc)
+                    if i:
+                        continue
+                    raise
+            else:
+                part = model_part(self.zone.site / "assets" / (asset + ".mid"), asset, offset, duration)
             mode = version["id"] if i else "all"
             ident = self.load_backing_score(key, song, "", part, False, family_key(song),
                                             version=mode, corrections=False)
@@ -326,16 +423,27 @@ class DeskAudio(Audio):
             else:
                 main = ident
             labels[mode] = version["label"]
+        main = self.bind_vocal_leads(song, main)
         self.version_labels[key] = labels
         self.model_scores[signature] = (main, key)
         return main, key
 
     def default_model(self, song):
         key = song["id"]
-        if key in self.zone.defaults and not current_song(song):
+        if song.get("playlist"):
+            try:
+                main, label_key = self.model_score(song, (key, 0, song["end"], []))
+            except (OSError, EOFError, ValueError, KeyError, IndexError) as exc:
+                logging.warning("No playable score for %s: %s", key, exc)
+                self.backing_ids[key] = song["backingScoreId"] = ""
+                self.version_labels[key] = {"all": "MIDI unavailable"}
+                return
+        elif key in self.zone.defaults and not current_song(song):
             main, label_key = self.model_score(song, self.zone.defaults[key][1])
-            self.backing_ids[key] = song["backingScoreId"] = main
-            self.version_labels[key] = self.version_labels[label_key]
+        else:
+            return
+        self.backing_ids[key] = song["backingScoreId"] = main
+        self.version_labels[key] = self.version_labels[label_key]
 
     def load_arrangements(self, key, song, original, part, layers, authored, family):
         keep = authored and not part.get("rendered")
@@ -400,7 +508,7 @@ class DeskAudio(Audio):
                            version="all", corrections=True):
         # The clip and every version use their own recording's tempo and splice map.
         extra = song.get("carrierNotesMs", []) if corrections else []
-        bars = song.get("downbeats", ())
+        bars, grid_size = native_grid(song)
         settings = [part["source"], bool(part.get("rendered")), extra, original, family, keep_written,
                     song["bpm"], song.get("beat_zero", 0), bars, song.get("album_bar_offset", 0)]
         glide_line = part.get("leadMelody", []) if version == "all" else []
@@ -418,7 +526,7 @@ class DeskAudio(Audio):
                 pan[int(pitch)] = max(-1, min(1, position))
             self.call("backing_score_with_melody", ident.encode(), original.encode(), family.encode(),
                       notes.ctypes.data_as(C.POINTER(I)), len(notes), part["duration"], song["bpm"],
-                      song.get("beat_zero", 0), (D * len(bars))(*bars), len(bars),
+                      song.get("beat_zero", 0), (D * len(bars))(*bars), grid_size,
                       song.get("album_bar_offset", 0), keep_written, original not in self.imported, pan,
                       glide_notes.ctypes.data_as(C.POINTER(I)), len(glide_notes))
             ids[entry] = ident
@@ -438,9 +546,9 @@ class DeskAudio(Audio):
         for item in (song, backing):
             spec.extend([item[k] for k in ("start", "end", "bpm")])
             spec.extend([item.get("beat_zero", 0), item.get("cycle", 0), item["loop"]])
-            grid = item.get("downbeats", [])
-            grids.append((D * len(grid))(*grid))
-        a, b = grids
+            grid, size = native_grid(item)
+            grids.append(((D * len(grid))(*grid), size))
+        (a, na), (b, nb) = grids
         self.call(
             "test_source",
             lane,
@@ -449,9 +557,9 @@ class DeskAudio(Audio):
             song["track"] == backing["track"],
             (D * 12)(*spec),
             a,
-            len(a),
+            na,
             b,
-            len(b),
+            nb,
         )
 
     def prepare_track(self, bed, guide, region):
@@ -481,7 +589,7 @@ class DeskAudio(Audio):
         root = vocal_scale_mask(tuning["key"]) if tuning.get("key") else 0
         spec = (D * 10)(r["start"], r["end"], r["bpm"], r.get("beat_zero", 0),
                        clock.origin, a, b, lyric_track == r["track"], r.get("album_bar_offset", 0), root)
-        bars = r.get("downbeats", [])
+        bars, grid_size = native_grid(r)
         events = r.get("backingHarmonyMs", ())
         if r.get("lyricPart") and "backingHarmonyByLead" in r:
             events = r["backingHarmonyByLead"].get(r["lyricPart"], ())
@@ -491,8 +599,8 @@ class DeskAudio(Audio):
             if lo < hi:
                 rows.extend((lo, hi, *intervals[:4], *([128] * max(0,4-len(intervals)))))
         sections = []
-        if tuning.get("keyChanges") or tuning.get("keySource") == "detected":
+        if "keyTimeline" in tuning or tuning.get("keyChanges") or tuning.get("keySource") == "detected":
             for section in key_timeline(tuning, round(b * 1000)):
                 sections.extend((section["startMs"], section["endMs"], vocal_scale_mask(section["key"])))
-        return (spec, (D * len(bars))(*bars), len(bars), r.get("backingScoreId", "").encode(),
+        return (spec, (D * len(bars))(*bars), grid_size, r.get("backingScoreId", "").encode(),
                 (I * len(rows))(*rows), len(rows)//6, (I * len(sections))(*sections), len(sections)//3)

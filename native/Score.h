@@ -13,20 +13,49 @@
 struct Note { double start, end; int pitch; };
 using Pitches = std::bitset<128>;
 
+// The importer splits the backing on every lead/backing note edge. Each row
+// holds simultaneous signed semitones against the lead. 128 denotes a rest.
+struct BackingInterval {
+    double start, end;
+    std::array<int,4> intervals;
+    double phraseStart, phraseEnd;
+};
+using BackingLine = std::vector<BackingInterval>;
+
+struct Score;
+struct VocalPart {
+    int slot;
+    const Score *score;
+    const VocalPart *next;
+    BackingLine harmonies;
+};
+
 struct Score {
+    std::atomic<const VocalPart *> voices{nullptr};
+    const VocalPart *voice(int slot) const {
+        for (auto p = voices.load(); p; p = p->next)
+            if (p->slot == slot) return p;
+        return nullptr;
+    }
     static constexpr double phraseGap=.16;  // maximum scored rest to connect, in seconds
     struct Frame {
         double start;
         Pitches held, attacks, legato;
     };
     // The device thread can select an edition while the library publishes another cut.
-    std::array<std::atomic<const Score *>, 9> versions{};
+    std::array<std::atomic<const Score *>, 10> versions{};
     const Score *version(int slot) const {
+        if (slot < 0) {
+            auto p = voice(slot);
+            return p ? p->score : nullptr;
+        }
         if (slot > 0 && slot <= int(versions.size()))
             if (auto alternative = versions[slot-1].load()) return alternative;
         return playable() ? this : nullptr;
     }
     std::unique_ptr<BuilderScore> builder;
+    // The same oscillator renderer follows regular catalog scores and saved builder parts.
+    BuilderScore presetNotes;
     std::string backingFamily;
     std::vector<Note> notes;
     std::vector<Note> upper, lead, bass;
@@ -43,6 +72,40 @@ struct Score {
     double previewStart=0;
     double cycle = 0;        // optional break fill, in seconds
     double loop = 0, downbeat = 0; // repeating chant, on its backing clock
+
+    // Transpose the full written harmony together. Prefer its original octave
+    // while the center of its ordinary chords is in a practical vocal register.
+    int harmonyTranspose = 0;
+    void findHarmonyRegister() {
+        std::array<double, 128> duration{};
+        double total = 0;
+        for (size_t i=1; i<frames.size(); ++i) {
+            const auto &frame=frames[i-1];
+            const double span=frames[i].start-frame.start;
+            for (int key=0; key<128; ++key) if (frame.held[key]) {
+                duration[key]+=span;
+                total+=span;
+            }
+        }
+        harmonyTranspose = 0;
+        double sum = 0;
+        for (int key = 0; key < 128 && total > 0; ++key) {
+            sum += duration[key];
+            if (sum < total * .5) continue;
+            if (key<48 || key>64)
+                harmonyTranspose = 12 * int(std::round((55 - key) / 12.));
+            break;
+        }
+    }
+
+    int vocalKey(int key) const {
+        int pitch = key + harmonyTranspose;
+        // Exceptionally wide instrumental stacks can still contain sub-bass or
+        // piccolo parts. Fold those outliers by whole octaves only.
+        while (pitch < 40) pitch += 12;
+        while (pitch > 74) pitch -= 12;
+        return pitch;
+    }
 
     int speechOctave = 0;
     void findSpeechRegister() {
@@ -98,6 +161,27 @@ struct Score {
                 active = change.notes;
             }
         }
+        if (!builder) {
+            presetNotes = {};
+            presetNotes.effects.push_back({0, INFINITY, INFINITY, 0, 0, 0, {}});
+            if (!carrierNotes.empty()) {
+                for (const auto &note:carrierNotes) {
+                    if (note.end<=note.start || note.pitch<0 || note.pitch>127) continue;
+                    const float key=float(note.pitch);
+                    presetNotes.notes.push_back({note.start,note.end,key,key,0,gains[note.pitch]});
+                }
+            } else {
+                // Legacy audio-derived carriers contain chord frames only.
+                for (size_t i=0;i<frames.size();++i) {
+                    const double end=i+1<frames.size() ? frames[i+1].start : stereoFrames/48000.;
+                    if (end<=frames[i].start) continue;
+                    for (unsigned key=0;key<128;++key) if (frames[i].held[key])
+                        presetNotes.notes.push_back({frames[i].start,end,float(key),float(key),0,gains[key]});
+                }
+            }
+            presetNotes.compile();
+        }
+        findHarmonyRegister();
         compileLegato();
         // Follow the highest attacked part. Releasing it must not turn a
         // sustained bass note into the next pitch of a slide.
@@ -233,8 +317,27 @@ struct Score {
         return i==frames.begin() ? nullptr : &*std::prev(i);
     }
 
-    const CarrierChord *heldAt(double t) const {
+    const CarrierChord *heldAt(double t, bool anticipateFirst=true) const {
         if (chords.empty() || !std::isfinite(t)) return nullptr;
+        if (!anticipateFirst && builder && !builder->effects.empty()) {
+            // A saved part may have a vocal pickup before the first MIDI attack.
+            // Hold within that part only. Never borrow a different part's chord.
+            const auto &parts=builder->effects;
+            auto end=std::upper_bound(parts.begin(),parts.end(),t,
+                [](double time,const BuilderFx &p){return time<p.start;});
+            if (end==parts.begin()) return nullptr;
+            const auto &part=*std::prev(end);
+            if (t>=part.end) return nullptr;
+            auto next=std::upper_bound(chords.begin(),chords.end(),t,
+                [](double time,const CarrierChord &c){return time<c.start;});
+            if (next!=chords.begin() && std::prev(next)->start>=part.start)
+                return &*std::prev(next);
+            return next!=chords.end() && next->start<part.end ? &*next : nullptr;
+        }
+        // The backing starts on its first attack. Held vocal effects can also
+        // voice a singer during the intro, before the score has played a note.
+        const double first=(loop>0 ? downbeat : 0) + chords.front().start;
+        if (!anticipateFirst && t<first) return nullptr;
         t=localTime(t);
         auto next = std::upper_bound(chords.begin(), chords.end(), t,
             [](double time, const CarrierChord &c) { return time < c.start; });

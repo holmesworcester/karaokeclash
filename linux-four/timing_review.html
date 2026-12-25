@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beat review · Karaoke Playground</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f5ef;color:#173933;font:15px/1.48 system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:24px 22px}header,.row,.line,.key{display:flex;flex-wrap:wrap;gap:8px;align-items:center}header,.line{justify-content:space-between}
+header{padding-bottom:18px}h1,h2,p{margin:0}h1{letter-spacing:-.05em;font-size:34px}h2{letter-spacing:-.03em;font-size:25px}
+small,.note{color:#49665f;font-size:13px}small{display:block}button,input,select{color:inherit;background:white;padding:9px 11px;font:inherit;min-width:0;border:1px solid #bccdc5;border-radius:7px}
+button,select,canvas{cursor:pointer}button:hover{background:#eff7ee}button:disabled{opacity:.46;cursor:default}.primary{background:#12614f;color:white;border-color:#12614f}.primary:hover{background:#074e3f}
+.layout{display:grid;grid-template-columns:310px minmax(0,1fr);gap:16px}aside,section{background:white;border:1px solid #d3ded4;border-radius:15px;padding:19px}aside{padding:14px}
+#library{overflow:auto;height:64vh}#library button{width:100%;border:0;border-radius:0;border-bottom:1px solid #e7ebe6;text-align:left;overflow-wrap:anywhere}#library button[aria-current=true]{background:#def0e6}
+#search,#group{width:100%;margin-bottom:8px}#total{padding:4px 2px 9px}.flag{display:inline-block;background:#e3f0e7;padding:3px 9px;border-radius:6px;font-size:13px;font-weight:600}.bad{background:#f9e3d6;color:#943b17}
+canvas{width:100%;height:200px;display:block;border-radius:10px;touch-action:pan-y}#overview{height:46px;margin:20px 0 6px}.key{gap:14px;font-size:12px;margin:8px 0 12px}.key b{display:inline-block;height:10px;width:10px;border-radius:2px;margin-right:5px}
+#timeline{cursor:crosshair}.tools{border-top:1px solid #dce4df;padding:14px 0 0;margin-top:15px}
+input[type=number]{width:105px}#span{width:74px}.note{margin:6px 0 9px}#notice{min-height:22px;font-weight:600;margin-top:10px;color:#975019}
+audio{max-width:100%;height:41px;flex:1;min-width:210px}.row+.row{margin-top:8px}
+@media(max-width:800px){main{padding:13px}.layout{display:block}aside{margin-bottom:12px}#library{height:108px}section{padding:14px}h1{font-size:29px}h2{font-size:21px}button,input,select{padding:8px;font-size:14px}}
+</style></head><body><main>
+<header><div><small>KARAOKE PLAYGROUND &nbsp; / &nbsp; RECORDING LIBRARY</small><h1>Beat review</h1></div>
+<p class="note">Edits affect new arrangements. Saved takes keep their timing.</p></header>
+<div class="layout"><aside>
+<input type="search" id="search" placeholder="Song or artist" aria-label="Find a recording">
+<select id="group" aria-label="Filter recordings"><option value="all">All recordings</option><option value="unavailable">No usable bars</option><option value="saved">Saved leads</option><option value="jump">Speed jumps</option><option value="drift">Possible drift</option><option value="triple">Repeated 3 or 6 pulses</option><option value="fixed">Original speed fallback</option><option value="count">Check pulse count</option><option value="repairs">Automatic repairs</option><option value="verified">Reviewed edits</option><option value="unflagged">No timing warnings</option></select>
+<small id="total"></small><div id="library"></div>
+</aside>
+<section><div class="line"><div><h2 id="title">Loading…</h2><small id="artist"></small></div><span id="status" class="flag"></span></div>
+<small id="scope"></small><canvas id="overview" aria-label="Recording overview. Select a position to zoom in."></canvas>
+<canvas id="timeline" aria-label="Detailed pulse view. Select a point to place the cursor."></canvas>
+<div class="key"><span><b style="background:#da784a"></b>Check</span><span><b style="background:#4dbf95"></b>Repaired</span>
+<span><b style="background:#ffd584"></b>Bar start</span><span><b style="background:#bcd8d3"></b>Beat</span><span><b style="background:#448b83"></b>Audio attack</span><span><b style="background:#9386bd"></b>Detected</span></div>
+<div class="line"><button id="prev">← Bar</button><b id="position"></b><button id="next">Bar →</button><button id="warning">Next warning</button></div>
+<p class="note" id="evidence"></p>
+<div class="row"><button id="listen" class="primary">Hear source</button><audio controls id="audio" preload="none"></audio></div>
+<div class="tools"><b>Adjust a bar line</b><p class="note">Select a point on the timeline or enter seconds. Move and remove act on the gold line at the start of the selected bar.</p>
+<div class="row"><label>Cursor <input type="number" min="0" step=".01" id="cursor"></label><button id="move">Move start</button><button id="insert">Insert bar line</button><button id="remove">Remove start</button></div>
+</div><div class="tools"><b>Confirm meter for this passage</b><p class="note">Each written beat gets an equal subdivision when measured beats are missing. Use the source to check the count first.</p>
+<div class="row"><select id="meter" aria-label="Meter"><option>4/4</option><option>3/4</option><option>6/8</option><option>2/4</option><option>5/4</option><option>7/8</option><option>9/8</option><option>12/8</option></select>
+<label>for <input id="span" type="number" min="1" value="1"> bars</label><button id="approve">Mark verified</button></div></div>
+<div class="tools row"><button class="primary" id="save" disabled>Save timing</button><button id="clear" disabled>Discard</button><button id="undo" disabled>Undo last save</button></div>
+<div id="notice" role="status"></div></section></div></main>
+<script>
+const $=id=>document.getElementById(id),bad=s=>['jump','count','drift'].includes(s)
+let all=[],entry,data,edit,bar=0,dirty=false,left=0,right=0,start=0,seq=0,playing=false
+const clock=t=>Math.floor(t/60)+':'+(t%60).toFixed(2).padStart(5,'0')
+const note=t=>$('notice').textContent=t
+function list(){
+ let q=$('search').value.toLowerCase(),f=$('group').value
+ let found=all.filter(r=>(r.title+' '+r.artist).toLowerCase().includes(q)&&(f==='all'||r.flags[f]||r[f]||f==='unflagged'&&!Object.keys(r.flags).some(bad)))
+ $('total').textContent=found.length+' of '+all.length+' editions'
+ $('library').replaceChildren(...found.map(r=>{
+  let el=document.createElement('button'),title=document.createElement('strong'),sub=document.createElement('small')
+  el.setAttribute('aria-current',r.id===entry?.id)
+  title.textContent=r.title
+  sub.textContent=r.artist+' · '+(r.playlist?'Playlist':'Older desk')+(r.saved?' · '+r.saved+' saved':'')
+  el.append(title,sub);el.onclick=()=>load(r);return el
+ }))
+ return found
+}
+async function json(url,opts){
+ let r=await fetch(url,opts),v=await r.json()
+ if(!r.ok)throw Error(v.error);return v
+}
+function init(){
+ dirty=false
+ edit={bars:[...data.accepted],meters:{...data.review.meters}}
+ $('undo').disabled=!data.history?.length
+ $('save').disabled=$('clear').disabled=true
+}
+async function load(r){
+ if(dirty&&!confirm('Discard unsaved changes?'))return
+ let id=++seq;stop()
+ try{
+  let obj=await json('?song='+encodeURIComponent(r.id))
+  if(id!==seq)return
+  entry=r;data=obj;init();note('');list()
+  history.replaceState(null,'','#'+encodeURIComponent(entry.id))
+  $('title').textContent=r.title;$('artist').textContent=r.artist+' · '+(r.playlist?'Playlist':'Older desk')+' · '+(obj.source==='backing.wav'?'Desk backing':'Full recording')
+  $('scope').textContent=r.safe+' of '+obj.status.length+' bars available for automatic matching · '+(r.fixed?'Original speed fallback':'Measured beat clock')
+  let i=$('group').value==='triple'&&r.flags.triple?r.flags.triple-1:obj.status.findIndex(bad)
+  if(i<0)i=obj.status.findIndex(s=>s==='repaired')
+  select(i>=0?i:obj.bars.indexOf(obj.accepted[0]))
+ }catch(e){note(e.message)}
+}
+const colors={count:'#db875f',jump:'#dc794d',drift:'#dd8657',repaired:'#54c79d',verified:'#4dbb93',steady:'#456c65',interpolated:'#8aada6',edge:'#7d938d'}
+function paint(id){
+ let c=$(id),w=c.clientWidth,h=c.clientHeight,dpr=window.devicePixelRatio||1
+ c.width=w*dpr;c.height=h*dpr
+ let g=c.getContext('2d');g.scale(dpr,dpr)
+ g.fillStyle='#123a37';g.fillRect(0,0,w,h)
+ return [g,w,h]
+}
+function draw(){
+ if(!data)return
+ let [o,ow,oh]=paint('overview'),[g,w,h]=paint('timeline')
+ let ts=data.bars,scale=ow/data.seconds,x=t=>(t-left)*w/(right-left)
+ data.status.forEach((s,i)=>{o.fillStyle=colors[s];o.fillRect(ts[i]*scale,6,Math.max(1,(ts[i+1]-ts[i])*scale),oh-12)})
+ o.strokeStyle='white';o.lineWidth=2;o.strokeRect(left*scale,3,(right-left)*scale,oh-6)
+ g.fillStyle='#27504b';g.fillRect(x(ts[bar]),0,x(ts[bar+1])-x(ts[bar]),h)
+ g.fillStyle='#518c85';for(let t of data.evidence)if(t>=left&&t<=right)g.fillRect(x(t),h*.52,2,h*.26)
+ g.fillStyle='#b4a1ee';for(let t of data.detected)if(t>=left&&t<=right)g.fillRect(x(t),32,2,15)
+ g.fillStyle='#bcd8d3';for(let t of data.pulses)if(t>=left&&t<=right)g.fillRect(x(t),53,1,47)
+ g.font='12px system-ui';let last=-100
+ for(let i=0;i<ts.length;i++){
+  let t=ts[i],pos=x(t)
+  if(t<left||t>right)continue
+  g.fillStyle='#ffd584';g.fillRect(pos,24,i===bar?3:1,h-47)
+  if(pos-last>57){g.fillText('Bar '+(i+1),pos+4,18);g.fillText(clock(t),pos+4,h-8);last=pos}
+ }
+ let pos=x(playing?start+$('audio').currentTime:Number($('cursor').value))
+ g.fillStyle='#fff';g.fillRect(pos-1,0,2,h)
+}
+function select(i){
+ bar=Math.min(data.status.length-1,Math.max(0,i))
+ let a=data.bars[bar],b=data.bars[bar+1]
+ left=Math.max(0,a-3);right=Math.min(data.seconds,Math.max(left+10,b+2))
+ if(right<=left)right=left+1
+ $('position').textContent='Bar '+(bar+1)+' · '+clock(a)+' – '+clock(b)
+ $('status').textContent=data.meter[bar]||({jump:'Check speed',count:'Check count',drift:'Possible drift',verified:'Verified',edge:'Extended',interpolated:'Interpolated',steady:'Regular pulse',repaired:'Repaired'}[data.status[bar]])
+ $('status').className='flag'+(bad(data.status[bar])?' bad':'')
+ $('cursor').value=a.toFixed(4)
+ if(data.meter[bar])$('meter').value=data.meter[bar]
+ let count=data.detected.filter(t=>t>=a&&t<b).length
+ let bpm=(60*(data.starts[bar+1]-data.starts[bar])/(b-a)).toFixed(1)
+ $('evidence').textContent=bpm+' pulses/min · '+count+' detected pulses in '+(b-a).toFixed(2)+' s · '+data.changes.length+' automatic repairs on this recording'
+ draw()
+}
+function nearest(t){return data.bars.reduce((k,x,i)=>Math.abs(x-t)<Math.abs(data.bars[k]-t)?i:k,0)}
+function stop(){playing=false;$('audio').pause();$('audio').removeAttribute('src');$('audio').load()}
+$('overview').onclick=e=>{stop();select(nearest(e.offsetX/$('overview').clientWidth*data.seconds))}
+$('timeline').onclick=e=>{$('cursor').value=(left+e.offsetX/$('timeline').clientWidth*(right-left)).toFixed(3);draw()}
+$('cursor').oninput=draw
+$('listen').onclick=()=>{start=Math.max(0,data.bars[bar]-3);$('audio').src='?song='+encodeURIComponent(entry.id)+'&preview='+start;$('audio').play().catch(()=>note('Preview unavailable'))}
+$('audio').onplay=()=>{playing=true}
+$('audio').onpause=()=>{playing=false;draw()}
+$('audio').ontimeupdate=()=>{if(playing)draw()}
+$('prev').onclick=()=>{stop();select(bar-1)};$('next').onclick=()=>{stop();select(bar+1)}
+$('warning').onclick=()=>{stop();for(let i=1;i<=data.status.length;i++){let j=(bar+i)%data.status.length;if(bad(data.status[j]))return select(j)}note('No timing warnings on this recording.')}
+async function change(op){
+ if(!data)return
+ if(op==='undo'&&!confirm('Restore the previous timing for new arrangements?'))return
+ if(op==='clear'){dirty=false;return load(entry)}
+ let before=structuredClone(edit),t=Number($('cursor').value),i=edit.bars.indexOf(data.bars[bar])
+ if(op==='approve'){
+  let n=Number($('span').value)
+  if(!Number.isInteger(n)||n<1||bar+n>data.status.length||i<0||i+n>=edit.bars.length)return note('Choose a range inside the measured bars.')
+  for(let j=bar;j<bar+n;j++)edit.meters[j]=$('meter').value
+ }else if(['move','insert','remove'].includes(op)){
+  if(i<0||(!i&&op!=='insert')||i>=edit.bars.length-1)return note('Both outer anchors stay fixed.')
+  if(op==='insert')i++
+  if(op!=='remove'&&(!Number.isFinite(t)||t<edit.bars[i-1]+.18||t>edit.bars[i+(op==='move'?1:0)]-.18))return note('Choose a point between the neighboring bars, at least 180 ms from each.')
+  edit.bars.splice(i,op==='insert'?0:1,...(op==='remove'?[]:[t]))
+  let lead=entry.playlist?Math.ceil(edit.bars[0]/(edit.bars[1]-edit.bars[0])):0
+  edit.meters={}
+  for(let [k,v] of Object.entries(before.meters)){
+   let index=edit.bars.indexOf(data.bars[k])
+   if(index>=0&&edit.bars[index+1]===data.bars[Number(k)+1])edit.meters[index+lead]=v
+  }
+ }
+ if(['move','insert','remove','approve'].includes(op)){
+  let id=seq
+  try{
+   let updated=await json('./',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song:entry.id,revision:data.revision,review:edit,preview:true})})
+   if(seq!==id)return
+   data=updated;dirty=true;$('clear').disabled=$('save').disabled=false;$('undo').disabled=true
+   select(op==='insert'?bar+1:bar);note('Preview only. Save to apply to new arrangements.')
+  }catch(e){edit=before;note(e.message)}
+  return
+ }
+ try{
+  let updated=await json('./',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({song:entry.id,revision:data.revision,review:edit,undo:op==='undo'})})
+  data=updated;init();select(bar);note('Saved. Existing versions are unchanged.')
+  all=await json('?catalog=1');entry=all.find(r=>r.id===entry.id);list()
+  $('scope').textContent=entry.safe+' of '+data.status.length+' bars available for automatic matching · '+(entry.fixed?'Original speed fallback':'Measured beat clock')
+ }catch(e){note(e.message)}
+}
+for(let op of ['approve','move','insert','remove','save','clear','undo'])$(op).onclick=()=>change(op)
+$('search').oninput=list
+$('group').onchange=()=>{
+ let url=new URL(location.href)
+ if($('group').value==='all')url.searchParams.delete('filter')
+ else url.searchParams.set('filter',$('group').value)
+ history.replaceState(null,'',url)
+ const found=list()
+ if(!dirty&&found.length)load(found[0])
+}
+window.addEventListener('resize',draw)
+json('?catalog=1').then(items=>{
+ all=items.sort((a,b)=>a.title.localeCompare(b.title))
+ const filter=new URLSearchParams(location.search).get('filter')
+ if([...$('group').options].some(o=>o.value===filter))$('group').value=filter
+ const found=list()
+ if(!found.length)return note('No recordings in this group.')
+ return load(found.find(r=>r.id===decodeURIComponent(location.hash.slice(1)))||
+             (!filter&&found.find(r=>r.id.startsWith('playlist-kate-bush-cloudbusting')))||found[0])
+}).catch(e=>note(e.message))
+</script></body></html>

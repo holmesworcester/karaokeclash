@@ -6,6 +6,8 @@ from audio import DATA
 import library
 from song_key import published_keys
 from prepare_backing_harmonies import current_chart, recorded_guide_chart
+from prepare_vocal_leads import cache_dir, cached_leads
+from vocal_leads import apply_leads, extraction_leads
 from library import catalog as runtime_catalog
 
 # These alternate lyric parts share their parent arrangement and clock.
@@ -14,6 +16,8 @@ SHARED = {"2Fly - Rap": "2Fly", "Doin' It Right - Vocoder": "Doin' It Right",
 
 
 def playback_files(song):
+    if song.get("playlist"):
+        return song["bed"], song["bed"].with_name("drums.wv")
     if song.get("cuts"):
         return song["bed"], song["bed"].with_name("drums.wav")
     if song.get("radioMix"):
@@ -48,6 +52,12 @@ def catalog():
                 except FileNotFoundError:
                     keys[edition] = {}
             song.update(keys[edition].get(cut_id, {}))
+            if not song.get("vocalLeads"):
+                leads = cached_leads(cache_dir(DATA), library.IMPORTS, song["id"])
+                if not leads and song.get("extraction"):
+                    leads = extraction_leads(song["extraction"], library.IMPORTS/edition,
+                                             song.get("rows", {}).get("lead", []))
+                apply_leads(song, leads)
         backing = playback_files(song)[0]
         if backing and song.get("cuts") and "backingHarmonyMs" not in song:
             score = backing.with_name("backing-harmonies.json")

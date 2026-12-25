@@ -38,7 +38,6 @@ class HarmonyMix(Gtk.Popover):
         strip = desk.strips[lane]
         grid = Gtk.Grid(margin=12, row_spacing=8, column_spacing=10)
         self.add(grid)
-        self.select_mic = lambda: desk.rack_picker.set_active(lane)
 
         def apply():
             desk.audio.call("harmony_mix", lane, strip["harmony_level_db"],
@@ -49,6 +48,7 @@ class HarmonyMix(Gtk.Popover):
             apply()
             desk.save()
 
+        self.dials = {}
         for row, (key, label, low, high) in enumerate(CONTROLS):
             slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, 1)
             slider.set_size_request(210, -1)
@@ -62,6 +62,7 @@ class HarmonyMix(Gtk.Popover):
                 slider.add_mark(0, Gtk.PositionType.BOTTOM, None)
             presets.bind(key, label, "autoharmony", slider.get_value, slider.set_value, group_label="Autoharmony")
             presets.attach_control(key, slider)
+            self.dials[key] = slider
             grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
             grid.attach(slider, 1, row, 1, 1)
         grid.show_all()
@@ -75,7 +76,6 @@ class HarmonyMix(Gtk.Popover):
 
         def open_mix(anchor):
             if not anchor.get_mapped():
-                self.select_mic()
                 anchor.get_toplevel().present()
             self.set_relative_to(anchor)
             self.popup()

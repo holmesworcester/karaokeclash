@@ -148,11 +148,8 @@ class SongRequests(unittest.TestCase):
         self.assertFalse(row.get_selectable())
         self.assertIn("In progress", row.get_accessible().get_name())
         self.assertIn("Teaser with a break.", row.get_accessible().get_name())
-        details = row.get_child().get_children()[1]
-        prompt, = [w for w in details.get_children() if isinstance(w, Gtk.Expander)]
-        self.assertFalse(prompt.get_expanded())
-        prompt.set_expanded(True)
-        self.assertEqual(prompt.get_child().get_text(), "Teaser with a break. Full without intro.")
+        self.assertIn("Teaser with a break. Full without intro.", row.get_tooltip_text())
+        self.assertEqual(row.title_label.get_text(), "miss new booty")
         return job
 
     def test_new_song_uses_one_recipe_and_projects_it_to_each_cut(self):
@@ -225,6 +222,10 @@ class SongRequests(unittest.TestCase):
         score = read_score(target/full["audio"]/"backing.wav")
         self.assertTrue(score["completeReview"])
         self.assertIn(62, [k for a,b,k in score["leadMelody"]])
+        extraction = full["extraction"]
+        singer = extraction["lyricPart"]
+        self.assertEqual(extraction["parts"][singer]["role"], "lead-vocal")
+        self.assertTrue(any(p["name"] == singer and p["notes"] for p in read_parts(target / "all-parts.mid")))
 
     def test_reopen_and_worker_crash_resume_and_publish_one_assignable_song(self):
         desk = self.open()
@@ -646,18 +647,18 @@ Gtk.main()
 
         def click(label):
             row = desk.library.request_rows[job]
-            details = row.get_child().get_children()[1]
-            button, = [w for w in details.get_children() if isinstance(w, Gtk.Button)]
-            self.assertEqual(button.get_accessible().get_name(), label)
+            self.assertTrue(row.open_context_menu(10, 10))
+            button, = [w for w in row._context_popover.get_child().get_children()
+                       if isinstance(w, Gtk.Button) and w.get_label() == label]
             button.clicked()
 
-        click("Retry")
+        click("Restart")
         self.until(desk, lambda: len((job / "calls").read_text().splitlines()) == 3)
         click("Cancel")
         self.until(desk, lambda: not desk.jobs.workers)
         self.assertEqual(desk.library.request_rows[job].record["state"], "cancelled")
         self.assertFalse(self.imports.exists())
-        click("Retry")
+        click("Restart")
         (self.root / "release").touch()
         self.until(desk, lambda: job.name + "/full" in desk.songs)
         self.assertEqual(import_queue.read(job / "request.json"), request)

@@ -4,7 +4,8 @@ from uuid import uuid4
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
-from routing import SONG, context_key, touch_context
+from clip_clock import recording_bpm
+from routing import SONG, context_key, sortable_column, touch_context
 
 ENTRY = Gtk.TargetEntry.new("application/x-karaoke-playlist-entry", Gtk.TargetFlags.SAME_APP, 1)
 
@@ -17,21 +18,28 @@ class PerformancePlaylist(Gtk.Box):
         self.named = desk.session.setdefault("named_playlists", {})
         self.ended = False
         self.controls = {}
-        self.store = Gtk.ListStore(str, str, str, int, str, str, str)
-        self.rows = Gtk.TreeView(model=self.store, headers_visible=False, enable_search=False)
+        self.store = Gtk.ListStore(str, str, str, int, str, str, str, str, object)
+        self.rows = Gtk.TreeView(model=self.store, headers_visible=True, enable_search=False)
         self.rows.set_name("playlist.rows")
         self.rows.get_accessible().set_name("Playlist")
-        mark = Gtk.CellRendererText()
-        self.rows.append_column(Gtk.TreeViewColumn("", mark, text=1))
-        name = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
-        column = Gtk.TreeViewColumn("Song", name, text=2, weight=3)
-        column.set_expand(True)
-        self.rows.append_column(column)
+        song = Gtk.TreeViewColumn(title="Song")
+        mark = Gtk.CellRendererText(width_chars=2)
+        song.pack_start(mark, False)
+        song.add_attribute(mark, "text", 1)
+        name = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END, width_chars=16)
+        song.pack_start(name, True)
+        song.add_attribute(name, "text", 2)
+        song.add_attribute(name, "weight", 3)
         detail = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END, scale=.9)
-        column = Gtk.TreeViewColumn("Artist or version", detail, text=4)
-        column.set_expand(True)
-        self.rows.append_column(column)
-        self.rows.append_column(Gtk.TreeViewColumn("Duration", Gtk.CellRendererText(scale=.9), text=5))
+        self.sort_column = None
+        for field, index, column in (
+            ("song", 2, song),
+            ("detail", 4, Gtk.TreeViewColumn("Artist / version", detail, text=4)),
+            ("bpm", 7, Gtk.TreeViewColumn("BPM", Gtk.CellRendererText(scale=.9, xalign=.5), text=7)),
+            ("seconds", 5, Gtk.TreeViewColumn("Time", Gtk.CellRendererText(scale=.9, xalign=.5), text=5)),
+        ):
+            column.set_expand(field in ("song", "detail"))
+            sortable_column(self.rows, column, index, self.sort_by, field)
         self.rows.set_tooltip_column(6)
         self.rows.connect("row-activated", lambda view, path, col: self.activate(self.store[path][0], True))
         self.rows.connect("key-press-event", self.key_press)
@@ -189,6 +197,30 @@ class PerformancePlaylist(Gtk.Box):
         model, it = self.rows.get_selection().get_selected()
         return model[it][0] if it else None
 
+    def sorted_indices(self):
+        column, field = self.sort_column
+        descending = column.get_sort_order() == Gtk.SortType.DESCENDING
+        values = [row[8][field] for row in self.store]
+        known = [i for i, value in enumerate(values) if value]
+        missing = [i for i, value in enumerate(values) if not value]
+        return sorted(known, key=values.__getitem__, reverse=descending) + missing
+
+    def sort_by(self, column, field):
+        if not self.entries:
+            return
+        descending = column.get_sort_indicator() and column.get_sort_order() == Gtk.SortType.ASCENDING
+        if self.sort_column:
+            self.sort_column[0].set_sort_indicator(False)
+        self.sort_column = column, field
+        column.set_sort_order(Gtk.SortType.DESCENDING if descending else Gtk.SortType.ASCENDING)
+        column.set_sort_indicator(True)
+        # Reorder the queue itself so Next, drag targets and saved sets agree with the view.
+        order = self.sorted_indices()
+        self.entries[:] = [self.entries[i] for i in order]
+        self.store.reorder(order)
+        self.sensitivity()
+        self.desk.save()
+
     def refresh(self, select=None):
         select = select or self.selected() or self.state["current"]
         self.store.clear()
@@ -198,16 +230,27 @@ class PerformancePlaylist(Gtk.Box):
             title = song["title"] if song else item.get("label", item["song"]) + " (unavailable)"
             artist = song.get("artist", "") if song else ""
             detail = artist
-            seconds = max(0, round((song.get("end") or 0) - (song.get("start") or 0))) if song else 0
+            # A legacy library key can name the practice loop while Full plays another recording.
+            full = self.desk.loops.get(item["song"], {}).get("full")
+            recording = self.desk.songs[full.source] if full else song or {}
+            seconds = max(0, round((recording.get("end") or 0) - (recording.get("start") or 0)))
             duration = f"{seconds // 60}:{seconds % 60:02}" if seconds else ""
+            bpm = recording_bpm(recording)
             version = item.get("version")
             if version:
                 detail = next((name for ident, name, _ in self.desk.versions.options(item["song"]) if ident == version), "Unavailable version")
-            tooltip = " · ".join(dict.fromkeys(filter(None, (title, artist, detail, duration))))
+            if item.get("pieceTitle"):
+                title, detail = item["pieceTitle"], title
+            labels = (title, artist, detail, f"{bpm} BPM" if bpm else "", duration)
+            tooltip = " · ".join(dict.fromkeys(filter(None, labels)))
+            keys = dict(song=title.casefold(), detail=detail.casefold(), bpm=bpm, seconds=seconds)
             it = self.store.append([item["id"], "▶" if current else "", title, 700 if current else 400,
-                                    detail, duration, GLib.markup_escape_text(tooltip)])
+                                    detail, duration, GLib.markup_escape_text(tooltip), str(bpm) if bpm else "—", keys])
             if item["id"] == select:
                 self.rows.get_selection().select_iter(it)
+        if self.sort_column and (not self.entries or self.sorted_indices() != list(range(len(self.entries)))):
+            self.sort_column[0].set_sort_indicator(False)
+            self.sort_column = None
         self.sensitivity()
 
     def sensitivity(self):
@@ -231,6 +274,21 @@ class PerformancePlaylist(Gtk.Box):
         item = dict(id=uuid4().hex, song=key, label=song["title"], targets={}, version=self.desk.versions.default(key))
         self.entries.insert(len(self.entries) if position is None else position, item)
         self.changed(self.selected() or item["id"])
+        return True
+
+    def perform(self, song, version="", piece=None, title=None, text=None):
+        """Start an explicit choice without consulting the old per-song default."""
+        record = self.desk.songs.get(song) or self.desk.versions.extra.get(song)
+        if not record and not version:
+            self.desk.info = "Recording unavailable"
+            return False
+        item = dict(id=uuid4().hex, song=song, label=title or record["title"],
+                    targets={}, version=version, piece=piece, pieceTitle=title, pieceText=text)
+        if self.current and (self.current.get("piece") or self.current["song"]) == (piece or song):
+            self.entries[self.index(self.state["current"])] = item
+        else:
+            self.entries.append(item)
+        self.activate(item["id"], True)
         return True
 
     def play_next(self, key):

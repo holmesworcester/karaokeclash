@@ -1,6 +1,5 @@
 """Measure the Tony Moran key change from the native desk's offline stereo return."""
 import json
-from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import wave
@@ -9,11 +8,8 @@ import numpy as np
 from audio import DATA, FP, decode
 from clip_clock import ClipClock
 from desk import Desk
-from key_editor import KeyEditor
-from gi.repository import Gtk
 from desk_audio import DeskAudio
 from library import scale_mask
-from song_key import load_key_changes
 from moran_chords import BPM, DOWNBEAT, FORM
 from song_key import KeyDetector
 
@@ -63,47 +59,31 @@ def main():
         assert desk.pitch_mask(0) == desk.pitch_mask(1) == scale_mask(expected_key)
     region.update(key="D major", keySource="provided")
     assert desk.pitch_mask(0) == scale_mask("Ab major")
-    # Exercise the transport editor on a loop of the real backing. Keep private media read-only.
-    with tempfile.TemporaryDirectory() as tmp:
-        backing = Path(tmp) / "backing.wav"
-        backing.symlink_to(path)
-        region.update(carrierBacking=backing, keyChanges=[], label="Tony Moran")
-        desk.window = Gtk.Window()
-        desk.backing = dict(region, start=190., end=195.)
-        desk.elapsed = lambda: 7.0  # second loop, recording time 192 seconds
-        def choose(dialog):
-            assert dialog.start.get_value() == 192.
-            dialog.end.set_value(round(expected * 1000) / 1000)
-            assert dialog.choice.set_active_id("E major")
-            return Gtk.ResponseType.OK
-        try:
-            with patch.object(KeyEditor, "run", choose):
-                desk.edit_keys()
-        finally:
-            desk.window.destroy()
-        assert load_key_changes(backing) == region["keyChanges"] == [
-            dict(startMs=192000, endMs=round(expected*1000), key="E major")]
-        for elapsed, key in [(192.3, "E major"), (192.624, "Ab major"), (180, "E major"),
-                             (seconds+192.3, "E major")]:
-            desk.pane_transport = lambda lane: (region, elapsed, None)
-            assert desk.pitch_mask(0) == desk.pitch_mask(1) == scale_mask(key)
+    # The immutable performance score delays the change to the arrangement's bar line.
+    mark = round(expected * 1000)
+    region["keyTimeline"] = [dict(startMs=0, endMs=mark, key="E major", source="edited"),
+                             dict(startMs=mark, endMs=round(seconds*1000), key="Ab major", source="detected")]
+    for elapsed, key in [(192.3, "E major"), (192.624, "Ab major"), (180, "E major"),
+                         (seconds+192.3, "E major")]:
+        desk.pane_transport = lambda lane: (region, elapsed, None)
+        assert desk.pitch_mask(0) == desk.pitch_mask(1) == scale_mask(key)
 
-        # Use the same detuned input for both sides and measure the native pitch-stage output.
-        sample_rate = 48000
-        phase = np.arange(2 * sample_rate) * 2*np.pi*363.64 / sample_rate
-        vocal = np.int16(7000 * (np.sin(phase) + .28*np.sin(2*phase)))
-        pitch_hz = {}
-        audio = DeskAudio()
-        try:
-            for elapsed, expected_hz in [(192.3, 369.99), (192.624, 349.23)]:
-                desk.pane_transport = lambda lane: (region, elapsed, None)
-                tuned = audio.tune_recording(vocal, desk.pitch_mask(0))[-sample_rate:]
-                spectrum = np.abs(np.fft.rfft(tuned * np.hanning(sample_rate)))
-                measured = 250 + int(np.argmax(spectrum[250:501]))
-                assert abs(measured - expected_hz) < 5, (elapsed, measured, expected_hz)
-                pitch_hz[str(elapsed)] = measured
-        finally:
-            audio.close()
+    # Use the same detuned input for both sides and measure the native pitch-stage output.
+    sample_rate = 48000
+    phase = np.arange(2 * sample_rate) * 2*np.pi*363.64 / sample_rate
+    vocal = np.int16(7000 * (np.sin(phase) + .28*np.sin(2*phase)))
+    pitch_hz = {}
+    audio = DeskAudio()
+    try:
+        for elapsed, expected_hz in [(192.3, 369.99), (192.624, 349.23)]:
+            desk.pane_transport = lambda lane: (region, elapsed, None)
+            tuned = audio.tune_recording(vocal, desk.pitch_mask(0))[-sample_rate:]
+            spectrum = np.abs(np.fft.rfft(tuned * np.hanning(sample_rate)))
+            measured = 250 + int(np.argmax(spectrum[250:501]))
+            assert abs(measured - expected_hz) < 5, (elapsed, measured, expected_hz)
+            pitch_hz[str(elapsed)] = measured
+    finally:
+        audio.close()
     report.write_text(json.dumps(dict(expectedChangeMs=round(expected*1000), detection=detected,
                                       tunedPitchHz=pitch_hz), indent=2))
     print(report.read_text())

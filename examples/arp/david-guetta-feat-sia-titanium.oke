@@ -1,0 +1,24 @@
+// Titanium — David Guetta feat. Sia
+list Arps
+  "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 3 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 4 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric guitar" + "electric bass"
+  during = bars 53..60
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+A leads playlist-david-guetta-feat-sia-titanium--197de836e074a5.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -4 dB

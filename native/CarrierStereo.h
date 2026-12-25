@@ -3,8 +3,8 @@
 #include <array>
 #include <cmath>
 
-// TAL sums the external carrier internally. Recover its recorded placement on
-// the wet return from the actual oscillators, including during a glide.
+// Use the MIDI monitor's mid/side ratio to pan TAL's wet return by band.
+// Only the placement is transferred. TAL generates its own carrier.
 class CarrierStereo {
     struct Crossover {
         float low=0, high=0;

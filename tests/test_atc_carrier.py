@@ -50,7 +50,7 @@ class ATCCarrier(unittest.TestCase):
             self.addCleanup(ctx.stop)
         d = self.desk = Desk()
         self.addCleanup(d.window.destroy)
-        d.midi_map.maps.controls["desk.mic_setup"].w.clicked()
+        d.midi_map.maps.controls["mic.1.setup"].w.clicked()
         d.open_audio = lambda: True
         d.strips[0].update(voice=1, compressor=False)
         d.library.rows.select_row(d.library.items[SONG])
@@ -65,7 +65,7 @@ class ATCCarrier(unittest.TestCase):
             if isinstance(w, Gtk.Container):
                 for child in w.get_children():
                     yield from walk(child)
-        return next(w for w in walk(root or self.desk.mic_setup)
+        return next(w for w in walk(root or self.desk.mic_setups[0])
                     if w.get_accessible().get_name() == "Red " + name)
 
     def chorus(self, mode, bpm, bar=12, singer=None):

@@ -1,0 +1,792 @@
+# Writing a performance in `.oke`
+
+The desk can play [Sweet Dreams](examples/sweet-dreams.oke) and [39 arrangements with a chant picker](examples/arp) as saved versions. Use [the current instructions](#play-the-first-arrangement) to import them. The [wider language proposal](#wider-language-proposal) describes future syntax and behavior.
+
+## Play the first arrangement
+
+From a provisioned Linux checkout with the three local recordings, run
+
+```sh
+scripts/karaoke-playground-4 --import-oke examples/sweet-dreams.oke --name "Arp · Continuous"
+scripts/karaoke-playground-4
+```
+
+Press **Tab** to open the Compose screen. Choose the stacked tracks icon beside search for **Arrangements**. Search for **Sweet Dreams** and double-click **Arp · Continuous**. The center preview follows your selection and the right editor follows playback. Import once. Each import saves the text and source snapshots together. The record icon opens **Originals**.
+
+To start from the recording, drag **Sweet Dreams** into a new editor. This inserts `A leads SweetDreams.full`. Use the timed lyrics in the center to drag in a quoted phrase for a loop. Pause and press **Play** to run the edited text, then use **Save** or **Save As** to keep the arrangement.
+
+- Use the microphone-and-play icon next to mute and solo on each mic row to hear that part’s test vocal. Turn it off to sing live. **All mics → Test vocals** switches all four together.
+- Gold sings the lead. Red sings Technologic over the arp. When the arp rests, Blue calls and Green answers over bass, pad and piano. Each singer has a separate pane.
+- **Full** plays the drum stem with a passage of the original instrumental during the break. **Stripped** plays drums throughout. The lead recording follows the Gold mic in either mix.
+
+### Skip and loop sections on the desk
+
+Open a saved `.oke` arrangement. The section controls appear beside the seek bar above the editor. Use the arrows around the section number to move within the song. The arrows around Play still change songs.
+
+| Control | Action |
+| --- | --- |
+| **Sec** | Move by changes in the active parts. A chant repeating over one continuous carrier counts as one section. The two sides of a duet share one stop. |
+| **1×** | Step through individual repeats at the periods written in the file. A continuous duet remains one passage. |
+| **◀** and **▶** | Jump backward or forward, wrapping at either end. **Ctrl+Left** and **Ctrl+Right** do the same. Playback stays paused if you were paused. |
+| **Section menu** | Jump directly by mic color, MIDI instrument and bar numbers. |
+| **Loop** or **Ctrl+L** | Repeat the current passage. Skipping moves the loop. Turn it off to continue through the song from the current beat. |
+| **All loops** | Start the accompaniment mics together on the loaded beat. Each mic repeats its own first playable pass. Turn it off to return to the previous song position, play state and mic inputs. |
+
+**Loop** and **All loops** expose quick mic controls. Click a color for its effects. Click **Test vocal** to sing live, or click **Live** to hear the test recording. **Solo** keeps the backing and isolates one mic without changing saved mutes or fader levels. **No input** means the mic needs an input in **Audio I/O**. Use **Test vocals** in **All mics** to switch all assigned singers together.
+
+The desk uses the saved carrier runs, `during` ranges, rests and explicit backing breaks. Joins and departures split overlapping parts at their shared bar boundaries. No headings or reimport are required. A chant change during a rehearsal loop replaces the take immediately, so you can hear the new chant without waiting for a later section.
+
+### Repeat a song indefinitely
+
+Under `A leads`, add `repeat forever` to restart the whole performance until you turn off **Loop** or change songs. To open on a particular passage, use a one-based inclusive bar range instead.
+
+```oke
+A leads SweetDreams.full
+  repeat bars 16..31 forever
+```
+
+The loop uses the recorded downbeats. Every mic, the backing and the lyric panes share the same boundaries. With neither instruction, a playlist version plays through once. The desk controls work in either case.
+
+### Sing through each arp break
+
+For the [full hook version](examples/sweet-dreams-through.oke), run
+
+```sh
+scripts/karaoke-playground-4 --import-oke examples/sweet-dreams-through.oke --name "Arp · Full hook"
+```
+
+Search **Arrangements** for **Sweet Dreams** and open **Arp · Full hook**. **Arp · Continuous** repeats the opening call and reply. **Arp · Full hook** starts at the same words each time the arp drops out, then moves forward through the recording. The two fourteen-bar breaks reach the next verse. The later instrumental break has no duet carrier, so it stays clear.
+
+```oke
+C + D sing "to the window" ... in GetLow
+  carrier "synth bass" + "synth pad" + "piano"
+  when arp rests
+  align downbeat
+```
+
+With `sing` and an open-ended `...`, the two singers alternate whole lyric lines for one continuous run of eligible bars. Each new run starts again at the quoted words. Use `align downbeat` to keep the pickup ahead of the first beat. The importer matches the same number of bars in both recordings, adjusting the whole duet at once with FFmpeg’s `rubberband` filter when tempos differ. Both singers’ cues follow that same timing. The backing, lead and arp keep their own clock.
+
+A line belongs to the run if its midpoint falls before the return. The duet stops at the last sung release or the return, whichever comes first. A pickup into the next line can overlap that release in a shared vocal recording.
+
+For continuous duets with the default robot voices, **Hold notes** starts on for both mics. The vocoder uses the first chord of the passage for a pickup, follows each new attack, and releases when the part ends. You can turn it off in either mic window. The desk remembers that choice for this version.
+
+Jumping to the duet includes the pickup. **Loop** keeps the same number of bars, so an answer that runs to the downbeat can overlap the next call. To balance rehearsal against a live mic, open its color and adjust **Test level** beside **Test vocal**.
+
+### Write a loop
+
+Use one `A leads Title.full` and any number of non-overlapping loops on B, C and D. A, B, C and D map to Gold, Red, Blue and Green. Use a unique title without spaces or a recording ID from MIDI Zone. For finished playlist recordings, use the full `playlist-…` ID. The backing needs a drum stem and guide. Each chant needs a recorded guide, timed words and a vocal note track.
+
+A loop selects the first matching words. Write `"first words" ... "last words"` for a range. Set `every N bars`, name existing carrier tracks with `carrier` and `+`, and optionally exclude bars with `when arp rests`. A chart declaration names a reviewed local chart for the backing. The example uses `linux-four/sweet-dreams-arp.json`.
+
+A note activates the bar containing its midpoint and each full bar it spans. The loop repeats from the first downbeat of each run of eligible bars and stops when the run ends. A part with no playable bars fails import.
+
+- `align downbeat` is the default. The closest source downbeat lines up with each repetition on the backing. A pickup can start before that beat. The guide and highlighted words keep the same offsets in seconds from that beat.
+- `align first word` puts the first word on the beat and fits the phrase as one clip. Add `fit off` on its own indented line to keep the original speed. Use a longer period if the words cannot fit. Existing saved takes keep their timing. When importing an older text with no alignment setting, add `align first word` to retain that entrance.
+- `C + D loop` alternates the source lines, starting with C. In the example, `align "window" + "wall" every 2 beats` places one accented word per line on the backing and preserves the timing around it. The lines must fill one loop at the chosen spacing. When a held word overlaps a reply in a mono guide, the importer estimates the sustained frequencies from the solo vowel and assigns the remainder to the reply. Some bleed can remain. The caller can hold the vowel until their own next pickup. If necessary the importer shortens its middle while retaining the recorded release.
+- MIDI supplies the notes for robot parts. The desk disables pitch correction on those mics. Omit the blend setting on a new loop to get the default robot sound. The existing `robot 0% vocal` and `wet = 100%` forms use this same default. A written dry blend such as `robot 25% vocal` uses the built-in vocoder at 75% wet. Explicit Song Builder voice presets also keep their selected engine.
+
+### Recording timing
+
+Use these settings on the lead to follow its original tempo and recording-specific bars.
+
+```text
+A leads SweetDreams.full
+  tempo = original
+  meter = recorded
+```
+
+The full mix establishes the clock. The extracted vocal, backing, timed words and notes share recording seconds. The importer never derives a new pulse from the isolated voice. A desk edition assembled from different passages can still use explicit continuous guide anchors.
+
+`meter = recorded` is the default. A reviewed meter applies only to its marked bars. A regular unreviewed four-count uses 4/4 provisionally. A detected count alone cannot distinguish 3/4 from 6/8. Automatic matching skips unresolved bars and requires compatible meter on both sides. Manually selected passages can trigger a warning with a bar number. Audition both recordings before using `allow cross meter` under a loop that deliberately crosses a meter change. Explicit accent spacing must still fill each pass.
+
+`tempo = original` starts the take at recorded speed, retaining changes within the recording. The room BPM control can still scale the whole performance. Without this setting, measured beats follow the room tempo. Unresolved jumps, drift and sustained count problems use a single speed for the recording to prevent sudden stretches.
+
+Open Beat review to hear the local recording around a warning. The gold lines mark bars, the light lines show the playback beats and the purple ticks show the detector output. Select a start, adjust its time or confirm a meter across a range, and preview before saving. The first and last measured anchors stay fixed. Save applies to new arrangements. Undo restores the preceding timing revision. Reopen the recording or reload the desk library to pick up edits.
+
+On the provisioned Linux desk, `python3 linux-four/timing_library.py` rebuilds the private maps from installed recordings, starting with saved leads. It needs the installed downbeat model, ONNX Runtime, SciPy and FFmpeg. Use `--output DIRECTORY` to stage a comparison. `scripts/serve-timing-review` installs the user service at the desk’s private Tailscale address under `/karaoke/timing/` on port 8444. It requires Tailscale Serve configuration access. Only the desk owner can access the editor and source excerpts.
+
+### Adjust the default robot sound
+
+The desk opens the default robot parts in **TAL Vocoder**. Red starts with the arp patch. Blue and Green use a brighter response patch. **Wet level** controls the vocoded return and **Source vocal** adds the original singer independently.
+
+| Mic | Wet level | Source vocal |
+| --- | ---: | ---: |
+| Red | 73% | 24% |
+| Blue | 71% | 26% |
+| Green | 74% | 23% |
+
+For only the vocoded sound, turn **Source vocal** to 0%. Use either the **Robot mics** row or the mic window. The desk saves changes to the voice, TAL patch and levels for that version. The lead keeps its own settings. When TAL is unavailable the desk uses the built-in vocoder at the written blend and retains the TAL settings for later.
+
+### Switch chants on the desk
+
+Import [Dreams](examples/arp/fleetwood-mac-dreams.oke) once on a machine with the referenced recordings. If **Arrangements** already lists **Arp · Chant** for this recording, open it directly.
+
+```sh
+scripts/karaoke-playground-4 --import-oke examples/arp/fleetwood-mac-dreams.oke --name "Arp · Chant"
+```
+
+Choose **Red chant** beside the tempo. With test vocals on, use **Auto** or **Extracted** for Red to hear the recorded part. With them off, sing the chosen words live. The carrier, Gold lead, other mics and transport stay in place.
+
+- While paused, switching changes the whole take, including earlier cues.
+- During playback, Red finishes the passes already cued. The new chant starts at its next complete entrance. There may be a rest. If no entrance remains, pause to change the whole take.
+- Reopening the version restores the first entry. Reorder the list in the file to change the default on the next import.
+
+The current importer supports one picker on a dedicated mic. Give each choice a different recording title and its own repeat period. For example, the [Titanium arrangement](examples/arp/david-guetta-feat-sia-titanium.oke) uses this loop.
+
+```oke
+list Arps
+  "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 3 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 4 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+```
+
+The picker uses `align downbeat` and counts complete periods in active carrier bars. A shorter phrase leaves a rest. If a phrase would run past its next pickup, lengthen the period or specify `overflow = fit_period` to speed up the entire phrase without changing its pitch. The test recording and displayed words follow the same timing. Changing chants keeps the [robot sound](#adjust-the-default-robot-sound).
+
+Use `during = bars 53..60` under a loop to restrict it to those carrier bars. This range counts from **one**, includes both ends and counts an initial partial bar. In Titanium, Blue and Green trade calls over a different carrier in that window. Each accent follows the measured bar, leaving room for the other singer's held vowel.
+
+For playlist backings, `meter = 4/4` groups the detected beats in fours, interpolating missing beats and following the performed timing. `lyrics = off` leaves Gold silent for an instrumental such as Inspector Norse. For a recording with corrected cues, the importer reads `editions/<recording-id>.json` beside the Song Builder database. It checks the recording ID, revision and timed rows and saves them with the version. Without a correction it uses the library's original cues.
+
+### Keep the backing and lead continuous
+
+Under `A leads`, set `drums` and `guide` gains in dB. In the arp examples, `drums = -10 dB` and `backing = full -16 dB` keep the original accompaniment under the robot mics, with the drums 6 dB louder. **Stripped** keeps only the drums under the singers. The accompaniment level must be at or below the drum level. The isolated lead plays continuously on Gold when test vocals are on.
+
+The older Sweet Dreams file uses three optional instructions for a sparse drum stem and unreliable line edits. Its `backing bars` and `continuous guide` anchors still count from **zero**. Choose either a full accompaniment or selected backing bars.
+
+- `backing bars 121..128` crossfades to the original instrumental for those bars, inclusive. Bar numbers index the local recording’s grid starting at zero. This needs a synchronized `backing.wav` alongside the drums.
+- `continuous guide 149.690s at bar 121 to 195.670s at bar 145` pairs two times in the clean vocal with backing downbeats. Repeat this instruction for each continuous passage in an extended or rearranged edition. Each pair sets one tempo ratio. Only the last passage continues beyond its second anchor to the end. It reads `clean-vocal.wav` and `guide-timing.json` under `chants-lbd/sources/<Title_with_underscores>` in the data directory. Line breaks only control the display.
+- `interpolate cue "I travel" #3` gives the third matching line in the final passage the average word times of the matching lines on either side. All three lines must have identical words. This changes only the cue.
+
+Run `mise run test-song-builder-desk` to exercise the import, saved sources, karaoke lines, test vocals and native output with a private fixture. The task builds the engine and runs GTK under Xvfb. It uses the Linux runtime, FFmpeg, NumPy and the desk build dependencies installed in the Song builder CI job. Failure logs go to `build/evidence/song-builder/desk-test.log`.
+
+## Wider language proposal
+
+**Design only.** The examples from here on describe the proposed language. Use [Sweet Dreams](examples/sweet-dreams.oke) or the [arp arrangements](examples/arp) as templates for the current importer.
+
+Write a medley in the order you want to hear it. Use lyrics to find the music, even when nobody will sing those words. A singer can keep repeating a chant while the melody underneath it changes.
+
+### Sweet Dreams in the proposed language
+
+```text
+track arp = chart "sweet-dreams-arp"
+
+B loops "buy it" ... "quick erase it" every 4 bars
+  carrier = arp
+  when = arp plays
+  warp = natural
+  anchor = downbeat
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" every 2 bars
+  split = lines
+  carrier = "synth bass" + "synth pad" + "piano"
+  when = arp rests and carrier plays
+  warp = natural
+  anchor = "window", "wall" every 2 beats
+  wet = 100%
+
+A leads SweetDreams.full
+  autotune = off
+  drums = -10 dB
+  guide = +3 dB
+  backing = bars 122..129
+```
+
+Gold sings the lead without automatic tuning. The take keeps its Technologic and Get Low source pins. On a new library, add `in Technologic` and `in GetLow` before `every` to specify those recordings explicitly. Red starts a fresh four-bar pattern each time the arp returns. Blue and Green trade lines when the arp rests and at least one of their instruments plays. No new pass starts in the eight-bar instrumental break. Red’s pickup for the returning arp comes just before its downbeat. The three robot voices start fully wet. The clean lead and its corrected cues come from the [pinned edition](#recording-editions-and-migration).
+
+The proposed language counts bars and beats from **one**. Here `122..129` covers exactly the same eight bars as today's `121..128`.
+
+## One backing, continuous singing
+
+B sings through a bass synth. The synth supplies the notes and B’s voice shapes the sound. We call that MIDI instrument the *carrier*.
+
+```text
+track bass = "Bass"
+track synth = "Synth"
+
+B loops "my milkshake" every 4 bars
+  carrier = bass
+
+// Porch Light
+A leads "leave the porch light on" ... "front door"
+
+// The Station
+D leads "meet me at the station" ... "morning"
+  lyrics = "leave the porch light on" ...
+
+  at beat 3
+    B.carrier = synth
+
+play break after "morning"
+  at end
+    stop B
+```
+
+The titles and excerpts are illustrative. Both backings have a Bass track and the second has a Synth track. A track role only needs a binding where it is used.
+
+| Moment | Backing and lead | What happens to B |
+| --- | --- | --- |
+| A starts | A’s recording supplies the music and words. | B sings two words, then waits for the rest of each four-bar cycle. |
+| D takes over | The music cuts to *The Station*. D sings the words from *Porch Light*. | The new bass takes over at its current position. B keeps the same words, timing and place in the loop. |
+| Beat three of D’s passage | The backing continues. | B now controls the synth. Even mid-vowel, the voice continues without a new attack. |
+| Break | D finishes. The backing plays its instrumental break. | B continues through the break and stops at its end. |
+
+Delete `lyrics` and D sings *The Station*. Delete the beat-three change and B stays on bass. Delete the `//` comments and the performance is identical.
+
+## What advances time
+
+There is one backing at a time. A through D are logical performers assigned to mics for the performance. Any of them can supply the backing. No mic is reserved for the lead.
+
+| Write | Meaning |
+| --- | --- |
+| `A leads "…"` | Use A’s selected recording for the backing and cue A with its words. |
+| `lyrics = "…"` under a lead | Replace only the lead’s words and vocal rhythm for this passage. |
+| `play "…"` | Use the same music without assigning the original lead words to anyone. |
+| `B sings "…"` | Have B sing the selected words once over the backing. |
+| `B loops "…"` | Keep repeating B’s words while the backing advances. |
+| `stop B` | End B’s independent part. Other performers continue. |
+
+Here `"…"` stands for a lyric selection. **Only `leads` and `play` advance the backing.** They run in sequence. Other instructions take effect at the current position. At the top of a file that is the beginning of the first passage. After a passage it is the start of the next one.
+
+### What persists
+
+- **Declarations** such as `song`, named ranges, `track`, `import`, `list`, `mood`, `ensemble` and `?` can appear in any order. They take no time. Importing a definition starts no music.
+- **Independent parts** started at the top level or at a cue persist across backing changes. A `sings` part ends after one pass. A `loops` part runs until stopped, replaced or given an ending.
+- **Passage settings** such as `lyrics` and `ensemble` belong to that passage. Adjacent passages can keep the same ensemble running. Tempo, transposition and effect changes follow their own persistence rules below.
+- **Cues** under a passage or part act at the named position. A change to an independent part, such as `B.carrier = synth`, stays with it. At the end of the final passage, suppress new entrances and let sounding words release.
+
+Use two spaces for each level of indentation. Assign settings with `=`, ramp them with `->` and use verbs for actions. Lines starting with `//` are comments. For groups, `lead`, `loop` and `sing` have the same meanings as `leads`, `loops` and `sings`.
+
+### One set of words for arranging, another for singing
+
+```text
+A leads "leave the porch light on" ... "front door"
+  lyrics = "meet me at the station" ...
+
+  at "porch light"
+    B.carrier = arp
+
+  at A."station"
+    lead.reverb -> 20% over 1 beat
+```
+
+Assume B’s loop is already running and the backing provides the arp role. The first cue follows the backing’s original words, even though A never sings them. The second follows A’s replacement words. The backing determines the length, meter, pitched parts and harmonic reference. A shorter replacement leaves a rest. If it runs long, finish the last word already underway when the backing cuts.
+
+To sing **across** two backing changes, start an independent vocal once and sequence the music underneath it.
+
+```text
+A sings "meet me at the station" ...
+
+play "leave the porch light on" ... "front door"
+play break after "front door"
+play "the summer is over" ... end
+```
+
+The singer gets ordinary word cues, pickups, holds and rests throughout. A change of recording has no special cue.
+
+## Find music by its words
+
+Search the complete timed word sheet of every recording in the shared library. A match is a range of words with a source recording, vocal line and timing. It works even if the words have no section label or belong to several sections.
+
+| Expression | Selection |
+| --- | --- |
+| `"my milkshake"` | Select exactly these words, including the final release. |
+| `"porch light" ... "front door"` | Both matches and everything between them in one recording. |
+| `"porch light ... front door"` | The same range inside one pair of quotes. |
+| `"porch light" ...` | From the match onward, within the available time. |
+| `... "front door"` | From the start of the current source range through the match. |
+| `"porch light" ... end` | Explicitly select through the end of that recording. |
+| `...` | Continue the current source from its current position. |
+| `hook = "porch light" ... "front door"` | Name the range for reuse as `A leads hook` or `B loops hook`. |
+
+For a backing, an open end runs to the end of the recording. For replacement lyrics it runs until that backing passage ends or the words run out. For an independent voice it runs until its source ends or an explicit limit intervenes. **The next written backing line doesn't shorten the preceding line.** Give a range an endpoint when you want to cut away early.
+
+### Recording names are optional
+
+These alternatives select the same phrase when there is one matching recording.
+
+```text
+"my milkshake"
+"my milkshake" in Milkshake
+"my milkshake" in Milkshake.teaser
+```
+
+For repeated references, declare a recording once. Use a unique title, a title with `by "Artist"` or an exact catalog ID such as `song tech = id "technologic-cd4715"`.
+
+```text
+song mk = "Milkshake"
+hook = mk:"my milkshake" ... "charge"
+
+B loops hook every 4 bars
+  carrier = bass
+```
+
+`mk:full` and `mk:teaser` select published cuts. `Milkshake.full` remains a shortcut for a uniquely resolved recording. `mk:bars 5..8` selects four complete source bars. A qualifier applies to the entire range. An unknown or ambiguous explicit title, ID, alias or cut is an error. Show matching IDs for a title collision.
+
+Resolve both ends on one continuous word sheet. Search the current recording first for a complete match, then the library. For a continuation, search forward from the current source position. Within a recording use the first complete occurrence unless the author gives a number, as in `"porch light" #2`. If several recordings remain equally good, suggest a stable match by recording ID and position, show the alternatives and let the author qualify the selection. On an edit, reuse the [pinned match](#save-and-replay-a-take) unless the author changes that selection, its qualifier or its dependencies.
+
+An unqualified `at "word"` searches the original words of the current backing passage. A qualified cue such as `at B."word"` follows that performer’s next matching sung occurrence. Muted words can still locate the backing.
+
+### When nobody sings
+
+Labels are useful for material you cannot identify by its own words. Each line below is a separate example.
+
+```text
+play intro from "leave the porch light on"
+play break after "porch light"
+play between "porch light" and "front door"
+play outro
+```
+
+`from` selects the recording. `after` selects its next labeled break. `between` uses the interval from the first phrase’s release to the next phrase’s entrance, including anything the backing does in between. An unqualified label uses the current recording. A breath or gap in a transcript alone does not establish a break. Labels like `chorus 2` remain optional shortcuts where available.
+
+## Select words and place the backing
+
+A quote identifies the same words in every role. Decide independently where the backing cuts and when the voice sounds.
+
+- For `leads` and `play`, use the musical bars of the selected phrase by default. A pickup into bar 17 can sound over the outgoing backing while the new music starts at bar 17. A release over the closing barline adds no extra bar of music.
+- For `loops`, `sings` and replacement `lyrics`, use the selected words with their recorded pickups, pauses and releases. A backing cut alone never truncates a word.
+- Prefer the edition’s reviewed phrase origin, then the surrounding rhythmic pattern. If neither establishes a pickup or tail, use the containing bar at that edge. Preserve the word’s signed offset from the chosen barline. No elapsed-time threshold decides whether a word belongs.
+
+### Explicit edits
+
+| Write | Result |
+| --- | --- |
+| `A leads @"meet me" ... "morning"` | Start the backing exactly at the first word. Keep the usual closing barline. |
+| `A leads "meet me" ... "morning"@` | End the backing at the last word’s release. |
+| `play [ "meet me" ... "morning" ]` | Include the complete bars containing the pickup and tail. |
+| `"leave the" \| "porch light"` | Place the second fragment on the next barline. |
+
+Use `| "meet me" ... "morning" |` to trim or pad a vocal to its musical barlines. Brackets include the surrounding bars and retain their rests. Neither form adds unselected words. Put a recording qualifier before the edit, as in `pl:[ "porch light" ]` for a declared `pl`. A standalone `@return` names a timeline position.
+
+## Fit a phrase into a loop
+
+```text
+B loops "my milkshake" ... "charge" every 4 bars
+  only = "my milkshake"
+  carrier = bass
+```
+
+The full selection supplies the timing. Sing the two selected words and rest through everything else. Remove `only` to hear the whole range at its original positions with matching off. If you already know the period and need just those words, `B loops "my milkshake" every 4 bars` is enough.
+
+- **Content.** Use `only` to keep matches or `mute` to silence them. Search within the selection, including words between the endpoints. A comma separates several phrases. Match every occurrence unless qualified with `#2` or another number. Use one kind of mask per part. A missing match is an error.
+- **Placement.** Keep the original word positions against the measured bars. A mask leaves rests in the cues and test recording. Resolve anchors and turns on the complete selection before masking. The mask preserves source placement. Optional Fit and automatic shift can then recompute future, uncued events using the audible words.
+- **Period.** This is the distance from one pass to the next. Changing it changes the wait between passes. It does not stretch the words.
+
+### How to infer a period
+
+1. Use an explicit `every` value. The author can specify a musical duration such as `every 3 bars` or `every 5 beats`.
+2. Otherwise use a reviewed loop for the same recording, range and vocal part when available.
+3. Look for a local cycle. Compare successive statements of the phrase, their positions in the bars and the repeating accompaniment. A candidate should explain adjacent passes of the pattern, including its rests. A later chorus with the same text supplies no such evidence by itself.
+4. If the evidence is inconclusive, use the measured bars spanned by the phrase as a provisional period. Expose the inferred period as an editable value. A short fragment alone cannot tell us how long the author wants to wait.
+
+A pickup for pass two can sound during pass one. Reserve the lead-in required by the earliest pickup before the first downbeat, including when starting from the beginning. Keep both cue intervals where they overlap. A scheduled stop suppresses the pickup of a pass that will never start. A live stop lets an already audible word release.
+
+### Set an ending
+
+```text
+B loops "my milkshake" every 4 bars for 8 bars
+  carrier = synth
+```
+
+B gets two passes over eight bars. Alternatives to `for 8 bars` include `x2`, `until lead ends`, `until @return` and `until stopped`. Use `until lead ends` for the current lead passage. An ending limits new entrances. Changing or stopping one part leaves every other part alone.
+
+### When a phrase runs long
+
+Evaluate each performer separately, including pickups across the seam. A barline, another singer’s entrance or the end of a line on screen is never by itself a reason to cut audio.
+
+| Setting | How to handle a conflict |
+| --- | --- |
+| `overflow = preserve` (default) | Keep attacks and releases. If needed, shorten only the steady middle of a held vowel and report the adjustment. If the words still cannot fit, identify the conflicting entrances. |
+| `overflow = error` | Require the full delivery unchanged and report the conflict. |
+| `overflow = trim` | Explicitly allow cutting the outgoing voice at the same singer’s next entrance or a scheduled stop. |
+| `overflow = fit_period` | Explicitly allow speeding up the phrase as a unit to fit the period. Keep the pass origin fixed. |
+
+Check conflicts after assigning turns and applying the requested timing. Show the words, performer and musical positions involved. A longer period, a second singer or a different excerpt may solve the problem. Never discard a selected word or move a hard anchor silently.
+
+## Change the music under a voice
+
+```text
+B loops "my milkshake" every 4 bars
+  carrier = bass
+
+C loops Technologic.main
+  carrier = synth from "leave the porch light on" loop
+
+A leads "leave the porch light on" ... "front door"
+D leads "meet me at the station" ... "morning"
+```
+
+B follows each backing’s bass. C keeps repeating the same synth excerpt across the cut. Both vocal loops keep their own phase.
+
+| Assignment | What happens at the cue |
+| --- | --- |
+| `B.carrier = bass` | Join the current backing’s bass at its present position. Follow that role on future backings. |
+| `B.carrier = bass + chords` | Control both groups with one voice. |
+| `B.carrier = synth from "porch light" loop` | Repeat a specific instrumental selection independently of the backing. |
+| `B.carrier = next.bass aligned` | Enter early at the position that will meet the upcoming backing at its entrance. |
+| `B.carrier = next.bass from start` | Start the upcoming selection now, from its beginning. |
+| `B.words = "my milkshake"` | Replace just the words at the scheduled position, keeping the assigned instrument. |
+
+An explicit source stays attached to its own material. For `next.bass`, that source is the upcoming backing. Without `loop` it plays once and rests at its end. A following role that has no notes rests while its vocal clock keeps running. A missing track never silently turns into a different instrument. Reassign a role such as `B.carrier = synth` to resume following.
+
+A carrier change can replace the entire melody during a vowel. Keep the live vocal envelope, current word, phase, performer and sound settings. Replacing the words starts the new vocal selection at its entrance. Replacing the entire part with a new `B loops` starts a new loop.
+
+### Give tracks useful names
+
+```text
+track bass = "Bass"
+track arp = fastest 16ths
+track chords = remaining
+```
+
+Resolve these definitions against each backing. Reserve explicitly selected tracks first. A rhythmic description asks for a matching repeated subdivision in the actual MIDI. Choose among matches by how consistently the requested figure occurs over the passage. Save the chosen tracks with the take. If no track plays that figure, leave the role unfilled.
+
+`remaining` collects the eligible pitched tracks left over. A simpler arrangement might use just `synth` and `track rest = remaining`. Exclude drums and ordinary backing audio. A performer can control several tracks together without duplicating the underlying backing.
+
+### Decide when to sing
+
+Three decisions are independent. The loop clock determines **where the singer is** in the phrase. Carrier notes determine **what pitches sound**. A `when` condition determines **when to start or stop singing**.
+
+| Instruction | If the arp goes silent and returns |
+| --- | --- |
+| `carrier = arp` alone | Keep the chant and its cues running. Resume the arp at the current word and pitch. |
+| Add `when = arp plays` | Stop scheduling new words during the rest. Start a fresh pass when the arp returns. |
+| On the duet, use `when = arp rests and carrier plays` | Start a pass only in a run of bars with duet notes and no arp. Stay silent when both groups rest. |
+
+Evaluate each condition on the backing’s bar grid. For a named role or the part’s combined `carrier`, a sounding note counts in the bar containing its midpoint and every complete bar it spans. This keeps a note that anticipates the next downbeat from stealing a bar. A missing role is a resolution error. A resolved track can have no notes in a passage.
+
+At the first downbeat of each eligible run, begin the pattern with its natural pickup, which may fall in the preceding bar. Repeat from that origin until the run ends. Keep releases and omit pickups for passes outside the run. A backing cut inside a continuous eligible run keeps its phase. Check the actual vocal intervals for conflicts even when the bars assigned to two parts are disjoint.
+
+## Reuse chants and timing preferences
+
+A file can provide a curated list of options. Each entry is a lyric selection, a named range or a reviewed library cut. For example, **chants.oke** could contain the following.
+
+```text
+list HipHop
+  fit = 40%
+  shift = auto
+
+  "my milkshake" ... "charge" every 4 bars
+    only = "my milkshake"
+  GetLow.teaser
+    fit = off
+    shift = 0
+  Technologic.main
+
+list Favorites
+  include HipHop
+  "leave the porch light on" ... "front door"
+```
+
+Import the list and set preferences for this performance.
+
+```text
+import HipHop from "chants.oke"
+  fit = 60%
+
+? Chant = HipHop
+  change = next loop
+
+B loops $Chant
+  carrier = arp
+  articulation = 80%
+```
+
+`?` declares a choice and `$` uses it. The first entry is the default. Mark a different default with a trailing `*`, as in `? Harmony = on / off*`. When several loops use the same choice, each switches at its own boundary. An explicit `change = next loop of B` gives them one common boundary.
+
+**Honor the cues already on screen.** For a change of words, turns or singers, find the first requested boundary that preserves every instruction already shown or sung. Check the outgoing cue and the incoming pickup for every affected singer. If the pickup would be late or would change a cue already given, try the next boundary. The actual cue schedule supplies the lead time. A sound-only change can still happen on the next beat.
+
+Resolve each setting separately. The first explicit value wins.
+
+1. Live adjustment
+2. Part in this performance
+3. Override on the import
+4. Selected entry
+5. Source list default
+6. Language default
+
+Here `GetLow.teaser` gets 60% fit from the import and keeps its zero shift. `off` is an explicit value. `inherit` removes an override. Included entries retain their source defaults. Ranking can reorder suggestions within a list without changing its membership, authored default or current selection.
+
+### Timing a chant
+
+Use one timing calculation for the cues and the rehearsal recording. First place the selected material, then optionally fit it to the carrier.
+
+| Setting | Placement |
+| --- | --- |
+| `warp = tempo` (default) | Map source bar positions through the performance tempo, including ramps. |
+| `warp = natural` | Keep elapsed time within each anchored phrase. Schedule each new anchor against the backing, so small differences in tempo do not accumulate. |
+| `anchor = auto` (default) | Infer the origin from the source grid and the pickup or local pattern. |
+| `anchor = downbeat` | Align the source phrase’s downbeat with the start of each pass. Keep the signed pickup. |
+| `anchor = "window", "wall" every 2 beats` | Place one matching accent per line at successive two-beat intervals starting on the downbeat. Either word can recur. Require an unambiguous match on each line. |
+| `rate = 1x`, `1/2x`, `2x` | Set the pace around the anchors. A double rate halves the inferred period. Explicit periods and anchor spacing stay fixed. |
+
+For the duet, four lines occupy two bars of 4/4. The first “window” lands on beat one, the echo on beat three. The two “wall” accents follow in the next bar. Their lead-in syllables start earlier. With natural timing, normal rate and Fit off, the singer delivers each line at the original pace.
+
+### What the matcher optimizes
+
+Use the same matcher for a directly quoted phrase and a list entry. Compare the **audible** vocal selection with the carrier active at each point on the performance clock. Omitted words are rests. Held vowels can cover many notes.
+
+| Setting | Meaning |
+| --- | --- |
+| `shift = 0`, `shift = +1/16`, `shift = -1 beat` | Move the whole phrase including its anchors by zero, a sixteenth note later or a beat earlier. |
+| `shift = auto` | Compare whole-phrase offsets before moving individual syllables. |
+| `articulation = 0%` | Prioritize coverage, the share of sounding carrier time supplied with voice. |
+| `articulation = 100%` | Prioritize matching distinct vocal attacks to distinct carrier attacks. |
+| `fit = 0%` or `fit = off` | Keep the internal phrasing at the chosen warp, rate and shift. |
+| `fit = 100%` | Use the full proposed adjustment for eligible events. |
+
+Start with normal rate, zero shift and Fit off. The percentages in the examples are authored preferences. Intermediate articulation values blend the two objectives. With no articulation preference, optimize coverage first, then use attack agreement to break ties. If the carrier is silent, keep the phrase where it is.
+
+1. **Find the phase.** For `shift = auto`, compare the original placement with offsets suggested by actual vocal and carrier entrances, releases and repeating subdivisions. Evaluate them over the same passage, including the wrap. Prefer less displacement when results tie.
+2. **Find an alignment.** Match vocal events to the carrier in order. Allow unmatched attacks on either side. Use each phrase’s own syllable spacing and the local carrier rhythm to judge displacement. Preserve articulation order, breaths, marked rests and holds. Prefer less distortion of the recorded rhythm among equally good matches. Keep the original when there is no improvement.
+3. **Apply Fit.** Move each eligible event the requested fraction of the distance from its placed position to its matched target. At 50%, a word moves halfway. Keep shifted anchors and the period fixed. With Fit off and zero shift, matching leaves the placed phrase intact.
+4. **Adapt.** When words, carrier, tempo, rate or beat grid change, reconsider future events. Preserve audible attacks and cues already given. Apply a new whole-loop offset only at the next eligible pass. Switching carrier alone never starts a fresh vocal pass.
+
+For singability, compare the result with the source. How much faster must this performer articulate the words? Which breaths disappear? Evaluate each person’s actual assignments, including across the seam. Difficulty can inform suggestions. An explicitly selected fast passage remains playable at its recorded pace.
+
+## Tempo and transposition
+
+Backing changes normally cut directly at their written position. The tempo can change gradually on either side. The performance has a single musical clock. Count in measured bars and beats and convert to elapsed time through the tempo in force at each position.
+
+```text
+A leads "leave the porch light on" ... "front door"
+
+play break after "front door"
+  at start
+    tempo -> next over break ease-in-out
+
+D leads "meet me at the station" ... "morning"
+  transpose = +2
+```
+
+The tempo reaches the upcoming recording’s entrance tempo at the end of the break. D’s backing starts two semitones above its recorded pitch. A running chant keeps its place through both changes.
+
+### Choose the transition
+
+- `tempo = 118` sets the room tempo in beats per minute. `tempo = hold` keeps the current value. `tempo = original` takes the current backing’s recorded tempo.
+- `tempo -> next over 8 bars` gives an explicit span. A range such as `from "porch light" to "front door"` can also bound a ramp. `next` is the next distinct backing recording, skipping intervening passages of the same one.
+- With no tempo instruction, start at the first recording’s own tempo. Prefer an available instrumental transition ending at the cut, then a complete outgoing repeat that ends there. Use a span only if its destination is known before it begins. Explicit instructions take precedence.
+- With a late choice or no suitable outgoing span, enter at the current tempo. Ease toward the new tempo across the next available complete intro or repeated passage. Hold until one is available or the author sets a tempo. Never compress an intended gradual change into the last instant.
+- Keep a scheduled entrance at its musical position through a ramp. In 4/4, assigning `next.bass aligned` at the last bar’s third beat reads the upcoming bass two beats before its entrance. It reaches that entrance with the backing even as the seconds per beat change. If the source lacks that lead-in, rest for the missing portion.
+
+Count bars and beats from one. `at beat 3` is the third beat of the first bar of the passage. A verified meter defines the beats and written subdivisions. Where only downbeats are available, use the desk’s four equal clock beats per measured bar and sixteen steps per bar as an explicit fallback. Detector counts alone do not establish meter. In the fallback, `at beat 3` means halfway through the bar. Mark that meter as unverified and warn before matching its tempo to a verified meter. For irregular material use a word cue or a fraction such as `at 1/2 bar` for the midpoint.
+
+### One transpose setting
+
+`transpose = +2` sets an offset in semitones from the recorded pitches. A later `transpose = +4` sets four semitones total. Apply the offset once to pitched backing material, carriers, tuning targets and harmonies. Leave drums, word timing and the live singer’s untreated voice alone.
+
+A new backing recording starts at its own pitch unless its entrance specifies an offset or `transpose = hold`. A different passage of the same recording retains the offset. A fixed carrier keeps its own source pitches under the shared offset. Matching unrelated chord progressions is a separate arranging decision.
+
+An entrance setting applies at the cut. A request made under an `at` cue or during playback defaults to the next bar. Use `change = next beat` or `change = next loop of B` to choose another point. A boundary already reached at the request time counts. An early pickup sounds under the offset in force when it sounds. If the backing changes before a pending offset takes effect, discard that request with its source.
+
+## Assign performers without changing the music
+
+### Trade a part between singers
+
+```text
+B + C loop $Chant
+  carrier = arp
+  split = lines
+```
+
+B starts, C takes the next line, then B takes the next. Both use one continuous clock and one carrier level. Turns continue across repetitions, so a one-line loop alternates on each pass. A fresh start resets the order.
+
+| Setting | Who sings |
+| --- | --- |
+| `split = unison` | Everyone sings the same words. This is the default for a shared single line of music. |
+| `split = lines` | Alternate the source lyric lines in written performer order. |
+| `split = phrases` | Alternate at the recording’s marked phrase boundaries. Report missing boundaries. |
+| `split = bars` | Alternate by musical bar. A pickup belongs to its phrase’s entrance bar. A held word stays with the singer who started it. |
+| `split = voices` | Assign independently timed source voices in order. This is the default for a lead with distinct source voices. |
+
+Each singer gets ordinary cues for their own turns, including pickups and overlapping releases. In Sweet Dreams, Blue holds “window” under Green’s echo until Blue’s next entrance. For Test vocals, use separate recordings where available. With a shared mono recording, estimate the overlapping voices and flag uncertain separation. Never promise a clean split or gate the caller at the reply.
+
+### Reuse an ensemble
+
+An ensemble names support slots. In this example the names count the lead plus the support singers. The backing provides `synth`, `arp`, `bass` and `chords`. `$Chant` is the choice above.
+
+```text
+ensemble Two(p1)
+  p1 loops $Chant
+    carrier = synth
+
+ensemble Three(p1, p2)
+  p1 loops $Chant
+    carrier = arp
+  p2 loops GetLow.teaser
+    carrier = bass + chords
+
+ensemble Four(p1, p2, p3)
+  p1 loops $Chant
+    carrier = arp
+  p2 loops GetLow.teaser
+    carrier = bass
+  p3 loops Technologic.main
+    carrier = chords
+
+? People = Two / Three / Four
+  change = next bar
+
+A leads "leave the porch light on" ... "front door"
+  ensemble = $People
+
+play break after "front door"
+  ensemble = $People
+
+D leads "meet me at the station" ... "morning"
+  ensemble = $People
+  at beat 3
+    p1.carrier = synth
+```
+
+Bind slots once and keep the same singer on a continuing part whenever possible. Check the lead, independent parts, explicit bindings and already cued words before filling free slots in A–D order. With Three, B and C continue across the break and D’s entrance even though A becomes free. Write `ensemble = Three(B, C)` to specify those performers. A cue can address a slot such as `p1` or a performer such as `B`.
+
+Keep an unchanged slot’s words, loop phase and envelope across a change of carrier. Switching Four to Two during A’s passage keeps B singing and lets C and D release. Omitting `ensemble` on the next passage ends only the parts the ensemble owns. Use an independent loop for a chant that must continue regardless of the selected ensemble.
+
+If the singers cannot cover a choice, identify the actual conflicting turns. Do not steal a performer mid-word or silently select a smaller group. At playback keep the last playable choice.
+
+### Share the lead
+
+```text
+? Lead = A / A + D / A + C + D
+  change = next passage
+
+$Lead leads "meet me at the station" ... "morning"
+```
+
+For `split = voices`, assign distinct source voices in the order written. An explicit assignment such as `D takes voice 2` inside the passage takes priority. When there are more voices than performers, give each remaining line to the first performer free for its duration. When all are busy, preserve the primary line and omit conflicting secondary lines. Shared lines cue the assigned voices together. Extra performers double voices in order. These are proposed defaults for recordings with independently timed vocal parts.
+
+For a single lyric sheet, hand off within the existing passage.
+
+```text
+A leads "leave the porch light on" ... "front door"
+  at "porch light"
+    lead.singer = D
+  at "front door"
+    lead.singer = A + D
+```
+
+D takes over from the indicated word. Both sing the final phrase. The backing plays once. Use `split = lines` under a shared lead to trade lines automatically.
+
+Check the combined lead and accompaniment assignments. If a duet needs a performer already occupied by an independent chant, choose an arrangement that frees them or explicitly stop that part. Group size alone does not decide who sings.
+
+## Change the sound
+
+Save moods by musical role in **moods.oke**. `lead` follows the current lead performer. `instruments` targets the voices controlling MIDI. `backing` refers to the recording itself.
+
+```text
+mood Clean
+  lead.reverb = 8%
+  instruments.reverb = 12%
+  instruments.wet = 85%
+
+mood Huge
+  lead.reverb = 35%
+  instruments.reverb = 45%
+  instruments.wet = 100%
+
+list Club
+  Clean
+  Huge
+```
+
+```text
+import Club from "moods.oke"
+
+? Mood = Club
+  change = next beat
+  transition = 2 beats
+
+? Harmony = on / off
+  change = next bar
+
+B loops Technologic.main
+  carrier = synth
+  sound = "Desk default"
+  volume = -4 dB
+
+A leads "leave the porch light on" ... "front door"
+  mood = $Mood
+  autoharmony = $Harmony
+
+  at "porch light"
+    mood -> Huge over 2 bars
+    A.harmony_level = +3dB
+
+play break after "front door"
+  at start
+    instruments.reverb -> 15% over break ease-out
+    B.volume -> -8dB over 2 beats linear
+```
+
+**When to begin** and **how long to take** are independent. Choosing a mood here starts on the next beat and takes two beats. The written cue at “porch light” starts there and uses its own two-bar duration. Switch discrete properties at the boundary. Interpolate continuous ones with `linear`, `ease-in`, `ease-out`, `ease-in-out` or `step`. A mood touches only its listed properties. A change to the lead performer carries the current lead sound with it.
+
+For a carrier part, `sound` selects the vocoder preset and `wet` controls the blend. The default built-in robot uses MIDI for pitch and leaves vocal pitch correction off. At `wet = 100%` the voice shapes the carrier with no direct vocal mixed in. `wet = 75%` corresponds to today’s `robot 25% vocal`. Keep independent plug-in controls, such as TAL’s source and wet levels, as separate parameters.
+
+Inside a part, `volume = -4 dB` sets its initial output gain. Accept units with or without a space. Use `B.volume = -4dB` to set it later and `->` for a ramp from the current value. A later change takes over the affected property from its value at that instant, whether written or live. For simultaneous changes, a performer or part overrides a group. At equal specificity, later written instructions win and a live choice wins a tie. Use the desk’s units and ranges for volume and saveable effects.
+
+Use `at "word"` for its onset, `after "word"` for its release or `at @return` for a named position. `at bar 3` is local to the passage. Within a loop, `at loop.bar 3` repeats every pass and `at loop 3 bar 1` happens once. Durations can use musical spans, seconds or milliseconds.
+
+Autoharmony adds written harmony voices where a chart exists. With no chart the lead stays tuned. `autoharmony = off` retains automatic tuning. `autotune = off` disables both. Apply these settings to a lead or to an individual such as `D.autoharmony = off`. Harmony level, pan and width can change over time. Write automation in the document directly or with an LLM. Recording knob movements is outside the proposal.
+
+## Recording editions and migration
+
+A **recording edition** supplies the audio, bar grid, timed lyrics and any corrections needed to play that particular recording. A **performance** chooses what to sing, when to change backing, which instruments to use and how to mix them. Two versions of one song can share the same corrected edition.
+
+In Sweet Dreams the edition pairs the continuous studio vocal with the extended backing. Each pair of anchors sets the tempo ratio for that passage. Interpolate intermediate beats and let the recording run across gaps in the lyric sheet. Preserve repeated passages, the final continuation and the silence after the vocal ends. Correcting the third “I travel” cue within the final continuous passage moves only the display. Choosing the full instrumental during the break is an arrangement decision and stays in the performance.
+
+### Migrate without moving the music
+
+Keep old files and saved takes readable with their original timing rules. Convert explicitly to the new syntax and retain the old version. Count the same grid from one, including a partial first bar. A change in numbering never shifts the recording or renumbers lyric occurrences.
+
+| Current Sweet Dreams file | Proposed location and one-based values |
+| --- | --- |
+| `backing bars 121..128` | Performance setting `backing = bars 122..129`, inclusive |
+| `continuous guide` anchors at 15 and 32 | Edition anchors at 16 and 33 |
+| 41 and 50 | 42 and 51 |
+| 54 and 80 | 55 and 81 |
+| 84 and 94 | 85 and 95 |
+| 121 and 145 | 122 and 146 |
+| `interpolate cue "I travel" #3` | Edition cue correction at the third match within the final passage |
+
+Keep the source times in seconds unchanged. Store the edition corrections before removing any instructions from the performance. Preserve the legacy part starts with explicit `when` conditions. The current importer also clips the end of a partial pass at the end of a run. Use `overflow = trim` to retain that cut when migrating. The proposed example instead lets the last word release. Compare the new cue times, microphone assignments, stem transitions and sound settings with the saved take. Report any difference before replacing a binding.
+
+## Save and replay a take
+
+Save the editable text, including comments, alongside the resolved performance. A **pin** records which library material a selection used. Keep its exact recording and edition revisions, corrections, matched words, bar grid and track IDs. Save the imported definitions, performer assignments, loop origins and periods, fitted times, choices and automation. Keep personal mic calibration and room assignments separate.
+
+Editing a lyric selection resolves that selection again and recomputes its dependent timing. Changing a recording alias updates every reference to it. Unrelated pins survive both edits. A new library match or a changed list affects a saved take only on explicit refresh. Report missing material at the responsible line and preserve the last playable version.
+
+For a take with live choices, retain the requested and effective times of accepted changes, including deferred entrances and interrupted ramps. Seeking restores the cues, loop phases, active carriers, pending changes and exact effect values at that instant. A live voice resumes from the current mic input.
+
+### Checks for the first implementation
+
+| Exercise | Expected result |
+| --- | --- |
+| Search a word outside all labeled sections, then one in overlapping sections. | Both are addressable. The same words resolve on replay. |
+| Change just the replacement lyric in the two-backing example. | The lead cues change. The backing range and its beat-three event stay put. |
+| Run two four-bar passes with a pickup before the first downbeat and a release across the seam. | Both pickups sound, overlapping cue intervals survive and no third pickup appears. A word mask leaves the period and turn order intact. |
+| Resolve a plain quote, add a second matching recording and edit a different chant. | The original pin survives. A new ambiguous search exposes its candidates. A misspelled qualifier fails. |
+| Start a backing on a phrase with a pickup into bar 17. Repeat with brackets, then an exact start. | The normal cut is on 17. Brackets include the pickup bar. An exact start cuts at the first syllable. |
+| Migrate the [Sweet Dreams example](examples/sweet-dreams.oke). | All five pairs of edition anchors retain their timestamps. Gold stays untuned. Red, Blue and Green start fully wet. The eight-bar break brings in the instrumental. Only the pickup for the returning arp enters before its downbeat. |
+| Rehearse the first Blue and Green exchange. | Blue starts before the downbeat, holds through Green’s entrance and finishes by Blue’s next attack. Both cue intervals and both releases survive. |
+| Put a long phrase on a short period with no sustained middle to shorten. | Identify the collision on that singer. No automatic compression or missing syllable. |
+| Silence a carrier for one bar in a four-bar chant, then repeat with an explicit play condition. | The first chant keeps its position. The guarded chant starts a fresh pass on the return. |
+| Select a short chant that recurs in a distant chorus. | The intervening song is never used as a period solely because the words recur. |
+| Cut to a different backing mid-word with one following and one fixed carrier. | The following instrument changes immediately. The fixed source continues. Neither voice retriggers. |
+| Use a fast original, then change Fit and toggle it off. | The untouched phrase survives even with close attacks. A half fit moves an eligible attack halfway to its target. |
+| Override only Fit on an import and then live. | Removing the live override restores the import’s Fit. The selected entry’s shift survives. |
+| Ease tempo under an early carrier, then repeat with a late choice. | The early carrier meets the downbeat. The late choice preserves the entrance and starts at the current tempo. |
+| Schedule transposition on B’s loop while C repeats at a different period. | B’s boundary alone determines the change. The recording entrance stays scheduled. |
+| Trade lead words on a single lyric sheet. | The backing plays once and each word stays at its original position. |
+| Switch the four-person arrangement to two during B’s chant. | B keeps the same word and phase on the new carrier. C and D finish their last words. |
+| Switch leads across a break with Three selected. | B and C keep their roles, words and loop phases through the break and D’s entrance. |
+| Request a replacement after its pickup was due or its predecessor was cued. | Wait for a safe pass. Seeking across the request reproduces its pending and applied states. |
+| Change mood during a written ramp and seek into the new transition. | The new ramp starts from the interrupted value. Replay restores that value and all active roles. |

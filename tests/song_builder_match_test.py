@@ -40,7 +40,43 @@ def score():
                 voices=[dict(id="lead", label="Lead", notes=voice)], sections=sections, parts=parts)
 
 
+def sing_text(section, text):
+    """Put the words on the scored vocal beats of this section."""
+    first, span = section["start"], section["end"] - section["start"]
+    tokens = text.split()
+    section["text"] = text
+    section["words"] = [[word, first+span*(.25+.5*i/(len(tokens)-1)),
+                         first+span*(.34+.5*i/(len(tokens)-1))] for i,word in enumerate(tokens)]
+
+
 class SameSongArranger(unittest.TestCase):
+    def test_auto_match_keeps_each_duet_part_on_its_own_words(self):
+        from song_builder_audio import find_section, section_voice
+        from song_builder_match import _clips
+        from song_builder_rhythm import donor_profile
+
+        song = score()
+        song["sections"] = [song["sections"][0]]
+        section = song["sections"][0]
+        # A long instrumental tail causes the matcher to trim the section.
+        section.update(endBar=3, end=song["bars"][3])
+        song["voices"].append(dict(song["voices"][0], id="answer", label="Answer"))
+        section["wordsByVoice"] = {
+            "lead": section["words"],
+            "answer": [[text, a, b] for text, (_, a, b) in zip("We will be there soon".split(), section["words"])],
+        }
+        phrases = donor_profile(song)["phrases"]
+        self.assertEqual({p["voice"] for p in phrases}, {"lead", "answer"})
+        for phrase in phrases:
+            self.assertTrue(phrase["section"].startswith("match-"))
+            passage = find_section(song, phrase["section"])
+            self.assertEqual(section_voice(passage, phrase["voice"])["words"],
+                             section["wordsByVoice"][phrase["voice"]])
+        clips = _clips(song)
+        self.assertEqual({c.voice for c in clips}, {"lead", "answer"})
+        for clip in clips:
+            self.assertEqual(clip.section["words"], section["wordsByVoice"][clip.voice])
+
     def test_full_arrangements_and_source_identity(self):
         song = score()
         original = copy.deepcopy(song)
@@ -75,7 +111,7 @@ class SameSongArranger(unittest.TestCase):
         # Eliminate inconsistent word-accent cueing between these two variants;
         # the target lyric still supplies the first line.
         for section in song["sections"]:
-            section["words"] = []
+            sing_text(section, section["text"])
         words = suggest(song, {"relationship": "words"})[0]["parts"][0]
         answer = suggest(song, {"relationship": "opposite"})[0]["parts"][0]
         self.assertEqual(words["section"], "s0")
@@ -92,7 +128,8 @@ class SameSongArranger(unittest.TestCase):
         # the recording-specific association between otherwise unrelated words.
         for section, text in zip(song["sections"], ("capsule beacon", "candy toffee",
                                                     "launchpad rocket", "capsule beacon launchpad rocket")):
-            section.update(text=text, words=[], label="Verse")
+            section["label"] = "Verse"
+            sing_text(section, text)
         a, b = song["bars"][3], song["bars"][7]
         song["voices"][0]["notes"] = [n for n in song["voices"][0]["notes"] if a <= n[0] < b]
         basic = suggest(song, {"optionCount": 1})[0]["parts"][0]
@@ -109,7 +146,8 @@ class SameSongArranger(unittest.TestCase):
         moods = [["calm"], ["calm"], ["tense"], []]
         themes = [["late-night calls"], [], ["late-night calls"], []]
         for s, mood, tags in zip(song["sections"], moods, themes):
-            s.update(words=[], text="I am happy", review={"mood": mood, "themes": tags})
+            sing_text(s, "I am happy")
+            s["review"] = {"mood": mood, "themes": tags}
         # The lead text and pitches are identical. Only the listening review
         # distinguishes the intended ironic interpretation and recurring topic.
         # Keep the lead as the comparison target, but not an eligible donor.
@@ -153,7 +191,7 @@ class SameSongArranger(unittest.TestCase):
         self.assertEqual(reviewed["s2"]["mood"], [])
         self.assertEqual(reviewed["s2"]["themes"], [])
 
-    def test_density_can_pick_half_or_double_speed(self):
+    def test_dense_carriers_cannot_force_half_or_double_original_singer_speed(self):
         song = score()
         song["sections"] = song["sections"][:1]
         song["voices"][0]["notes"] = [[.5, .65, 60, 100], [1., 1.15, 64, 100], [1.5, 1.65, 67, 100]]
@@ -164,8 +202,8 @@ class SameSongArranger(unittest.TestCase):
             song["parts"] = [{"id": "keys", "label": "Keys", "notes":
                 [[t/rate, (t+.12)/rate, pitch, 100] for t, pitch in ((.5, 60), (1., 64), (1.5, 67))]}]
             draft = suggest(song, {"optionCount": 1})[0]
-            self.assertEqual(draft["parts"][0]["rate"], rate)
-            self.assertEqual(draft["summary"]["directNotes"], 3)
+            self.assertTrue(all(part["rate"] == 1 for part in draft["parts"]))
+            self.assertLess(draft["summary"]["directNotes"], 3)
 
     def test_same_song_suggestions_respect_real_singer_speed(self):
         song = score()
@@ -176,7 +214,7 @@ class SameSongArranger(unittest.TestCase):
         song["parts"] = song["parts"][:1]
         for spacing in (.125, .04):
             attacks = [.25 + i * spacing for i in range(8)]
-            section["words"] = [["hey", t, t + .03] for t in attacks]
+            section["words"] = [["hold" if j % 2 else "on", t, t + .03] for j,t in enumerate(attacks)]
             song["voices"][0]["notes"] = [[t, t + .03, 60, 100] for t in attacks]
             options = suggest(song)
             if spacing == .125:
@@ -192,17 +230,20 @@ class SameSongArranger(unittest.TestCase):
         song = score()
         song["sections"] = song["sections"][:2]
         for section in song["sections"]:
-            section["words"] = []
+            sing_text(section, "follow my voice")
         # The first source line descends. The later one ascends over identical accents.
         for row in song["voices"][0]["notes"][:3]:
             row[2] = 127 - row[2]
+        # No competing lead contour during these bars. Compare each sung
+        # option against the ascending carrier alone.
+        song["voices"].insert(0, dict(id="lead-rest", label="Lead", notes=[]))
         top = suggest(song, {"optionCount": 1})[0]
         self.assertEqual(top["parts"][0]["section"], "s1")
 
     def test_unknown_moods_do_not_invent_a_relationship(self):
         song = score()
         for s in song["sections"]:
-            s.update(text="Vuela luna", words=[])
+            sing_text(s, "Vuela luna")
         draft = suggest(song, {"relationship": "opposite"})[0]
         self.assertTrue(all("contrasting" not in p["reason"] for p in draft["parts"]))
 
@@ -220,7 +261,7 @@ class SameSongArranger(unittest.TestCase):
         self.assertTrue(all(p["startBar"] < p["endBar"] for p in draft["parts"]))
         self.assertEqual(len(song["parts"][0]["notes"]), covered["noteCount"])
 
-    def test_one_instrument_four_bars_makes_room_for_each_singer(self):
+    def test_four_bar_passage_keeps_one_singer_through_the_phrase(self):
         song = score()
         song["bars"] = song["bars"][:5]
         song["seconds"] = song["bars"][-1]
@@ -228,8 +269,33 @@ class SameSongArranger(unittest.TestCase):
         song["parts"] = song["parts"][:1]
         song["sections"][0].update(end=song["seconds"], endBar=4)
         draft = suggest(song, {"optionCount": 1})[0]
-        self.assertEqual({p["mic"] for p in draft["parts"]}, {1, 2, 3})
-        self.assertEqual(draft["parts"][-1]["endBar"], 4)
+        self.assertEqual([(p["mic"],p["startBar"],p["endBar"]) for p in draft["parts"]], [(1,0,4)])
+
+    def test_sections_and_returning_hook_on_an_uneven_bar_grid(self):
+        from song_builder_audio import compile_draft
+        from song_builder_match import musical_regions
+        song = score()
+        song["bars"] += [26, 28.3, 30, 32, 34.2, 36]
+        song["seconds"] = song["bars"][-1]
+        sec = song["sections"][0]
+        hook = [["Gucci", .50, .77], ["Gucci", 1.0, 1.29]]
+        sec.update(startBar=0, endBar=1, start=0, end=2, words=hook, text="Gucci Gucci")
+        song["sections"] = [sec] + [dict(sec,id=str(bar),startBar=bar,endBar=bar+1,
+                                      start=song["bars"][bar],end=song["bars"][bar+1],
+                                      label=label,words=[]) for bar,label in [(5,"Verse"),(11,"Chorus 2")]]
+        song["patterns"] = [dict(length=4,hits=[0,11],instruments=["bass"])]
+        self.assertEqual(list(musical_regions(song, {"bass"})), [(0,5),(5,11),(11,18)])
+        song["voices"][0]["notes"] = [[a,b,60,90] for _,a,b in hook]
+        for t in song["parts"]:
+            t["notes"] = [[a+(b-a)*.25, a+(b-a)*.68, 50, 100] for a,b in zip(song["bars"],song["bars"][1:])]
+        draft = suggest(song,{"optionCount":1})[0]
+        lane = [p for p in draft["parts"] if p["mic"] == 1]
+        self.assertEqual([(p["startBar"],p["endBar"]) for p in lane], [(0,5),(5,11),(11,18)])
+        self.assertTrue(all(p["repeat"] for p in lane))
+        self.assertEqual((lane[0]["section"],lane[0]["rate"]),(lane[-1]["section"],lane[-1]["rate"]))
+        words = compile_draft(song, {song["id"]:song}, {"parts":[lane[0]]})["words"]
+        self.assertGreaterEqual(len(words), 6)
+        self.assertEqual({word["text"] for word in words}, {"Gucci"})
 
     def test_missing_source_data_returns_no_automatch(self):
         for key in ("parts", "sections", "voices"):
@@ -247,7 +313,7 @@ class SameSongArranger(unittest.TestCase):
     def test_variety_and_voicing_can_be_selected_independently(self):
         song = score()
         for section in song["sections"]:
-            section["words"] = []
+            sing_text(section, section["text"])
         options = {setting: suggest(song, {"musicalVariation": setting, "lyricVariety": "varied"})
                    for setting in ("fixed", "varied")}
         def chains(draft):
@@ -274,6 +340,45 @@ class SameSongArranger(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("SONG_BUILDER_TEST_ZONE"), "Provisioned recording library")
 class RealLibraryMatch(unittest.TestCase):
+    def test_borrowed_sections_enter_with_the_carrier_in_rendered_audio(self):
+        import tempfile
+        import wave
+        import numpy as np
+        from song_builder import Builder
+        from song_builder_arrange import mic_reference
+        from song_builder_audio import compile_draft, find_section, render_preview
+
+        with tempfile.TemporaryDirectory() as folder:
+            app = Builder(os.environ["SONG_BUILDER_TEST_ZONE"], Path(folder)/"versions.sqlite")
+            lead = app.source("around-the-world-9fed42", "dettato")
+            ids = ("hello-185f8d", "studio-teenage-dream-katy-perry-full-0af860", "technologic-cd4715")
+            for mic, key in enumerate(ids,1):
+                donor = app.source(key)
+                reference = mic_reference(lead,mic)
+                parts = app.match_lane(lead,donor,mic,reference)
+                first = parts[0]["startBar"]
+                edge = max(0,lead["bars"][first])
+                beat = (lead["bars"][first+1]-lead["bars"][first])/4
+                carrier = min(n[0] for t in lead["parts"] if t["id"] in reference[0]
+                              for n in t["notes"] if n[3] and n[0] >= edge)
+                sources = {key:donor}
+                draft = {"parts": parts}
+                source = find_section(donor, parts[0]["section"])
+                self.assertGreater(source["start"], beat)
+                self.assertLess(source["end"]-source["start"],donor["seconds"]/2)
+                word = compile_draft(lead,sources,draft,words_only=True)["words"][0]
+                wav = Path(folder)/f"mic-{mic}.wav"
+                render_preview(lead,sources,draft,first,first+4,mic,wav)
+                with wave.open(str(wav)) as audio:
+                    samples = np.frombuffer(audio.readframes(audio.getnframes()),dtype="<i2").reshape(-1,2)
+                    sounding = np.flatnonzero(np.abs(samples.astype(float)).max(axis=1) > .001*32768)
+                    self.assertTrue(len(sounding))
+                    onset = edge+sounding[0]/audio.getframerate()
+                self.assertLessEqual(abs(word["start"]-carrier), beat+.025)
+                self.assertLessEqual(abs(onset-carrier), beat+.05)
+                print(f"{donor['title']} / {source['label']}: first word {word['start']-carrier:+.3f}s, "
+                      f"rendered onset {onset-carrier:+.3f}s from carrier")
+
     def test_sweet_dreams_and_blue_complete_three_real_lanes(self):
         from song_builder_audio import compile_draft, load_song
         for key in ("sweet-dreams-0fe24f", "blue-da-ba-dee-d3c63f"):

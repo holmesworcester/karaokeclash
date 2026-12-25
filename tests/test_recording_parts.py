@@ -93,7 +93,7 @@ class RecordingParts(unittest.TestCase):
         self.assertEqual(at(notes('blue'),2.35),{70})
         self.assertEqual(len(at(notes('2fly'),1.17)),1)
 
-    def test_source_pan_reaches_the_monitor_clear_hold_and_tal_sidechain(self):
+    def test_source_pan_reaches_the_monitor_clear_hold_and_tal_synth(self):
         audio = DeskAudio()
         self.addCleanup(audio.close)
         rate = 48000
@@ -105,7 +105,7 @@ class RecordingParts(unittest.TestCase):
         mic = (.15*np.sin(2*np.pi*170*t)+.06*np.sin(2*np.pi*340*t)).astype('f4')
         inputs = (FP*4)()
         inputs[0] = mic.ctypes.data_as(FP)
-        for mode in (0,1,-1,-2):
+        for mode in (0,1,-1,-2,-3):
             for width in (100,0):
                 with self.subTest(mode=mode,width=width):
                     audio.prepare_track(np.zeros(4*rate,'i2'),None,region)

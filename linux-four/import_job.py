@@ -26,6 +26,7 @@ from recording import local_path, fetch
 from carrier import carrier
 from bar_agreement import matching_runs
 from downbeats import BeatTracker
+from vocal_leads import apply_leads, extraction_leads, project_leads
 from backing_harmonies import project_lines, recording_lines
 from extraction import check_rows, independent_lyrics, preserve_extraction
 from import_bass import recording_bass, cut_bass as project_notes
@@ -478,6 +479,12 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             extraction["gridReview"] = review
     seconds = duration(recording)
     section_loops = meta.get("loopScheme") == "song-sections-v1" or bool(request and request.get("mode") in ("scripted", "custom"))
+    timing = None
+    if detected.is_file() and section_loops and len(chosen) >= 2 and grid.get("beats"):
+        from recording_timing import analyze, attacks
+        timing = analyze(seconds, chosen, recording.name, grid, attacks(recording))
+        meta["downbeats"] = timing["accepted"]
+        extraction["fourBeatRuns"] = matching_runs(timing["accepted"], grid)
     detector = KeyDetector()
     observation = cached_measurement(recording, job/"detected-key.json", detector, meta.get("downbeats", ()))
     if not meta.get("key"):
@@ -516,6 +523,7 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
                 full["backingHarmonyMs"] = harmony.get(ext.get("lyricPart"), [])
             lanes = independent_lyrics(ext)
             full["rows"].update(lanes)
+            apply_leads(full, extraction_leads(full["extraction"], out, meta["rows"]))
         bar_ms = 240000 / full["bpm"]
         full["lyricPatterns"] = lyric_patterns(full["rows"], bar_ms)
         regions = full.get("extraction", {}).get("regions")
@@ -527,6 +535,8 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
         guide = next(source for source in audit["sources"] if source["audio"] == "guide.wav")
         audit["publishedLyrics"] = check_published_words(job, meta["artist"], meta["title"], guide["words"],
                                                             edition=True)
+        if meta.get("publishedLyrics"):
+            audit["publishedLyrics"]["display"] = meta["publishedLyrics"]
         save(out / "transcript-audit.json", audit)
         full["transcriptAudit"] = "transcript-audit.json"
         stage("Finding recurring MIDI phrases on the accepted bar grid")
@@ -543,6 +553,9 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
         if voices:
             full.update(carrierNotesMs=voices, carrierNotesLabel="Backing vocals")
         full["downbeats"] = meta["downbeats"]
+        if timing:
+            from recording_timing import attach
+            attach(full, timing)
         arrangement = full.get("extraction", {}).get("arrangementMidi")
         parts = None
         if arrangement:
@@ -600,6 +613,8 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
             for lane, words in lanes.items():
                 if projected := warped_rows(words, grid, length, gate):
                     cut["rows"][lane] = projected
+            if full.get("vocalLeads"):
+                apply_leads(cut, project_leads(full["vocalLeads"], grid, length, gate))
             cut["score"]["bassNotesMs"] = project_notes(bass, grid, length, BAR)
             vocal_part = voices if not gate else [
                 [max(a, gate[0]), min(b, gate[1]), pitch]

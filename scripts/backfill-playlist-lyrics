@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+checkout=$(dirname "$(dirname "$(realpath "$0")")")
+runtime=${KARAOKE_RUNTIME:-}
+if [[ -z "$runtime" ]]; then
+    IFS= read -r runtime < "${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime"
+fi
+data=${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}
+export PYTHONPATH="$checkout/linux-four:$runtime/linux-four${PYTHONPATH:+:$PYTHONPATH}"
+export TMPDIR="${TMPDIR:-/mnt/storage/holmes-tmp}" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=3
+/usr/bin/python3 "$checkout/linux-four/published_lyrics.py" "$data/private/playlist-extraction/recordings" "$@"
+"$checkout/scripts/playlist-lyric-report" "$data/private/playlist-extraction/recordings" "$data/tracks/chord-progressions/lyric-review.html"

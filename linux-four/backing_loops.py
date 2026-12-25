@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 
+from clip_clock import bar_grid_bpm
 from moran_chords import score as moran_score
 from song_key import apply_detection, audio_stamp, load_key_changes
 
@@ -82,6 +83,10 @@ def calibrated_catalog(songs):
                 song["downbeats"] = clock["downbeats"]
             if clock.get("windows"):
                 song["reviewedWindows"] = clock["windows"]
+        # A reviewed full recording can supersede an older tempo estimate.
+        # Leave the transport's reference BPM and individual cut clocks intact.
+        if "downbeats" in preset or (clock and "downbeats" in clock):
+            song["reviewedBpm"] = bar_grid_bpm(song["downbeats"])
         result[key] = song
     for group in aliases.values():
         paths = sorted({Path(song["carrierBacking"]) for song in group})

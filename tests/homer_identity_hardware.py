@@ -9,7 +9,8 @@ import unittest
 import numpy as np
 from scipy.io import wavfile
 
-from audio import CharacterWorker, LAB, ROOT, decode
+from audio import LAB, ROOT, decode
+from character_monitor import LiveCharacterWorker
 from homer_monitor_hardware import capture
 from homer_timbre import monitor_delay
 from homer_listening import listening_page
@@ -32,7 +33,7 @@ class HomerIdentity(unittest.TestCase):
             offset += len(pcm) + len(gap)
         joined = np.concatenate(parts)
         mic = joined.astype("f4") / 32768.
-        previous, old_timing = capture(mic, 2, factory=CharacterWorker)
+        previous, old_timing = capture(mic, 2, factory=LiveCharacterWorker)
         live, timing = capture(mic, 2)
         (out / "timing.json").write_text(json.dumps({"old": old_timing, "live": timing}, indent=2))
         latency = 3840 + monitor_delay(2)
@@ -57,9 +58,9 @@ class HomerIdentity(unittest.TestCase):
         self.assertGreater(scores["old-lyrics"]["homer_cosine"] - scores["rejected-lyrics"]["homer_cosine"], .025)
         # A dry or repeatedly late microphone cannot stand in for either converter.
         for replay in (old_timing, timing):
-            self.assertGreater(replay["converted"], .97 * len(mic) / 960, replay)
-            self.assertLessEqual(replay["late"], max(2, .01 * replay["converted"]), replay)
-        self.assertLess(timing["held_tone"], timing["converted"] * .10, timing)
+            self.assertGreater(replay["returned"], .97 * len(mic) / 960, replay)
+            self.assertLessEqual(replay["late"], max(2, .01 * replay["returned"]), replay)
+        self.assertLess(timing["held_tone"], timing["returned"] * .10, timing)
         identity, signal = [], []
         for name in sources:
             old, new = scores[f"old-{name}"], scores[f"live-{name}"]

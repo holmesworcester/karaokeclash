@@ -1,0 +1,24 @@
+// Baby Got Back — Sir Mix-A-Lot
+list Arps
+  "buy it" ... "quick erase it" in technologic-cd4715 every 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 5 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "electric guitar"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric bass"
+  during = bars 11..16
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+A leads playlist-sir-mix-a-lot-baby-got-back--b7db2cf3e75f0a.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -2 dB

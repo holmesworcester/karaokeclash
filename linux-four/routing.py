@@ -1,5 +1,7 @@
 """Song assignment controls shared by the transport and the mic strips."""
+from pathlib import Path
 import re
+from urllib.parse import unquote, urlparse
 
 import cairo
 import gi
@@ -9,6 +11,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gtk, Pango
 
 from backing_loops import family_key
+from clip_clock import recording_bpm
 from playlist import Playlist, searchable
 
 SONG = Gtk.TargetEntry.new("application/x-karaoke-song", Gtk.TargetFlags.SAME_APP, 0)
@@ -16,6 +19,59 @@ SONG = Gtk.TargetEntry.new("application/x-karaoke-song", Gtk.TargetFlags.SAME_AP
 # Match a complete edition suffix so official subtitles and named mixes survive.
 _EDITION = r"(?:original(?: studio)?(?: album)?|studio(?: album)?|album) (?:version|recording)"
 _EDITION_SUFFIX = re.compile(rf"(?:\s*\({_EDITION}\)|\s*\[{_EDITION}\]|\s+[-–—]\s+{_EDITION})\s*$", re.I)
+_AUDIO_EXTS = {".flac", ".wav", ".mp3", ".m4a", ".ogg", ".opus", ".aac", ".mp4", ".webm", ".mkv"}
+
+
+def _request_display(source):
+    """Extract a clean (title, artist) pair from a song query, URL, or local audio path."""
+    text = (source or "").strip()
+    if not text:
+        return "Importing song", ""
+    if "://" in text:
+        parsed = urlparse(text)
+        tail = unquote(Path(parsed.path).name)
+        text = tail or parsed.netloc or text
+    elif (text.startswith(("/", "~/", "./", "../"))
+          or re.match(r"^[A-Za-z]:[\\/]", text)
+          or Path(text).suffix.lower() in _AUDIO_EXTS):
+        name = Path(text.replace("\\", "/")).name
+        if name:
+            text = name
+    p = Path(text)
+    if p.suffix.lower() in _AUDIO_EXTS and p.stem:
+        text = p.stem
+    # Split common "Artist - Title" format cleanly without showing raw filenames.
+    for sep in (" - ", " – ", " — "):
+        if sep in text:
+            artist, title = text.split(sep, 1)
+            artist, title = artist.strip(), title.strip()
+            if artist and title:
+                return _EDITION_SUFFIX.sub("", title) or title, artist
+    return _EDITION_SUFFIX.sub("", text) or text, ""
+
+
+class _InlineProgress(Gtk.DrawingArea):
+    """Compact inline progress bar for the BPM column of an importing song row."""
+
+    def __init__(self, fraction):
+        super().__init__(valign=Gtk.Align.CENTER)
+        self.fraction = max(0.05, min(1.0, float(fraction)))
+        self.set_size_request(54, 12)
+        self.connect("draw", self._draw)
+
+    def _draw(self, widget, ctx):
+        w, h = widget.get_allocated_width(), widget.get_allocated_height()
+        bar_h = 4
+        y = round((h - bar_h) / 2)
+        pad = 6
+        bw = max(8, w - 2 * pad)
+        ctx.set_source_rgb(0x1D / 255, 0x20 / 255, 0x21 / 255)
+        ctx.rectangle(pad, y, bw, bar_h)
+        ctx.fill()
+        ctx.set_source_rgb(0x8A / 255, 0x92 / 255, 0x90 / 255)
+        ctx.rectangle(pad, y, max(3, round(bw * self.fraction)), bar_h)
+        ctx.fill()
+        return False
 
 
 def context_key(event):
@@ -39,9 +95,22 @@ def touch_context(widget, open_menu):
     return gesture
 
 
+def sortable_column(view, column, index, sort_by, *args):
+    """Reserve GTK's native arrow slot even when this column is inactive."""
+    def clicked(column):
+        # The actual rows are owned by the library list box or playback queue.
+        # Run our sort instead of letting GTK reorder just the header's model.
+        column.stop_emission_by_name("clicked")
+        sort_by(column, *args)
+
+    view.append_column(column)
+    column.connect("clicked", clicked)
+    column.set_sort_column_id(index)
+
+
 class SongLibrary(Playlist):
     def __init__(self, enqueue=None):
-        super().__init__("Song library", "Search songs, artists or lyrics", lambda key: None)
+        super().__init__("Song library", "", lambda key: None)
         self.enqueue = enqueue
         self.open_actions = None
         self.search.set_name("library.search")
@@ -51,8 +120,72 @@ class SongLibrary(Playlist):
         self.rows.connect("popup-menu", lambda *_: self.selected_menu())
         self.search.connect("activate", self.search_activate)
 
+        # Keep the list box for draggable song rows and expandable import jobs.
+        # A separate GTK header stays visible while the results scroll.
+        self.set_spacing(0)
+        self.header = Gtk.TreeView(model=Gtk.ListStore(str, str, int), headers_visible=True, enable_search=False)
+        self.header.get_accessible().set_name("Sort song library")
+        self.title_column = Gtk.TreeViewColumn("Song")
+        self.title_column.set_expand(True)
+        self.title_column.set_min_width(80)
+        self.title_column.connect("notify::width", self.align_titles)
+        self.artist_column = Gtk.TreeViewColumn("Artist")
+        self.artist_column.set_expand(True)
+        self.artist_column.set_min_width(70)
+        self.bpm_column = Gtk.TreeViewColumn("BPM")
+        self.bpm_column.set_alignment(.5)
+        self.bpm_column.set_min_width(48)
+        for index, column in enumerate((self.title_column, self.artist_column, self.bpm_column)):
+            sortable_column(self.header, column, index, self.sort_by)
+        self.pack_start(self.header, False, False, 0)
+        self.reorder_child(self.header, 1)
+        self.scroll.get_vscrollbar().connect("size-allocate", self.align_header)
+        self.sort_column = None
         self.browse_song = None
         self.request_rows = {}
+
+    def align_header(self, scrollbar, rect):
+        if self.header.get_margin_end() != rect.width:
+            self.header.set_margin_end(rect.width)
+
+    def align_titles(self, *_):
+        # Match the exact column width even when the row's feature icons vary.
+        width = max(1, self.title_column.get_width() - 5)  # Gap between cells.
+        for row in (*self.items.values(), *self.request_rows.values()):
+            if hasattr(row, "title_label"):
+                row.title_label.set_size_request(width, -1)
+
+    def sort_by(self, column):
+        descending = column.get_sort_indicator() and column.get_sort_order() == Gtk.SortType.ASCENDING
+        if self.sort_column:
+            self.sort_column.set_sort_indicator(False)
+        self.sort_column = column
+        column.set_sort_order(Gtk.SortType.DESCENDING if descending else Gtk.SortType.ASCENDING)
+        column.set_sort_indicator(True)
+        self.sort_results()
+        self.scroll.get_vadjustment().set_value(0)
+
+    def sort_results(self):
+        if not self.sort_column:
+            return
+        descending = self.sort_column.get_sort_order() == Gtk.SortType.DESCENDING
+        # Preserve title order for ties, with missing values last in either direction.
+        keys = list(self.items)
+        if self.sort_column == self.title_column:
+            if descending:
+                keys.reverse()
+        else:
+            field = "bpm" if self.sort_column == self.bpm_column else "artist"
+            values = {key: getattr(row, field) for key, row in self.items.items()}
+            known = [key for key in keys if values[key]]
+            missing = [key for key in keys if not values[key]]
+            keys = sorted(known, key=values.__getitem__, reverse=descending) + missing
+        positions = {key: i for i, key in enumerate(keys)}
+
+        def position(row):
+            return positions.get(getattr(row, "key", None), -1)
+
+        self.rows.set_sort_func(lambda a, b: position(a) - position(b))
 
     def selected_key(self):
         return getattr(self.rows.get_selected_row(), "key", None)
@@ -71,68 +204,124 @@ class SongLibrary(Playlist):
         return False
 
     def search_activate(self, *_):
-        key = self.selected_key() or next((k for k, row in self.items.items() if row.get_child_visible()), None)
+        key = self.selected_key() or next((row.key for row in self.rows.get_children()
+                                           if hasattr(row, "key") and row.get_child_visible()), None)
         if self.enqueue and key:
             self.rows.select_row(self.items[key])
             self.enqueue(key)
 
     def show_requests(self, records, action):
-        # Only user-visible changes rebuild a row, preserving an expanded prompt
-        # while the worker moves between preparation stages.
-        records = {job: {k: value[k] for k in ("source", "notes", "state")}
-                   for job, value in records.items()}
+        # Render importing/failed jobs as compact single-line gray rows with inline progress
+        # and a right-click menu (Restart / Cancel / Delete).
+        normalized = {}
+        for job, value in records.items():
+            normalized[job] = {
+                "source": value["source"],
+                "notes": value.get("notes", ""),
+                "state": value["state"],
+                "progress": round(float(value["progress"]), 2) if value.get("progress") is not None else None,
+                "stage": value.get("stage", ""),
+                "message": value.get("message", ""),
+            }
         for job, row in list(self.request_rows.items()):
-            if job not in records or row.record != records[job]:
+            if job not in normalized or row.record != normalized[job]:
                 self.rows.remove(row)
                 del self.request_rows[job]
-        for job, record in records.items():
+        width = max(1, self.title_column.get_width() - 5)
+        for job, record in normalized.items():
             if job in self.request_rows:
                 continue
             state = record["state"]
             status = {"queued": "In progress", "running": "In progress", "failed": "Failed",
                       "cancelled": "Cancelled", "cancelling": "Stopping", "invalid": "Unavailable"}[state]
+            clean_title, clean_artist = _request_display(record["source"])
+
             row = Gtk.ListBoxRow(selectable=False, activatable=False)
             row.record = record
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-            heading = Gtk.Box(spacing=5)
-            title = Gtk.Label(label=record["source"], xalign=0, ellipsize=Pango.EllipsizeMode.END, width_chars=1)
-            heading.pack_start(title, True, True, 0)
-            badge = Gtk.Label(label=status)
-            badge.get_style_context().add_class("dim-label")
-            heading.pack_end(badge, False, False, 0)
-            box.add(heading)
-            details = Gtk.Box(spacing=3)
-            notes = record["notes"]
-            if notes:
-                prompt = Gtk.Expander()
-                preview = Gtk.Label(label=notes, xalign=0, ellipsize=Pango.EllipsizeMode.END,
-                                    width_chars=1, max_width_chars=18)
-                prompt.set_name("library.request." + job.name.replace("-", "_") + ".notes")
-                prompt.set_label_widget(preview)
-                prompt.set_label_fill(True)
-                full = Gtk.Label(label=notes, xalign=0, wrap=True, selectable=True, max_width_chars=23)
-                full.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-                prompt.add(full)
-                prompt.connect("notify::expanded", lambda w, _, p=preview, n=notes:
-                               p.set_text("Prompt" if w.get_expanded() else n))
-                details.pack_start(prompt, True, True, 0)
-            if state not in ("invalid", "cancelling"):
-                again = state in ("failed", "cancelled")
-                caption = "Retry" if again else "Cancel"
-                control = Gtk.Button.new_from_icon_name("view-refresh-symbolic" if again else "window-close-symbolic",
-                                                        Gtk.IconSize.MENU)
-                control.set_name("library.request." + job.name.replace("-", "_") + "." + caption.lower())
-                control.set_relief(Gtk.ReliefStyle.NONE)
-                control.set_valign(Gtk.Align.START)
-                control.get_accessible().set_name(caption)
-                control.set_tooltip_text(caption + " import")
-                control.connect("clicked", lambda _, j=job, st=state: action(j, st))
-                details.pack_end(control, False, False, 0)
-            box.add(details)
-            description = "\n".join(filter(None, (record["source"], status, notes)))
+            row.get_style_context().add_class("import-row")
+            if state == "failed":
+                row.get_style_context().add_class("import-failed")
+
+            ev = Gtk.EventBox()
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+            title_lbl = Gtk.Label(label=clean_title, xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                  width_chars=1, max_width_chars=1)
+            title_lbl.set_size_request(width, -1)
+            title_lbl.get_style_context().add_class("import-title")
+            row.title_label = title_lbl
+            box.pack_start(title_lbl, False, False, 0)
+
+            artist_lbl = Gtk.Label(label=clean_artist, xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                   width_chars=1, max_width_chars=18)
+            artist_lbl.set_hexpand(True)
+            artist_lbl.get_style_context().add_class("import-artist")
+            box.pack_start(artist_lbl, True, True, 0)
+
+            if state in ("queued", "running"):
+                prog = _InlineProgress(record["progress"] if record["progress"] is not None else 0.1)
+                box.pack_end(prog, False, False, 0)
+            else:
+                badge = Gtk.Label(label=status, width_request=54)
+                badge.get_style_context().add_class("import-status")
+                box.pack_end(badge, False, False, 0)
+
+            def open_context_menu(x, y, j=job, st=state, anchor=ev, owner=row):
+                pop = Gtk.Popover.new(anchor)
+                pop.get_style_context().add_class("chain-pop")
+                rect = Gdk.Rectangle()
+                rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+                pop.set_pointing_to(rect)
+                menu_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, margin=3)
+                items = []
+                if st in ("queued", "running"):
+                    items.append(("Cancel", "cancel"))
+                    items.append(("Restart", "retry"))
+                elif st in ("failed", "cancelled", "invalid"):
+                    items.append(("Restart", "retry"))
+                items.append(("Delete", "delete"))
+                for label, cmd in items:
+                    b = Gtk.Button(label=label)
+                    b.set_name(f"library.request.{j.name.replace('-', '_')}.{cmd}")
+                    b.get_style_context().add_class("chain-menu-item")
+                    b.get_child().set_xalign(0)
+                    def invoke(_, c=cmd):
+                        pop.popdown()
+                        try:
+                            action(j, st, c)
+                        except TypeError:
+                            action(j, st)
+                    b.connect("clicked", invoke)
+                    menu_box.pack_start(b, False, False, 0)
+                pop.add(menu_box)
+                menu_box.show_all()
+                pop.popup()
+                owner._context_popover = pop
+                return True
+
+            def on_press(_, event, show=open_context_menu):
+                if event.button == Gdk.BUTTON_SECONDARY:
+                    return show(event.x, event.y)
+                return False
+
+            ev.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            ev.connect("button-press-event", on_press)
+            ev.hold = touch_context(ev, open_context_menu)
+            row.open_context_menu = open_context_menu
+            ev.add(box)
+
+            tip_parts = [clean_title + (f" · {clean_artist}" if clean_artist else ""),
+                         record["stage"] or status]
+            if record["notes"]:
+                tip_parts.append(record["notes"])
+            if state == "failed" and record["message"]:
+                tip_parts.append(record["message"])
+            tip_parts.append("Right-click to restart or delete")
+            row.set_tooltip_text("\n".join(filter(None, tip_parts)))
+
+            description = "\n".join(filter(None, (clean_title, clean_artist, record["source"], status, record["notes"])))
             row.get_accessible().set_name(description)
             row.terms = searchable(description)
-            row.add(box)
+            row.add(ev)
             self.rows.insert(row, 0)
             self.request_rows[job] = row
             row.show_all()
@@ -159,7 +348,8 @@ class SongLibrary(Playlist):
             guide = any(song.get("guide") and song["guide"].is_file() for song in editions)
             midi = (midi_available(key) if midi_available is not None else bool(songs[key].get("score")))
             has_sections = any(option.startswith("section/") for option in options)
-            self.features(row, guide, midi, has_sections)
+            recording = songs[options["full"].source] if "full" in options else songs[key]
+            self.features(row, guide, midi, has_sections, recording_bpm(recording))
             request = songs[key].get("importRequest")
             if request:
                 prompt = request["notes"]
@@ -172,17 +362,22 @@ class SongLibrary(Playlist):
         for key, song in (extra or {}).items():
             row = self.items[key]
             row.terms += " " + searchable(song.get("words", ""))
-            self.features(row, *song["available"])
+            self.features(row, *song["available"], recording_bpm(song))
         if versions:
             for key, row in self.items.items():
                 row.terms += " " + searchable(" ".join(name for _, name, _ in versions(key)))
         self.rows.invalidate_filter()
+        self.sort_results()
 
     @staticmethod
-    def features(row, vocals, midi, sections):
+    def features(row, vocals, midi, sections, bpm):
         box = row.get_child().get_child()
         box.set_orientation(Gtk.Orientation.HORIZONTAL)
         box.set_spacing(5)
+        row.bpm = bpm
+        row.bpm_label = Gtk.Label(label=str(bpm) if bpm else "—", width_request=54)
+        box.pack_end(row.bpm_label, False, False, 0)
+        row.bpm_label.show()
         names = []
         for present, icon, label in ((vocals, "audio-input-microphone-symbolic", "Vocals"),
                                      (midi, "audio-x-generic-symbolic", "MIDI"),
@@ -194,16 +389,25 @@ class SongLibrary(Playlist):
                 image.show()
                 names.append(label)
         description = " · ".join(names) or "Backing only"
+        if bpm:
+            description += f" · {bpm} BPM"
         row.get_accessible().set_description(description)
         row.set_tooltip_text(row.get_accessible().get_name() + "\n" + description)
 
     def refill(self, entries):
         super().refill(entries)
-        for key, row in self.items.items():
+        for key, _, artist, _ in entries:
+            row = self.items[key]
+            row.artist = searchable(artist).strip()
             # Imported song IDs can end in /full. Search the displayed song and artist.
             row.terms = searchable(row.get_accessible().get_name())
-            for label in row.get_child().get_children():
-                label.set_max_width_chars(28)
+            row.title_label, *details = row.get_child().get_children()
+            row.title_label.set_width_chars(1)
+            row.title_label.set_max_width_chars(1)
+            for label in details:
+                label.set_width_chars(1)
+                label.set_max_width_chars(18)
+                label.set_hexpand(True)
             source = Gtk.EventBox()
             content = row.get_child()
             row.remove(content)
@@ -236,6 +440,7 @@ class SongLibrary(Playlist):
             source.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [SONG], Gdk.DragAction.COPY)
             source.connect("drag-begin", self.show_drag_preview)
             source.connect("drag-data-get", self.drag_song, key)
+        self.align_titles()
         if self.words:
             self.filter()
 

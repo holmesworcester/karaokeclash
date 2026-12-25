@@ -15,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from song_builder import Builder, validate
-from song_builder_audio import _project, compile_draft, render_preview
+from song_builder_audio import _project, compile_draft, find_section, render_preview
 from song_builder_arrange import carrier_groups, choose_for_lanes, matched_arrangement
 from song_builder_match import coverage, donor_draft
 from song_builder_rhythm import MIN_ATTACK_SECONDS, donor_profile, draft_speed_violations
@@ -78,6 +78,7 @@ def complete_lead_words(app, sources):
 def arrange(app, lead, donor_id, styles, sibling=None):
     groups = carrier_groups(lead)
     sources = {lead["id"]: lead}
+    chants = set()
     if sibling:
         saved, snapshots = sibling
         fixed = [next(p["sourceSong"] for p in saved["parts"] if p["mic"] == i) for i in (1, 2, 3)]
@@ -87,6 +88,7 @@ def arrange(app, lead, donor_id, styles, sibling=None):
         fixed = [donor_id] * 3 if donor_id else None
         entries = [app.source(donor_id)] if donor_id else [s for s in app.catalog() if s["id"] != lead["id"]]
         profiles = []
+        chants = {entry["id"] for entry in entries if entry.get("chant")}
         for entry in entries:
             try:
                 profile = app.profile_cached(entry["id"], entry["revision"])
@@ -94,7 +96,7 @@ def arrange(app, lead, donor_id, styles, sibling=None):
                 continue
             if len({p["section"] for p in profile["phrases"]}) >= 2:
                 profiles.append(profile)
-    choices = choose_for_lanes(lead, groups, profiles, fixed)
+    choices = choose_for_lanes(lead, groups, profiles, fixed, chants)
     for profile, _ in choices:
         if profile["id"] not in sources:
             sources[profile["id"]] = app.source(profile["id"])
@@ -150,7 +152,7 @@ def measured_pace(lead, sources, parts, words):
         gates = []
         for part in (p for p in parts if p["mic"] == mic):
             donor = sources[part["sourceSong"]]
-            section = next(s for s in donor["sections"] if s["id"] == part["section"])
+            section = find_section(donor, part["section"])
             voice = next(v for v in donor["voices"] if v["id"] == part["voice"])
             spans = sorted(
                 (max(a, section["start"]), min(b, section["end"]))

@@ -16,6 +16,7 @@ from backing_loops import backing_loops, calibrated_catalog
 from clip_clock import ClipClock, launch_origin
 from desk import TUNELET, Desk
 from desk_audio import DeskAudio, FP
+from desk_catalog import DeskCatalog
 from audio import PARAMS
 from library import catalog
 from playback import playback_files
@@ -178,6 +179,31 @@ class RoomTempo(unittest.TestCase):
                 from desk import settings
                 self.assertEqual(settings()["bpm"], 150)
 
+    def test_tempo_warp_keeps_an_off_center_stereo_stem_in_phase(self):
+        # At the room tempo these 81 BPM vocal harmonics need overlap-add.
+        # Moving the same recording across the stereo field should only
+        # change its pan, including when the left channel is silent.
+        t = np.arange(2*RATE)/RATE
+        phase = 2*np.pi*(173*t + 4*t*t)
+        voice = np.rint(4000*np.sin(phase) + 2600*np.sin(3*phase)).astype("i2")
+        def play(left, right):
+            audio = DeskAudio()
+            try:
+                region = dict(start=0, end=2, bpm=81, loop=False)
+                audio.prepare_track(np.column_stack((left, right)).ravel(), None, region)
+                audio.call("launch_at", -1, 0)
+                audio.call("tempo", 100.7)
+                audio.call("transport", 0, 1)
+                return render(audio, RATE)
+            finally:
+                audio.close()
+        silence = np.zeros_like(voice)
+        reference, empty = play(voice, silence)
+        empty_right, panned = play(silence, voice)
+        self.assertGreater(np.std(reference), .03)
+        np.testing.assert_array_equal(empty, empty_right)
+        np.testing.assert_allclose(panned, reference, atol=1e-6)
+
     def test_native_transport_warps_each_measured_bar_and_preserves_wrap_phase(self):
         a = DeskAudio()
         self.addCleanup(a.close)
@@ -254,7 +280,24 @@ class RoomTempo(unittest.TestCase):
         songs = calibrated_catalog(reference | installed)
         loops = backing_loops(songs)
         for key, choices in loops.items():
-            for mode in ("teaser", "main"):
+            modes = ("teaser", "main")
+            if songs[key].get("loopScheme") == "song-sections-v1":
+                # New imports launch named sections instead of two practice cuts.
+                # Bind them as the desk does before the first MIDI Zone export.
+                self.assertEqual(set(choices), {"full"})
+                song = songs[key]
+                path = playback_files(song)[0]
+                duration = Desk.wave_duration(path)
+                with tempfile.TemporaryDirectory() as tmp:
+                    DeskCatalog(Path(tmp)).bind({key: dict(song, carrierBacking=path)}, {key: choices})
+                full = choices["full"].region(song, duration)
+                self.assertAlmostEqual(full["end"], duration, delta=1/RATE)
+                self.assertAlmostEqual(grid_position(song, full["start"]),
+                                       round(grid_position(song, full["start"])), delta=.00005)
+                modes = [name for name in choices if name.startswith("section/")]
+                if song.get("lyricRegions"):
+                    self.assertTrue(modes, key)
+            for mode in modes:
                 with self.subTest(song=key, loop=mode):
                     item = choices[mode]
                     song = songs[item.source]

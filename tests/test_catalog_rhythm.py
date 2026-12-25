@@ -69,6 +69,46 @@ class CatalogRhythm(unittest.TestCase):
             self.assertEqual((lane["name"],lane["program"],lane["pan"]),("Backing vocals",53,78))
             np.testing.assert_allclose(lane["notes"], [[0,.4,72,89],[1,1.35,72,81],[3.8,4.2,67,78]],atol=.001)
 
+    def test_reviewed_recording_drives_desk_and_export_on_its_own_clock(self):
+        from backing_loops import calibrated_catalog
+        from clip_clock import grid_position
+        from midi_zone import roll_grid
+
+        with tempfile.TemporaryDirectory() as folder:
+            backing = Path(folder) / "backing.wav"
+            backing.write_bytes(b"original")
+            st = backing.stat()
+            backing.with_suffix(".reviewed-bars.json").write_text(json.dumps({
+                "album": dict(audio=[st.st_size, st.st_mtime_ns], downbeats=[.4, 2.42, 4.46])
+            }))
+            raw = dict(carrierBacking=backing, downbeats=[0, 2, 4], bpm=120)
+            catalog = calibrated_catalog({"album": raw, "other edition": raw})
+            self.assertEqual(grid_position(catalog["album"], 2.42), 1)
+            self.assertEqual(roll_grid(catalog["album"], .4, 4.46)["bars"], [0, 2.02, 4.06])
+            self.assertEqual(catalog["other edition"]["downbeats"], [0, 2, 4])
+            backing.write_bytes(b"replacement audio")
+            self.assertEqual(calibrated_catalog({"album": raw})["album"]["downbeats"], [0, 2, 4])
+
+    def test_reviewed_trim_does_not_shift_the_album_or_another_trim(self):
+        from backing_loops import Loop, calibrated_catalog
+
+        with tempfile.TemporaryDirectory() as folder:
+            backing = Path(folder) / "backing.wav"
+            backing.write_bytes(b"original")
+            st = backing.stat()
+            window = dict(window=[4.0, 4.0], downbeats=[.25, 2.25, 4.25, 6.25, 8.25])
+            backing.with_suffix(".reviewed-bars.json").write_text(json.dumps({
+                "album": dict(audio=[st.st_size, st.st_mtime_ns], windows=[window])
+            }))
+            original = [0, 2, 4, 6, 8, 10]
+            song = calibrated_catalog({"album": dict(carrierBacking=backing, start=0, end=10,
+                loop=False, downbeats=original, bpm=120)})["album"]
+            for first, expected in [(1, original), (2, window["downbeats"])]:
+                region = Loop("Main", "album", bars=2, first_bar=first).region(song, 10)
+                self.assertEqual(region["start"], first*2)
+                self.assertEqual(region["downbeats"], expected)
+            self.assertEqual(song["downbeats"], original)
+
     def test_measured_bar_override_is_specific_to_the_backing_and_cut(self):
         from midi_zone import apply_recording_grid
         with tempfile.TemporaryDirectory() as folder:

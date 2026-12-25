@@ -5,7 +5,8 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gtk, Gdk, Atk, GObject, PangoCairo
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gtk, Gdk, Atk, GObject, Pango, PangoCairo
 
 
 class Dial(Gtk.Scale):
@@ -18,7 +19,7 @@ class Dial(Gtk.Scale):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adjustment)
         self.set_draw_value(False)
         self.performance = performance
-        self.set_size_request(*((66, 74) if performance else (49, 46)))
+        self.set_size_request(*((46, 38) if performance else (44, 36)))
         self.linked_write = None
         self.set_can_focus(True)
         self.default, self.unit, self.origin = default, unit, None
@@ -55,6 +56,11 @@ class Dial(Gtk.Scale):
         return f"{value:.{self.get_digits()}f}{self.unit}"
 
 
+    def _set_cursor(self, name):
+        win = self.get_window()
+        if win is not None:
+            win.set_cursor(Gdk.Cursor.new_from_name(win.get_display(), name) if name else None)
+
     def do_button_press_event(self, event):
         if event.button != 1:
             return False
@@ -65,6 +71,7 @@ class Dial(Gtk.Scale):
         else:
             self.origin = (event.y_root, self.get_value())
             self.grab_add()
+            self._set_cursor("grabbing")
         return True
 
     def do_motion_notify_event(self, event):
@@ -82,45 +89,50 @@ class Dial(Gtk.Scale):
         if self.has_grab():
             self.grab_remove()
         self.origin = None
+        self._set_cursor(None)
         return True
 
+    def do_scroll_event(self, event):
+        # Let enclosing scrolled windows scroll freely without turning the knob.
+        return False
+
     def do_draw(self, ctx):
+        # Flat Ableton Live 11/12 hollow-ring knob with value tucked into the 270deg arc gap.
         w = self.get_allocated_width()
-        radius = min(24, max(12, (w - 8) / 2)) if self.performance else 12
-        x, y = w / 2, radius + 5
+        radius = 11.0
+        x, y = w / 2, radius + 3.0
         value = self.get_value()
         bounds = self.get_adjustment()
-        ratio = (value - bounds.get_lower()) / (bounds.get_upper() - bounds.get_lower())
+        span = max(1e-12, bounds.get_upper() - bounds.get_lower())
+        ratio = max(0.0, min(1.0, (value - bounds.get_lower()) / span))
         start, extent = 0.75 * math.pi, 1.5 * math.pi
-        ctx.set_line_width(3)
-        ctx.set_line_cap(1)
         color = self.get_style_context().get_color(Gtk.StateFlags.NORMAL)
-        if self.performance and color.red > .6:
-            ctx.set_source_rgb(.15, .16, .16)
-            ctx.arc(x, y, radius - 3, 0, 2 * math.pi)
-            ctx.fill()
-            ctx.set_source_rgb(.13, .14, .14)
-        else:
-            ctx.set_source_rgb(.76, .77, .75)
+        dark = color.red > .6
+        ctx.set_line_width(1.8)
+        ctx.set_line_cap(0)
+        ctx.set_source_rgb(.33, .35, .36) if dark else ctx.set_source_rgb(.74, .76, .74)
         ctx.arc(x, y, radius, start, start + extent)
         ctx.stroke()
-        if color.red > .6:
-            ctx.set_source_rgb(.55, .78, .77)
-        else:
-            ctx.set_source_rgb(.19, .36, .36)
-        ctx.arc(x, y, radius, start, start + extent * ratio)
-        ctx.stroke()
+        if ratio > 0.002:
+            ctx.set_source_rgb(.91, .92, .91) if dark else ctx.set_source_rgb(.19, .36, .36)
+            ctx.arc(x, y, radius, start, start + extent * ratio)
+            ctx.stroke()
         a = start + extent * ratio
-        if self.performance:
-            ctx.set_source_rgb(color.red, color.green, color.blue)
-            ctx.set_line_width(2)
-        ctx.move_to(x + radius * .35 * math.cos(a), y + radius * .35 * math.sin(a))
-        ctx.line_to(x + radius * .76 * math.cos(a), y + radius * .76 * math.sin(a))
+        ctx.set_source_rgb(.94, .93, .92) if dark else ctx.set_source_rgb(.15, .18, .18)
+        ctx.set_line_width(1.7)
+        ctx.set_line_cap(1)
+        ctx.move_to(x + 1.5 * math.cos(a), y + 1.5 * math.sin(a))
+        ctx.line_to(x + (radius - 1.2) * math.cos(a), y + (radius - 1.2) * math.sin(a))
         ctx.stroke()
         layout = self.create_pango_layout(self.value_text(value))
+        font = Pango.FontDescription.from_string("Inter, sans-serif 7.5")
+        layout.set_font_description(font)
         text_width, _ = layout.get_pixel_size()
-        ctx.move_to((w - text_width) / 2, y + radius + 1)
-        ctx.set_source_rgb(color.red, color.green, color.blue)
+        ctx.move_to((w - text_width) / 2, y + radius - 2.5)
+        if dark:
+            ctx.set_source_rgb(.68, .70, .69)
+        else:
+            ctx.set_source_rgb(color.red, color.green, color.blue)
         PangoCairo.show_layout(ctx, layout)
         if self.has_visible_focus():
             Gtk.render_focus(

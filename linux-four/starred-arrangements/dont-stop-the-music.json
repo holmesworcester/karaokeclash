@@ -1,0 +1,21 @@
+{
+  "artist": "Rihanna",
+  "title": "Don't Stop the Music",
+  "slug": "studio-dont-stop-the-music",
+  "recording": "yd8jh9QYfEs",
+  "rows": [
+    [["We're", "hand", "in", "hand", "chest", "to", "chest", "and", "now", "we're", "face", "to", "face"], [[71868, 72169], [72169, 72548], [72548, 72669], [72669, 73128], [73128, 73389], [73389, 73588], [73588, 73928], [73928, 74109], [74109, 74368], [74368, 74568], [74568, 74868], [74868, 75048], [75048, 75432]]],
+    [["Please", "don't", "stop", "the", "please", "don't", "stop", "the", "music"], [[88288, 88588], [88588, 88788], [88788, 89029], [89029, 89208], [89208, 89548], [89548, 89728], [89728, 89912], [90008, 90152], [90249, 90952]]]
+  ],
+  "cuts": [
+    {"id": "main", "label": "Chest to chest", "sections": [
+      {"grid": [73.114, 75.0838, 77.0404], "voice_ms": [73114, 75755], "lines": [[0, 4, 13]]}
+    ]},
+    {"id": "title", "label": "Please don’t stop the music", "sections": [
+      {"grid": [88.287, 90.2428, 92.1986], "voice_ms": [88287, 90960], "lines": [[1, 0, 9]]}
+    ]},
+    {"id": "teaser", "label": "Please don’t stop the music", "sections": [
+      {"grid": [88.287, 90.2428, 92.1986, 94.1554], "voice_ms": [88287, 90960], "lines": [[1, 0, 9]]}
+    ]}
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "listeningCue": "The lead holds “hide”, steps down on “and”, then drops again on “seek”.",
+  "pitchChecks": [
+    {"label": "Hide · A4", "window": [0.68, 1.6], "midi": 69, "cents": 40, "floorDb": -30},
+    {"label": "Hide · E4 harmony", "window": [0.7, 1.6], "midi": 64, "cents": 40, "floorDb": -30},
+    {"label": "And · G♯4", "window": [2.52, 3.55], "midi": 68, "cents": 40, "floorDb": -30},
+    {"label": "Seek · E4", "window": [4.7, 5.47], "midi": 64, "cents": 40, "floorDb": -30},
+    {"label": "Seek · C♯4 harmony", "window": [4.7, 5.42], "midi": 61, "cents": 40, "floorDb": -30}
+  ],
+  "attackChecks": [
+    {"label": "Hide", "window": [0, 0.48], "bandHz": 523, "toleranceMs": 65},
+    {"label": "Seek", "window": [3.95, 4.48], "bandHz": 260, "toleranceMs": 75}
+  ],
+  "minTimingCorrelation": 0.39
+}

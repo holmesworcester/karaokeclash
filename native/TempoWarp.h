@@ -3,6 +3,7 @@
 // stereo image survive a tempo change. All buffers belong to the audio thread.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -34,17 +35,41 @@ struct TempoWarp {
             // Match the audible overlap to the next grain near the musical
             // cursor. On silence or equally good matches prefer the cursor.
             newer = at;
-            double best = -2;
-            for (int offset = -search; offset <= search; offset += 4) {
-                int64_t candidate = at + offset;
-                if (candidate < first || candidate >= end) continue;
-                double xy = 0, aa = 0, bb = 0;
-                for (int k=0; k<512; k+=12) {
-                    float a = sample(older+k, 0), b = sample(candidate+k, 0);
-                    xy += a*b; aa += a*a; bb += b*b;
+            constexpr int stride = 4, spacing = 12, taps = 1 + 511 / spacing;
+            constexpr int candidates = 1 + 2 * search / stride;
+            static_assert(spacing % stride == 0);
+            std::array<std::array<float,taps>,channels> overlap;
+            std::array<double,channels> power{};
+            for (int c=0; c<channels; ++c) {
+                for (int k=0; k<taps; ++k) {
+                    float x = sample(older + k*spacing, c);
+                    overlap[c][k] = x;
+                    power[c] += x*x;
                 }
-                double quality = xy / std::sqrt(aa*bb+1.) - .015*std::abs(offset)/search;
-                if (quality > best) { best = quality; newer = candidate; }
+            }
+            // Both outputs use the same splice. A panned stem can have no
+            // usable waveform on the left channel.
+            int ch = std::max_element(power.begin(), power.end()) - power.begin();
+            if (power[ch] > 0) {
+                // Neighbouring candidates reuse nearly all of these samples.
+                // Fetch and bounds-check each position once per grain.
+                std::array<float,candidates + (taps-1)*spacing/stride> window;
+                for (size_t i=0; i<window.size(); ++i)
+                    window[i] = sample(at - search + int(i)*stride, ch);
+                double best = -2;
+                for (int i=0; i<candidates; ++i) {
+                    int offset = i*stride - search;
+                    int64_t candidate = at + offset;
+                    if (candidate < first || candidate >= end) continue;
+                    double xy = 0, bb = 0;
+                    for (int k=0; k<taps; ++k) {
+                        float b = window[i + k*(spacing/stride)];
+                        xy += overlap[ch][k]*b;
+                        bb += b*b;
+                    }
+                    double quality = xy / std::sqrt(power[ch]*bb+1.) - .015*std::abs(offset)/search;
+                    if (quality > best) { best = quality; newer = candidate; }
+                }
             }
             phase = 0;
         }

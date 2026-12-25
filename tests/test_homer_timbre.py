@@ -143,6 +143,63 @@ while raw := sys.stdin.buffer.read(640):
             finally:
                 worker.stop()
 
+    def test_character_voices_stay_silent_over_room_noise_and_keep_word_onsets(self):
+        rng = np.random.default_rng(3)
+        frames = 4 * 48000
+        # Levels measured on the desk's wireless mics: noisy room, then a quiet singer.
+        room = rng.normal(0, 10**(-65 / 20), frames)
+        room += .002 * np.sin(2 * np.pi * 30 * np.arange(frames) / 48000)
+        # A fan just under the -48 dB floor used to hold the character
+        # open forever after a single word (the old stay level was -52 dB).
+        room += .0045 * np.sin(2 * np.pi * 550 * np.arange(frames) / 48000)
+        mic = room.astype("f4")
+        t = np.arange(48000) / 48000
+        mic[48000:96000] += (10**(-38 / 20) * np.sin(2 * np.pi * 220 * t)).astype("f4")
+        mic[3*48000:3*48000+12000] = mic[48000:60000]
+        silent = np.zeros(240, "f4")
+
+        def play(voice, hops, floor):
+            audio = DeskAudio()
+            self.addCleanup(audio.close)
+            values = [p[3] for p in PARAMS]
+            values[13] = floor
+            audio.call("config", 0, voice, b"natural", 0, 0, (C.c_float * len(values))(*values))
+            audio.call("buffer", hops)
+            audio.call("live", 0, 1)
+            audio.call("character", 0, 1)
+            out = np.zeros(frames, "f4")
+            hop, inferring = Hop(), []
+            for at in range(0, frames, 240):
+                block = np.ascontiguousarray(mic[at:at+240])
+                left, right = np.zeros((2, 240), "f4")
+                inputs = (FP * 4)(block.ctypes.data_as(FP), *[silent.ctypes.data_as(FP)] * 3)
+                audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), 240)
+                out[at:at+240] = left
+                while audio.call("take", 0, C.byref(hop)):
+                    # A model that babbles at full voice whatever it hears.
+                    np.ctypeslib.as_array(hop.audio)[:] = .2
+                    inferring.append(Hop.from_buffer_copy(hop))
+                    # Return each packet inside the playout delay, as the GPU does.
+                    if len(inferring) > hops - 2:
+                        self.assertTrue(audio.call("put", 0, C.byref(inferring.pop(0))))
+            self.assertGreater(audio.call("wet", 0), 190)
+            return out
+
+        for voice in (3, 4):
+            for hops in (2, 4):
+                with self.subTest(voice=voice, hops=hops):
+                    out = play(voice, hops, -48)
+                    start = 48000 + hops * 960
+                    # Dry audio covers only the first packets, before conversion begins.
+                    self.assertLess(abs(out[hops * 960 + 480:start - 960]).max(), 1e-6)
+                    self.assertTrue(np.all(abs(out[start:start + 48000]) > .15))
+                    again = start + 2 * 48000
+                    self.assertLess(abs(out[start + 48000 + 16800:again - 960]).max(), 1e-6)
+                    self.assertTrue(np.all(abs(out[again:again + 12000]) > .15))
+                    self.assertLess(abs(out[again + 12000 + 16800:]).max(), 1e-6)
+        # The operator can keep a louder room out with the same dial.
+        self.assertLess(abs(play(4, 4, -30)[4320:]).max(), 1e-6)
+
     def test_hear_plays_only_the_character_example_then_restores_the_microphone(self):
         audio = DeskAudio()
         self.addCleanup(audio.close)

@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import FP
-from desk import Desk, VOCODER_HOLD, settings
+from desk import Desk, Gtk, TAL_VOCODER, VOCODER_HOLD, settings
 from desk_audio import DeskAudio
 
 
@@ -49,9 +49,10 @@ class AudioRouting(unittest.TestCase):
         d.tempo.set_value(240)
         d.open_audio = lambda: True
         for strip in d.strips:
-            # Measure exact sample routing with both mic processors bypassed.
+            # Isolate sample routing from the room's dynamics and pitch settings.
             strip["vocal_mode"] = "off"
             strip["compressor"] = False
+            strip.update(gate_db=-80, limiter_db=0)
         d.cells[0][1].assign("red")
         d.install()
         d.cells[1][0].assign("blue")
@@ -138,6 +139,11 @@ class AudioRouting(unittest.TestCase):
         d.mix_controls[1].set_active_id("stripped_midi")
         d.install()
         dial = d.vocoder_panels[0]
+        self.assertEqual(d.strips[0]["voice"], TAL_VOCODER)
+        self.assertIs(dial.fields[7].get_parent(), dial.glide_row)
+        self.assertTrue(dial.fields[7].get_visible())
+        # A dry mic still needs the separate Glide control for the monitor.
+        d.voice(0, 0)
         self.assertTrue(dial.monitor_glide.get_visible())
         self.assertIs(dial.fields[7].get_parent(), dial.monitor_glide)
         dial.controls[7].set_value(0)
@@ -161,6 +167,52 @@ class AudioRouting(unittest.TestCase):
         self.assert_output(self.render(256), (0, 0))
         self.assertFalse(dial.monitor_glide.get_visible())
 
+    def test_midi_hold_sustains_the_current_chord_through_repeated_beats(self):
+        d = self.desk
+        d.songs["red"]["score"] = {"duration": 1, "events": [
+            [0, []], [.08, [57, 64]], [.14, []], [.38, [57, 64]],
+            [.42, []], [.69, [74]], [.75, []]]}
+        d.audio.import_scores(d.songs)
+        d.cells[0][0].assign("red")
+        d.mix_controls[1].set_active_id("carrier")
+        d.play.clicked()
+        self.render(8640)  # .18 s, inside the first gap
+        self.assert_output(self.render(2400), (0, 0))
+
+        def hold_control(lane):
+            return next(w for w in d.midi_controls[lane].get_parent()
+                        if isinstance(w, Gtk.CheckButton) and w.get_label() == "Hold notes")
+
+        hold = hold_control(0)
+        frame = d.audio.call("clock")
+        hold.set_active(True)
+        self.assertEqual(d.audio.call("clock"), frame)
+        pcm = self.render(33120)[:, 0]  # .23–.92 s
+
+        def level(samples, hz):
+            t = np.arange(len(samples)) / 48000
+            return abs(np.dot(samples * np.hanning(len(t)), np.exp(-2j*np.pi*hz*t))) / len(t)
+
+        # The entire first chord sounds in each gap and across the repeated attack.
+        for window in np.split(pcm[:19200], 8):
+            for hz in (220, 329.63):
+                self.assertGreater(level(window, hz), 100)
+        final = pcm[-4800:]
+        self.assertGreater(level(final, 587.33), 100)
+        self.assertLess(level(final, 220), 5)
+        self.assertLess(level(final, 329.63), 5)
+
+        d.tick()  # Update the seek control to the rendered position.
+        d.seek.set_value(0)
+        self.assert_output(self.render(2400), (0, 0))  # Silence before the first note.
+        d.seek.set_value(.8)
+        self.assertGreater(level(self.render(2400)[:, 0], 587.33), 100)
+        hold_control(1).set_active(True)
+        hold.set_active(False)
+        self.assert_output(self.render(2400), (0, 0))
+        d.flush()
+        self.assertEqual([s["midi_hold"] for s in settings()["strips"]], [False, True, False, False])
+
     def test_carrier_backing_follows_the_selected_mic_and_reports_a_missing_score(self):
         d = self.desk
         d.audio.call("note", b"red", 0, 1, 60)
@@ -174,6 +226,8 @@ class AudioRouting(unittest.TestCase):
         self.assertGreater(self.render(3000)[:, 0].std(), 500)
         d.tick()
         self.assertIn("MIDI carrier · red", d.status.get_text())
+        d.seek.set_value(0)
+        self.assertGreater(self.render(3000)[:, 0].std(), 500)
         d.mix_controls[2].set_active_id("mute")
         self.assert_output(self.render(256), (0, 0))
         d.cells[1][1].assign("blue")
@@ -270,6 +324,226 @@ class AudioRouting(unittest.TestCase):
         self.assertEqual(d.backing["id"], "blue")
         self.assertEqual(d.strips[1]["anchor"], "mic:0")
 
+    def test_rewind_after_a_pane_handoff_keeps_the_selected_backing(self):
+        d = self.desk
+        d.play.clicked()
+        self.render(4800)
+        d.source_buttons[2].clicked()
+        d.install()
+        self.assert_output(self.render(7200), self.STEMS["red"][0])
+        self.assert_output(self.render(2400), self.STEMS["blue"][0])
+        d.tick()
+        self.assertEqual(d.playing_slot, 2)
+        token = d.audio.call("active")
+
+        # Replay the entire interval on both sides of the old handoff at .25 s.
+        for paused in (False, True):
+            if paused:
+                d.play.clicked()
+            d.seek.set_value(0)
+            self.assertEqual(d.audio.call("clock"), 0)
+            self.assertEqual(d.audio.call("active"), token)
+            if paused:
+                self.assertFalse(d.audio.call("playing"))
+                self.assert_output(self.render(256), (0, 0))
+                d.play.clicked()
+            self.assert_output(self.render(14400), self.STEMS["blue"][0])
+            d.tick()
+            self.assertTrue(d.source_buttons[2].get_active())
+
+    def test_rewind_while_a_pane_switch_is_queued_uses_the_selected_pane(self):
+        d = self.desk
+        d.play.clicked()
+        self.render(4800)
+        d.tick()
+        d.source_buttons[2].clicked()
+        d.install()
+        token = d.pending["token"]
+        d.seek.set_value(0)
+        self.assertEqual(d.audio.call("active"), token)
+        self.assertEqual(d.audio.call("clock"), 0)
+        self.assert_output(self.render(14400), self.STEMS["blue"][0])
+        d.tick()
+        self.assertEqual(d.playing_slot, 2)
+
+        # Switch back, then rewind after the audio callback has crossed the
+        # launch boundary but before GTK's next tick acknowledges the switch.
+        d.source_buttons[1].clicked()
+        d.install()
+        self.assert_output(self.render(10000)[-128:], self.STEMS["red"][0])
+        d.seek.set_value(0)
+        self.assert_output(self.render(14400), self.STEMS["red"][0])
+        self.assertEqual(d.playing_slot, 1)
+
+    def test_scrubbing_while_the_selected_backing_decodes_uses_the_last_position(self):
+        d = self.desk
+        d.play.clicked()
+        self.render(4800)
+        d.tick()
+        d.source_buttons[2].clicked()
+        d.seek.set_value(.5)
+        self.assert_output(self.render(256), (0, 0))
+        # GTK's timer must leave the thumb at the requested position.
+        with patch.object(d.loading, "done", return_value=False):
+            d.tick()
+        self.assertEqual(d.seek.get_value(), .5)
+        d.seek.set_value(0)
+        d.install()
+        self.assertEqual(d.audio.call("clock"), 0)
+        self.assert_output(self.render(14400), self.STEMS["blue"][0])
+        d.tick()
+        self.assertEqual(d.playing_slot, 2)
+
+    def fader_pixels(self, widget):
+        import cairo
+        width, height = widget.get_allocated_width(), widget.get_allocated_height()
+        image = cairo.ImageSurface(cairo.FORMAT_RGB24, width, height)
+        widget.draw(cairo.Context(image))
+        image.flush()
+        return np.frombuffer(image.get_data(), dtype=np.uint8).reshape(height, width, 4)[..., :3] / 255
+
+    def assert_mixer_alignment(self, desk):
+        mix = desk.mic_mix
+        volumes = [desk.backing_volume, *mix.volumes]
+        mutes = [desk.backing_mute, *mix.mutes]
+        solos = [desk.backing_solo, *mix.solos]
+        for row in (volumes, mutes, solos):
+            rects = [(*w.translate_coordinates(mix, 0, 0), w.get_allocated_width(),
+                      w.get_allocated_height()) for w in row]
+            self.assertEqual(len({(x,w) for x,_,w,_ in rects}), 1, rects)
+            steps = [b[1] - a[1] for a, b in zip(rects, rects[1:])]
+            self.assertGreater(min(steps), 0)
+            self.assertLessEqual(max(steps) - min(steps), 1, rects)
+        # GTK distributes spare pixels over the equal-height dock rows.
+        tracks = [f.track() for f in volumes]
+        self.assertEqual(len({t[:3] for t in tracks}), 1)
+        self.assertLessEqual(max(t[3] for t in tracks) - min(t[3] for t in tracks), 1)
+        self.assertEqual(mutes[0].get_allocated_width(), mutes[0].get_allocated_height())
+        self.assertFalse(mutes[0].get_label())
+        self.assertEqual(solos[0].get_allocated_width(), solos[0].get_allocated_height())
+        self.assertTrue(all(button.get_label() == "S" for button in solos))
+        self.assertFalse(any(isinstance(w, Gtk.Label) for w in volumes[0].get_parent().get_children()))
+        color = self.fader_pixels(volumes[0])[2, 2]
+        from audience import BACKING_BACKGROUND
+        np.testing.assert_allclose(color * 255, [(BACKING_BACKGROUND >> shift) & 255 for shift in (0, 8, 16)], atol=1)
+
+    def test_backing_strip_matches_mic_faders_at_both_window_sizes(self):
+        from test_desk_playlist import pump
+        desk = self.desk
+        desk.window.unmaximize()
+        for width, height in ((1280, 1024), (1024, 768)):
+            with self.subTest(width=width, height=height):
+                desk.window.resize(width, height)
+                pump(.2)
+                self.assertEqual(desk.window.get_size(), (width, height))
+                self.assert_mixer_alignment(desk)
+                mute = desk.backing_mute
+                lit = self.fader_pixels(mute).mean()
+                mute.clicked()
+                pump()
+                self.assertFalse(mute.get_label())
+                self.assertLess(self.fader_pixels(mute).mean(), lit * .5)
+                self.assertFalse(any(button.get_active() for button in desk.mic_mix.mutes))
+                self.assert_mixer_alignment(desk)
+                mute.clicked()
+                solo = desk.backing_solo
+                unlit = self.fader_pixels(solo).mean()
+                solo.clicked()
+                pump()
+                self.assertEqual(solo.get_label(), "S")
+                self.assertGreater(self.fader_pixels(solo).mean(), unlit * 1.5)
+                self.assert_mixer_alignment(desk)
+                solo.clicked()
+
+    def test_solo_buttons_follow_ableton_exclusive_and_additive_routing(self):
+        from test_desk_playlist import point, pointer, pump
+        d = self.desk
+        d.window.get_window().raise_()
+        pump(.1)
+        controls = d.midi_map.maps.controls
+        solos = [controls[name].w for name in ("backing.solo", *(f"mic.{i}.solo" for i in range(1, 5)))]
+        self.assertEqual(solos, [d.backing_solo, *d.mic_mix.solos])
+        self.assertTrue(all(button.get_mapped() and not button.get_active() for button in solos))
+
+        # Run backing ("red") alongside test vocals on Red (lane 0) and Blue (lane 1).
+        d.cells[0][0].assign("red")
+        d.install()
+        for lane in (0, 1):
+            button = d.mic_mix.test_buttons[lane]
+            self.assertTrue(button.get_mapped())
+            self.assertIsNone(button.get_label())
+            button.clicked()
+            self.assertTrue(d.test.buttons[lane].get_active())
+        self.assertEqual(d.test.active, [True, True, False, False])
+        deadline = time.monotonic() + 3
+        while (d.test.pending[0] or d.test.pending[1]) and time.monotonic() < deadline:
+            d.test.refresh()
+            time.sleep(.002)
+        backing = self.STEMS["red"][0]
+        red_vocal = self.STEMS["red"][2]
+        blue_vocal = self.STEMS["blue"][2]
+        self.assert_output(self.render(1024)[-64:], backing, red_vocal + blue_vocal)
+
+        # Plain click solos Backing exclusively and greys out unsoloed meters without muting them.
+        d.backing_solo.clicked()
+        self.assert_output(self.render(1024)[-64:], backing)
+        self.assertFalse(d.backing_volume.muted)
+        self.assertTrue(all(f.muted for f in d.mic_mix.volumes))
+        self.assertFalse(any(m.get_active() for m in (d.backing_mute, *d.mic_mix.mutes)))
+
+        # Clicking another Solo button without Ctrl/Shift switches solo exclusively (Ableton default).
+        d.mic_mix.solos[1].clicked()
+        self.assertFalse(d.backing_solo.get_active())
+        self.assertTrue(d.mic_mix.solos[1].get_active())
+        self.assert_output(self.render(1024)[-64:], (0, 0), blue_vocal)
+        self.assertTrue(d.backing_volume.muted)
+        self.assertFalse(d.mic_mix.volumes[1].muted)
+
+        # Mic check temporarily isolates a different voice with the backing.
+        d.mic_mix.solo_mic(0)
+        self.assert_output(self.render(1024)[-64:], backing, red_vocal)
+        d.mic_mix.solo_mic(None)
+        self.assertTrue(d.mic_mix.solos[1].get_active())
+        self.assert_output(self.render(1024)[-64:], (0, 0), blue_vocal)
+
+        # Ctrl-clicking Backing adds it to the solo group; Shift-clicking Red adds Red too.
+        def mod_click(widget, key):
+            alloc = widget.get_allocation()
+            x, y = point(widget, alloc.width // 2, alloc.height // 2)
+            pointer("mousemove", x, y, "keydown", key, "click", 1, "keyup", key)
+
+        mod_click(d.backing_solo, "Control_L")
+        self.assertTrue(d.backing_solo.get_active() and d.mic_mix.solos[1].get_active())
+        self.assert_output(self.render(1024)[-64:], backing, blue_vocal)
+
+        mod_click(d.mic_mix.solos[0], "Shift_L")
+        self.assertTrue(d.backing_solo.get_active() and d.mic_mix.solos[0].get_active() and d.mic_mix.solos[1].get_active())
+        self.assert_output(self.render(1024)[-64:], backing, red_vocal + blue_vocal)
+
+        # Like Ableton's Track Activator, muting a soloed channel still silences it.
+        d.mic_mix.mutes[0].clicked()
+        self.assert_output(self.render(1024)[-64:], backing, blue_vocal)
+        self.assertTrue(d.mic_mix.volumes[0].muted)
+
+        # Solo and mute states persist across desk restarts.
+        d.flush()
+        restored = Desk()
+        self.addCleanup(restored.window.destroy)
+        self.assertTrue(restored.backing_solo.get_active())
+        self.assertTrue(restored.mic_mix.solos[0].get_active())
+        self.assertTrue(restored.mic_mix.solos[1].get_active())
+        self.assertFalse(restored.mic_mix.solos[2].get_active())
+        self.assertTrue(restored.mic_mix.mutes[0].get_active())
+
+        # Unsoloing everything restores each channel's individual mute state.
+        for button in (d.backing_solo, d.mic_mix.solos[0], d.mic_mix.solos[1]):
+            button.clicked()
+        self.assertFalse(any(button.get_active() for button in solos))
+        self.assert_output(self.render(1024)[-64:], backing, blue_vocal)
+        self.assertTrue(d.mic_mix.mutes[0].get_active())
+        d.mic_mix.mutes[0].clicked()
+        self.assert_output(self.render(1024)[-64:], backing, red_vocal + blue_vocal)
+
     def test_backing_fader_keeps_test_vocals_and_follows_the_queued_song(self):
         d = self.desk
         controls = d.midi_map.maps.controls
@@ -349,13 +623,54 @@ class AudioRouting(unittest.TestCase):
         d.mix_controls[2].set_active_id("stripped")
         self.assert_output(self.render(64), self.STEMS["blue"][1])
 
+    def test_test_level_trims_only_the_selected_recording_and_leaves_the_live_mic_alone(self):
+        d = self.desk
+        d.songs["red"]["rows"] = {"lead": [(["Ready"], [[0, 1000]])]}
+        d.cells[1][0].assign("red")
+        d.test.refresh()
+        d.test.all_button.clicked()
+        deadline = time.monotonic() + 5
+        while any(d.test.pending) and time.monotonic() < deadline:
+            d.test.refresh()
+            time.sleep(.002)
+        self.assertEqual(d.test.messages[:2], ["Test vocal"] * 2)
+        bed, _, guide = self.STEMS["red"]
+        self.assert_output(self.render(2400), bed, 2*guide)
+        pos = d.audio.call("clock")
+        d.test.levels[1].set_value(25)
+        self.assertEqual(d.audio.call("clock"), pos)
+        self.render(1200)  # Allow the fader ramp to settle.
+        self.assert_output(self.render(2400), bed, guide + guide//4)
+        d.mic_mix.volumes[1].set_value(200)
+        self.render(1200)
+        self.assert_output(self.render(2400), bed, guide + guide//2)
+        # A mic with a low ceiling should still respond to the test dial.
+        # Applying the trim before the limiter produces almost no change.
+        d.audio.call("mic_dynamics", 1, -80, -36)
+        self.render(1200)
+        ceiling = 32768 * 10**(-36/20)
+        self.assert_output(self.render(2400), bed, guide + round(ceiling / 4))
+        d.audio.call("mic_dynamics", 1, -80, 0)
+        d.test.buttons[1].clicked()
+        d.audio.call("live", 1, 1)
+        signal = np.full(4800, guide/32768, dtype="f4")
+        left, right = np.zeros((2, len(signal)), "f4")
+        inputs = (FP*4)()
+        inputs[1] = signal.ctypes.data_as(FP)
+        d.audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), len(signal))
+        self.assert_output(np.rint(np.stack((left,right), axis=1)[-2400:] * 32768), bed, 3*guide)
+        d.flush()
+        self.assertEqual([s["test_level"] for s in settings()["strips"]], [100,25,100,100])
+        self.assertEqual(d.mic_mix.volumes[1].get_value(), 200)
+
     def test_switch_vocal_source_while_two_mics_rehearse_the_same_song(self):
         d = self.desk
         song = d.songs["red"]
         song["rows"] = {"lead": [(["Ready"], [[0, 1000]])]}
         d.cells[1][0].assign("red")
         lead, other = d.test.sources[:2]
-        d.midi_map.maps.controls["desk.mic_setup"].w.clicked()
+        for lane in (1, 2):
+            d.midi_map.maps.controls[f"mic.{lane}.setup"].w.clicked()
         self.assertTrue(lead.get_mapped())
         self.assertEqual(other.get_active_id(), "auto")
 

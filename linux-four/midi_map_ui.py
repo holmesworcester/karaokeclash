@@ -5,13 +5,14 @@ import time
 from gi.repository import GLib, GObject, Gtk, Pango
 
 from desk_midi import Mappings, MidiInput, MODES, source_label
+from number_field import NumberField
 
 
 class WidgetControl:
     def __init__(self, widget):
         self.w = w = widget
         self.face = None
-        self.range = isinstance(w, (Gtk.Range, Gtk.SpinButton))
+        self.range = isinstance(w, (Gtk.Range, Gtk.SpinButton, NumberField))
         self.action = (isinstance(w, Gtk.Button) and not isinstance(w, Gtk.ToggleButton)
                        and not hasattr(w, "midi_state"))
         self.smooth = self.range and not getattr(w, "midi_discrete", False)
@@ -110,9 +111,31 @@ class MidiMap:
         self.next_scan = self.next_label = 0
         self.latency = None
         self.closed = False
-        self.toggle = Gtk.ToggleButton(label="MIDI Map")
+        self.toggle = Gtk.ToggleButton()
         self.toggle.set_name("desk.midi_map")
-        self.toggle.set_tooltip_text("Map hardware controls (Ctrl+M)")
+        self.toggle.get_accessible().set_name("MIDI map")
+        self.toggle.set_tooltip_text("MIDI map")
+        icon = Gtk.DrawingArea(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        icon.set_size_request(21, 13)
+        def draw_keyboard(widget, ctx):
+            color = self.toggle.get_style_context().get_color(self.toggle.get_state_flags())
+            ctx.set_source_rgba(color.red, color.green, color.blue, color.alpha)
+            w, h = widget.get_allocated_width(), widget.get_allocated_height()
+            ctx.set_line_width(1.3)
+            ctx.rectangle(.65, .65, w - 1.3, h - 1.3)
+            ctx.stroke()
+            ctx.set_line_width(1.0)
+            for frac in (.26, .5, .74):
+                x = round(w * frac) + .5
+                ctx.move_to(x, 1)
+                ctx.line_to(x, h - 1)
+            ctx.stroke()
+            for frac in (.185, .43, .675):
+                ctx.rectangle(w * frac, 1, w * .14, h * .56)
+                ctx.fill()
+            return False
+        icon.connect("draw", draw_keyboard)
+        self.toggle.add(icon)
         self.toggle.connect("toggled", self.toggle_mode)
         self.bar = Gtk.Box(spacing=6)
         self.bar.set_no_show_all(True)
@@ -239,6 +262,14 @@ class MidiMap:
         if hasattr(w, "midi_origin"):
             control = self.maps.controls.get(key)
             if control and control.w == w.midi_origin and control.face != w:
+                # Never let a face in a hidden auxiliary window steal focus from a main-window face.
+                if (control.face is not None
+                        and control.face.get_toplevel() is self.window
+                        and w.get_toplevel() is not self.window):
+                    # All Mics and the chain can both expose this adjustment.
+                    # MIDI learn should work on either face.
+                    self.attach_face(w, key)
+                    return
                 control.face = w
                 self.attach_face(w, key)
                 def destroy(face):
@@ -250,7 +281,7 @@ class MidiMap:
             return
         if key in self.maps.controls and self.maps.controls[key].w == w:
             return
-        if not isinstance(w, (Gtk.Range, Gtk.SpinButton, Gtk.Button, Gtk.ComboBox, Gtk.Expander,
+        if not isinstance(w, (Gtk.Range, Gtk.SpinButton, NumberField, Gtk.Button, Gtk.ComboBox, Gtk.Expander,
                               Gtk.StackSwitcher, Gtk.ListBox, Gtk.TreeView, Gtk.Notebook)):
             return
         self.maps.controls[key] = control = WidgetControl(w)
@@ -262,6 +293,8 @@ class MidiMap:
         w.connect("destroy", self.forget, key)
 
     def attach_face(self, w, key):
+        if getattr(w, "midi_gesture", None) is not None:
+            return
         gesture = Gtk.GestureMultiPress.new(w)
         gesture.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         def press(g, n, x, y):
@@ -282,6 +315,8 @@ class MidiMap:
                     w.set_expanded(True)
         gesture.connect("pressed", press)
         w.midi_gesture = gesture
+        # Release the gesture before GTK disconnects the widget's event handlers.
+        w.connect("destroy", lambda face: setattr(face, "midi_gesture", None))
         w.connect_after("draw", self.draw, key)
         w.set_has_tooltip(True)
         w.connect("query-tooltip", self.tooltip, key)

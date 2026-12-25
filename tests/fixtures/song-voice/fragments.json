@@ -1,0 +1,85 @@
+{
+  "listeningCue": "The solo is wordless. Listen for the first two short notes bending up to one held note.",
+  "pitchChecks": [
+    {
+      "label": "First note · F4",
+      "window": [
+        0.24,
+        0.47
+      ],
+      "midi": 65,
+      "cents": 45,
+      "floorDb": -30
+    },
+    {
+      "label": "Second note · G4",
+      "window": [
+        0.63,
+        0.78
+      ],
+      "midi": 67,
+      "cents": 45,
+      "floorDb": -30
+    },
+    {
+      "label": "Hold · A4",
+      "window": [
+        1.2,
+        1.56
+      ],
+      "midi": 69,
+      "cents": 45,
+      "floorDb": -30
+    },
+    {
+      "label": "End of hold · A4",
+      "window": [
+        1.8,
+        2.18
+      ],
+      "midi": 69,
+      "cents": 45,
+      "floorDb": -30
+    }
+  ],
+  "attackChecks": [
+    {
+      "label": "Solo entrance",
+      "window": [
+        0.01,
+        0.35
+      ],
+      "bandHz": 330,
+      "toleranceMs": 50
+    }
+  ],
+  "minTimingCorrelation": 0.62,
+  "glideChecks": [
+    {
+      "label": "Bend into G4",
+      "window": [
+        0.47,
+        0.7
+      ],
+      "bandHz": [
+        325,
+        456
+      ],
+      "crossingHz": 370,
+      "toleranceMs": 35
+    },
+    {
+      "label": "Bend into A4",
+      "window": [
+        0.7,
+        0.96
+      ],
+      "bandHz": [
+        350,
+        470
+      ],
+      "crossingHz": 415,
+      "toleranceMs": 35
+    }
+  ]
+}

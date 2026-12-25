@@ -12,8 +12,9 @@ import json
 import re
 import time
 
+from catalog_words import find_words, instrumental_credit
 from import_queue import read, save
-from published_clock import apply_clock
+from published_clock import apply_clock, recover_clock
 from labeled_lyrics import correct_words, get, labeled_sheet, local_sheet, locate, passages
 from transcript_audit import tokens
 
@@ -21,6 +22,22 @@ from transcript_audit import tokens
 def search(artist, title):
     query = urlencode(dict(artist_name=artist, track_name=title))
     return json.loads(get("https://lrclib.net/api/search?" + query))
+
+
+def recording_search(job, artist, title):
+    """Reuse the same catalog response for printed words and the recording-clock check."""
+    name = hashlib.sha256(json.dumps([artist,title]).encode()).hexdigest()[:16]
+    path = job/f"lrclib-search-{name}.json"
+    if path.is_file() and time.time()-path.stat().st_mtime < 30*86400:
+        return read(path)
+    legacy = job/"published-clock-candidates.json"
+    if legacy.is_file() and time.time()-legacy.stat().st_mtime < 30*86400 and (old:=read(legacy)).get("query")==[artist,title]:
+        return old["candidates"]
+    rows = search(artist,title)
+    if not isinstance(rows,list):
+        raise ValueError("Unexpected LRCLIB search response")
+    save(path,rows)
+    return rows
 
 
 def primary(artist):
@@ -116,15 +133,15 @@ def check_job(job, artist, title, words, *, edition=False, source=None):
             report = differences(heard, matcher, dict(source=source, editionMatched=True,
                                  agreement=round(matcher.ratio(), 4)))
         else:
-            report = check(artist, title, words)
+            report = check(artist, title, words, lookup=lambda a,t: recording_search(job,a,t))
     else:
-        report = check(artist, title, words)
+        report = check(artist, title, words, lookup=lambda a,t: recording_search(job,a,t))
     report.update(artist=artist, title=title, signature=signature)
     save(path, report)
     return report
 
 
-def apply_published_form(job, meta, report, raw, observations):
+def apply_published_form(job, meta, report, raw, observations, *, recording_sha=None):
     """Project references onto the edition clock. Keep the original ASR evidence in rows.json."""
     path = job / "labeled-sheet.json"
     artist, title = meta["artist"], meta["title"]
@@ -134,10 +151,22 @@ def apply_published_form(job, meta, report, raw, observations):
     text = edition_text
     cached = read(path) if path.exists() else {}
     lookup_status = "edition sheet" if edition_text else "no timed words"
+    sheet = None
     if not passages(text) and any(words for words, _ in raw):
         try:
             same_song = (cached.get("artist"), cached.get("title")) == (artist, title)
             sheet = cached.get("sheet") if same_song else None
+            if (sheet and sheet["source"].startswith("https://genius.com/")
+                    and (not sheet.get("parserVersion") or
+                         (not sheet.get("text", "").strip() and sheet.get("parserVersion") != 3))):
+                try:
+                    refreshed = labeled_sheet(artist, title)
+                except (OSError, ValueError, KeyError):
+                    # Keep the existing lyric sheet if its provider is temporarily unavailable.
+                    refreshed = None
+                if refreshed:
+                    sheet = refreshed
+                    save(path, dict(artist=artist, title=title, sheet=sheet))
             if not sheet:
                 sheet = local_sheet(artist, title, [t for line,_ in raw for w in line for t in tokens(w)])
                 refresh = not same_song or time.time() - path.stat().st_mtime >= 86400
@@ -145,7 +174,7 @@ def apply_published_form(job, meta, report, raw, observations):
                     sheet = labeled_sheet(artist, title)
                 if sheet or refresh:
                     save(path, dict(artist=artist, title=title, sheet=sheet))
-            if sheet:
+            if sheet and sheet.get("text", "").strip():
                 text, source = sheet["text"], sheet["source"]
             lookup_status = "found" if sheet else "no labeled match"
         except (OSError, ValueError, KeyError) as error:
@@ -171,6 +200,16 @@ def apply_published_form(job, meta, report, raw, observations):
             reference = published_words(candidate)
         except (OSError, ValueError, KeyError) as error:
             lookup_status = f"lookup unavailable: {error}"
+    catalog = None
+    if not reference and any(line for line, _ in raw):
+        catalog = find_words(job, artist, title, raw, recording_search, report)
+        if catalog and not (sheet and sheet.get("instrumental")):
+            if catalog["verified"]:
+                text, source = catalog["text"], catalog["source"]
+                reference = published_words({"plainLyrics": text})
+                lookup_status = "published words matched to transcript"
+            else:
+                lookup_status = "published words found; recording match needs review"
     timed = [(a,b,t) for line, spans in raw for w,(a,b) in zip(line,spans) for t in tokens(w)]
     independent = [t for _,_,word in observations for t in tokens(word)]
     transcript = SequenceMatcher(None, independent, reference, autojunk=False)
@@ -185,17 +224,32 @@ def apply_published_form(job, meta, report, raw, observations):
     clock_info = {}
     if clock_path.is_file():
         clock = read(clock_path)
-        if clock["recordingSha256"] != read(job/"source.json")["sha256"]:
+        if clock["recordingSha256"] != (recording_sha or read(job/"source.json")["sha256"]):
             raise ValueError("Published clock belongs to a different recording")
         corrected = apply_clock(corrected, clock["rows"], clock["startMs"], clock["endMs"])
         timed = [(a,b,t) for line,spans in clock["rows"] for w,(a,b) in zip(line,spans) for t in tokens(w)]
         regions = locate(text, timed, source) if text else []
+        if not reference:
+            reference = [word for _,_,word in timed]
+            source = clock["source"]
+            transcript = SequenceMatcher(None,independent,reference,autojunk=False)
+            matched = sum(block.size for block in transcript.get_matching_blocks())
+            ratio = transcript.ratio()
         clock_info = {key: clock[key] for key in ("source","startMs","endMs","windows")}
         clock_info["alignedWords"] = sum(len(line) for line,_ in clock["rows"])
     prev = meta.get("publishedLyrics", {})
-    summary = dict(reference=source, agreement=round(ratio,4), matchedWords=matched,
+    summary = dict(reference=source if reference else "", agreement=round(ratio,4), matchedWords=matched,
                    recognitionWords=len(independent), referenceWords=len(reference), wordEdits=len(edits),
                    sectionLookup=lookup_status, sections=len(regions))
+    if not reference and (job / "source.json").is_file():
+        instrumental = instrumental_credit(job, artist, title, read(job / "source.json").get("seconds"))
+        if not instrumental and sheet and sheet.get("instrumental"):
+            instrumental = sheet["source"]
+        if instrumental:
+            summary["instrumentalCatalog"] = instrumental
+            catalog = None
+    if catalog:
+        summary["catalogWords"] = {k: catalog[k] for k in ("source","agreement","verified","credit")}
     if clock_info:
         summary["publishedAlignment"] = clock_info
     # Authored regions take priority. Refresh only the regions produced by this script.
@@ -214,6 +268,16 @@ def apply_published_form(job, meta, report, raw, observations):
     detail_path = job / "published-form.json"
     if not detail_path.exists() or read(detail_path) != detail:
         save(detail_path, detail)
+
+
+def process_recording(job, meta, report, raw, observed, guide, seconds, recording_sha):
+    existing_clock = (job/"published-clock.json").is_file()
+    apply_published_form(job,meta,report,raw,observed,recording_sha=recording_sha)
+    if observed and recording_sha and meta["lyricTiming"]["method"] == "Whisper word-timing estimates":
+        status = recover_clock(job,meta["artist"],meta["title"],seconds,meta["lyricTiming"]["language"],
+                               observed,guide,recording_sha,search=lambda a,t: recording_search(job,a,t))
+        if status == "aligned" and not existing_clock:
+            apply_published_form(job,meta,report,raw,observed,recording_sha=recording_sha)
 
 
 def playlist_check(job):
@@ -235,7 +299,10 @@ def playlist_check(job):
     report = check_job(job, meta["artist"], meta["title"], words, edition=edition,
                        source=timing.get("source") if timing["method"].startswith("Forced alignment") else None)
     before = json.dumps(meta)
-    apply_published_form(job, meta, report, raw, words)
+    source_file = job/"source.json"
+    source = read(source_file) if source_file.is_file() else {}
+    guide = job/"guide.wv" if (job/"guide.wv").is_file() else job/"guide.wav"
+    process_recording(job,meta,report,raw,words,guide,source.get("seconds"),source.get("sha256"))
     if json.dumps(meta) != before:
         save(job / "analysis.json", meta)
     clock = meta.get("publishedLyrics", {}).get("publishedAlignment")
@@ -257,7 +324,27 @@ def backfill(job):
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("recordings", type=Path)
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--retry-passes", type=int, default=1,
+                        help="Retry transient acoustic-lookup failures after their cooldown")
     args = parser.parse_args()
+    if args.workers < 1 or args.retry_passes < 0:
+        parser.error("workers must be positive and retry passes nonnegative")
+    jobs = sorted(p.parent for p in args.recordings.glob("*/complete.json"))
+    pending = jobs
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        print(dict(Counter(pool.map(backfill, sorted(p.parent for p in args.recordings.glob("*/complete.json"))))))
+        for attempt in range(args.retry_passes+1):
+            print("Checking",len(pending),"recordings",flush=True)
+            print(dict(Counter(pool.map(backfill,pending))),flush=True)
+            pending = []
+            ready_at = 0
+            for job in jobs:
+                path = job/"published-clock-review.json"
+                if path.is_file() and (review:=read(path))["status"]=="lookup or model unavailable":
+                    pending.append(job)
+                    ready_at = max(ready_at,review["retryAfter"])
+            if not pending or attempt == args.retry_passes:
+                break
+            time.sleep(max(0,ready_at-time.time()))
+    if pending:
+        print(f"{len(pending)} temporary failures retained for a later backfill",flush=True)

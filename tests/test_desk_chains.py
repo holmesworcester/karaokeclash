@@ -1,0 +1,634 @@
+"""End-to-end Xvfb tests for the two-screen Ableton-style device chains and .oke compose desk."""
+import ctypes as C
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import cairo
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
+from audio import FP
+from audience import BACKING_BACKGROUND, BackingPane, MIC_NAMES
+from desk import Desk, Gdk, Gtk, PITCH_SHIFT, RUBBER_CHORD, TAL_VOCODER
+from desk_audio import DeskAudio
+from device_chain import _active_voice_spec, _select_voice_plugin
+from dial import Dial
+from oke_compose import song_to_oke_blocks
+from tal_pad import TalPad
+
+RATE = 48000
+
+
+def pump(seconds=0.04):
+    until = time.monotonic() + seconds
+    while True:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        if time.monotonic() >= until:
+            return
+        time.sleep(0.004)
+
+
+def walk(widget):
+    yield widget
+    if isinstance(widget, Gtk.Container):
+        for child in widget.get_children():
+            yield from walk(child)
+
+
+def point(widget, x, y):
+    top = widget.get_toplevel()
+    tx, ty = widget.translate_coordinates(top, x, y)
+    _, ox, oy = top.get_window().get_origin()
+    return tx + ox, ty + oy
+
+
+def pointer(*args):
+    with subprocess.Popen(["xdotool", *map(str, args)]) as proc:
+        while proc.poll() is None:
+            pump(0.005)
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, proc.args)
+    pump(0.04)
+
+
+def render(desk, frames, mic0=None):
+    inputs = (FP * 4)()
+    if mic0 is not None:
+        inputs[0] = mic0.ctypes.data_as(FP)
+    left, right = np.zeros((2, frames), dtype="f4")
+    desk.audio.call("render", inputs, left.ctypes.data_as(FP), right.ctypes.data_as(FP), frames)
+    return np.stack((left, right))
+
+
+class DeskChainsAndCompose(unittest.TestCase):
+    def _make_desk(self, songs=None):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state = directory / "session.json"
+        if songs is None:
+            songs = {
+                "doin": dict(
+                    id="doin", title="Doin’ It Right", label="Doin’ It Right", track="doin",
+                    artist="Daft Punk", bpm=90, start=0, end=20, loop=False,
+                    rows={"lead": [
+                        (["If", "you", "do", "it", "right"], [(100, 300), (300, 500), (500, 700), (700, 900), (900, 1200)]),
+                        (["let", "it", "go", "all", "night"], [(2000, 2200), (2200, 2400), (2400, 2600), (2600, 2800), (2800, 3200)]),
+                    ]},
+                ),
+                "blue": dict(
+                    id="blue", title="Blue Monday", label="Blue Monday", track="blue",
+                    artist="New Order", bpm=130, start=0, end=20, loop=False,
+                    rows={"lead": [
+                        (["How", "does", "it", "feel"], [(100, 400), (400, 700), (700, 1000), (1000, 1400)]),
+                    ]},
+                ),
+            }
+        self.enterContext(patch.dict(os.environ, KARAOKE_MIDI_ZONE=str(directory / "zone"),
+                                     KARAOKE_SONG_BUILDER_DB=str(directory / "takes.sqlite3")))
+        self.enterContext(patch("desk.STATE", state))
+        self.enterContext(patch("desk.catalog", return_value=songs))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        desk = Desk()
+        self.addCleanup(desk.window.destroy)
+        desk.open_audio = lambda: True
+        desk.window.unmaximize()
+        desk.window.resize(1260, 680)
+        desk.window.present()
+        pump(0.15)
+        return desk, state
+
+    def test_top_bar_icons_tooltips_no_hamburger_no_bpm_and_tab_switching(self):
+        desk, _ = self._make_desk()
+        # No hamburger menu; controls & BPM live in the pinned top-right corner bar (zero global top bar).
+        self.assertFalse(hasattr(desk, "settings_menu"))
+        self.assertEqual(desk.mic_mix.translate_coordinates(desk.window, 0, 0)[1], 0)
+        self.assertTrue(desk.audio_io_button.get_mapped())
+        self.assertTrue(desk.audience_button.get_mapped())
+        self.assertTrue(desk.all_mics_button.get_mapped())
+        self.assertEqual(desk.audio_io_button.get_tooltip_text(), "Audio I/O")
+        self.assertEqual(desk.audience_button.get_tooltip_text(), "Audience window")
+        self.assertEqual(desk.all_mics_button.get_tooltip_text(), "All mics")
+        self.assertEqual(desk.tab_compose.get_tooltip_text(), "Playlist")
+        self.assertEqual(desk.tab_audio.get_tooltip_text(), "Audio chains")
+        self.assertEqual(desk.midi_map.toggle.get_tooltip_text(), "MIDI map")
+        # MIDI map toggle, New, and Save are icon-only (no text labels).
+        self.assertIsNone(desk.midi_map.toggle.get_label())
+        self.assertIsNone(desk.compose_view.new_btn.get_label())
+        self.assertIsNone(desk.compose_view.save_btn.get_label())
+        self.assertEqual(desk.compose_view.new_btn.get_tooltip_text(), "New")
+        self.assertEqual(desk.compose_view.save_btn.get_tooltip_text(), "Save")
+        # Playlist/Chains toggle sits at the far top-right, to the right of tempo and other icons.
+        win_w = desk.window.get_allocated_width()
+        tempo_x = desk.tempo.translate_coordinates(desk.window, 0, 0)[0]
+        toggle_x = desk.tab_audio.translate_coordinates(desk.window, 0, 0)[0]
+        self.assertGreater(tempo_x, win_w * 0.5)
+        self.assertGreater(toggle_x, tempo_x)
+        # No "BPM" text label and no "Mute all" on the main window.
+        labels = [w.get_text() for w in walk(desk.corner_tools) if isinstance(w, Gtk.Label)]
+        self.assertNotIn("BPM", labels)
+        self.assertFalse(desk.mute.get_mapped())
+
+        # Audience window icon toggles the real stage window.
+        self.assertFalse(desk.audience_button.get_active())
+        desk.audience_button.clicked()
+        pump(0.08)
+        self.assertTrue(desk.stage.get_visible())
+        self.assertTrue(desk.audience_button.get_active())
+        desk.audience_button.clicked()
+        pump(0.08)
+        self.assertFalse(desk.stage.get_visible())
+        self.assertFalse(desk.audience_button.get_active())
+
+        # View switcher clearly tracks active state and Tab switches screens everywhere.
+        self.assertEqual(desk.current_screen, "audio")
+        self.assertTrue(desk.tab_audio.get_active())
+        self.assertFalse(desk.tab_compose.get_active())
+        self.assertTrue(desk.chains_view.get_mapped())
+        self.assertFalse(desk.compose_view.get_mapped())
+
+        desk.window.set_focus(None)
+        ev = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+        ev.keyval = Gdk.KEY_Tab
+        ev.state = 0
+        self.assertTrue(desk.transport_key(desk.window, ev))
+        pump(0.08)
+        self.assertEqual(desk.current_screen, "compose")
+        self.assertTrue(desk.tab_compose.get_active())
+        self.assertFalse(desk.tab_audio.get_active())
+        self.assertTrue(desk.compose_view.get_mapped())
+
+        # Transport & scrubber live directly above the .oke editor in Compose.
+        self.assertTrue(desk.seek.get_mapped())
+        self.assertIs(desk.seek.get_parent(), desk.compose_view.transport_bar)
+        self.assertLess(
+            desk.seek.translate_coordinates(desk.window, 0, 0)[1],
+            desk.compose_view.editor.translate_coordinates(desk.window, 0, 0)[1],
+        )
+
+        # Tab switches screens even when focused inside the .oke editor (spaces are used for indenting).
+        desk.compose_view.editor.grab_focus()
+        pump(0.04)
+        before_text = desk.compose_view.editor_text()
+        self.assertTrue(desk.compose_view._intercept_tab(desk.compose_view.editor, ev))
+        pump(0.08)
+        self.assertEqual(desk.current_screen, "audio")
+        self.assertEqual(desk.compose_view.editor_text(), before_text)
+        self.assertTrue(desk.tab_audio.get_active())
+        self.assertFalse(desk.tab_compose.get_active())
+
+        # Clicking the Playlist icon switches to compose, and Audio chains switches back.
+        desk.tab_compose.clicked()
+        pump(0.06)
+        self.assertEqual(desk.current_screen, "compose")
+        desk.tab_audio.clicked()
+        pump(0.08)
+        self.assertEqual(desk.current_screen, "audio")
+        self.assertTrue(desk.tab_audio.get_active())
+        self.assertFalse(desk.tab_compose.get_active())
+
+    def test_five_equal_height_dock_rows_with_monochrome_backing_and_live_meters(self):
+        desk, _ = self._make_desk()
+        rows = desk.mic_mix.get_children()
+        self.assertEqual([r.get_accessible().get_name() for r in rows], ["Backing", *MIC_NAMES])
+        heights = [r.get_allocated_height() for r in rows]
+        self.assertLessEqual(max(heights) - min(heights), 2, heights)
+
+        # Backing preview is monochrome (#1b1d1e background) and faders match their dark preview backgrounds.
+        from audience import PANE_BACKGROUNDS
+        backing_pane = desk.mic_mix.previews[0]
+        self.assertIsInstance(backing_pane, BackingPane)
+        self.assertTrue(backing_pane.monochrome)
+        w, h = max(40, backing_pane.get_allocated_width()), max(40, backing_pane.get_allocated_height())
+        surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
+        backing_pane.draw(cairo.Context(surf))
+        surf.flush()
+        px = np.frombuffer(surf.get_data(), dtype=np.uint8).reshape(h, w, 4)[..., 2::-1]
+        expected_bg = [(BACKING_BACKGROUND >> 16) & 255, (BACKING_BACKGROUND >> 8) & 255, BACKING_BACKGROUND & 255]
+        np.testing.assert_allclose(px[1, 1], expected_bg, atol=2)
+        np.testing.assert_allclose(desk.backing_volume.color, [c / 255 for c in expected_bg], atol=0.01)
+        for lane, fader in enumerate(desk.mic_mix.volumes):
+            bg = PANE_BACKGROUNDS[lane]
+            np.testing.assert_allclose(
+                fader.color,
+                [((bg >> 16) & 255) / 255, ((bg >> 8) & 255) / 255, (bg & 255) / 255],
+                atol=0.01,
+            )
+
+        # Persistent dock stays mapped across both screens.
+        for screen in ("audio", "compose"):
+            desk.set_screen(screen)
+            pump(0.05)
+            self.assertTrue(desk.mic_mix.get_mapped())
+            for fader in (desk.backing_volume, *desk.mic_mix.volumes):
+                self.assertTrue(fader.get_mapped())
+
+    def test_device_chain_fold_reorder_add_power_bypass_and_persistence(self):
+        desk, state = self._make_desk()
+        chain = desk.chains_view.mic_chains[0]
+        self.assertEqual([d["kind"] for d in chain.devices], ["gate", "comp", "voice", "reverb", "limiter"])
+        # Comp is before Voice and folded by default; Voice is expanded by default.
+        self.assertTrue(chain.devices[1]["folded"])
+        self.assertFalse(chain.devices[2]["folded"])
+
+        # Double-click Comp folded strip expands it; double-click title bar folds it again.
+        comp_frame = next(w for w in chain.strip.get_children() if w.get_name() == "chain.mic.1.comp")
+        self.assertIn("folded", comp_frame.get_style_context().list_classes())
+        chain._toggle_fold(1)
+        pump(0.05)
+        self.assertFalse(chain.devices[1]["folded"])
+        self.assertIn("mic.1.compressor.threshold", chain.dials)
+
+        # Power dot toggles real compressor enable state.
+        self.assertTrue(desk.compressor_controls[0]["enabled"].get_active())
+        pwr = next(w for w in walk(chain.strip) if w.get_name() == "chain.mic.1.comp.enabled")
+        pwr.set_active(False)
+        pump(0.05)
+        self.assertFalse(desk.compressor_controls[0]["enabled"].get_active())
+
+        # Reordering moves Reverb before Comp, and adding Delay appends Delay.
+        chain._reorder(3, 1, after=False)
+        chain._add_device("delay")
+        pump(0.05)
+        self.assertEqual([d["kind"] for d in chain.devices], ["gate", "reverb", "comp", "voice", "limiter", "delay"])
+        self.assertTrue(desk.lane_controls[0]["delay_enabled"].get_active())
+
+        # Chain order and fold state persist across restart.
+        desk.flush()
+        desk2 = Desk()
+        self.addCleanup(desk2.window.destroy)
+        desk2.open_audio = lambda: True
+        pump(0.08)
+        chain2 = desk2.chains_view.mic_chains[0]
+        self.assertEqual([d["kind"] for d in chain2.devices], ["gate", "reverb", "comp", "voice", "limiter", "delay"])
+        self.assertFalse(chain2.devices[2]["folded"])
+
+    def test_mutually_exclusive_voice_plugins_flat_tal_pad_and_drag_only_knobs(self):
+        desk, _ = self._make_desk()
+        chain = desk.chains_view.mic_chains[1]
+
+        # Switching to Dry and clicking the voice picker opens a visible populated menu (never an empty bubble).
+        _select_voice_plugin(desk, 1, "dry")
+        pump(0.05)
+        self.assertEqual(_active_voice_spec(desk, 1)[0], "dry")
+        picker_btn = next(w for w in walk(chain.strip) if w.get_name() == "chain.mic.2.voice_picker")
+        picker_btn.clicked()
+        pump(0.05)
+        pops = [w for w in Gtk.Window.list_toplevels() if isinstance(w, Gtk.Window)]
+        # Also verify _popover_menu shows its ScrolledWindow child directly.
+        from device_chain import _popover_menu, _plugin_menu_groups
+        pop = _popover_menu(picker_btn, _plugin_menu_groups(desk), "dry", lambda _: None)
+        pump(0.05)
+        self.assertTrue(pop.get_child().get_visible())
+        items = [w for w in walk(pop) if isinstance(w, Gtk.Button)]
+        self.assertGreaterEqual(len(items), 6)
+        pop.popdown()
+
+        # Switching to Classic Vocoder disables autoharmony/autotune vocal_mode.
+        _select_voice_plugin(desk, 1, "clear")
+        pump(0.05)
+        self.assertEqual(_active_voice_spec(desk, 1)[0], "clear")
+        self.assertEqual(desk.strips[1]["vocal_mode"], "off")
+        self.assertEqual(desk.strips[1]["voice"], 1)
+
+        # Switching to Autoharmony resets voice to 0 and enables autoharmony.
+        _select_voice_plugin(desk, 1, "autoharmony")
+        pump(0.05)
+        self.assertEqual(_active_voice_spec(desk, 1)[0], "autoharmony")
+        self.assertEqual(desk.strips[1]["voice"], 0)
+        self.assertEqual(desk.strips[1]["vocal_mode"], "autoharmony")
+        self.assertIn("mic.2.retune_ms", chain.dials)
+        self.assertIn("mic.2.harmony_level_db", chain.dials)
+
+        # Switching to Chord Tune and Pitch Shift exposes their live knobs.
+        _select_voice_plugin(desk, 1, "chord")
+        pump(0.05)
+        self.assertEqual(desk.strips[1]["voice"], RUBBER_CHORD)
+        self.assertEqual(desk.strips[1]["vocal_mode"], "off")
+
+        _select_voice_plugin(desk, 1, "pitch")
+        pump(0.05)
+        self.assertEqual(desk.strips[1]["voice"], PITCH_SHIFT)
+        self.assertIn("mic.2.semitones", chain.dials)
+        chain.dials["mic.2.semitones"].set_value(7)
+        self.assertEqual(desk.strips[1]["semitones"], 7)
+
+        # TAL Vocoder renders the compact flat TalPad when TAL VST3 is installed.
+        _select_voice_plugin(desk, 1, "tal")
+        pump(0.05)
+        self.assertEqual(desk.strips[1]["voice"], TAL_VOCODER)
+        if desk.tal_panels[1].params:
+            pads = [w for w in walk(chain.strip) if isinstance(w, TalPad)]
+            self.assertEqual(len(pads), 1)
+            self.assertLessEqual(pads[0].get_allocated_width(), 120)
+            self.assertLessEqual(pads[0].get_allocated_height(), 60)
+
+        # Dry voice renders as a slim vertical trigger (no empty box).
+        _select_voice_plugin(desk, 1, "dry")
+        pump(0.05)
+        dry_frame = next(w for w in chain.strip.get_children() if w.get_name() == "chain.mic.2.voice")
+        self.assertIn("dry-slot", dry_frame.get_style_context().list_classes())
+        self.assertLessEqual(dry_frame.get_allocated_width(), 38)
+
+        # Chain dials are drag-only (scroll does not turn them) and share MIDI targets.
+        backing_chain = desk.chains_view.backing_chain
+        flt = backing_chain.dials["dj.filter"]
+        before = flt.get_value()
+        scroll_ev = Gdk.Event.new(Gdk.EventType.SCROLL)
+        scroll_ev.direction = Gdk.ScrollDirection.UP
+        self.assertFalse(flt.do_scroll_event(scroll_ev))
+        self.assertEqual(flt.get_value(), before)
+        flt.set_value(-40)
+        self.assertEqual(desk.dj.controls["dj.filter"].get_value(), -40)
+        self.assertIs(desk.midi_map.maps.controls["dj.filter"].face, flt)
+
+    def test_compose_search_sort_preview_drag_and_save(self):
+        desk, state = self._make_desk()
+        desk.set_screen("compose")
+        pump(0.1)
+        comp = desk.compose_view
+
+        # Search entry has icon only and empty placeholder text, with sortable Song | Artist | BPM columns.
+        self.assertEqual(comp.search.get_placeholder_text() or "", "")
+        self.assertEqual([c.get_title() for c in desk.library.header.get_columns()], ["Song", "Artist", "BPM"])
+
+        # Filtering narrows Column 1 visible rows cleanly.
+        comp.search.set_text("New Order")
+        pump(0.04)
+        visible = [r.key for r in comp.song_list.get_children() if hasattr(r, "key") and r.get_child_visible()]
+        self.assertEqual(visible, ["blue"])
+        comp.search.set_text("")
+        pump(0.04)
+        visible_all = {r.key for r in comp.song_list.get_children() if hasattr(r, "key") and r.get_child_visible()}
+        self.assertEqual(visible_all, {"doin", "blue"})
+
+        # Sorting by BPM reorders the visible song rows.
+        desk.library.bpm_column.clicked()
+        pump(0.04)
+        order_asc = [r.key for r in comp.song_list.get_children() if hasattr(r, "key") and r.get_child_visible()]
+        self.assertEqual(order_asc, ["doin", "blue"])
+        desk.library.bpm_column.clicked()
+        pump(0.04)
+        order_desc = [r.key for r in comp.song_list.get_children() if hasattr(r, "key") and r.get_child_visible()]
+        self.assertEqual(order_desc, ["blue", "doin"])
+
+        # A recording previews all its timed lyrics and inserts only a lead reference.
+        comp.show_song("doin")
+        lines = [c.get_child().get_text() for c in comp.oke_view_box.get_children()]
+        self.assertEqual(lines, ["0:00  If you do it right", "0:02  let it go all night"])
+        blocks = song_to_oke_blocks(desk, "doin")
+        self.assertEqual(blocks, ["A leads DoinItRight.full"])
+        from test_desk_playlist import drag
+        comp.piece_name.set_text("Friday mix")
+        pump()
+        drag(point(desk.library.items["doin"].get_child(), 26, 8), point(comp.editor, 45, 50))
+        self.assertEqual(comp.editor_text(), "A leads DoinItRight.full\n")
+        drag(point(comp.oke_view_box.get_children()[0], 56, 6), point(comp.editor, 48, 90))
+        self.assertEqual(comp.editor_text(), 'A leads DoinItRight.full\n\n"If you do it right" in DoinItRight\n')
+        comp.editor.get_buffer().set_text(blocks[0] + "\n")
+        comp.sync_playhead()
+        self.assertTrue(comp.gutter.get_mapped())
+        self.assertIsNotNone(comp._active_line)
+        comp.save_btn.clicked()
+        pump(0.05)
+        saved_file = state.parent / "pieces" / "friday-mix.oke"
+        self.assertEqual(saved_file.read_text(), "A leads DoinItRight.full\n")
+        self.assertTrue(comp.arrangements_btn.get_active())
+        self.assertTrue(desk.library.items["oke:friday-mix"].get_child_visible())
+        self.assertFalse(desk.library.items["doin"].get_child_visible())
+        self.assertEqual(comp.selected_key, "oke:friday-mix")
+        comp.piece_name.set_text("Same work")
+        comp.editor.get_buffer().set_text("// hello\nA leads BlueMonday.full\n")
+        comp.save_btn.clicked()
+        self.assertEqual(len(comp.catalog.works), 1)
+        self.assertEqual(saved_file.read_text(), comp.editor_text())
+        comp._save_piece(copy_name="Friday mix")
+        self.assertEqual(len(comp.catalog.works), 2)
+        self.assertEqual((saved_file.parent / "friday-mix-2.oke").read_text(), comp.editor_text())
+        self.assertEqual(desk.songs["blue"]["title"], "Blue Monday")
+        self.assertFalse(desk.playlist.entries)
+
+    def test_originals_and_arrangements_preview_independently_and_play_exact_selection(self):
+        from song_builder_desk_native_test import database
+        from oke import parse
+        desk, state = self._make_desk()
+        desk.set_screen("compose")
+        comp = desk.compose_view
+        store, base = database()
+        sources = store.sources(base["id"])
+        original = sources["fixture"]
+        recording = dict(original, id="blue", title="Blue Monday")
+        works = {}
+        for title in ("Midnight", "Day"):
+            # Two choices for the same lead. The archived source also credits a donor.
+            text = f"// {title} mix\n\nA leads BlueMonday.full\n"
+            draft = store.save(dict(base, song="blue", name=title, oke=text,
+                                    parts=[dict(p, sourceSong="blue") for p in base["parts"]]),
+                               {"blue": recording, "doin": dict(original, id="doin")})
+            works[title] = draft
+        desk.refresh_versions()
+        pump(.08)
+
+        def visible():
+            return {r.key for r in comp.song_list.get_children() if hasattr(r, "key") and r.get_child_visible()}
+
+        for button, label in [(comp.originals_btn, "Originals"), (comp.arrangements_btn, "Arrangements")]:
+            self.assertIsNone(button.get_label())
+            self.assertEqual(button.get_tooltip_text(), label)
+            self.assertEqual(button.get_accessible().get_name(), label)
+        self.assertEqual(visible(), {"blue", "doin"})
+        comp.search.set_text("new order")
+        desk.library.rows.select_row(desk.library.items["blue"])
+        self.assertEqual(comp.related.get_label(), "2 ↗")
+        comp.related.clicked()
+        self.assertEqual(visible(), {"arr:" + w["id"] for w in works.values()})
+        comp.search.set_text("midnight mix")
+        chosen = "arr:" + works["Midnight"]["id"]
+        self.assertEqual(visible(), {chosen})
+        desk.library.rows.select_row(desk.library.items[chosen])
+        expected = works["Midnight"]["oke"]
+        self.assertEqual(comp.catalog.text(chosen), expected)
+        self.assertNotIn("Midnight mix", comp.editor_text())
+        comp.originals_btn.clicked()
+        self.assertEqual(comp.search.get_text(), "new order")
+        self.assertEqual(desk.library.selected_key(), "blue")
+        self.assertEqual(visible(), {"blue"})
+        self.assertEqual(parse(comp.catalog.text("blue")), ("BlueMonday", {}, [], {}))
+        # Original activation ignores the preferred built arrangement.
+        comp.search.emit("activate")
+        self.assertEqual(desk.playlist.current["version"], "")
+        self.assertEqual(comp.editor_text(), "A leads BlueMonday.full\n")
+        comp.arrangements_btn.clicked()
+        self.assertEqual(comp.search.get_text(), "midnight mix")
+        self.assertEqual(desk.library.selected_key(), chosen)
+        self.assertEqual(comp.editor_text(), "A leads BlueMonday.full\n")
+        comp.search.emit("activate")
+        until = time.monotonic() + 8
+        while desk.preparing_version and time.monotonic() < until:
+            pump()
+        self.assertEqual(desk.playlist.current["version"], works["Midnight"]["id"])
+        self.assertEqual(comp.editor_text(), expected, desk.info)
+        self.assertEqual(comp.piece_name.get_text(), "Midnight")
+        comp.search.set_text("daft punk")
+        self.assertEqual(visible(), {"arr:" + w["id"] for w in works.values()})
+        comp.originals_btn.clicked()
+        self.assertEqual(comp.editor_text(), expected)
+        comp.editor.get_buffer().set_text("Not a cue")
+        desk.audio.call("transport", 0, False)
+        desk.play_pause()
+        self.assertIn("Unsupported instruction", desk.info)
+        self.assertEqual(desk.playlist.current["version"], works["Midnight"]["id"])
+        self.assertEqual(store.read(works["Midnight"]["id"])["oke"], expected)
+
+    def test_import_rows_are_compact_gray_single_line_with_inline_progress_and_context_menu(self):
+        from routing import _InlineProgress, _request_display
+        import import_queue
+
+        self.assertEqual(
+            _request_display("/mnt/storage/holmes-karaoke/ingest-test/Baauer - Harlem Shake.flac"),
+            ("Harlem Shake", "Baauer"),
+        )
+        self.assertEqual(_request_display("Peter Gabriel - i/o"), ("i/o", "Peter Gabriel"))
+        self.assertEqual(_request_display("miss new booty"), ("miss new booty", ""))
+
+        desk, state = self._make_desk()
+        desk.set_screen("compose")
+        pump(0.08)
+
+        # Compact '+' button in the search bar opens the SongImport popover.
+        self.assertTrue(desk.compose_view.add_song_btn.get_mapped())
+        self.assertEqual(desk.compose_view.add_song_btn.get_tooltip_text(), "Add song")
+
+        actions = []
+        desk.jobs.close()  # Keep the real import timer from replacing these fixture rows.
+        j_run = state.parent / "song-run"
+        j_fail = state.parent / "song-fail"
+        j_run.mkdir()
+        j_fail.mkdir()
+        desk.library.show_requests(
+            {
+                j_run: dict(
+                    source="/mnt/storage/holmes-karaoke/ingest-test/Baauer - Harlem Shake.flac",
+                    notes="",
+                    state="running",
+                    progress=0.55,
+                    stage="Separating lead and backing voices",
+                ),
+                j_fail: dict(
+                    source="Peter Gabriel - i/o",
+                    notes="Album title track",
+                    state="failed",
+                    message="Worker exited 1",
+                ),
+            },
+            lambda job, st, cmd=None: actions.append((job, st, cmd)),
+        )
+        pump(0.08)
+
+        normal_row = desk.library.items["doin"]
+        run_row = desk.library.request_rows[j_run]
+        fail_row = desk.library.request_rows[j_fail]
+        # Import rows are compact single-line gray rows (same height range as normal songs, not tall).
+        self.assertIn("import-row", run_row.get_style_context().list_classes())
+        self.assertIn("import-row", fail_row.get_style_context().list_classes())
+        self.assertLessEqual(run_row.get_allocated_height(), normal_row.get_allocated_height() + 4)
+        self.assertLessEqual(fail_row.get_allocated_height(), normal_row.get_allocated_height() + 4)
+        # Clean title/artist displayed — no raw directory path or .flac extension.
+        self.assertEqual(run_row.title_label.get_text(), "Harlem Shake")
+        self.assertNotIn("/mnt/storage", run_row.title_label.get_text())
+        self.assertTrue(any(isinstance(w, _InlineProgress) for w in walk(run_row)))
+
+        # Right-click menu exposes Restart / Delete (and Cancel on active jobs).
+        self.assertTrue(fail_row.open_context_menu(10, 10))
+        pump(0.05)
+        fail_btns = {
+            w.get_label(): w
+            for w in walk(fail_row._context_popover)
+            if isinstance(w, Gtk.Button)
+        }
+        self.assertIn("Restart", fail_btns)
+        self.assertIn("Delete", fail_btns)
+        fail_btns["Restart"].clicked()
+        self.assertEqual(actions[-1], (j_fail, "failed", "retry"))
+
+        # import_queue.delete removes an idle job directory cleanly.
+        self.assertTrue(import_queue.delete(j_fail))
+        self.assertFalse(j_fail.exists())
+
+    def test_playing_oke_markup_and_consolidated_compact_loop_controls(self):
+        from song_builder_desk import Passage
+
+        desk, _ = self._make_desk()
+        desk.set_screen("compose")
+        pump(0.08)
+
+        # Loop controls are consolidated into the lower top bar (editor_transport), never a global top bar.
+        self.assertIs(desk.sections.get_parent(), desk.compose_view.transport_bar)
+        self.assertEqual(desk.mic_mix.translate_coordinates(desk.window, 0, 0)[1], 0)
+        # Loop and All-loops buttons are icon-only toggles (no "Loop" or "All loops" text labels).
+        self.assertIsNone(desk.sections.loop.get_label())
+        self.assertIsNone(desk.check.button.get_label())
+        self.assertEqual(desk.sections.loop.get_accessible().get_name(), "Loop passage")
+        self.assertEqual(desk.check.button.get_accessible().get_name(), "All loops")
+
+        sample_oke = (
+            "// Stronger — Kanye West\n"
+            "B loops \"work it harder\" ... \"makes us stronger\" in stronger every 2 bars\n"
+            "  carrier = \"synth lead\"\n"
+            "  align downbeat\n"
+            "\n"
+            "C + D loop \"to the window\" ... \"to the wall\" in get-low every 2 bars\n"
+            "  carrier = \"synth bass\"\n"
+            "  during = bars 17..22\n"
+            "\n"
+            "A leads stronger.full\n"
+            "  drums = -10 dB\n"
+        )
+        stops = tuple(
+            Passage(i * 2.0, (i + 1) * 2.0, f"synth {i + 1}", (1,) if i % 2 == 0 else (2, 3), i * 2 + 1, i * 2 + 2)
+            for i in range(13)
+        )
+        take = {
+            "builderVersion": "v-stronger-1",
+            "builderVersionName": "Stronger · Arp mix",
+            "okeText": sample_oke,
+            "okeSections": stops,
+            "okeRepeats": stops,
+        }
+        desk.sections.reset(take)
+        desk.compose_view.show_now_playing_version(take)
+        pump(0.08)
+
+        # Column 3 displays the exact .oke markup currently playing, with the version name.
+        self.assertEqual(desk.compose_view.piece_name.get_text(), "Stronger · Arp mix")
+        self.assertEqual(desk.compose_view.editor_text().strip(), sample_oke.strip())
+
+        # Section controls become visible inline on the lower top bar with compact "1/13" (no long name).
+        self.assertTrue(desk.sections.get_mapped())
+        self.assertEqual(desk.sections.choice.get_active_text(), "1/13")
+        self.assertNotIn("synth", desk.sections.choice.get_active_text())
+        self.assertIn("synth 1", desk.sections.choice.get_tooltip_text())
+        # Still zero global top bar above the workspace.
+        self.assertEqual(desk.mic_mix.translate_coordinates(desk.window, 0, 0)[1], 0)
+
+        # Playhead sync highlights the exact .oke block matching the active section's mics.
+        desk.ready = True
+        desk.duration = 26.0
+        desk.backing = {"start": 0.0, "end": 26.0, "builderVersion": "v-stronger-1"}
+        desk.playhead_position = lambda: 0.5  # stop 0 -> mics (1,) -> B loops
+        desk.compose_view.sync_playhead()
+        self.assertEqual(desk.compose_view._active_line, 1)
+
+        desk.playhead_position = lambda: 2.5  # stop 1 -> mics (2, 3) -> C + D loop
+        desk.compose_view.sync_playhead()
+        self.assertEqual(desk.compose_view._active_line, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

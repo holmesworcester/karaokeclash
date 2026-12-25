@@ -1,0 +1,22 @@
+{
+  "artist": "Bee Gees",
+  "title": "Stayin’ Alive",
+  "slug": "studio-stayin-alive",
+  "recording": "GbsFCYEJGZ0",
+  "rows": [
+    [["Feel", "the", "city", "breakin'", "and", "everybody", "shakin'"], [[37168, 37488], [37488, 37608], [37608, 37768], [37768, 38148], [38148, 38328], [38328, 38908], [38908, 39268]]],
+    [["and", "we’re", "stayin'", "alive", "stayin'", "alive"], [[39262, 39324], [39324, 39432], [39488, 39868], [39868, 40272], [40608, 41028], [41028, 41472]]],
+    [["Ah", "ha", "ha", "ha", "stayin'", "alive", "stayin'", "alive"], [[41812, 42146], [42400, 42706], [42979, 43282], [43563, 43890], [44088, 44528], [44528, 44972], [45228, 45648], [45648, 46092]]]
+  ],
+  "cuts": [
+    {"id": "main", "label": "Ah ha ha ha", "sections": [
+      {"grid": [41.798, 44.1432], "voice_ms": [41799, 44065], "lines": [[2, 0, 4]]}
+    ]},
+    {"id": "teaser", "label": "Ah ha into the title", "sections": [
+      {"grid": [41.798, 44.1432, 46.4561, 48.7712, 51.085], "voice_ms": [41799, 45200], "lines": [[2, 0, 6]]}
+    ]},
+    {"id": "city", "label": "Feel the city", "sections": [
+      {"grid": [37.154, 39.5156], "voice_ms": [37154, 39433], "lines": [[0, 0, 7], [1, 0, 2]]}
+    ]}
+  ]
+}

@@ -1,5 +1,6 @@
 #pragma once
 #include "ClearVoice.h"
+#include "LiveDynamics.h"
 #include "ChordTune.h"
 #include "CarrierStereo.h"
 #include "ScoredVst.h"
@@ -8,7 +9,10 @@
 #include "VocalBass.h"
 
 constexpr int vocoderHold = -1, talVocoder = -3;
-inline bool fullyWet(int voice) { return tunesChord(voice) || voice == talVocoder; }
+inline bool isVocoder(int voice) { return voice == 1 || voice == vocoderHold || voice == talVocoder; }
+constexpr int firstVoicePreset = -100, voicePresetSlots = 32;
+inline bool namedVoice(int voice) { return voice<=firstVoicePreset && voice>firstVoicePreset-voicePresetSlots; }
+inline bool fullyWet(int voice) { return tunesChord(voice) || voice == talVocoder || namedVoice(voice); }
 inline bool usesCarrier(int voice) { return voice == 1 || voice == vocoderHold || fullyWet(voice); }
 
 class ScoredVoiceEffect {
@@ -19,6 +23,8 @@ class ScoredVoiceEffect {
     unsigned quietFrames=0, quietHold=0;
     BuilderVoice builder;
     ClearVoice vocoder;
+    LiveDynamics modulator;
+    DynamicsControls inputLevel;
     VocalBass bass;
     ClearChord chord;
     const Pitches *previous=nullptr;
@@ -30,10 +36,11 @@ class ScoredVoiceEffect {
     double rate=0, nextTime=0;
     float gate=0, mix=1.f, clarity=.5f, harmonics=.55f, lastAttack=5, lastRelease=40, lastFormant=0;
 public:
+    std::atomic<bool> holdNotes{false};
     RubberChordSound chordSound;
     std::atomic<float> stereoWidth{1.f};
     float width=1.f;
-    std::atomic<int> synthRegister{0};
+    std::atomic<int> synthRegister{0}, harmonyRegister{-3}; // Earlier clients shared the carrier register.
     std::atomic<float> glideMs{100}, targetLead{.7f};
     std::atomic<float> targetMix{1.f}, targetClarity{.5f}, attackMs{5}, releaseMs{40}, formant{0}, targetHarmonics{.55f};
 private:
@@ -45,29 +52,63 @@ private:
         const float attack=attackMs.load(), release=releaseMs.load();
         if (attack!=lastAttack || release!=lastRelease) {
             vocoder.attack=1-std::exp(-1000/(attack*rate));
-            vocoder.release=1-std::exp(-1000/(release*rate));
+            vocoder.release=release<=0 ? 1.f : -std::expm1(-1000/(release*rate));
             lastAttack=attack; lastRelease=release;
         }
     }
 public:
     ScoredVst &talPlugin() { return tal; }
+    bool prepareBuilderPlugin(bool vstHarmony) {
+        if (!vstHarmony) return builder.prepareTal();
+        prepareChorale();
+        return choraleReady();
+    }
     void prepareChorale() { harmony.prepareChorale(unsigned(rate)); }
     bool choraleReady() const { return harmony.choraleReady(); }
     bool talReady() const { return tal.ready(); }
 
     void prepare(double hz) {
         builder.prepare(hz);
+        // Level the singer independently of the optional post-effect compressor.
+        inputLevel.ratio=20;
+        inputLevel.attackMs=5;
+        inputLevel.releaseMs=150;
+        inputLevel.maxLiftDB=22;
         rate=hz; quietHold=unsigned(.012*hz); lastScore=nullptr; previous=nullptr; gate=0;
+        lastAttack=lastRelease=-1;
         vocoder.prepare(hz); chord.prepare(hz); tal.prepare(hz); harmony.prepare(hz); talStereo.prepare(hz); bass.prepare(hz);
     }
 
     void process(float *signal, unsigned n, double time, const Score &score, int mode, double speed,
-                 bool preview, float *carrierOut, float *carrierSide, float *voiceSide, double beatSeconds=.5, unsigned lane=0) {
-        if (score.builder && (mode==1 || mode==0)) {
-            if (lastScore!=&score || lastMode!=mode) builder.reset();
+                 bool preview, float *carrierOut, float *carrierSide, float *voiceSide, double beatSeconds=.5, unsigned lane=0,
+                 float roomFloor=-48, const BuilderSound *patch=nullptr) {
+        std::array<float,ScoredVst::blockSize> normalized;
+        if (isVocoder(mode)) {
+            if (!lastScore || !isVocoder(lastMode)) modulator.prepare(rate,100);
+            // Leave an extra dB of headroom for TAL’s ringing filters.
+            inputLevel.thresholdDB=mode==talVocoder ? -24 : -23;
+            inputLevel.floorDB=roomFloor;
+            std::copy_n(signal,n,normalized.begin());
+            modulator.processSinger(normalized.data(),n,inputLevel);
+        }
+        updateEnvelope();
+        if (patch || (score.builder && (mode==1 || mode==0))) {
+            const auto &arrangement = score.builder ? *score.builder : score.presetNotes;
+            const bool changed = lastScore!=&score || lastMode!=mode || preview!=previewing;
+            if (changed) builder.reset();
+            if (patch && preview)
+                time = changed ? (score.chords.empty() ? 0 : score.chords.front().start) : nextTime;
+            nextTime=time+n*speed/rate;
+            previewing=preview;
             if (carrierSide) std::fill_n(carrierSide,n,0.f);
             std::fill_n(voiceSide,n,0.f);
-            builder.process(*score.builder,signal,carrierOut,n,time,speed,beatSeconds,targetClarity.load(),preview,lane,mode==0);
+            builder.process(arrangement,signal,voiceSide,carrierOut,n,score.localTime(time),speed,beatSeconds,
+                patch ? .5f : targetClarity.load(),vocoder.release,preview && !patch,lane,mode==0,patch,mode==1 ? normalized.data() : nullptr, targetMix.load(),
+                [&](float *mid,float *side,unsigned count,double at,BuilderEngine engine,bool changed) {
+                    const int engineMode=engine==BuilderEngine::Chorale ? chorale : tunelet;
+                    if (changed) harmony.reset(engineMode);
+                    harmony.render(mid,side,count,score,at,speed/rate,engineMode==chorale ? 2 : 4,0,1,0,engineMode,changed,{},.32f);
+                });
             lastScore=&score; lastMode=mode;
             return;
         }
@@ -83,31 +124,39 @@ public:
         // Let the mic or Hear sample audition the new score from its first attack.
         if (preview) time=changed ? score.chords.front().start : nextTime;
         previewing=preview;
+        // A backing loop or seek changes the score cursor while the mic keeps
+        // streaming. Held effects retarget from the new time without flushing
+        // the singer's pitch tracker, consonant delay or carrier oscillators.
+        const bool midiHold=holdNotes.load();
+        // TAL wet routing is independent of MIDI sustain. Only an explicit
+        // Hold notes selection should make its carrier ignore written rests.
+        const bool hold=midiHold || mode==vocoderHold || tunesChord(mode);
         const bool jumped = std::abs(time-nextTime)>.02;
-        if (changed || (mode!=vocoderHold && mode!=rubberChord && jumped)) {
+        if (changed || (!hold && mode!=talVocoder && jumped)) {
             previous=nullptr; previousRiff=-1; gate=0; chord.reset(); leadLevel=targetLead.load();
             vocoder.reset(); bass.reset(); talStereo.reset();
             if (tunesChord(mode)) harmony.reset(mode);
             if (fullyWet(mode)) { mix=targetMix.load(); quietFrames=quietHold; }
         }
-        updateEnvelope();
         int reg=synthRegister.load();
         int octave=reg==1 ? score.speechOctave : reg;
         if (octave!=previousRegister) { previous=nullptr; previousRiff=-1; }
         previousRegister=octave;
         chord.setRegister(octave);
 
-        const bool hold=mode==vocoderHold || fullyWet(mode);
         const float blend=targetMix.load(), detail=targetClarity.load(), bite=targetHarmonics.load();
         const double glide=glideMs.load()*.001*speed;
         const float leadTarget=targetLead.load();
         lastMode=mode;
         lastScore=&score; nextTime=time+n*speed/rate;
-        std::array<float,ScoredVst::blockSize> sidechain, sideDifference, wet, wetGain, wetBass;
+        std::array<float,ScoredVst::blockSize> panReference, sideDifference, wet, wetGain, wetBass;
         const float targetWidth=stereoWidth.load();
+        const bool talPoly=mode==talVocoder && tal.polyphonic();
         if (changed) width=targetWidth;
         if (tunesChord(mode)) {
-            harmony.render(signal,voiceSide,n,score,time,speed/rate,octave,leadTarget,targetWidth,glideMs.load(),mode,jumped && !changed,chordSound);
+            const int voicing=harmonyRegister.load();
+            harmony.render(signal,voiceSide,n,score,time,speed/rate,voicing==-3 ? reg : voicing,leadTarget,targetWidth,
+                           glideMs.load(),mode,jumped && !changed,chordSound);
             for (unsigned i=0;i<n;++i) {
                 mix+=std::clamp(blend-mix,-.005f,.005f);
                 signal[i]*=mix;
@@ -123,13 +172,15 @@ public:
             const double at=time+i*speed/rate;
             const Pitches *notes=nullptr;
             if (hold) {
-                if (auto held=score.heldAt(at)) notes=&held->notes;
+                if (auto held=score.heldAt(at, !midiHold)) notes=&held->notes;
             } else if (auto frame=score.at(at,true,glide>0)) {
                 notes=glide>0 ? &frame->legato : &frame->held;
             }
             Score::Slide slide;
-            if (glide>0 && at>=0)
+            if (glide>0 && at>=0 && (!midiHold || notes))
                 slide=Score::slideAt(score.upper,score.localTime(at),glide,score.loop,riffIndex,hold);
+            // A held slide from the preceding part cannot join the new pickup.
+            if (midiHold && score.builder && slide.key>=0 && (!notes || !(*notes)[slide.key])) slide={};
             if (notes!=previous || previousRiff!=slide.key) {
                 unsigned char keys[128]; unsigned count=0;
                 if (notes) for (unsigned k=0;k<128;++k) if ((*notes)[k] && int(k)!=slide.key) keys[count++]=k;
@@ -138,7 +189,7 @@ public:
             }
             leadLevel+=std::clamp(leadTarget-leadLevel,-.005f,.005f);
             Score::Slide melody;
-            if (leadLevel>0) melody=Score::slideAt(score.lead,at,glide,0,leadIndex);
+            if (leadLevel>0) melody=Score::slideAt(score.lead,at,glide,0,leadIndex,midiHold);
             float leadPitch=melody.key<0 ? -1 : melody.pitch;
             const float riffPitch=slide.key<0 ? -1 : slide.pitch;
             const float riffGain=slide.key<0 ? 0 : score.gains[slide.key];
@@ -154,7 +205,8 @@ public:
             if (!score.bass.empty()) {
                 const double local=score.localTime(at);
                 const auto *note=at>=0 ? Score::noteBefore(score.bass,local,bassIndex) : nullptr;
-                lowVoice=bass.process(input,note && local<note->end ? note->pitch : -1);
+                lowVoice=bass.process(normalized[i],note && local<note->end ? note->pitch : -1,
+                                        mode==talVocoder ? bass.releaseStep() : vocoder.release);
             }
             bool active=(notes && notes->any()) || slide.key>=0 || leadPitch>=0;
             if (mode==talVocoder) {
@@ -164,9 +216,16 @@ public:
                 float target=quietFrames<quietHold ? 1.f : 0.f;
                 gate+=std::clamp(target-gate,-float(1/(.002*rate)),float(1/(.002*rate)));
                 Pitches keys=notes ? *notes : Pitches{};
-                if (melody.key>=0) keys.set(melody.key);
+                // TAL accepts whole MIDI keys. In poly mode walk only the
+                // moving lines through the score glide, leaving held keys
+                // alone. Mono uses TAL's own continuous Portamento instead.
+                if (slide.key>=0) {
+                    keys.reset(slide.key);
+                    keys.set(talPoly ? int(slide.pitch+.5f) : slide.key);
+                }
+                if (melody.key>=0) keys.set(talPoly ? int(melody.pitch+.5f) : melody.key);
                 tal.notes(octave<0 ? keys >> (-12*octave) : keys << (12*octave), i);
-                sidechain[i]=carrier;
+                panReference[i]=carrier;
                 sideDifference[i]=side;
                 wetGain[i]=active ? mix*gate : 0;
                 wetBass[i]=mix*gate*lowVoice;
@@ -175,17 +234,17 @@ public:
             float target=active ? 1 : 0;
             gate+=std::clamp(target-gate,-float(1/(.002*rate)),float(1/(.002*rate)));
             float shapedSide=0;
-            const float voiced=vocoder.process(input,carrier,gate>0,mix,clarity,side,
+            const float voiced=vocoder.process(normalized[i],carrier,gate>0,1.f,clarity,side,
                                                 score.stereo ? &shapedSide : nullptr);
             voiceSide[i]=limitVoice(gate*mix*shapedSide);
-            signal[i]=limitVoice(input+gate*(voiced-input)+mix*lowVoice);
+            signal[i]=limitVoice(input+gate*mix*(voiced-input)+mix*lowVoice);
         }
         if (mode==talVocoder) {
-            if (tal.render(signal,sidechain.data(),wet.data(),n,voiceSide)) {
+            if (tal.render(normalized.data(),wet.data(),n,voiceSide)) {
                 for (unsigned i=0;i<n;++i) {
                     signal[i]=limitVoice(wetGain[i]*wet[i]+wetBass[i]);
                     if (score.stereo)
-                        voiceSide[i]+=talStereo.shape(wet[i],sidechain[i],sideDifference[i]);
+                        voiceSide[i]+=talStereo.shape(wet[i],panReference[i],sideDifference[i]);
                     voiceSide[i]*=wetGain[i];
                 }
             } else {

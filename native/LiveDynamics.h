@@ -14,7 +14,7 @@ class LiveDynamics {
     float rate = 48000;
     float rmsStep = 0, bypassStep = 0, limiterRelease = 0;
     float power = 0, vocalGain = 1, targetGain = 1, limitGain = 1, unmuteGain = 1;
-    unsigned controlCountdown = 0;
+    unsigned controlCountdown = 0, liftDelay = 0, aboveFloor = 0;
     float attackMs = 0, releaseMs = 0, attackStep = 0, releaseStep = 0;
     float ceilingDB = 0, ceiling = 1;
 
@@ -22,12 +22,14 @@ class LiveDynamics {
     static float amplitude(float db) { return std::pow(10.f, db / 20.f); }
 
 public:
-    void prepare(float hz) {
+    void prepare(float hz, float liftDelayMs = 0) {
         rate = hz;
         rmsStep = step(12);
         bypassStep = step(5);
         limiterRelease = step(120);
         power = 0;
+        liftDelay = unsigned(liftDelayMs * .001f * rate);
+        aboveFloor = 0;
         controlCountdown = 0;
         vocalGain = targetGain = limitGain = unmuteGain = 1;
         attackMs = releaseMs = ceilingDB = 0;
@@ -51,6 +53,11 @@ public:
                 controlCountdown = 16;
                 const float db = 10.f * std::log10(std::max(power, 1.e-12f));
                 float change = std::min(maxLift, (threshold - db) * slope);
+                // Preserve the initial consonant before lifting a quiet phrase.
+                if (liftDelay) {
+                    aboveFloor = db > floor ? std::min(liftDelay, aboveFloor + 16) : 0;
+                    if (aboveFloor < liftDelay) change = std::min(change, 0.f);
+                }
                 if (change > 0) change *= std::clamp((db - floor) / 6.f, 0.f, 1.f);
                 targetGain = amplitude(change);
             }
@@ -66,8 +73,10 @@ public:
 
     // One gain for the complete stereo mic return, including both delay tails.
     // Attack is immediate. A new peak also interrupts any release in progress.
-    void finishMix(float *left, float *right, unsigned frames, const DynamicsControls &controls) {
+    void finishMix(float *left, float *right, unsigned frames, const DynamicsControls &controls,
+                   bool bypassAtZero = false) {
         const float db = controls.ceilingDB.load();
+        if (bypassAtZero && db == 0) { limitGain = 1; return; }
         if (db != ceilingDB) { ceilingDB = db; ceiling = amplitude(db); }
         const bool muted = controls.muted.load();
         for (unsigned i = 0; i < frames; ++i) {

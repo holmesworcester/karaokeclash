@@ -24,12 +24,14 @@ public:
     ~ScoredVst();
     void prepare(double rate);
     bool ready() const;
+    bool polyphonic() const;
     int parameterCount() const;
     int parameterIndex(const char *name) const;
+    const float *voiceStem(unsigned voice,unsigned channel) const;
     unsigned latency() const;
     const TalParameter *parameter(int index) const;
     const char *display(int index, float value) const;
     void setParameter(int index, float value);
     void notes(const std::bitset<128> &keys, unsigned offset);
-    bool render(float *mic, float *carrier, float *wet, unsigned frames, float *side = nullptr);
+    bool render(float *mic, float *wet, unsigned frames, float *side = nullptr);
 };

@@ -95,6 +95,10 @@ scripts/install-key-model
 description = "Build the desk and drive playlist gestures, the audience window and stereo playback under Xvfb"
 run = "bash scripts/test-desk.sh --playlist"
 
+[tasks.test-desk-chains]
+description = "Build the desk and exercise the two-screen device chains and raw .oke compose workspace under Xvfb"
+run = "bash scripts/test-desk.sh --chains"
+
 [tasks.test-installed-playlist]
 description = "Exercise the playlist on the provisioned recording library and compare rendered stereo to its backings"
 run = "bash scripts/test-desk.sh --playlist-installed"
@@ -105,7 +109,6 @@ run = """
 set -eu
 scripts/install-key-model
 PYTHONPATH=linux-four OPENBLAS_NUM_THREADS=1 /usr/bin/python3 tests/check_song_keys.py
-PYTHONPATH=linux-four OPENBLAS_NUM_THREADS=1 xvfb-run -a /usr/bin/python3 tests/check_key_editor.py
 """
 
 [tasks.test-installed-song-key]
@@ -115,7 +118,7 @@ set -eu
 scripts/install-key-model
 export KARAOKE_RUNTIME="${KARAOKE_RUNTIME:-$(cat ~/.config/karaokeclash/runtime)}"
 export KARAOKE_DESK_ENGINE="${KARAOKE_DESK_ENGINE:-$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")}"
-PYTHONPATH="linux-four:$KARAOKE_RUNTIME/linux-four" OPENBLAS_NUM_THREADS=1 xvfb-run -a /usr/bin/python3 tests/check_installed_song_key.py
+PYTHONPATH="linux-four:$KARAOKE_RUNTIME/linux-four" OPENBLAS_NUM_THREADS=1 /usr/bin/python3 tests/check_installed_song_key.py
 """
 
 [tasks.test-desk-midi]
@@ -134,14 +137,47 @@ run = "bash scripts/test-song-builder --library"
 description = "Seed the ten real arrangements and play both takes in Chromium against their timed singer sheets"
 run = "bash scripts/test-song-builder-playback"
 
+[tasks.test-recording-timing]
+description = "Build the native clock and verify meter changes, projection, drift and grid repairs"
+run = "bash scripts/test-song-builder-desk --timing"
+
 [tasks.test-song-builder-desk]
 description = "Build the native mixer and perform a saved web arrangement in a private GTK desk with synthetic mic input"
 run = "bash scripts/test-song-builder-desk"
 
 [tasks.test-song-page-mockups]
-description = "Build the two Blue picker mockups and exercise their real recording and mic options in Chromium"
+description = "Build the Blue picker mockups and exercise their real recording and mic options in Chromium"
 run = "bash scripts/test-song-page-mockups"
+
+[tasks.review-song-voices]
+description = "Build the desk and measure level-matched microphone renders against private recording excerpts"
+run = "bash scripts/review-song-voices"
+
+[tasks.backfill-playlist-lyrics]
+description = "Run the current import lyric checks and acoustic recovery on completed recordings"
+run = "scripts/backfill-playlist-lyrics"
+
+[tasks.test-playlist-lyric-recovery]
+description = "Recover the album chorus and verses from the original Tubthumping recognition on the installed library"
+run = """
+set -eu
+scripts/install-transcript-model
+runtime="${KARAOKE_RUNTIME:-$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime")}"
+PYTHONPATH="linux-four:$runtime/linux-four" OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=3 /usr/bin/python3 tests/playlist_lyric_recovery.py
+"""
 
 [tasks.test-live-pitch]
 description = "Measure the live pitch monitor's delay and transposition on a private 48 kHz JACK graph"
 run = "scripts/test-live-pitch"
+
+[tasks.test-vocal-leads]
+description = "Build the native desk, switch singer parts and measure the four audience colours under Xvfb"
+run = "bash scripts/test-song-builder-desk --vocal-leads"
+
+[tasks.test-vocal-leads-library]
+description = "Prepare private charts and measure three installed recordings in the desk and builder"
+run = "bash scripts/test-song-builder-desk --installed-vocal-leads"
+
+[tasks.prepare-vocal-leads]
+description = "Prepare recording-matched lead charts for installed duets and call-and-response cuts"
+run = "/usr/bin/python3 linux-four/prepare_vocal_leads.py"

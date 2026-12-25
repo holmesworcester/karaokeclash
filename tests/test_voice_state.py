@@ -9,10 +9,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
-from audio import VOICES
-from desk import RUBBER_CHORD, PITCH_SHIFT, CHORD_TUNE, TUNELET, TAL_VOCODER, VOCODER_HOLD, VOCODER_PRESETS, Desk, Gtk, strip
+from desk import (RUBBER_CHORD, PITCH_SHIFT, CHORD_TUNE, TUNELET, TAL_VOCODER,
+                  VOCODER_HOLD, VOCODER_PRESETS, VOICE_OPTIONS, Desk, Gtk, strip)
 from dial import Dial
 from desk_audio import DeskAudio
+from desk_midi import decode
 
 
 def choose(menu, key):
@@ -49,15 +50,18 @@ class VoiceState(unittest.TestCase):
     def open_desk(self):
         desk = Desk()
         self.addCleanup(desk.window.destroy)
-        self.assertFalse(desk.mic_setup.get_visible())
-        desk.settings_menu.set_active(True)
-        desk.midi_map.maps.controls["desk.mic_setup"].w.clicked()
-        self.assertTrue(desk.mic_setup.get_mapped())
+        windows = desk.mic_setups
+        self.assertFalse(any(w.get_visible() for w in windows))
+        for lane, name in enumerate(("Red", "Gold", "Green", "Blue")):
+            desk.midi_map.maps.controls[f"mic.{lane + 1}.setup"].w.clicked()
+            self.assertEqual([w.get_mapped() for w in windows], [i <= lane for i in range(4)])
+            self.assertEqual(windows[lane].get_title(), name + " mic")
+            self.assertIs(desk.cells[lane][2].get_toplevel(), windows[lane])
         return desk
 
     def assert_voices(self, desk, voices):
         self.assertEqual([strip["voice"] for strip in desk.strips], voices)
-        self.assertEqual([cell[2].get_label() for cell in desk.cells], [VOICES[v] for v in voices])
+        self.assertEqual([cell[2].get_label() for cell in desk.cells], [VOICE_OPTIONS[v] for v in voices])
 
     def vocal_widgets(self):
         def controls(root):
@@ -66,7 +70,7 @@ class VoiceState(unittest.TestCase):
                 for child in root.get_children():
                     yield from controls(child)
 
-        return {w.get_name(): w for w in controls(self.desk.mic_setup)}
+        return {w.get_name(): w for window in self.desk.mic_setups for w in controls(window)}
 
     def test_pitch_shift_is_local_to_the_mic_and_survives_relaunch(self):
         desk = self.desk
@@ -114,7 +118,6 @@ class VoiceState(unittest.TestCase):
         desk = self.desk
         controls = desk.midi_map.maps.controls
         engine = controls["mic.2.vocal_engine"].w
-        desk.rack_picker.set_active_id("1")
         self.assertEqual(engine.get_active_id(), "tunelet")
         self.assertTrue(engine.get_mapped())
         engine.set_active_id("rubberband")
@@ -122,7 +125,6 @@ class VoiceState(unittest.TestCase):
         desk.preset_controls[1].set_control("vocal_engine", "tunelet")
         self.assertEqual(engine.get_active_id(), "tunelet")
         desk.preset_controls[1].set_control("vocal_engine", "rubberband")
-        desk.rack_picker.set_active_id("0")
         choose(desk.cells[0][2], RUBBER_CHORD)
         self.assertEqual(desk.cells[0][2].get_label(), "Chord Tune (Rubber Band)")
         self.assertFalse(desk.vocal_engines[0].get_sensitive())
@@ -267,12 +269,26 @@ class VoiceState(unittest.TestCase):
         self.assertEqual(mode.get_label(), "Song")
         self.assertIn("Notes", mode.get_tooltip_text())
 
+    def test_release_reaches_zero_and_is_restored_independently_on_four_mics(self):
+        from performance_controls import CONTROLS
+        expected = [0, 1, 5, 300]
+        for lane, ms in enumerate(expected):
+            choose(self.desk.cells[lane][2], 1 if lane % 2 else VOCODER_HOLD)
+            dial = self.desk.vocoder_panels[lane].controls[3]
+            self.assertTrue(dial.get_mapped())
+            self.assertEqual(dial.get_adjustment().get_lower(), 0)
+            self.assertEqual(CONTROLS[f"mic.{lane+1}.vocoder.3"][1:3], (0,300))
+            dial.set_value(ms)
+        self.desk.window.destroy()
+        restored = self.open_desk()
+        self.assertEqual([p.controls[3].get_value() for p in restored.vocoder_panels], expected)
+        self.assertEqual([s["vocoder"][3] for s in restored.strips], expected)
+
     def test_clear_and_hold_expose_the_live_controls_on_the_selected_pane(self):
         d = self.desk
-        d.rack_picker.set_active(1)
         choose(d.cells[1][2], 1)
         panel = d.vocoder_panels[1]
-        self.assertIs(panel.get_toplevel(), d.mic_setup)
+        self.assertIs(panel.get_toplevel(), d.mic_setups[1])
         self.assertTrue(panel.preset.get_mapped())
         self.assertTrue(panel.reset.get_mapped())
         self.assertTrue(panel.width.get_mapped())
@@ -303,6 +319,7 @@ class VoiceState(unittest.TestCase):
         self.assertTrue(d.tal_panels[1].get_mapped())
         self.assertEqual(panel.labels[0].get_text(), "Wet level")
         self.assertTrue(panel.source.get_mapped())
+        self.assertFalse(panel.voicing.get_mapped())
         self.assertEqual(panel.source.get_value(), 0)
         panel.source.set_value(63)
         self.assertEqual(d.strips[0]["tal_source_level"], 0)
@@ -310,29 +327,33 @@ class VoiceState(unittest.TestCase):
         self.assertEqual(d.preset_controls[1].scope.get_active_id(), "tal_source_level")
         d.preset_controls[1].get_popover().popdown()
         self.assertFalse(panel.controls[1].get_mapped())
-        self.assertTrue(panel.controls[5].get_mapped())
+        self.assertFalse(panel.controls[5].get_mapped())
         choose(d.cells[1][2], VOCODER_HOLD)
         self.assertFalse(panel.source.get_mapped())
         self.assertTrue(panel.controls[1].get_mapped())
         self.assertEqual(panel.labels[0].get_text(), "Dry / Wet")
         self.assertFalse(d.tal_panels[1].get_mapped())
         self.assertEqual(panel.controls[0].get_value(), 82)
-        d.rack_picker.set_active(0)
         choose(d.cells[0][2], CHORD_TUNE)
         harmony = d.vocoder_panels[0]
         harmony.menu.get_popover().popup()
         self.assertEqual(harmony.labels[0].get_text(), "Harmony level")
+        self.assertTrue(harmony.voicing.get_mapped())
+        self.assertFalse(harmony.controls[6].get_mapped())
+        self.assertEqual(harmony.voicing.get_active_text(), "Score harmony")
+        harmony.voicing.set_active_id("1")
+        self.assertEqual(harmony.controls[6].get_active_id(), "0")
         self.assertFalse(harmony.controls[1].get_mapped())
         self.assertFalse(harmony.controls[7].get_mapped())
         harmony.menu.get_popover().popdown()
         choose(d.cells[2][2], TAL_VOCODER)
         choose(d.cells[3][2], TUNELET)
+        d.vocoder_panels[3].voicing.set_active_id("3")
         d.window.destroy()
 
         restored = self.open_desk()
         self.assertEqual([cell[2].get_label() for cell in restored.cells],
                          ["Chord Tune (Chorale VST3)", "Vocoder Hold", "TAL Vocoder", "Chord Tune (Tunelet)"])
-        restored.rack_picker.set_active(1)
         panel = restored.vocoder_panels[1]
         self.assertTrue(panel.controls[0].get_mapped())
         self.assertEqual(panel.preset.get_active_id(), "Custom")
@@ -340,6 +361,8 @@ class VoiceState(unittest.TestCase):
         self.assertEqual(panel.controls[7].get_value(), 0)
         self.assertEqual(panel.controls[6].get_active_id(), "-1")
         self.assertEqual(panel.width.get_value(), 34)
+        self.assertEqual(restored.vocoder_panels[0].voicing.get_active_text(), "Speech range")
+        self.assertEqual(restored.vocoder_panels[3].voicing.get_active_text(), "Near singer")
         self.assertEqual(restored.strips[0]["lead"], 70)
         self.assertEqual(restored.strips[1]["lead"], 42)
         panel.preset.set_active_id("Smooth vowels")
@@ -363,29 +386,90 @@ class VoiceState(unittest.TestCase):
         self.assertTrue(menu.get_mapped())
         by_name = {p.name.decode(): i for i, p in enumerate(menu.params)}
         self.assertEqual(len(menu.midi), 16*130)
-        self.assertEqual(set(menu.sliders) | set(menu.midi.values()), set(range(len(menu.params))))
-        self.assertEqual(len(menu.params)-len(menu.midi), 38)
+        fixed = {by_name["inputmode"], by_name["sidechain"]}
+        self.assertEqual(set(menu.sliders) | set(menu.midi.values()), set(range(len(menu.params))) - fixed)
+        self.assertEqual(len(menu.params)-len(menu.midi)-len(fixed), 36)
+        for index in fixed:
+            param = menu.params[index]
+            self.assertTrue(param.flags & 2)
+            self.assertEqual(param.initial, 0)
+            self.assertNotIn(f"tal.{param.id}", d.preset_controls[0].bindings)
         for band in range(11):
             i = by_name[f"vocoderband{band:02}"]
             self.assertEqual(menu.sliders[i].get_accessible().get_name(), f"Band {band+1}")
         volume = by_name["volume"]
         self.assertIsInstance(menu.sliders[volume], Dial)
         self.assertTrue(menu.sliders[volume].get_mapped())
-        route = by_name["inputmode"]
+        saw = by_name["sawvolume"]
+        transpose = menu.sliders[by_name["osctranspose"]]
+        self.assertEqual(transpose.value_text(transpose.get_value()), "Score")
+        self.assertEqual(transpose.value_text(2/3), "+1 oct")
+        voices = menu.sliders[by_name["polymode"]]
+        self.assertEqual(voices.value_text(voices.get_value()), "Poly")
+        self.assertEqual(voices.value_text(0), "Mono")
         menu.sliders[volume].set_value(.23)
-        menu.sliders[route].set_active(0)
+        menu.sliders[saw].set_value(.55)
         self.assertEqual(d.strips[1]["tal_params"], {})
+        legacy = {str(menu.params[by_name["inputmode"]].id): 2/3,
+                  str(menu.params[by_name["sidechain"]].id): 1}
+        d.strips[0]["tal_params"].update(legacy)
+        d.save()
         d.window.destroy()
         restored = self.open_desk()
         menu = restored.tal_panels[0]
         self.assertTrue(menu.get_mapped())
         self.assertAlmostEqual(menu.sliders[volume].get_value(), .23, places=3)
-        self.assertEqual(menu.sliders[route].get_active(), 0)
+        self.assertAlmostEqual(menu.sliders[saw].get_value(), .55, places=3)
+        self.assertFalse(legacy.keys() & menu.saved.keys())
+        menu.restore({**legacy, str(menu.params[saw].id): .4})
+        self.assertAlmostEqual(menu.sliders[saw].get_value(), .4)
+        self.assertFalse(legacy.keys() & menu.saved.keys())
         menu.reset()
         self.assertEqual(restored.strips[0]["tal_params"], {})
-        self.assertEqual(menu.sliders[route].get_active(), 2)
+        self.assertAlmostEqual(menu.sliders[saw].get_value(), .9)
         choose(restored.cells[0][2], CHORD_TUNE)
         self.assertFalse(menu.get_visible())
+
+    def test_two_midi_axes_shape_five_tal_controls_across_tabs(self):
+        d = self.desk
+        choose(d.cells[0][2], TAL_VOCODER)
+        panel, voice = d.tal_panels[0], d.vocoder_panels[0]
+        maps = d.midi_map.maps
+        dials = {p.name: panel.sliders[i] for i, p in enumerate(panel.params) if i in panel.sliders}
+        targets = ((dials[b"pulsevolume"], 11, 0, 60), (dials[b"noisevolume"], 11, 0, 38),
+                   (dials[b"harmonics"], 11, 0, 35), (voice.source, 12, 0, 70),
+                   (voice.controls[0], 12, 100, 22))
+        maps.mode(True)
+        for dial, cc, low, high in targets:
+            key = dial.get_name()
+            self.assertIn(key, maps.controls)
+            d.midi_map.select(key)
+            self.assertEqual(maps.event(decode("Pad", 0xb0, cc, 127), 0), key)
+            d.midi_map.show_options()
+            d.midi_map.low.set_value(low)
+            d.midi_map.high.set_value(high)
+        maps.mode(False)
+        for now, (x, y) in enumerate(((127, 0), (64, 64), (0, 127))):
+            maps.event(decode("Pad", 0xb0, 11, x), now)
+            maps.event(decode("Pad", 0xb0, 12, y), now)
+            maps.advance(now + .03)
+            for dial, cc, low, high in targets:
+                expected = low + (high-low)*(x if cc == 11 else y)/127
+                self.assertAlmostEqual(dial.get_value()/dial.get_adjustment().get_upper(),
+                                       expected/100, delta=.005)
+            self.assertAlmostEqual(dials[b"sawvolume"].get_value(), .9)
+            self.assertEqual(d.strips[1]["tal_params"], {})
+            edge, singer, custom = panel.pad.position()
+            self.assertAlmostEqual(edge, x/127, delta=.002)
+            self.assertAlmostEqual(singer, y/127, delta=.008)
+            self.assertFalse(custom)
+        dials[b"pulsevolume"].set_value(.9)
+        self.assertTrue(panel.pad.position()[2])
+        choose(d.cells[0][2], VOCODER_HOLD)
+        self.assertFalse(panel.pad.get_mapped())
+        choose(d.cells[0][2], TAL_VOCODER)
+        self.assertTrue(panel.pad.get_mapped())
+        self.assertAlmostEqual(dials[b"pulsevolume"].get_value(), .9)
 
     def test_pane_and_local_presets_recall_across_mics_and_relaunch(self):
         d = self.desk
@@ -398,6 +482,7 @@ class VoiceState(unittest.TestCase):
         self.assertTrue(midi.get_mapped())
         self.assertEqual(midi.get_active_id(), "all")
         midi.set_active_id("focus")
+        source.bindings["midi_hold"][3](True)
         choose(d.cells[0][2], TAL_VOCODER)
         tal = d.tal_panels[0]
         volume = next(i for i, p in enumerate(tal.params) if p.name == b"volume")
@@ -418,6 +503,7 @@ class VoiceState(unittest.TestCase):
         self.assertEqual(d.strips[1]["lyrics"], "words")
         self.assertEqual(d.strips[1]["voice"], TAL_VOCODER)
         self.assertEqual(d.strips[1]["midi_version"], "focus")
+        self.assertTrue(dest.bindings["midi_hold"][2]())
         self.assertEqual(d.midi_controls[1].get_active_id(), "all")
         target = d.tal_panels[1]
         self.assertAlmostEqual(target.sliders[volume].get_value(), .357)
@@ -433,6 +519,7 @@ class VoiceState(unittest.TestCase):
         fresh = self.open_desk()
         self.assertIn("Wide robot", fresh.session["presets"]["pane"])
         self.assertEqual(fresh.strips[0]["midi_version"], "focus")
+        self.assertTrue(fresh.preset_controls[0].bindings["midi_hold"][2]())
         choose(fresh.cells[0][2], VOCODER_HOLD)
         self.assertFalse(fresh.tal_panels[0].get_visible())
         self.assertTrue(fresh.midi_controls[0].get_visible())
@@ -449,6 +536,113 @@ class VoiceState(unittest.TestCase):
         self.assertEqual(restored[1]["vocoder"], [100,100,15,300,0,55,0,100])
         self.assertEqual(restored[2]["vocoder"], [86,60,8,45,2,65,-1,100])
 
+    def test_scored_playlist_uses_tal_and_remembers_choices_without_changing_the_room(self):
+        d = self.desk
+        def play(d, key):
+            d.load_playlist_item(dict(song=key, targets={}), False)
+            d.install()
+        play(d, "notes")
+        self.assert_voices(d, [TAL_VOCODER]*3 + [0])
+        self.assertEqual([(s["vocoder"][0], s["tal_source_level"]) for s in d.strips],
+                         [(73,24), (71,26), (74,23), (100,0)])
+        d.vocoder_panels[0].source.set_value(9)
+        choose(d.cells[1][2], 0)
+        green = d.tal_panels[2]
+        chorus = next(i for i,p in enumerate(green.params) if p.name == b"chorus")
+        green.apply_parameter(chorus, .36)
+        d.configure()
+        self.assert_voices(d, [TAL_VOCODER, 0, TAL_VOCODER, 0])
+        play(d, "words")
+        self.assert_voices(d, [0]*4)
+        self.assertEqual(d.strips[0]["tal_source_level"], 0)
+        self.assertEqual(green.saved, {})
+        play(d, "notes")
+        self.assert_voices(d, [TAL_VOCODER, 0, TAL_VOCODER, 0])
+        self.assertEqual(d.strips[0]["tal_source_level"], 9)
+        self.assertAlmostEqual(green.value(chorus), .36)
+        d.window.destroy()
+        fresh = self.open_desk()
+        self.assert_voices(fresh, [0]*4)
+        play(fresh, "notes")
+        self.assert_voices(fresh, [TAL_VOCODER, 0, TAL_VOCODER, 0])
+        self.assertEqual(fresh.strips[0]["tal_source_level"], 9)
+        self.assertAlmostEqual(fresh.tal_panels[2].value(chorus), .36)
+
+    def test_explicit_save_cancels_pending_tal_capture_before_relaunch(self):
+        from gi.repository import GLib
+        d = self.desk
+        d.load_playlist_item(dict(song="notes", targets={}), False)
+        d.install()
+        self.assertIn(1, d.scored_mics)
+        d.test.levels[1].set_value(40)
+        context = GLib.MainContext.default()
+        pending = d.dirty
+        self.assertIsNotNone(context.find_source_by_id(pending))
+        d.flush()
+        self.assertIsNone(context.find_source_by_id(pending))
+        d.vocoder_panels[1].source.set_value(12)
+        pending = d.dirty
+        self.assertIsNotNone(context.find_source_by_id(pending))
+        d.window.destroy()
+        self.assertIsNone(context.find_source_by_id(pending))
+        fresh = self.open_desk()
+        self.assertEqual(fresh.test.levels[1].get_value(), 40)
+        fresh.load_playlist_item(dict(song="notes", targets={}), False)
+        self.assertEqual(fresh.strips[1]["tal_source_level"], 12)
+
+    def test_direct_voice_pick_does_not_overwrite_the_playlist_sound(self):
+        d = self.desk
+        item = dict(song="notes", targets={})
+        d.load_playlist_item(item, False)
+        d.vocoder_panels[0].source.set_value(13)
+        d.load_playlist_item(None, False)
+        d.cells[0][1].assign("notes")
+        choose(d.cells[0][2], 0)
+        d.flush()
+        self.assertEqual(d.strips[0]["voice"], 0)
+        d.load_playlist_item(item, False)
+        self.assertEqual(d.strips[0]["voice"], TAL_VOCODER)
+        self.assertEqual(d.strips[0]["tal_source_level"], 13)
+        d.load_playlist_item(None, False)
+        self.assertEqual(d.strips[0]["voice"], 0)
+
+    def test_ordinary_mic_requires_tal_and_playable_notes(self):
+        d = self.desk
+        d.cells[0][1].assign("words")
+        self.assert_voices(d, [0]*4)
+        call = d.audio.call
+        for missing in ("tal_ready", "export_notes"):
+            with patch.object(d.audio, "call", side_effect=lambda k,*a: 0 if k==missing else call(k,*a)):
+                d.cells[0][1].assign("notes")
+                self.assert_voices(d, [0]*4)
+                self.assertEqual(d.strips[0]["tal_params"], {})
+        d.configure()
+        self.assert_voices(d, [TAL_VOCODER, 0, 0, 0])
+        d.cells[0][1].assign("words")
+        self.assert_voices(d, [0]*4)
+
+    def test_borrowed_score_keeps_its_own_mix_and_native_voice_during_tal_outage(self):
+        d = self.desk
+        plain = dict(song="words", targets={})
+        d.load_playlist_item(plain, False)
+        d.cells[0][1].assign("notes")
+        d.vocoder_panels[0].source.set_value(9)
+        choose(d.cells[0][2], 1)
+        patch_values = dict(d.tal_panels[0].saved)
+        d.window.destroy()
+        fresh = self.open_desk()
+        fresh.load_playlist_item(plain, False)
+        self.assertEqual(fresh.strips[0]["tal_source_level"], 0)
+        call = fresh.audio.call
+        with patch.object(fresh.audio, "call", side_effect=lambda k,*a: 0 if k=="tal_ready" else call(k,*a)):
+            fresh.cells[0][1].assign("notes")
+            self.assertEqual(fresh.strips[0]["voice"], 1)
+            fresh.cells[0][1].assign("words")
+        self.assertEqual(fresh.strips[0]["tal_source_level"], 0)
+        fresh.cells[0][1].assign("notes")
+        self.assertEqual(fresh.strips[0]["tal_source_level"], 9)
+        self.assertEqual(fresh.tal_panels[0].saved, patch_values)
+
     def test_picker_changes_only_one_voice_with_a_score_and_linked_mics(self):
         d = self.desk
         d.cells[0][1].assign("notes")
@@ -457,10 +651,11 @@ class VoiceState(unittest.TestCase):
         d.set_song_assignment(2, "anchor", "mic:1")
         d.configure()
         controls = deepcopy(d.strips)
-        expected = [0] * 4
+        expected = [TAL_VOCODER]*3 + [0]
+        self.assert_voices(d, expected)
         # Include repeated selections and both directions of the reported transition.
         for lane, voice in [(1, 1), (1, 3), (0, 1), (2, 2), (1, 3), (1, 1), (0, 0), (1, 0)]:
-            with self.subTest(lane=lane, voice=VOICES[voice]):
+            with self.subTest(lane=lane, voice=VOICE_OPTIONS[voice]):
                 choose(d.cells[lane][2], voice)
                 expected[lane] = voice
                 self.assert_voices(d, expected)

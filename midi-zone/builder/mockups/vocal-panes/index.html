@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="theme-color" content="#101e19" />
+  <link rel="icon" href="data:," />
+  <title>Vocal panes · Song builder</title>
+  <link rel="stylesheet" href="panes.css" />
+  <body>
+    <header class="mast">
+      <div class="brand">
+        <i class="mark" aria-hidden="true"><b></b><b></b><b></b><b></b></i>MIDI Zone <span>/</span>
+        <span>Song builder</span>
+      </div>
+      <span class="prototype">Interactive mockup</span>
+    </header>
+    <main>
+      <h1>Vocal panes</h1>
+      <div class="songbar">
+        <label>Lead song<select id="song"></select></label
+        ><label>Version<select id="version"></select></label>
+      </div>
+      <div class="workspace">
+        <section class="preview" aria-labelledby="preview-title">
+          <div class="heading">
+            <h2 id="preview-title">Audience preview</h2>
+            <button id="popout" class="text-btn">Open display ↗</button>
+          </div>
+          <div id="stage" aria-label="Singer display"></div>
+          <div class="transport">
+            <button id="play" aria-label="Play preview">▶ Play</button
+            ><input id="seek" type="range" min="0" step=".01" aria-label="Preview position" /><output
+              id="clock"
+            ></output>
+          </div>
+          <p id="media-note" class="hint"></p>
+        </section>
+        <section class="config" aria-labelledby="layout-title">
+          <div class="heading"><h2 id="layout-title">Version layout</h2></div>
+          <h3>Number of lead panes</h3>
+          <div id="counts" class="segments"></div>
+          <p class="summary" id="summary" aria-live="polite"></p>
+          <h3>Lead parts</h3>
+          <div id="matrix" aria-label="Assign a pane to each lyric colour"></div>
+          <p class="hint">Parts in the same pane share one lyric view.</p>
+          <div id="donor-section">
+            <h3>Accompaniment</h3>
+            <div id="donors"></div>
+          </div>
+          <form id="save">
+            <label>Version name<input id="name" required maxlength="64" autocomplete="off" /></label
+            ><button class="primary" type="submit">Save version</button>
+          </form>
+          <p id="status" class="hint" role="status"></p>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="panes.js"></script>
+  </body>
+</html>

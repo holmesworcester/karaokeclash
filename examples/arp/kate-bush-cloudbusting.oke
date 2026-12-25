@@ -1,0 +1,18 @@
+// Cloudbusting — Kate Bush
+list Arps
+  "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 3 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 4 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "acoustic guitar"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+A leads playlist-kate-bush-cloudbusting--1edc9ad6cb176e.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = +4 dB

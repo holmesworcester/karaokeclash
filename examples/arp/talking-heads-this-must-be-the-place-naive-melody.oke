@@ -1,0 +1,18 @@
+// This Must Be the Place (Naive Melody) — Talking Heads
+list Arps
+  "my milkshake" ... "to charge" in milkshake-e60cc3 every 4 bars
+  "work it harder" ... "makes us stronger" in studio-stronger-daft-punk-full-40a567 every 2 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+A leads playlist-talking-heads-this-must-be-the-place-naive-melody--f922318a8e00e5.full
+  meter = 4/4
+  drums = -10 dB
+  backing = full -16 dB
+  guide = -5 dB

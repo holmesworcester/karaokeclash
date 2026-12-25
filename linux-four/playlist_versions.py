@@ -1,10 +1,10 @@
 """The selected recording's takes, independent of the playing occurrence."""
-import json
 from pathlib import Path
 import sqlite3
 from gi.repository import Gtk, Pango
 from song_builder_store import VersionStore, database_path
 from song_builder_audio import saved_lead_words
+from song_builder_desk import version_bpm
 
 
 class VersionPane(Gtk.Box):
@@ -45,11 +45,10 @@ class VersionPane(Gtk.Box):
         self.pack_start(scroll, True, True, 0)
         self.revision = None
         self.by_song = {}
+        self.details = {}
 
-    def catalog(self, zone, songs):
-        path = Path(zone.site) / "library.json"
-        catalog = json.loads(path.read_bytes()) if path.is_file() else []
-        self.recordings = {r["key"]: r["id"] for r in catalog}
+    def catalog(self, recordings, songs):
+        self.recordings = recordings
         self.installed = {self.recordings.get(key, key) for key in songs}
         self.update()
 
@@ -67,15 +66,16 @@ class VersionPane(Gtk.Box):
         revision = (path, stamp(path), stamp(Path(str(path) + "-wal")), self.installed)
         if revision == self.revision:
             return False
-        versions, missing = {}, {}
+        versions, missing, details = {}, {}, {}
         if revision[1]:
             try:
-                versions, missing = VersionStore(path, read_only=True).performance_catalog(self.installed)
+                versions, missing = VersionStore(path, read_only=True).performance_catalog(self.installed, details=details)
             except sqlite3.Error as exc:
                 self.desk.info = f"Song versions unavailable · {exc}"
                 return False
         extra = {
             song: dict(title=snap["title"], artist=snap.get("artist", ""),
+                       bpm=version_bpm(snap.get("bars", [])),
                        words=" ".join(w["text"] for w in saved_lead_words(snap)),
                        available=("guide" in snap.get("_media", {}), bool(snap.get("voices") or snap.get("parts")),
                                   bool(snap.get("sections"))))
@@ -83,6 +83,7 @@ class VersionPane(Gtk.Box):
         }
         changed = versions != self.by_song or extra != self.extra
         self.by_song, self.extra, self.revision = versions, extra, revision
+        self.details = details
         return changed
 
     def options(self, key):

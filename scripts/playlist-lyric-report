@@ -17,6 +17,7 @@ def clock(ms):
 def render(root):
     recordings = []
     counts = Counter()
+    unsynced = {}
     for path in root.glob("*/source.json"):
         source = json.loads(path.read_text())
         if source["manifest"].get("supplemental"):
@@ -34,6 +35,7 @@ def render(root):
         counts["edits"] += len(changes)
         counts["reference"] += bool(report["reference"])
         counts["labeled"] += bool(regions)
+        counts["aligned"] += bool(report.get("publishedAlignment"))
         differences = "".join(f"<li>{clock(e['startMs'])} &nbsp; {escape(e['heard'])} → "
                               f"<strong>{escape(e['published'])}</strong></li>" for e in changes)
         sections = "".join(f"<li>{clock(r['startMs'])}–{clock(r['endMs'])} &nbsp; "
@@ -44,10 +46,29 @@ def render(root):
             body += f"<p>Lyric source &nbsp; {escape(report['reference'])}</p>"
         elif not changes and not regions:
             body += f"<p>{escape(report['sectionLookup'])}</p>"
+        if report.get("instrumentalCatalog"):
+            body += f"<p>Catalog lists an instrumental at {escape(report['instrumentalCatalog'])}.</p>"
+        candidate = report.get("catalogWords")
+        if candidate and not candidate["verified"]:
+            body += f"<p>Published sheet awaiting recording match &nbsp; {escape(candidate['source'])}</p>"
         if "publishedAlignment" in report:
             clock_info = report["publishedAlignment"]
             body += (f"<p>{clock_info['alignedWords']} words aligned to the isolated vocal using "
                      f"{escape(clock_info['source'])}, {clock(clock_info['startMs'])}–{clock(clock_info['endMs'])}.</p>")
+        decision = path.with_name("published-clock-review.json")
+        if decision.is_file() and "publishedAlignment" not in report:
+            state = json.loads(decision.read_text())
+            body += f"<p>Synced edition check &nbsp; {escape(state['status'])}</p>"
+            if state["status"] == "no corroborated synced edition":
+                if report.get("referenceWords"):
+                    label = "Word reference in the import"
+                elif report.get("instrumentalCatalog"):
+                    label = "Cataloged as instrumental"
+                elif candidate:
+                    label = "Published words awaiting a recording match"
+                else:
+                    label = "No published words retrieved"
+                unsynced.setdefault(label, []).append(title)
         if sections:
             body += f"<h3>Sections</h3><ul>{sections}</ul>"
         if differences:
@@ -59,7 +80,20 @@ def render(root):
             "summary{cursor:pointer;padding:.4rem 0}li{margin:.25rem 0}</style><h1>Playlist lyric review</h1>"
             f"<p>{counts['processed']} of {counts['playlist']} recordings checked. "
             f"{counts['reference']} have a lyric reference. {counts['edits']} word corrections across {counts['corrected']} recordings. "
-            f"{counts['labeled']} recordings have sections located from a labeled lyric sheet.</p>"
+            f"{counts['labeled']} recordings have sections located from a labeled lyric sheet. "
+            f"{counts['aligned']} recognition transcripts have a recovered published word clock.</p>"
+            "<details><summary>How the scripts check each recording</summary><ol>"
+            "<li>Compare independent vocal recognition with published words from the same song.</li>"
+            "<li>Locate labeled verses and choruses by matching their words to the recording, including repeats.</li>"
+            "<li>Compare synced editions with the artist, title, duration and recognized words. Align a supported "
+            "edition to the isolated vocal and check word agreement in all four quarters before publishing it.</li>"
+            "</ol><p>New imports run these steps automatically. <code>mise run backfill-playlist-lyrics</code> "
+            "runs the same checks on the existing playlist and updates this page.</p></details>"
+            + "<h2>Recordings awaiting a synced edition</h2>"
+            + "".join(f"<details><summary>{label} ({len(items)})</summary><ul>"
+                      + "".join(f"<li>{name}</li>" for name in sorted(items)) + "</ul></details>"
+                      for label, items in sorted(unsynced.items()))
+            + "<h2>Individual recording checks</h2>"
             + "".join(f"<details><summary>{title}</summary>{body}</details>" for title,body in sorted(recordings))
             + "</html>")
 
