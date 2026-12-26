@@ -1,5 +1,34 @@
 // Heartbeats (Live) — The Knife
-// One synth, transcribed under two names. Both together keep the riff unbroken.
+// One synth, transcribed under two names. The chart joins both and fills gaps
+// from the nearest half bar that plays the same notes.
+arp = chart "heartbeats-live-arp"
+
+sound ArpTal
+  voice = tal
+  tal.carrier = 74.3%
+  tal.release = 35.0%
+  tal.ess = 85.9%
+  tal.harmonics = 21.1%
+  tal.mod = 48.6%
+  tal.noise = 22.9%
+  tal.sync = on
+  tal.pulse = 36.1%
+  tal.saw_fine = +1.000
+  tal.saw_tune = 45.7%
+  tal.saw = 57.8%
+  tal.eq[1] = +0.186
+  tal.eq[2] = -0.386
+  tal.eq[3] = +0.100
+  tal.eq[6] = +0.272
+  tal.eq[8] = +1.000
+  tal.eq[9] = +1.000
+  tal.eq[10] = +1.000
+  tal.eq[11] = +1.000
+  tal.output = 47.1%
+  tal.wet = 73%
+  tal.source = 100%
+  width = 54%
+
 list Arps
   "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
   "my milkshake" ... "to charge" in milkshake-e60cc3 every 3 bars
@@ -7,9 +36,12 @@ list Arps
 ? Chant = Arps
 
 B loops $Chant
-  carrier = "synth lead" + "electric piano"
+  carrier = arp
   align downbeat
   overflow = fit_period
+  // Short bright notes, like the song's own arp.
+  elide = 50%
+  sound = ArpTal
   wet = 100%
 
 A leads playlist-the-knife-heartbeats-live--376e3f26ab765b.full
