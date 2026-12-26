@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Back up hand-made karaoke work to a private git repository on both drives.
+
+The repository lives on the system drive and is mirrored to /mnt/storage.
+Audio, video, models and other large files stay out. See BACKUP.md.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+
+LIMIT = 20 * 1024 * 1024
+KINDS = ("json", "jsonl", "oke", "sound", "chant", "md", "txt", "csv", "tsv", "lrc",
+         "mid", "py", "sh", "yaml", "yml", "toml", "sqlite3")
+SKIP = ("venv/", "env/", "gpu/", "cache/", "node_modules/", "__pycache__/", "site-packages/", ".git/")
+# Folders under the data folder that hold hand-made records.
+DATA = ("Karaoke/Arrangements", "Karaoke/Chants", "Karaoke/Sounds", "Karaoke/Scores",
+        "Karaoke/History", "Karaoke/Songs", "private/playlist-extraction/parts",
+        "private/midi-zone/reviews", "private/midi-zone/references", "private/recording-timing",
+        "private/backing-midi", "private/distinct-vocals", "private/doin-it-right", "tracks")
+TABLES = ("versions", "sources", "favorites", "lyric_reviews", "fun_ratings")
+
+
+def setting(name, default):
+    return Path(os.environ.get(name, default))
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                          capture_output=True, text=True).stdout
+
+
+def rsync(source, dest, *, limit=True):
+    dest.mkdir(parents=True, exist_ok=True)
+    rules = [f"--exclude={name}" for name in SKIP] + ["--include=*/"]
+    rules += [f"--include=*.{kind}" for kind in KINDS] + ["--exclude=*"]
+    size = [f"--max-size={LIMIT}"] if limit else []
+    subprocess.run(["rsync", "-rt", "--delete", "--delete-excluded", "--prune-empty-dirs",
+                    *size, *rules, f"{source}/", f"{dest}/"], check=True)
+
+
+def export_versions(database, dest):
+    """Saved versions as text plus content-addressed snapshots. Audio blobs stay out."""
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "snapshots").mkdir(exist_ok=True)
+    db = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=60)
+    try:
+        db.execute("BEGIN")
+        present = {row[0] for row in db.execute("select name from sqlite_master where type='table'")}
+        for table in TABLES:
+            if table not in present:
+                continue
+            cursor = db.execute(f"select * from {table} order by rowid")
+            names = [column[0] for column in cursor.description]
+            with open(dest / f"{table}.jsonl", "w", encoding="utf-8") as out:
+                for row in cursor:
+                    out.write(json.dumps(dict(zip(names, row)), ensure_ascii=False) + "\n")
+        for digest, data in db.execute("select hash, data from snapshots"):
+            path = dest / "snapshots" / digest
+            if not path.exists():
+                path.write_bytes(data)
+    finally:
+        db.close()
+
+
+def main():
+    data = setting("KARAOKE_DATA", "/mnt/storage/holmes-karaoke")
+    checkout = setting("KARAOKE_CHECKOUT", "/mnt/storage/holmes-wt/karaokeclash")
+    config = setting("KARAOKE_CONFIG", str(Path.home() / ".config/karaoke-playground-four"))
+    repo = setting("KARAOKE_BACKUP", str(Path.home() / "karaoke-backup"))
+    mirror = setting("KARAOKE_BACKUP_MIRROR", "/mnt/storage/holmes-backup/karaoke-backup.git")
+    # A hook passes its own repository in GIT_*; every git call here names its own.
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        del os.environ[name]
+    # An unmounted or damaged source must never be recorded as a deletion.
+    for required in (data / "Karaoke/Arrangements", checkout / "linux-four", config):
+        if not required.is_dir() or not any(required.iterdir()):
+            sys.exit(f"Backup stopped: {required} is missing or empty")
+
+    repo.mkdir(parents=True, exist_ok=True)
+    repo.chmod(0o700)
+    with open(repo.parent / f".{repo.name}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (repo / ".git").is_dir():
+            git(repo, "init", "-q", "-b", "main")
+        for folder in DATA:
+            if (data / folder).is_dir():
+                rsync(data / folder, repo / "data" / folder)
+            else:
+                shutil.rmtree(repo / "data" / folder, ignore_errors=True)
+        if (data / "Karaoke/Mixes.json").is_file():
+            shutil.copy2(data / "Karaoke/Mixes.json", repo / "data/Karaoke/Mixes.json")
+        # Private files that the code repository ignores.
+        rsync(checkout / "linux-four", repo / "checkout/linux-four")
+        rsync(config, repo / "config", limit=False)
+        database = data / "private/song-builder/versions.sqlite3"
+        if database.is_file():
+            export_versions(database, repo / "versions")
+
+        git(repo, "add", "-A", "-f")
+        if git(repo, "status", "--porcelain"):
+            git(repo, "-c", "user.name=karaoke-backup", "-c", "user.email=backup@localhost",
+                "commit", "-q", "-m", "Back up hand-made work")
+        # Every local branch of the code, including work that is not on GitHub.
+        if (checkout / ".git").exists():
+            git(repo, "fetch", "-q", "--no-tags", str(checkout), "+refs/heads/*:refs/heads/code/*")
+        if not mirror.exists():
+            mirror.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(mirror)], check=True)
+            mirror.chmod(0o700)
+        git(repo, "push", "-q", str(mirror), "+refs/heads/*:refs/heads/*")
+        print(f"Backed up to {repo} and {mirror}")
+
+
+if __name__ == "__main__":
+    main()

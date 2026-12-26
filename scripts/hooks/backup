@@ -1,0 +1,14 @@
+#!/bin/sh
+# Installed as post-commit and post-merge: back up hand-made work after code is checked in.
+log="${XDG_STATE_HOME:-$HOME/.local/state}/karaoke-backup.log"
+mkdir -p "$(dirname "$log")"
+if tail -n 1 "$log" 2>/dev/null | grep -q '^FAILED'; then
+    echo "WARNING: the last karaoke backup failed, see $log" >&2
+fi
+script=/mnt/storage/holmes-wt/karaokeclash/scripts/backup-handmade
+# Run in the background so a commit never waits for the copy.
+(
+    unset $(git rev-parse --local-env-vars)
+    if "$script" >"$log.run" 2>&1; then cat "$log.run" >>"$log"
+    else { cat "$log.run"; echo "FAILED $(date -Is)"; } >>"$log"; fi
+) >/dev/null 2>&1 </dev/null &

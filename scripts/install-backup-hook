@@ -1,0 +1,13 @@
+#!/bin/sh
+# Back up hand-made work after every commit or merge in any worktree of this clone.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+hooks=$(cd "$root" && cd "$(git rev-parse --git-common-dir)" && pwd)/hooks
+for name in post-commit post-merge; do
+    if [ -e "$hooks/$name" ] && ! cmp -s "$root/scripts/hooks/backup" "$hooks/$name"; then
+        echo "Keep the existing $hooks/$name and add the backup to it by hand" >&2
+        exit 1
+    fi
+    install -m 755 "$root/scripts/hooks/backup" "$hooks/$name"
+done
+echo "Installed post-commit and post-merge backup hooks in $hooks"
