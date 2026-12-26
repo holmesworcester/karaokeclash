@@ -459,6 +459,51 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(desk.songs["blue"]["title"], "Blue Monday")
         self.assertFalse(desk.playlist.entries)
 
+    def test_a_song_pasted_over_a_recording_does_not_keep_the_old_title(self):
+        import oke
+        desk, state = self._make_desk()
+        desk.set_screen("compose")
+        comp = desk.compose_view
+        pasted = "A leads BlueMonday.full\n  drums = -10 dB\n"
+
+        def paste(typed=None, text=pasted):
+            """Open the original of Doin' It Right, then replace its text."""
+            desk.playlist.clear()
+            comp.open_entry("doin")
+            pump(0.05)
+            self.assertEqual(comp.piece_name.get_text(), "Doin’ It Right")
+            if typed:
+                comp.piece_name.set_text(typed)
+            comp.editor.get_buffer().set_text(text)
+
+        def play():
+            with patch.object(oke, "save_text", return_value=dict(song="blue", id="take")) as render, \
+                    patch.object(desk.playlist, "perform") as perform:
+                comp._loaded_text = None
+                comp.play_edits()
+                end = time.monotonic() + 5
+                while not perform.called and time.monotonic() < end:
+                    pump(0.01)
+            self.assertTrue(render.called)
+            return perform.call_args.args[2:4]
+
+        paste()
+        self.assertEqual(play(), (None, "Blue Monday"))
+        paste(typed="Friday mix")
+        self.assertEqual(play(), (None, "Friday mix"))
+
+        # Saving first must not file one song under the other's name either.
+        paste()
+        comp._save_piece()
+        self.assertEqual(comp.piece_name.get_text(), "Blue Monday")
+        self.assertEqual((state.parent / "pieces/blue-monday.oke").read_text(), pasted)
+        # A mix of the same recording keeps the recording's title.
+        mix = "A leads DoinItRight.full\n  drums = -10 dB\n"
+        paste(text=mix)
+        comp._save_piece()
+        self.assertEqual(comp.piece_name.get_text(), "Doin’ It Right")
+        self.assertEqual(len(comp.catalog.works), 2)
+
     def test_originals_and_arrangements_preview_independently_and_play_exact_selection(self):
         from song_builder_desk_native_test import database
         from oke import parse
@@ -523,6 +568,12 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(desk.library.selected_key(), chosen)
         self.assertEqual(comp.editor_text(), "A leads BlueMonday.full\n")
         comp.search.emit("activate")
+        # Activating a second entry from the library queues it NEXT without interrupting the playing song.
+        self.assertEqual(len(desk.playlist.entries), 2)
+        self.assertEqual(desk.playlist.current["version"], "")
+        self.assertEqual(desk.playlist.entries[1]["version"], works["Midnight"]["id"])
+        # Activating that playlist row plays the exact arrangement.
+        comp.activate_entry(desk.playlist.entries[1]["id"])
         until = time.monotonic() + 8
         while desk.preparing_version and time.monotonic() < until:
             pump()
@@ -973,6 +1024,155 @@ class DeskChainsAndCompose(unittest.TestCase):
         entry = scanned["oke:Blue Monday — Mix.oke"]
         self.assertEqual(entry["version"], "ver-123")
         self.assertNotIn("error", entry)
+
+    def test_playlist_separate_arrangements_add_next_inline_edit_and_merge(self):
+        import oke
+        from oke_merge import merge_oke_texts
+
+        # 1. Pure .oke merging produces valid, parseable .oke without losing colliding layers.
+        orig_text = "A leads BlueMonday.full\n  drums = -9 dB\n"
+        arr_a = (
+            "status = star\n"
+            "tags = arp, 80s\n"
+            'B loops "buy it" in Technologic every 4 bars\n'
+            '  carrier = "synth lead"\n'
+            "  align downbeat\n\n"
+            "A leads SweetDreams.full\n"
+            "  drums = -10 dB\n"
+        )
+        arr_b = (
+            "status = star\n"
+            "tags = duet, 80s\n"
+            'B loops "my milkshake" in Milkshake every 4 bars\n'
+            '  carrier = "synth bass"\n\n'
+            'C + D sing "to the window" ... in GetLow\n'
+            '  carrier = "piano"\n\n'
+            "A leads DoinItRight.full\n"
+        )
+        # Original + Arrangement: puts arrangement's B loop onto BlueMonday's lead cleanly.
+        merged_mash = merge_oke_texts([("Blue Monday", orig_text), ("Sweet Dreams", arr_a)])
+        lead, charts, loops, _ = oke.parse(merged_mash)
+        self.assertEqual(lead, "BlueMonday")
+        self.assertEqual(len(loops), 1)
+        self.assertEqual(loops[0].mic, 1)
+        self.assertIn("// A leads SweetDreams.full", merged_mash)
+
+        # Two arrangements: deduplicates tags, combines non-colliding C+D with B, comments colliding B & A leads.
+        merged_two = merge_oke_texts([("Sweet Dreams", arr_a), ("Doin' It Right", arr_b)])
+        meta = oke.metadata(merged_two)
+        self.assertEqual(meta["tags"], ["arp", "80s", "duet"])
+        self.assertIsNone(meta["status"])
+        lead2, _, loops2, _ = oke.parse(merged_two)
+        self.assertEqual(lead2, "SweetDreams")
+        self.assertEqual([(lp.mic, lp.partner) for lp in loops2], [(1, 0), (2, 3)])
+        self.assertIn('// B loops "my milkshake" in Milkshake every 4 bars', merged_two)
+        self.assertIn("// A leads DoinItRight.full", merged_two)
+
+        # 2. Live GTK desk: double-click adds NEXT, arrangements stay separate, inline edit is scoped, merge is non-destructive.
+        desk, state = self._make_desk()
+        desk.session["oke_pieces"] = {
+            "oke:arp": dict(title="Arp mix", version=None, text=arr_a),
+            "oke:duet": dict(title="Duet mix", version=None, text=arr_b),
+        }
+        desk.refresh_song_browser()
+        desk.set_screen("compose")
+        comp = desk.compose_view
+        pump(0.08)
+
+        # First double-click/add on empty playlist starts playing Blue Monday immediately.
+        self.assertTrue(comp.add_next_entry("blue"))
+        pump(0.06)
+        self.assertEqual(len(desk.playlist.entries), 1)
+        first_id = desk.playlist.entries[0]["id"]
+        self.assertEqual(desk.playlist.current["id"], first_id)
+
+        # Playlist rows are collapsed by default (clean playlist view, no per-row play buttons or color dots).
+        self.assertTrue(comp.playlist_scroll.get_visible())
+        self.assertIsNone(comp._expanded_id)
+        self.assertFalse(comp.sel_bar.get_visible())
+
+        # Double-clicking two more entries from the library adds them NEXT in exact click order without interrupting song 1.
+        self.assertTrue(comp.add_next_entry("oke:arp"))
+        self.assertTrue(comp.add_next_entry("oke:duet"))
+        pump(0.06)
+        self.assertEqual(len(desk.playlist.entries), 3)
+        self.assertEqual(desk.playlist.current["id"], first_id)
+        self.assertEqual([e.get("piece") or e["song"] for e in desk.playlist.entries],
+                         ["blue", "oke:arp", "oke:duet"])
+
+        # Each playlist card has no per-track play button (only checkbox, disclosure chevron, and hover remove ×).
+        row0 = comp._row_widgets[first_id]["card"]
+        btn_names = [w.get_name() for w in walk(row0) if isinstance(w, Gtk.Button)]
+        self.assertEqual(btn_names, ["compose.playlist.check.0", "compose.playlist.expand.0", "compose.playlist.remove.0"])
+
+        # Expanding row 2 edits ONLY row 2 without mingling with row 1's .oke text.
+        arp_id = desk.playlist.entries[1]["id"]
+        duet_id = desk.playlist.entries[2]["id"]
+        comp.toggle_expand(arp_id)
+        pump(0.06)
+        self.assertEqual(comp._expanded_id, arp_id)
+        self.assertTrue(comp.editor.get_mapped())
+        self.assertIn("SweetDreams.full", comp.editor_text())
+        self.assertNotIn("BlueMonday.full", comp.editor_text())
+        comp.editor.get_buffer().set_text(arr_a + "// local tweak\n")
+        pump(0.04)
+        self.assertIn("// local tweak", desk.playlist.item_by_id(arp_id)["pieceText"])
+        self.assertEqual(desk.playlist.item_by_id(first_id)["pieceText"], "A leads BlueMonday.full\n")
+
+        # Expanding row 1 switches cleanly to row 1 while keeping row 2's edit intact.
+        comp.toggle_expand(first_id)
+        pump(0.05)
+        self.assertEqual(comp._expanded_id, first_id)
+        self.assertEqual(comp.editor_text(), "A leads BlueMonday.full\n")
+        comp.toggle_expand(first_id)  # Collapse back to pure playlist view
+        pump(0.05)
+        self.assertIsNone(comp._expanded_id)
+
+        # Checking 1 row shows selection bar with Merge disabled; checking a 2nd enables Merge .oke.
+        comp.toggle_checked(first_id)
+        pump(0.04)
+        self.assertTrue(comp.sel_bar.get_visible())
+        self.assertEqual(comp.sel_count_label.get_text(), "1 selected")
+        self.assertFalse(comp.merge_btn.get_sensitive())
+
+        comp.toggle_checked(arp_id)
+        pump(0.04)
+        self.assertEqual(comp.sel_count_label.get_text(), "2 selected")
+        self.assertTrue(comp.merge_btn.get_sensitive())
+
+        # Clicking Merge .oke creates a new separate merged arrangement expanded inline, leaving originals untouched.
+        comp.merge_btn.clicked()
+        pump(0.08)
+        self.assertFalse(comp.sel_bar.get_visible())
+        self.assertEqual(len(desk.playlist.entries), 4)
+        self.assertEqual([e["id"] for e in desk.playlist.entries[:2]], [first_id, arp_id])
+        merged_entry = desk.playlist.entries[2]
+        self.assertEqual(comp._expanded_id, merged_entry["id"])
+        self.assertTrue(merged_entry.get("merged"))
+        self.assertEqual(comp.piece_name.get_text(), "Blue Monday + Arp mix")
+        self.assertIn("BlueMonday.full", comp.editor_text())
+        self.assertIn("Technologic", comp.editor_text())
+        self.assertEqual(oke.parse(comp.editor_text())[0], "BlueMonday")
+        # Original rows remain completely separate and unmodified.
+        self.assertEqual(desk.playlist.item_by_id(first_id)["pieceText"], "A leads BlueMonday.full\n")
+        self.assertIn("// local tweak", desk.playlist.item_by_id(arp_id)["pieceText"])
+
+        # Saving the merged item creates a new arrangement in the library without replacing originals.
+        comp.piece_name.set_text("Blue Dreams Mash")
+        comp.save_btn.clicked()
+        pump(0.06)
+        self.assertIn("oke:blue-dreams-mash", comp.catalog.works)
+        self.assertIn("oke:arp", comp.catalog.works)
+        self.assertEqual(merged_entry["piece"], "oke:blue-dreams-mash")
+
+        # Reordering moves an entry cleanly and Remove deletes checked entries without losing others.
+        self.assertTrue(desk.playlist.move(duet_id, 0))
+        self.assertEqual(desk.playlist.entries[0]["id"], duet_id)
+        comp.toggle_checked(duet_id)
+        comp.remove_sel_btn.clicked()
+        pump(0.05)
+        self.assertNotIn(duet_id, [e["id"] for e in desk.playlist.entries])
+        self.assertEqual(len(desk.playlist.entries), 3)
 
 
 if __name__ == "__main__":

@@ -1,19 +1,25 @@
 // Midnight Sun — Zara Larsson
 list Arps
   "buy it" ... "quick erase it" in technologic-cd4715 every 5 bars
-  "my milkshake" ... "to charge" in milkshake-e60cc3 every 5 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
 
 ? Chant = Arps
 
 B loops $Chant
-  carrier = "synth lead"
+  carrier = "synth lead" + "acoustic guitar"
   align downbeat
   overflow = fit_period
   wet = 100%
 
 C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
-  carrier = "electric bass" + "electric guitar" + "acoustic guitar"
-  during = bars 68..81
+  carrier = "electric bass" + "electric guitar"
+  during = bars 20..49
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric bass" + "electric guitar"
+  during = bars 81..99
   align "window" + "wall" every 2 beats
   wet = 100%
 

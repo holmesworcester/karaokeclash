@@ -1,4 +1,5 @@
 """Ableton-style horizontal scrollable, drag-reorderable audio device chains."""
+import math
 from gi.repository import Gdk, GLib, GObject, Gtk
 
 from audio import VOICES
@@ -310,32 +311,41 @@ def _select_voice_plugin(desk, lane, choice_key, *, last_character=3):
         desk.voice(lane, 0)
         desk.vocal_modes[lane].set_active_id("off")
     elif choice_key == "clear":
-        desk.vocal_modes[lane].set_active_id("off")
         desk.voice(lane, 1)
+        if desk.strips[lane]["voice"] == 1:
+            desk.vocal_modes[lane].set_active_id("off")
     elif choice_key == "tal":
-        desk.vocal_modes[lane].set_active_id("off")
         desk.voice(lane, TAL_VOCODER)
+        if desk.strips[lane]["voice"] == TAL_VOCODER:
+            desk.vocal_modes[lane].set_active_id("off")
     elif choice_key == "chord":
-        desk.vocal_modes[lane].set_active_id("off")
         cur = desk.strips[lane]["voice"]
         target = cur if cur in (RUBBER_CHORD, CHORD_TUNE, TUNELET) else RUBBER_CHORD
         desk.voice(lane, target)
+        if desk.strips[lane]["voice"] == target:
+            desk.vocal_modes[lane].set_active_id("off")
     elif choice_key == "pitch":
-        desk.vocal_modes[lane].set_active_id("off")
         desk.voice(lane, PITCH_SHIFT)
+        if desk.strips[lane]["voice"] == PITCH_SHIFT:
+            desk.vocal_modes[lane].set_active_id("off")
     elif choice_key == "changer":
-        desk.vocal_modes[lane].set_active_id("off")
         cur = desk.strips[lane]["voice"]
         target = cur if 3 <= cur < len(VOICES) else last_character
         if not (3 <= target < len(VOICES)):
             target = 3
         desk.voice(lane, target)
+        if desk.strips[lane]["voice"] == target:
+            desk.vocal_modes[lane].set_active_id("off")
     elif choice_key.startswith("song:"):
-        desk.vocal_modes[lane].set_active_id("off")
-        desk.voice(lane, int(choice_key.split(":", 1)[1]))
+        target = int(choice_key.split(":", 1)[1])
+        desk.voice(lane, target)
+        if desk.strips[lane]["voice"] == target:
+            desk.vocal_modes[lane].set_active_id("off")
     elif choice_key.startswith("char:"):
-        desk.vocal_modes[lane].set_active_id("off")
-        desk.voice(lane, int(choice_key.split(":", 1)[1]))
+        target = int(choice_key.split(":", 1)[1])
+        desk.voice(lane, target)
+        if desk.strips[lane]["voice"] == target:
+            desk.vocal_modes[lane].set_active_id("off")
 
 
 def _plugin_menu_groups(desk):
@@ -392,6 +402,7 @@ def _popover_menu(anchor, sections, active_key, on_choose):
             box.pack_start(btn, False, False, 0)
 
     scroll.show_all()
+    pop.connect("closed", lambda p: GLib.idle_add(lambda: (p.destroy(), False)[1]))
     pop.popup()
     return pop
 
@@ -568,6 +579,8 @@ class ChannelChain(Gtk.ScrolledWindow):
             d.lane_controls[i]["delay_enabled"].set_active(on)
 
     def _toggle_fold(self, index):
+        if not (0 <= index < len(self.devices)):
+            return
         self.devices[index]["folded"] = not self.devices[index]["folded"]
         self._save_chain_state()
         self.rebuild()
@@ -583,7 +596,7 @@ class ChannelChain(Gtk.ScrolledWindow):
         self.rebuild()
 
     def _remove_device(self, index):
-        if self.devices[index]["kind"] == "voice":
+        if not (0 <= index < len(self.devices)) or self.devices[index]["kind"] == "voice":
             return
         kind = self.devices[index]["kind"]
         self._set_device_enabled(kind, False)
@@ -610,7 +623,7 @@ class ChannelChain(Gtk.ScrolledWindow):
             if event.button == 1 and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
                 self._toggle_fold(index)
                 return True
-            if event.button == 3 and removable:
+            if event.button == 3 and removable and 0 <= index < len(self.devices):
                 _popover_menu(
                     handle,
                     [[("fold", "Expand" if self.devices[index]["folded"] else "Fold", ""),
@@ -663,8 +676,12 @@ class ChannelChain(Gtk.ScrolledWindow):
             ch, idx_s = raw.rsplit(":", 1)
             if ch != self.channel_key:
                 return
+            try:
+                src_idx = int(idx_s)
+            except ValueError:
+                return
             after = x > w.get_allocated_width() / 2
-            self._reorder(int(idx_s), index, after=after)
+            self._reorder(src_idx, index, after=after)
 
         frame.connect("drag-motion", on_motion)
         frame.connect("drag-leave", on_leave)
@@ -819,13 +836,15 @@ class ChannelChain(Gtk.ScrolledWindow):
 
         if b"osctranspose" in by_name:
             tr_dial = by_name[b"osctranspose"]
-            idx = max(0, min(3, int(tr_dial.get_value() * 3 + 0.5)))
+            val = tr_dial.get_value()
+            idx = max(0, min(3, int(val * 3 + 0.5))) if math.isfinite(val) else 0
             tr_btn = Gtk.Button(label=f"{TAL_TRANSPOSES[idx][1]} ▾")
             tr_btn.set_name(f"chain.mic.{i + 1}.tal.osctranspose")
             tr_btn.get_style_context().add_class("tal-pill")
             tr_btn.set_tooltip_text("Oscillator transpose")
             def open_tr(btn, dial=tr_dial):
-                cur_idx = max(0, min(3, int(dial.get_value() * 3 + 0.5)))
+                v = dial.get_value()
+                cur_idx = max(0, min(3, int(v * 3 + 0.5))) if math.isfinite(v) else 0
                 items = [(val_s, lbl, "") for val_s, lbl in TAL_TRANSPOSES]
                 _popover_menu(
                     btn, [items], TAL_TRANSPOSES[cur_idx][0],
@@ -869,7 +888,8 @@ class ChannelChain(Gtk.ScrolledWindow):
                 continue
             dial = tal.sliders.get(idx_p)
             if dial is not None:
-                lbl = TAL_TITLES.get(param.name.decode(), param.name.decode())
+                name_str = param.name.decode(errors="replace")
+                lbl = TAL_TITLES.get(name_str, name_str)
                 cell, _ = self._make_knob(dial, lbl[:9], mini=True)
                 osc_grid.attach(cell, row2_col, 1, 1, 1)
                 row2_col += 1

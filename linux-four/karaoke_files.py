@@ -67,12 +67,19 @@ def read_json(path):
 def link_media(source, dest):
     """Only immutable media are shared. Do not follow links in the destination."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        return
     try:
         os.link(source.resolve(strict=True), dest)
+    except FileExistsError:
+        return
     except OSError:
-        with atomic(dest, new=True) as out, source.open("rb") as f:
-            shutil.copyfileobj(f, out, 1024*1024)
-        shutil.copystat(source, dest)
+        try:
+            with atomic(dest, new=True) as out, source.open("rb") as f:
+                shutil.copyfileobj(f, out, 1024*1024)
+            shutil.copystat(source, dest)
+        except FileExistsError:
+            return
 
 
 def local(directory, name):
@@ -134,7 +141,7 @@ def save_file(library, path, text, *, previous=None):
     if not path.is_relative_to(directory) or path.is_symlink():
         raise ValueError("Choose a local arrangement")
     local(directory, path.relative_to(directory))
-    before = path.read_text() if path.exists() else None
+    before = path.read_text(encoding="utf-8") if path.exists() else None
     if before != previous:
         raise ValueError("This file changed on disk. Reopen it or Save As to keep both edits.")
     if before is not None:
@@ -166,7 +173,9 @@ def scan(library, details):
     for entry in files(library / "History" / "Links", ".json"):
         try:
             item = read_json(entry)
-            if item["version"] in details and item.get("signature"):
+            if (isinstance(item, dict) and item["version"] in details and item.get("signature")
+                    and isinstance(item.get("file"), str)):
+                local(directory, item["file"])
                 links[item["file"]] = item
         except (KeyError, TypeError, ValueError, OSError):
             continue  # A damaged cache must never suppress an arrangement.
@@ -229,23 +238,35 @@ def archive_version(library, store, db, draft):
 
 def index_versions(library, db):
     """Reconstruct a missing index without copying gigabytes of audio into it."""
+    import logging
     history = library / "History"
     for path in files(history / "Versions", ".json"):
-        item = read_json(path)
-        draft = item["draft"]
-        db.execute("INSERT OR IGNORE INTO versions VALUES(?,?,?,?,?,?)",
-                   (draft["id"], draft["song"], draft["name"], draft["final"], draft["created"],
-                    json.dumps(draft, ensure_ascii=False)))
-        for song, digest in item["sources"].items():
-            raw = local(history / "Scores", digest + ".json").read_bytes()
-            if sha256(raw).hexdigest() != digest:
-                raise ValueError(f"Archived score is damaged: {digest}")
-            db.execute("INSERT OR IGNORE INTO snapshots VALUES (?,?)", (digest, zlib.compress(raw, 3)))
-            db.execute("INSERT OR IGNORE INTO sources VALUES (?,?,?)", (draft["id"], song, digest))
+        try:
+            item = read_json(path)
+            draft = item["draft"]
+            score_rows = []
+            for song, digest in item["sources"].items():
+                raw = local(history / "Scores", digest + ".json").read_bytes()
+                if sha256(raw).hexdigest() != digest:
+                    raise ValueError(f"Archived score is damaged: {digest}")
+                score_rows.append((song, digest, raw))
+            db.execute("INSERT OR IGNORE INTO versions VALUES(?,?,?,?,?,?)",
+                       (draft["id"], draft["song"], draft["name"], draft["final"], draft["created"],
+                        json.dumps(draft, ensure_ascii=False)))
+            for song, digest, raw in score_rows:
+                db.execute("INSERT OR IGNORE INTO snapshots VALUES (?,?)", (digest, zlib.compress(raw, 3)))
+                db.execute("INSERT OR IGNORE INTO sources VALUES (?,?,?)", (draft["id"], song, digest))
+        except (OSError, ValueError, KeyError, TypeError, zlib.error) as exc:
+            logging.warning("Skipping damaged archived version %s: %s", path.name, exc)
     if (history / "Reviews.json").exists():
-        for table, values in read_json(history / "Reviews.json").items():
-            if table in TABLES and values:
-                db.executemany(f"INSERT OR IGNORE INTO {table} VALUES ({','.join('?'*len(values[0]))})", values)
+        try:
+            reviews = read_json(history / "Reviews.json")
+            if isinstance(reviews, dict):
+                for table, values in reviews.items():
+                    if table in TABLES and isinstance(values, list) and values and isinstance(values[0], list):
+                        db.executemany(f"INSERT OR IGNORE INTO {table} VALUES ({','.join('?'*len(values[0]))})", values)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logging.warning("Skipping damaged Reviews.json: %s", exc)
 
 
 TABLES = ("favorites", "fun_ratings", "lyric_reviews")

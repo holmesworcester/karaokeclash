@@ -1,19 +1,25 @@
 // Somebody That I Used To Know — Gotye feat. Kimbra
 list Arps
   "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
-  "my milkshake" ... "to charge" in milkshake-e60cc3 every 5 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
 
 ? Chant = Arps
 
 B loops $Chant
-  carrier = "acoustic guitar"
+  carrier = "acoustic guitar" + "electric guitar"
   align downbeat
   overflow = fit_period
   wet = 100%
 
 C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
-  carrier = "electric bass" + "electric guitar"
-  during = bars 104..109
+  carrier = "electric bass"
+  during = bars 70..73
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric bass"
+  during = bars 97..99
   align "window" + "wall" every 2 beats
   wet = 100%
 

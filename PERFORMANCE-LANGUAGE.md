@@ -248,7 +248,7 @@ The current importer supports one picker on a dedicated mic. Give each choice a 
 ```oke
 list Arps
   "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 3 bars
-  "my milkshake" ... "to charge" in milkshake-e60cc3 every 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
 
 ? Chant = Arps
 
@@ -261,13 +261,14 @@ B loops $Chant
 
 The picker uses `align downbeat` and counts complete periods in active carrier bars. A shorter phrase leaves a rest. If a phrase would run past its next pickup, lengthen the period or specify `overflow = fit_period` to speed up the entire phrase without changing its pitch. The test recording and displayed words follow the same timing. Changing chants keeps the [robot sound](#adjust-the-default-robot-sound).
 
-Use `fills` in place of `every` when the words should never rest:
+Use `fills` in place of `every` when the words should lock to the backing's bars and never rest:
 
 ```text
   "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
 ```
 
-A filling chant starts on the downbeat nearest its first word and meets the backing on every bar line, so it keeps the backing's tempo even when that drifts. Each pass runs straight into the next. If a passage ends partway through, the singer performs as many bars as fit. The voice opens the robot sound, so a rest in the chant also silences the carrier. Use `fills` over a riff that has to keep going. The phrase must begin on a downbeat.
+A filling chant anchors its main bar on the downbeat nearest its opening words and meets the backing on every bar line, so it keeps the backing's tempo even when that drifts. When a phrase opens with pickup words at the tail of the preceding bar (such as `"my"` leading into `"milkshake"` on beat 1), the interpreter keeps that initial tail in its natural position at bar 1's tempo before the main downbeat without splicing across the bar line, and ends the final bar at the phrase's natural release before the next pass's pickup. Each pass runs straight into the next: if a final syllable holds past the next pass's pickup, the outgoing pass trims cleanly at the incoming pickup, and a pickup that would precede `0 s` clips cleanly at the start without shifting the downbeat. If a passage ends partway through, the singer performs as many bars as fit and never begins a pickup for a pass that will not run. The voice opens the robot sound, so a rest in the chant also silences the carrier. Use `fills` over a riff that has to keep going. The phrase must begin on a downbeat or pick up into one (within half a bar before the downbeat).
 
 Put `#7` after the opening words to use their seventh occurrence. Repeats in a recording can differ in length and in how cleanly the voice was separated.
 

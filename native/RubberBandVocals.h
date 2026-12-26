@@ -13,6 +13,7 @@ public:
     void render(const float *input, float *output, unsigned count, float steps, bool keepFormants = true) {
         if (!active) shifter.reset();
         active = true;
+        if (!std::isfinite(steps)) steps = 0.f;
         // Keep extreme instrumental parts within two octaves of the singer.
         while (steps > 24) steps -= 12;
         while (steps < -24) steps += 12;
@@ -67,7 +68,8 @@ public:
         tracker.observe(mic, count, true);
         const float pitch = tracker.pitch();
         const unsigned scale = tuneLead ? mask : 0xfff;
-        const float amount = retuneMs > 0 ? 1 - std::exp2(-1000.f * count / (rate * retuneMs)) : 1;
+        const float safeRetune = std::isfinite(retuneMs) && retuneMs > 0 ? retuneMs : 0.f;
+        const float amount = safeRetune > 0 ? 1 - std::exp2(-1000.f * count / (rate * safeRetune)) : 1;
         // Start on the target after a breath. Retune controls movement
         // within the phrase, with the same undelayed input on every voice.
         const bool onset = held < 0 && pitch >= 0;

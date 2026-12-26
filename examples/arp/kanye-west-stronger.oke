@@ -1,7 +1,7 @@
 // Stronger — Kanye West
 list Arps
   "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
-  "my milkshake" ... "to charge" in milkshake-e60cc3 every 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
 
 ? Chant = Arps
 
@@ -13,7 +13,25 @@ B loops $Chant
 
 C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
   carrier = "electric guitar" + "synth bass"
-  during = bars 17..22
+  during = bars 1..11
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric guitar" + "synth bass"
+  during = bars 17..23
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric guitar" + "synth bass"
+  during = bars 45..48
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric guitar" + "synth bass"
+  during = bars 108..111
   align "window" + "wall" every 2 beats
   wet = 100%
 

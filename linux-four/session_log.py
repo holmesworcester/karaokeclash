@@ -26,7 +26,12 @@ def processes():
         except OSError:
             continue
         fields = tail.split()
-        result[path.parent.name] = head.partition("(")[2], int(fields[11]) + int(fields[12])
+        if len(fields) <= 12:
+            continue
+        try:
+            result[path.parent.name] = head.partition("(")[2], int(fields[11]) + int(fields[12])
+        except ValueError:
+            continue
     return result
 
 
@@ -40,6 +45,8 @@ def busiest(seconds=.5, count=6):
         entry = totals.setdefault(name, [0, 0])
         entry[0] += used
         entry[1] += used > 0
+    if elapsed <= 0:
+        return []
     scale = 100 / os.sysconf("SC_CLK_TCK") / elapsed
     ranked = sorted(totals.items(), key=lambda item: -item[1][0])[:count]
     return [dict(name=name, processes=n, cpu_percent=round(ticks * scale)) for name, (ticks, n) in ranked if ticks]
@@ -57,10 +64,27 @@ def machine():
 
 def memory_work():
     """Pages the kernel has scanned to reclaim or compact memory. Either can hold a core and stall audio."""
-    rows = dict(line.split() for line in Path("/proc/vmstat").read_text().splitlines())
-    return {name: sum(int(rows.get(key, 0)) for key in keys) for name, keys in (
+    rows = {}
+    try:
+        for line in Path("/proc/vmstat").read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                rows[parts[0]] = parts[1]
+    except OSError:
+        pass
+    out = {}
+    for name, keys in (
         ("reclaim", ("pgscan_kswapd", "pgscan_direct")),
-        ("compaction", ("compact_migrate_scanned", "compact_free_scanned")))}
+        ("compaction", ("compact_migrate_scanned", "compact_free_scanned")),
+    ):
+        total = 0
+        for key in keys:
+            try:
+                total += int(rows.get(key, 0))
+            except ValueError:
+                pass
+        out[name] = total
+    return out
 
 
 def realtime():
@@ -96,8 +120,11 @@ class SessionLog:
         self.peaks = [0.] * 4
         self.slowest = self.longest = 0
         self.memory = memory_work()
-        version = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).parent,
-                                 capture_output=True, text=True).stdout.strip()
+        try:
+            version = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).parent,
+                                     capture_output=True, text=True, timeout=2).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            version = ""
         self.write("start", version=version or None, **machine())
 
     def write(self, event, **fields):
@@ -113,7 +140,7 @@ class SessionLog:
         item = d.playlist.current or {}
         return dict(
             song=item.get("label"), playing=bool(d.audio.call("playing")), bpm=round(d.tempo.get_value(), 1),
-            voices=[VOICE_OPTIONS[s["voice"]] for s in d.strips],
+            voices=[VOICE_OPTIONS.get(s["voice"], str(s["voice"])) for s in d.strips],
             muted=[MIC_NAMES[i] for i, s in enumerate(d.strips) if s["mic_muted"]],
             soloed=[*(["Backing"] if d.session.get("backing_solo") else ()),
                     *(MIC_NAMES[i] for i, s in enumerate(d.strips) if s.get("mic_solo"))],
@@ -201,7 +228,7 @@ class SessionLog:
 
     def close(self):
         if self.context:
-            self.context.join()
+            self.context.join(timeout=2.0)
         self.stats("end")
         with self.lock:
             self.file.close()

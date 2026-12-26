@@ -247,7 +247,9 @@ class FinishedRecordings:
         data = self.analysis(song)
         source = self.disk.source(song) if self.disk else read(folder / "source.json")
         seconds = float(source["seconds"])
-        if not (math.isfinite(seconds) and seconds > 0 and math.isfinite(data["bpm"]) and data["bpm"] > 0):
+        bpm = data.get("bpm")
+        if not (isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and math.isfinite(seconds) and seconds > 0
+                and isinstance(bpm, (int, float)) and not isinstance(bpm, bool) and math.isfinite(bpm) and bpm > 0):
             raise ValueError("Recording needs positive duration and tempo")
         grid = list(data["downbeats"])
         if len(grid) < 2 or not all(math.isfinite(t) for t in grid) or any(a >= b for a, b in zip(grid, grid[1:])):
@@ -255,13 +257,15 @@ class FinishedRecordings:
         timing = read_timing(folder / "timing.json" if self.disk else timing_path(self.zone, song),
                              seconds, grid, source.get("sha256"))
         if timing:
-            grid = timing["accepted"]
+            grid = list(timing["accepted"])
+            if len(grid) < 2 or not all(math.isfinite(t) for t in grid) or any(a >= b for a, b in zip(grid, grid[1:])):
+                raise ValueError("Timing has an unusable bar grid")
         # Extend only the partial bars at either end.
         step = grid[1] - grid[0]
-        leading = max(0, math.ceil(grid[0] / step))
+        leading = min(1000, max(0, math.ceil(grid[0] / step)))
         grid = [grid[0]-i*step for i in range(leading, 0, -1)] + grid
         tail_step = grid[-1] - grid[-2]
-        trailing = max(0, math.ceil((seconds-grid[-1])/tail_step))
+        trailing = min(1000, max(0, math.ceil((seconds-grid[-1])/tail_step)))
         grid.extend([grid[-1]+i*tail_step for i in range(1, trailing+1)])
         cut = dict(start=0, seconds=seconds, bars=grid, bpm=data["bpm"])
         if timing:

@@ -115,9 +115,12 @@ pub extern "C" fn score_harmony_new(hz: u32) -> *mut Harmony {
     voice.formant.enabled = true;
     voice.correction.enabled = false; // MIDI harmony already sets each reader's absolute pitch.
     voice.dry_mix = 0.;
-    let dsp = Processor::new(PrepareConfig::new(rate, 512).unwrap(), cfg).unwrap();
+    let dsp = match PrepareConfig::new(rate, 512).and_then(|p| Processor::new(p, cfg)) {
+        Ok(dsp) => dsp,
+        Err(_) => return std::ptr::null_mut(),
+    };
     Box::into_raw(Box::new(Harmony {
-        diction: Diction::new(hz as f32, dsp.latency_frames()),
+        diction: Diction::new(hz as f32, dsp.latency_frames().max(1)),
         dsp,
         notes: [-1; 4],
         backing_gate: None,
@@ -155,12 +158,16 @@ pub unsafe extern "C" fn score_harmony_render(
     side: *mut f32,
     frames: usize,
 ) {
+    if input_mid.is_null() || side.is_null() || frames == 0 {
+        return;
+    }
     let mid = std::slice::from_raw_parts_mut(input_mid, frames);
     let side = std::slice::from_raw_parts_mut(side, frames);
+    let safe_glide = if glide_ms.is_finite() { glide_ms.clamp(0., 240.) } else { 0. };
     let mut cfg = h.dsp.config();
-    if cfg.resynthesis.harmony.portamento_ms != glide_ms {
-        cfg.resynthesis.harmony.portamento_ms = glide_ms;
-        h.dsp.set_config(cfg).unwrap();
+    if cfg.resynthesis.harmony.portamento_ms != safe_glide {
+        cfg.resynthesis.harmony.portamento_ms = safe_glide;
+        let _ = h.dsp.set_config(cfg);
     }
     h.dsp.set_score_mix(*levels);
     let mut events = [TimedEvent {
@@ -168,7 +175,8 @@ pub unsafe extern "C" fn score_harmony_render(
         event: ControlEvent::Midi(MidiEvent::AllNotesOff),
     }; 8];
     let mut count = 0;
-    for (i, &key) in notes.iter().enumerate() {
+    for (i, &raw_key) in notes.iter().enumerate() {
+        let key = if (0..=127).contains(&raw_key) { raw_key } else { -1 };
         if h.notes[i] == key {
             continue;
         }
@@ -183,40 +191,56 @@ pub unsafe extern "C" fn score_harmony_render(
             });
             count += 1;
         }
-        let message = if key >= 0 {
-            MidiEvent::NoteOn {
+        if key >= 0 {
+            events[count].event = ControlEvent::Midi(MidiEvent::NoteOn {
                 channel,
                 note: key as u8,
                 velocity: 85,
-            }
-        } else {
-            MidiEvent::NoteOff {
+            });
+            count += 1;
+        } else if h.notes[i] >= 0 {
+            events[count].event = ControlEvent::Midi(MidiEvent::NoteOff {
                 channel,
                 note: h.notes[i] as u8,
-            }
-        };
-        events[count].event = ControlEvent::Midi(message);
-        count += 1;
+            });
+            count += 1;
+        }
         h.notes[i] = key;
     }
     let (mut pcm, mut left, mut right) = ([0i16; 512], [0i16; 512], [0i16; 512]);
-    for (sample, &x) in pcm.iter_mut().zip(mid.iter()) {
-        *sample = (32767. * x.clamp(-1., 1.)).round() as i16;
-    }
-    h.dsp
-        .process_planar(
-            &pcm[..frames],
-            &mut left[..frames],
-            &mut right[..frames],
-            &events[..count],
-        )
-        .unwrap();
-    for i in 0..frames {
-        let [l, r] = h
-            .diction
-            .process(mid[i], [left[i] as f32 / 32768., right[i] as f32 / 32768.], h.backing_gate);
-        mid[i] = (l + r) * 0.5;
-        side[i] = (r - l) * 0.5;
+    let mut offset = 0;
+    while offset < frames {
+        let chunk = (frames - offset).min(512);
+        for i in 0..chunk {
+            let x = mid[offset + i];
+            let clean = if x.is_finite() { x.clamp(-1., 1.) } else { 0. };
+            pcm[i] = (32767. * clean).round() as i16;
+        }
+        let chunk_events = if offset == 0 { &events[..count] } else { &[] };
+        if h.dsp
+            .process_planar(
+                &pcm[..chunk],
+                &mut left[..chunk],
+                &mut right[..chunk],
+                chunk_events,
+            )
+            .is_err()
+        {
+            left[..chunk].fill(0);
+            right[..chunk].fill(0);
+        }
+        for i in 0..chunk {
+            let m = mid[offset + i];
+            let clean = if m.is_finite() { m } else { 0. };
+            let [l, r] = h.diction.process(
+                clean,
+                [left[i] as f32 / 32768., right[i] as f32 / 32768.],
+                h.backing_gate,
+            );
+            mid[offset + i] = (l + r) * 0.5;
+            side[offset + i] = (r - l) * 0.5;
+        }
+        offset += chunk;
     }
 }
 
@@ -266,7 +290,10 @@ pub extern "C" fn lead_tuner_new(hz: u32) -> *mut Processor {
         _ => return std::ptr::null_mut(),
     };
     let cfg = ProcessorConfig::default();
-    Box::into_raw(Box::new(Processor::new(PrepareConfig::new(rate, 512).unwrap(), cfg).unwrap()))
+    match PrepareConfig::new(rate, 512).and_then(|p| Processor::new(p, cfg)) {
+        Ok(dsp) => Box::into_raw(Box::new(dsp)),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 #[no_mangle]
@@ -284,21 +311,33 @@ pub extern "C" fn lead_tuner_reset(dsp: &mut Processor) {
 #[no_mangle]
 pub unsafe extern "C" fn lead_tuner_render(dsp: &mut Processor, mask: u32, ms: f32,
                                             input: *mut f32, frames: usize) {
+    if input.is_null() || frames == 0 {
+        return;
+    }
+    let safe_ms = if ms.is_finite() { ms.clamp(0., 400.) } else { 40. };
     let mut cfg = dsp.config();
     let scale = tunelet_harmony::NoteMask::new(std::array::from_fn(|i| mask & (1 << i) != 0));
     let control = &mut cfg.resynthesis.correction;
-    if control.notes != scale || control.retune_ms != ms {
+    if control.notes != scale || control.retune_ms != safe_ms {
         control.notes = scale;
-        control.retune_ms = ms;
-        dsp.set_config(cfg).unwrap();
+        control.retune_ms = safe_ms;
+        let _ = dsp.set_config(cfg);
     }
     let signal = std::slice::from_raw_parts_mut(input, frames);
     let mut pcm = [0i16; 512];
-    for (dst, &x) in pcm.iter_mut().zip(signal.iter()) {
-        *dst = (32767. * x.clamp(-1., 1.)).round() as i16;
-    }
-    dsp.process_mono_in_place(&mut pcm[..frames], &[]).unwrap();
-    for (x, &s) in signal.iter_mut().zip(pcm.iter()) {
-        *x = s as f32 / 32768.;
+    let mut offset = 0;
+    while offset < frames {
+        let chunk = (frames - offset).min(512);
+        for i in 0..chunk {
+            let x = signal[offset + i];
+            let clean = if x.is_finite() { x.clamp(-1., 1.) } else { 0. };
+            pcm[i] = (32767. * clean).round() as i16;
+        }
+        if dsp.process_mono_in_place(&mut pcm[..chunk], &[]).is_ok() {
+            for i in 0..chunk {
+                signal[offset + i] = pcm[i] as f32 / 32768.;
+            }
+        }
+        offset += chunk;
     }
 }

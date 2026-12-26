@@ -1,4 +1,5 @@
 """Headless canonical TAL-Vocoder-2 VST3 parameter controls by stable plug-in ID."""
+import math
 import re
 
 from dial import Dial
@@ -77,9 +78,11 @@ class TalControls:
             if param.name == b"polymode":
                 return "Poly" if value >= .5 else "Mono"
             if param.name == b"osctranspose":
-                return ("−1 oct", "Score", "+1 oct", "+2 oct")[int(value * 3 + .5)]
-            label = self.audio.call("tal_display", self.lane, index, value).decode()
-            if param.steps:
+                idx = max(0, min(3, int(value * 3 + .5))) if math.isfinite(value) else 0
+                return ("−1 oct", "Score", "+1 oct", "+2 oct")[idx]
+            raw = self.audio.call("tal_display", self.lane, index, value)
+            label = raw.decode(errors="replace") if raw else ""
+            if param.steps > 0:
                 return label
             if re.fullmatch(r"-?\d+\.\d{7}", label):
                 return f"{100 * value:.1f}%"
@@ -87,10 +90,10 @@ class TalControls:
 
         dial = Dial(
             title, 0, 1, self.value(index), param.initial, "",
-            step=1 / param.steps if param.steps else .001, formatter=display,
+            step=1 / param.steps if param.steps > 0 else .001, formatter=display,
         )
         dial.set_name(f"mic.{self.lane + 1}.tal.{param.id}")
-        dial.midi_discrete = bool(param.steps)
+        dial.midi_discrete = param.steps > 0
         if param.name == b"_portamento":
             dial.set_tooltip_text("Choose Mono under Voices to slide smoothly between notes.")
         dial.connect("value-changed", lambda w: self.store(index, w.get_value()))
@@ -106,7 +109,7 @@ class TalControls:
         for i, param in enumerate(self.params):
             if i in self.fixed:
                 continue
-            name = param.name.decode()
+            name = param.name.decode(errors="replace")
             if name.startswith("MIDI CC "):
                 continue
             if name.startswith("vocoderband") and name[11:].isdigit():
@@ -120,9 +123,12 @@ class TalControls:
 
     def robot_patch(self):
         patch = ARP_PATCH if self.lane == 0 else RESPONSE_PATCH
-        return {str(p.id): patch[p.name.decode()] for p in self.params if p.name.decode() in patch}
+        return {str(p.id): patch[p.name.decode(errors="replace")]
+                for p in self.params if p.name.decode(errors="replace") in patch}
 
     def restore(self, values):
+        if not isinstance(values, dict):
+            values = {}
         for i, param in enumerate(self.params):
             key = str(param.id)
             if key in self.saved or key in values:

@@ -136,6 +136,8 @@ struct Score {
         // An isolated bass can be the only pitched instrument recovered for a cut.
         const auto &carrierNotes = notes.empty() && !reference ? bass : notes;
         for (const auto &n : carrierNotes) {
+            if (!std::isfinite(n.start) || !std::isfinite(n.end) || n.end <= n.start || n.pitch < 0 || n.pitch >= 128)
+                continue;
             edges.push_back({n.start,n.pitch,1});
             edges.push_back({n.end,n.pitch,-1});
         }
@@ -234,17 +236,22 @@ struct Score {
         const auto &grid = source.recordingGrid.bpm > 0 ? source.recordingGrid : recordingGrid;
         auto destination = [&](double t) { return recordingGrid.seconds(grid.bar(t) - offsetBars); };
         double stop = grid.seconds(recordingGrid.bar(duration) + offsetBars);
-        double period = repeat ? source.loop : 0;
+        double period = repeat && std::isfinite(source.loop) && source.loop > 0 ? source.loop : 0;
         double shift = period > 0 ? period * std::floor(
             grid.seconds(recordingGrid.bar(0) + offsetBars) / period) : 0.;
+        if (!std::isfinite(stop) || !std::isfinite(shift)) return result;
         do {
             for (const Note &n : part) {
                 double a = std::max(0., destination(n.start + shift));
                 double b = std::min(duration, destination(n.end + shift));
-                if (b > a) result.push_back({a, b, n.pitch});
+                if (std::isfinite(a) && std::isfinite(b) && b > a && n.pitch >= 0 && n.pitch < 128)
+                    result.push_back({a, b, n.pitch});
             }
-            shift += period;
-        } while (period > 0 && shift < stop);
+            if (!(period > 0)) break;
+            double nextShift = shift + period;
+            if (!(nextShift > shift)) break;
+            shift = nextShift;
+        } while (shift < stop);
         return result;
     }
 

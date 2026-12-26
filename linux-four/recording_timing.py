@@ -3,6 +3,7 @@ from bisect import bisect_right
 from hashlib import sha256
 import json
 import math
+import os
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -25,16 +26,26 @@ def fingerprint(seconds, bars, identity):
 
 def publish(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w") as f:
-        json.dump(data, f, separators=(",", ":"), allow_nan=False)
-    Path(f.name).replace(path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as f:
+        temp = Path(f.name)
+        try:
+            json.dump(data, f, separators=(",", ":"), allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+            f.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def read_timing(path, seconds, grid, identity, *, for_review=False):
     if not path.exists():
         return None
-    data = json.loads(path.read_bytes())
-    if data.get("schema") != SCHEMA or data.get("input") != fingerprint(seconds, grid, identity):
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA or data.get("input") != fingerprint(seconds, grid, identity):
         return None
     if for_review:
         return data
@@ -277,15 +288,20 @@ def preserve_speed(timing):
 
 
 def clock_bpm(timing):
-    if preserve_speed(timing) and timing.get("sourceBpm"):
-        bpm = timing["sourceBpm"]
+    source_bpm = timing.get("sourceBpm")
+    if (preserve_speed(timing) and isinstance(source_bpm, (int, float))
+            and not isinstance(source_bpm, bool) and math.isfinite(source_bpm) and source_bpm > 0):
+        bpm = float(source_bpm)
         while bpm > 200:
             bpm /= 2
         while bpm < 50:
             bpm *= 2
         return bpm
-    return 60 / median((b-a)*signature(m or "4/4")[1]/(4*signature(m or "4/4")[0])
-                       for a,b,m in zip(timing["bars"],timing["bars"][1:],timing["meter"]))
+    spans = [(b-a)*signature(m or "4/4")[1]/(4*signature(m or "4/4")[0])
+             for a,b,m in zip(timing["bars"],timing["bars"][1:],timing["meter"]) if b > a]
+    if not spans:
+        raise ValueError("Timing has no positive bar intervals")
+    return 60 / median(spans)
 
 
 def playback_grid(timing, bpm, original=False):
@@ -315,8 +331,15 @@ def attach(song, timing, original=False):
 
 def at_phase(timing, pos):
     """Convert a fractional written bar to recording seconds, including pickups."""
-    i = min(max(0, math.floor(pos)), len(timing["starts"])-2)
-    base, stop = timing["starts"][i:i+2]
+    if not math.isfinite(pos):
+        raise ValueError("Phase must be finite")
+    starts = timing["starts"]
+    if len(starts) < 2:
+        raise ValueError("Timing has fewer than two bar starts")
+    i = min(max(0, math.floor(pos)), len(starts)-2)
+    base, stop = starts[i:i+2]
+    if stop <= base:
+        raise ValueError("Timing bar has no pulses")
     t = (pos-i)*(stop-base)
     k = min(max(math.floor(t), 0), stop-base-1)
     a,b = timing["pulses"][base+k:base+k+2]
@@ -324,8 +347,17 @@ def at_phase(timing, pos):
 
 
 def phase_at(timing, seconds):
-    i = min(max(0, bisect_right(timing["bars"],seconds)-1), len(timing["starts"])-2)
-    base, stop = timing["starts"][i:i+2]
+    if not math.isfinite(seconds):
+        raise ValueError("Seconds must be finite")
+    starts = timing["starts"]
+    if len(starts) < 2:
+        raise ValueError("Timing has fewer than two bar starts")
+    i = min(max(0, bisect_right(timing["bars"],seconds)-1), len(starts)-2)
+    base, stop = starts[i:i+2]
+    if stop <= base:
+        raise ValueError("Timing bar has no pulses")
     k = min(max(base, bisect_right(timing["pulses"], seconds)-1),stop-1)
     a,b = timing["pulses"][k:k+2]
+    if b <= a:
+        return float(i + (k - base) / (stop - base))
     return i + (k-base+(seconds-a)/(b-a))/(stop-base)

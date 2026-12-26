@@ -36,7 +36,12 @@ class TalParameter(C.Structure):
 class DeskAudio(Audio):
     def tal_parameters(self, lane):
         count = self.call("tal_count", lane)
-        return [self.call("tal_info", lane, i).contents for i in range(count)]
+        params = []
+        for i in range(count):
+            ptr = self.call("tal_info", lane, i)
+            if ptr:
+                params.append(ptr.contents)
+        return params
 
     def __init__(self, *, archive_export=False):
         self.archive_export = archive_export
@@ -115,7 +120,7 @@ class DeskAudio(Audio):
             "wet": (I, (P, I)),
             "misses": (I, (P, I)),
             "render": (None, (P, C.POINTER(FP), FP, FP, U)),
-            "tune_recording_at": (None, (SP, I, I, F)),
+            "tune_recording_at": (None, (SP, I, U, F)),
             "test_lanes": (None, (P, U)),
             "test_level": (None, (P, I, F)),
             "mute_lanes": (None, (P, U)),
@@ -257,8 +262,12 @@ class DeskAudio(Audio):
 
     def load_carrier_loop(self, name, loop):
         key = name.encode()
-        tick = 60 / (loop["bpm"] * loop["ticksPerBeat"])
+        if not loop.get("bpm") or loop["bpm"] <= 0 or not loop.get("ticksPerBeat") or loop["ticksPerBeat"] <= 0:
+            raise ValueError(f"Invalid carrier loop tempo in {name}")
         length = loop["lengthTicks"]
+        if length <= 0:
+            raise ValueError(f"Invalid carrier loop length in {name}")
+        tick = 60 / (loop["bpm"] * loop["ticksPerBeat"])
         bar = 4 * loop["ticksPerBeat"]
         sections = [(0, length, 0)]
         if "sections" in loop:
@@ -271,7 +280,9 @@ class DeskAudio(Audio):
                         self.call("note", key, (base + start) * tick, min(base + end, stop) * tick,
                                   pitch + transpose)
             for pitch, gain in loop["gains"].items():
-                gains[int(pitch) + transpose] = gain
+                slot = int(pitch) + transpose
+                if 0 <= slot < 128:
+                    gains[slot] = gain
         if "leadFile" in loop:
             for start, end, pitch in json.loads(Path(__file__).with_name(loop["leadFile"]).read_text()):
                 self.call("lead_note", key, start * tick, end * tick, pitch)
@@ -378,7 +389,7 @@ class DeskAudio(Audio):
         if song.get("playlist"):
             backing = song["bed"]
             local["all"] = song.get("midi", backing.with_name("all-parts.mid"))
-            if song["guide"]:
+            if song.get("guide"):
                 local["melody"] = backing.with_name("vocals.mid")
         if backing and backing.name in ("backing.wav", "backing.wv"):
             local["backing-only"] = backing.with_name(BACKING_MIDI)
@@ -396,9 +407,12 @@ class DeskAudio(Audio):
         if signature in self.model_scores:
             main, key = self.model_scores[signature]
             return self.bind_vocal_leads(song, main), key
+        if not versions:
+            raise ValueError(f"No playable score versions for {source}")
         set_id = hashlib.sha256(json.dumps(assets).encode()).hexdigest()[:24]
         key = f"{source} / {set_id} at {offset}"
         labels = {}
+        main = None
         for i, version in enumerate(versions):
             asset = version["asset"]
             if version["id"] in local:
@@ -440,7 +454,13 @@ class DeskAudio(Audio):
                 self.version_labels[key] = {"all": "MIDI unavailable"}
                 return
         elif key in self.zone.defaults and not current_song(song):
-            main, label_key = self.model_score(song, self.zone.defaults[key][1])
+            try:
+                main, label_key = self.model_score(song, self.zone.defaults[key][1])
+            except (OSError, EOFError, ValueError, KeyError, IndexError) as exc:
+                logging.warning("No playable score for %s: %s", key, exc)
+                self.backing_ids[key] = song["backingScoreId"] = ""
+                self.version_labels[key] = {"all": "MIDI unavailable"}
+                return
         else:
             return
         self.backing_ids[key] = song["backingScoreId"] = main
@@ -524,7 +544,9 @@ class DeskAudio(Audio):
             glide_notes = np.ascontiguousarray(glide_line, dtype=np.int32).reshape(-1, 3)
             pan = (F * 128)()
             for pitch, position in part.get("pan", {}).items():
-                pan[int(pitch)] = max(-1, min(1, position))
+                slot = int(pitch)
+                if 0 <= slot < 128:
+                    pan[slot] = max(-1, min(1, position))
             self.call("backing_score_with_melody", ident.encode(), original.encode(), family.encode(),
                       notes.ctypes.data_as(C.POINTER(I)), len(notes), part["duration"], song["bpm"],
                       song.get("beat_zero", 0), (D * len(bars))(*bars), grid_size,
@@ -542,6 +564,7 @@ class DeskAudio(Audio):
         if pcm is None or not len(pcm):
             self.call("test_source", lane, None, 0, 0, None, None, 0, None, 0)
             return
+        pcm = np.ascontiguousarray(pcm, dtype=np.int16)
         spec = []
         grids = []
         for item in (song, backing):
@@ -554,7 +577,7 @@ class DeskAudio(Audio):
             "test_source",
             lane,
             pcm.ctypes.data_as(SP),
-            len(pcm),
+            min(0x7fffffff, len(pcm)),
             song["track"] == backing["track"],
             (D * 12)(*spec),
             a,
@@ -566,18 +589,23 @@ class DeskAudio(Audio):
     def prepare_track(self, bed, guide, region):
         start, end = region["start"], region["end"]
         a, b = region.get("vocal_window", (start, end))
+        if bed is not None:
+            bed = np.ascontiguousarray(bed, dtype=np.int16)
+        if guide is not None:
+            guide = np.ascontiguousarray(guide, dtype=np.int16)
+        cap = 0x7fffffff
         return self.call(
             "prepare",
             bed.ctypes.data_as(SP) if bed is not None else None,
-            len(bed) // 2 if bed is not None else round(end * 48000),
+            min(cap, len(bed) // 2) if bed is not None else min(cap, max(0, round(end * 48000))),
             guide.ctypes.data_as(SP) if guide is not None else None,
-            len(guide) // 2 if guide is not None else 0,
-            round(start * 48000),
-            round(end * 48000),
+            min(cap, len(guide) // 2) if guide is not None else 0,
+            max(-cap, min(cap, round(start * 48000))),
+            max(-cap, min(cap, round(end * 48000))),
             region.get("loop", True),
             region["bpm"],
-            round(a * 48000),
-            round(b * 48000),
+            max(-cap, min(cap, round(a * 48000))),
+            max(-cap, min(cap, round(b * 48000))),
         )
 
     @staticmethod

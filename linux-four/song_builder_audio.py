@@ -420,6 +420,26 @@ def choose_chant(draft, option):
                               for p in draft["parts"]])
 
 
+def _fill_bounds(bars, index, period, end_bar, stop, section):
+    """Return unclipped and clamped pass bounds for a filling chant, preserving pickups."""
+    lines = section["fillLines"]
+    count = min(period, end_bar - index)
+    step = (len(lines) - 1) / period
+    seg0_end = bar_time(lines, step)
+    pickup = 0.
+    if section["start"] < lines[0] and seg0_end > lines[0] and index + 1 < len(bars):
+        pickup = (section["start"] - lines[0]) / (seg0_end - lines[0]) * (bars[index + 1] - bars[index])
+    raw_start = bars[index] + pickup
+    raw_end = bars[index + count]
+    if count == period and index + count < len(bars):
+        last_start = bar_time(lines, (count - 1) * step)
+        last_end = bar_time(lines, count * step)
+        if last_start < section["end"] < last_end:
+            frac = (section["end"] - last_start) / (last_end - last_start)
+            raw_end = bars[index + count - 1] + frac * (bars[index + count] - bars[index + count - 1])
+    return raw_start, raw_end, max(0., raw_start), min(stop, raw_end)
+
+
 def chant_passes(song, part, section):
     """Share the exact placement of each continuous clip between lyrics and test audio."""
     bars = song["bars"]
@@ -434,8 +454,10 @@ def chant_passes(song, part, section):
         # Sing as much as fits when a passage ends inside the phrase. The voice
         # opens the robot, so a rest here would also silence the carrier.
         for index in range(first, part["endBar"], period):
-            start = max(0., bars[index])
-            end = min(stop, bars[min(index + period, part["endBar"])])
+            _, _, start, end = _fill_bounds(bars, index, period, part["endBar"], stop, section)
+            if index + period < part["endBar"]:
+                _, _, next_start, _ = _fill_bounds(bars, index + period, period, part["endBar"], stop, section)
+                end = min(end, next_start)
             if end > start:
                 yield index, start, end, stop
         return
@@ -457,16 +479,28 @@ def chant_lines(song, part, section):
 
     Most chants keep their own speed between two ends. A chant that fills its
     bars also meets the backing on every bar line, even if the tempo drifts.
+    A leading pickup extends bar 1 backward at bar 1's tempo so the main
+    downbeat lands on the bar line without a splice seam.
     """
+    bars = song["bars"]
+    period = section["cycleBars"]
     for index, start, end, stop in chant_passes(song, part, section):
         lines = section.get("fillLines")
         if not lines:
             yield [section["start"], section["end"]], [start, end], stop
             continue
-        count = min(section["cycleBars"], part["endBar"] - index)
-        step = (len(lines) - 1) / section["cycleBars"]
-        yield ([bar_time(lines, i * step) for i in range(count + 1)],
-               [min(stop, max(0., song["bars"][index + i])) for i in range(count + 1)], stop)
+        count = min(period, part["endBar"] - index)
+        step = (len(lines) - 1) / period
+        src = [bar_time(lines, i * step) for i in range(count + 1)]
+        dst = [bars[index + i] for i in range(count + 1)]
+        raw_start, raw_end, _, _ = _fill_bounds(bars, index, period, part["endBar"], stop, section)
+        if section["start"] < lines[0]:
+            src[0] = section["start"]
+            dst[0] = raw_start
+        if count == period and src[-2] < section["end"] < src[-1]:
+            src[-1] = section["end"]
+            dst[-1] = raw_end
+        yield src, dst, min(stop, end)
 
 
 def turn_beat(song, index, beats):
@@ -527,6 +561,8 @@ def _project(source, song, part, section, pairs, *, clip=True, notes=False):
                 if a >= lines[-1]:
                     continue
                 x, y = (float(v) for v in np.interp((a, b), lines, times))
+                if clip:
+                    x = max(0., x)
                 if x < stop and y > x:
                     yield x, min(stop,y) if clip else y, payload
         return
@@ -589,8 +625,9 @@ def recorded_phrases(song, sources, parts, mic):
         if part.get("chantChoice"):
             for lines, times, stop in chant_lines(song, part, section):
                 for (lo, hi), (a, b) in zip(pairwise(lines), pairwise(times)):
-                    if b > a:
-                        yield guide, lo + source.get("cutStart", 0), hi - lo, a, b, a, min(b, stop)
+                    clip_a, clip_b = max(0., a), min(b, stop)
+                    if clip_b > clip_a:
+                        yield guide, lo + source.get("cutStart", 0), hi - lo, a, b, clip_a, clip_b
             continue
         if section.get("clips"):
             # Lock each entrance to the backing. Never stretch an individual

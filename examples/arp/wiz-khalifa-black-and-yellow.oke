@@ -1,7 +1,7 @@
 // Black and Yellow — Wiz Khalifa
 list Arps
   "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 2 bars
-  "my milkshake" ... "to charge" in milkshake-e60cc3 every 3 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
 
 ? Chant = Arps
 

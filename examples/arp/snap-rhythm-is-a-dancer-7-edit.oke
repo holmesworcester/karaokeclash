@@ -1,6 +1,6 @@
 // Rhythm Is a Dancer (7" Edit) — SNAP!
 list Arps
-  "my milkshake" ... "to charge" in milkshake-e60cc3 every 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
   "buy it" ... "quick erase it" in technologic-cd4715 every 4 bars
 
 ? Chant = Arps

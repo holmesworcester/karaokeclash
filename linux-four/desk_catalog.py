@@ -19,7 +19,10 @@ from song_key import KEY_FIELDS
 
 def duration(path):
     with wave.open(str(path), "rb") as stream:
-        return stream.getnframes() / stream.getframerate()
+        rate = stream.getframerate()
+        if rate <= 0:
+            raise wave.Error("Invalid WAV sample rate")
+        return stream.getnframes() / rate
 
 
 @dataclass(frozen=True)
@@ -67,7 +70,14 @@ class DeskCatalog:
         self.site = Path(site)
         self.finished = FinishedRecordings.for_zone(self.site)
         index = (self.finished.disk.library / "Scores" if self.finished.disk else self.site) / "desk-library.json"
-        self.entries = json.loads(index.read_bytes()) if index.is_file() else {}
+        self.entries = {}
+        if index.is_file():
+            try:
+                loaded = json.loads(index.read_bytes())
+                if isinstance(loaded, dict):
+                    self.entries = loaded
+            except (OSError, ValueError, UnicodeDecodeError) as exc:
+                logging.warning("Ignoring damaged desk-library.json: %s", exc)
         self.cuts = {}
         self.defaults = {}
 
@@ -119,7 +129,12 @@ class DeskCatalog:
     def bind(self, songs, families):
         index = (self.finished.disk.library / "Scores" if self.finished.disk else self.site) / "desk-library.json"
         if index.is_file():
-            self.entries = json.loads(index.read_bytes())
+            try:
+                loaded = json.loads(index.read_bytes())
+                if isinstance(loaded, dict):
+                    self.entries = loaded
+            except (OSError, ValueError, UnicodeDecodeError) as exc:
+                logging.warning("Ignoring damaged desk-library.json: %s", exc)
         self.cuts.clear()
         self.defaults.clear()
         for family, options in families.items():
@@ -130,53 +145,62 @@ class DeskCatalog:
             key = getattr(self, "recordings", {}).get(family)
             reviewed_cues = None
             if key and timing_path(self.site, key).exists() and (self.site / "songs" / (key + ".json")).exists():
-                from song_builder_audio import _edition
-                data, cut = _edition(self.site, key)
-                offset = cut.get("start", 0)
-                timing = read_timing(timing_path(self.site, key), cut["seconds"], cut["bars"],
-                                     [data.get("key", key), offset])
-                if timing and not timing.get("review") and not full.get("downbeats"):
-                    # A legacy fixed-BPM desk edition can be on another phase
-                    # than the builder cut. Keep its calibrated start intact.
-                    period = 240/full["bpm"]
-                    phase = (timing["bars"][0]+offset-full.get("beat_zero",0))/period
-                    if abs(phase-round(phase))*period > .05:
-                        timing = None
-                if timing:
-                    attach(full, timing)
-                    full["eighths"] = [t+offset for t in full["eighths"]]
-                    if timing.get("review"):
-                        full["downbeats"] = [t+offset for t in timing["bars"]]
-                        if timing["bars"] != cut["bars"]:
-                            reviewed_cues = desk_cues(cut, timing)
+                try:
+                    from song_builder_audio import _edition
+                    data, cut = _edition(self.site, key)
+                    offset = cut.get("start", 0)
+                    timing = read_timing(timing_path(self.site, key), cut["seconds"], cut["bars"],
+                                         [data.get("key", key), offset])
+                    if timing and not timing.get("review") and not full.get("downbeats"):
+                        # A legacy fixed-BPM desk edition can be on another phase
+                        # than the builder cut. Keep its calibrated start intact.
+                        full_bpm = full.get("bpm", 0)
+                        if full_bpm > 0:
+                            period = 240/full_bpm
+                            phase = (timing["bars"][0]+offset-full.get("beat_zero",0))/period
+                            if abs(phase-round(phase))*period > .05:
+                                timing = None
+                    if timing:
+                        attach(full, timing)
+                        full["eighths"] = [t+offset for t in full["eighths"]]
+                        if timing.get("review"):
+                            full["downbeats"] = [t+offset for t in timing["bars"]]
+                            if timing["bars"] != cut["bars"]:
+                                reviewed_cues = desk_cues(cut, timing)
+                except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as exc:
+                    logging.warning("Skipping timing sidecar for %s: %s", family, exc)
             published = self.entries.get(family, {})
-            for mode, cut in published.items():
-                if mode not in options:
-                    continue
-                song = songs[options[mode].source]
-                path = song.get("carrierBacking")
-                if not path or not path.is_file():
-                    continue
-                st = path.stat()
-                if cut.get("backingStamp", [st.st_size, st.st_mtime_ns]) != [st.st_size, st.st_mtime_ns]:
-                    continue
-                seconds = duration(path)
-                region = options[mode].region(song, seconds)
-                if (abs(cut["start"] - region["start"]) > .002 or
-                        abs(cut["seconds"] - (region["end"] - region["start"])) > .004):
-                    continue
-                if mode == "full":
-                    if reviewed_cues:
-                        cut = dict(cut, **reviewed_cues)
-                    add_recording_cues(options, song, cut)
-                models = [v for v in cut["versions"] if v["id"] in MODELS]
-                if not models or exempt(songs[family]):
-                    continue
-                reference = (song["id"], cut["start"], seconds, models)
-                self.cuts[family, mode] = reference
-                prev = self.defaults.get(song["id"])
-                if prev is None or cut["seconds"] > prev[0]:
-                    self.defaults[song["id"]] = (cut["seconds"], reference)
+            if isinstance(published, dict):
+                for mode, cut in published.items():
+                    if mode not in options or not isinstance(cut, dict):
+                        continue
+                    try:
+                        song = songs[options[mode].source]
+                        path = song.get("carrierBacking")
+                        if not path or not path.is_file():
+                            continue
+                        st = path.stat()
+                        if cut.get("backingStamp", [st.st_size, st.st_mtime_ns]) != [st.st_size, st.st_mtime_ns]:
+                            continue
+                        seconds = duration(path)
+                        region = options[mode].region(song, seconds)
+                        if (abs(cut["start"] - region["start"]) > .002 or
+                                abs(cut["seconds"] - (region["end"] - region["start"])) > .004):
+                            continue
+                        if mode == "full":
+                            if reviewed_cues:
+                                cut = dict(cut, **reviewed_cues)
+                            add_recording_cues(options, song, cut)
+                        models = [v for v in cut.get("versions", ()) if isinstance(v, dict) and v.get("id") in MODELS]
+                        if not models or exempt(songs[family]):
+                            continue
+                        reference = (song["id"], cut["start"], seconds, models)
+                        self.cuts[family, mode] = reference
+                        prev = self.defaults.get(song["id"])
+                        if prev is None or cut["seconds"] > prev[0]:
+                            self.defaults[song["id"]] = (cut["seconds"], reference)
+                    except (OSError, ValueError, KeyError, TypeError, wave.Error, EOFError, ZeroDivisionError) as exc:
+                        logging.warning("Skipping catalog cut %s/%s: %s", family, mode, exc)
 
             # A newly imported recording can reach the desk before its first web export.
             song = songs[options["full"].source]
@@ -184,14 +208,17 @@ class DeskCatalog:
                 path = song.get("carrierBacking")
                 if not path or not path.is_file():
                     continue
-                region = options["full"].region(song, duration(path))
-                a, b = region["start"], region["end"]
-                grid = [grid_position(song, i, inverse=True) - a for i in range(
-                    math.floor(grid_position(song, a)), math.ceil(grid_position(song, b))+1)]
-                if len(grid) >= 2:
-                    cut = dict(start=a, seconds=b-a, bars=grid, bpm=song["bpm"])
-                    cut["lyricSections"] = karaoke_data(song, cut)["lyricSections"]
-                    add_recording_cues(options, song, dict(cut, **desk_cues(cut)))
+                try:
+                    region = options["full"].region(song, duration(path))
+                    a, b = region["start"], region["end"]
+                    grid = [grid_position(song, i, inverse=True) - a for i in range(
+                        math.floor(grid_position(song, a)), math.ceil(grid_position(song, b))+1)]
+                    if len(grid) >= 2:
+                        cut = dict(start=a, seconds=b-a, bars=grid, bpm=song["bpm"])
+                        cut["lyricSections"] = karaoke_data(song, cut)["lyricSections"]
+                        add_recording_cues(options, song, dict(cut, **desk_cues(cut)))
+                except (OSError, ValueError, KeyError, TypeError, wave.Error, EOFError, ZeroDivisionError) as exc:
+                    logging.warning("Skipping lyric region cue build for %s: %s", family, exc)
 
     def reference(self, family, mode):
         if mode.startswith("section/"):

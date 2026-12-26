@@ -1,0 +1,35 @@
+// We Found Love — Rihanna & Calvin Harris
+// Uses vocal-removed backing-only MIDI for full 3-4 note opening synth chords;
+// natural written stabs (elide = 45%) in opening/verse 1, opening to semi-elided (elide = 70%) at bar 45.
+status = star
+B loops "shake that ting" ... "miss annabella" in playlist-sean-paul-get-busy--b6a58939c5bd08 every 2 bars
+  carrier = "synth lead" + "electric guitar"
+  align downbeat
+  warp = tempo
+  shift = auto
+  fit = 100%
+  articulation = 80%
+  max_stretch = 1.25
+  elide = 45%
+  elide at bar 46 = 70%
+  tal.release = 18%
+  tal.source = 12%
+  delay = on
+  delay.time = 1/8
+  delay.feedback = 22%
+  delay.mix = 22%
+  wet = 100%
+
+C + D sing "to the window" ... in get-low-970afa
+  carrier = "electric bass"
+  during = bars 14..113
+  align downbeat
+  fit = 0%
+  articulation = 30%
+  wet = 100%
+
+A leads playlist-rihanna-calvin-harris-we-found-love--a8731ea1797dd6.full
+  meter = 4/4
+  midi = backing-only
+  drums = -10 dB
+  guide = -2 dB

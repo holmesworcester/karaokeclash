@@ -5,6 +5,7 @@
 #include "ScoredVst.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -278,6 +279,8 @@ class BuilderVoice {
     const BuilderFx *fx=nullptr;
     ScoredVst tal{VstKind::Tal};
     int saw=-1, pulse=-1, chorus=-1, release=-1, esser=-1;
+    bool talAttempted=false;
+    std::atomic<bool> talReadyFlag{false};
     ClearChord::Oscillator solo{};
     float soloPitch=-1, talkBoxSlide=0;
     ClearVoice::Filter horn, harmonyBody, harmonySide;
@@ -359,7 +362,7 @@ class BuilderVoice {
         voice.attack=1-std::exp(-1000/(sound.attack*rate));
         const double ms=sound.release;
         voice.release=ms<=0 ? 1.f : -std::expm1(-1000/(ms*rate));
-        if (usesTal(sound.engine)) {
+        if (usesTal(sound.engine) && talReadyFlag.load(std::memory_order_acquire)) {
             tal.setParameter(saw,sound.saw); tal.setParameter(pulse,sound.pulse);
             tal.setParameter(chorus,sound.chorus); tal.setParameter(esser,sound.consonants);
             tal.setParameter(release,std::clamp(float(ms/500),0.f,1.f));
@@ -367,7 +370,8 @@ class BuilderVoice {
     }
 public:
     bool prepareTal() {
-        if (tal.ready()) return true;
+        if (talAttempted) return talReadyFlag.load(std::memory_order_acquire);
+        talAttempted=true;
         tal.prepare(rate);
         if (!tal.ready()) return false;
         saw=tal.parameterIndex("sawvolume"); pulse=tal.parameterIndex("pulsevolume");
@@ -377,6 +381,7 @@ public:
         tal.setParameter(tal.parameterIndex("polymode"),1);
         // Leave headroom for four simultaneous notes and for the EQ after TAL.
         tal.setParameter(tal.parameterIndex("volume"),.16f);
+        talReadyFlag.store(true, std::memory_order_release);
         return true;
     }
     void prepare(double hz) {
@@ -466,7 +471,7 @@ public:
                         const float glide=note.glide>0 ? std::clamp((at-note.start)/note.glide,0.,1.) : 1;
                         const float pitch=note.from+(note.key-note.from)*glide;
                         if (pitch>top) { top=pitch; lead=&note; }
-                        keys.set(int(std::lround(note.key)));
+                        keys.set(std::clamp(int(std::lround(note.key)), 0, 127));
                         sum+=chord.builderTone(osc[note.slot],pitch,sound.brightness,sound.unison)*note.level;
                     }
                     sum*=.65f/std::sqrt(float(std::max(size_t(1),f->notes.size())));
@@ -504,7 +509,7 @@ public:
                         mouth[i]=ensemble.articulation(signal[i],ensembleSolo[i]);
                         signal[i]=ensemble.modulator.process(signal[i]);
                     }
-                    tal.notes(keys,i-begin);
+                    if (talReadyFlag.load(std::memory_order_acquire)) tal.notes(keys,i-begin);
                 }
                 else if (engine!=BuilderEngine::Tunelet && engine!=BuilderEngine::Chorale) {
                     if (chant) signal[i]=presence.levelChant(signal[i]);
@@ -517,7 +522,12 @@ public:
             }
             if (!monitorOnly) {
                 if (usesTal(engine)) {
-                    tal.render(signal+begin,wet.data()+begin,end-begin,side+begin);
+                    if (talReadyFlag.load(std::memory_order_acquire))
+                        tal.render(signal+begin,wet.data()+begin,end-begin,side+begin);
+                    else {
+                        std::fill_n(wet.data()+begin,end-begin,0.f);
+                        std::fill_n(side+begin,end-begin,0.f);
+                    }
                 } else if (engine==BuilderEngine::Tunelet || engine==BuilderEngine::Chorale) {
                     if (engine==BuilderEngine::Chorale)
                         for (unsigned i=begin;i<end;++i) signal[i]=presence.smoothVowel(signal[i]);
@@ -567,7 +577,7 @@ public:
                         wet[i]+=sound.through*presence.breath(signal[i]);
                     if (engine==BuilderEngine::Chorale) wet[i]+=sound.through*presence.harmonyAir(signal[i]);
                     if (!sounding[i]) { wet[i]=0; side[i]=0; }
-                    if (fx && fx->beats>0 && fx->decay>0 && time+i*step<fx->reset) {
+                    if (fx && fx->beats>0 && fx->decay>0 && time+i*step<fx->reset && std::isfinite(fx->beats*beatSeconds*rate)) {
                         auto back=size_t(std::clamp(std::round(fx->beats*beatSeconds*rate),1.,double(capacity-1)));
                         if (written>=back) wet[i]+=fx->decay*delay[(cursor+capacity-back)%capacity];
                         delay[cursor]=std::clamp(wet[i],-1.f,1.f);

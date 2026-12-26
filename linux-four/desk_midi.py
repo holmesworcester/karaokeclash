@@ -51,7 +51,7 @@ class MidiInput:
         count = self.lib.desk_midi_scan(handle) if handle else -1
         if count < 0:
             return handle, None
-        ports = [self.lib.desk_midi_source(handle, i) for i in range(count)]
+        ports = [p for i in range(count) if (p := self.lib.desk_midi_source(handle, i))]
         return handle, {p.decode(errors="replace"): p for p in ports}
 
     def scan(self):
@@ -60,8 +60,13 @@ class MidiInput:
 
     def collect_scan(self):
         if self.scan_job and self.scan_job.done():
-            self.handle, sources = self.scan_job.result()
+            job = self.scan_job
             self.scan_job = None
+            try:
+                self.handle, sources = job.result()
+            except Exception:
+                self.close()
+                return
             if sources is None:
                 self.close()
             else:
@@ -206,7 +211,8 @@ class Mappings:
 
     def disconnect(self, name):
         for key in list(self.held):
-            if self.entries[key]["source"][0] in (name, "*"):
+            entry = self.entries.get(key)
+            if not entry or entry["source"][0] in (name, "*"):
                 self.release(key)
 
     def clear(self, key):
@@ -226,15 +232,20 @@ class Mappings:
             return
         if event.kind == "cc" and event.source[3] in (120, 123, 124, 125, 126, 127):
             for key in list(self.held):
-                source = self.entries[key]["source"]
+                entry = self.entries.get(key)
+                if not entry:
+                    self.held.discard(key)
+                    continue
+                source = entry["source"]
                 if source[0] in ("*", event.source[0]) and source[1:3] == [event.source[1], "note"]:
                     self.release(key)
         def matches(entry):
             device, *address = entry["source"]
             return device in ("*", event.source[0]) and tuple(address) == event.source[1:]
+        snapshot = list(self.entries.items())
         version_match = any(key in self.entries and matches(self.entries[key]) for key in self.version_keys)
-        for key, entry in self.entries.items():
-            if (not matches(entry) or key not in self.controls
+        for key, entry in snapshot:
+            if (key not in self.entries or not matches(entry) or key not in self.controls
                     or (version_match and key not in self.version_keys)):
                 continue
             c = self.controls[key]

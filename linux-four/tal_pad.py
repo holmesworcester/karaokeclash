@@ -19,6 +19,7 @@ class TalPad(Gtk.DrawingArea):
         self.get_accessible().set_name(f"{mic} TAL XY pad")
         self.set_tooltip_text("Drag right for synth edge and up for singer level. Arrow keys adjust one axis.")
         self.axes = ()
+        self.origin = None
         self._handlers = []
         self.drag = Gtk.GestureDrag.new(self)
         self.drag.connect("drag-begin", self.begin)
@@ -77,7 +78,7 @@ class TalPad(Gtk.DrawingArea):
         self.move(gesture, 0, 0)
 
     def move(self, gesture, dx, dy):
-        if not self.axes:
+        if not self.axes or self.origin is None:
             return
         _, _, width, height = self.bounds()
         x, y = self.origin

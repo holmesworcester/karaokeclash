@@ -1,17 +1,22 @@
-"""Lightweight playback history and transport stepping for the Compose desk."""
+"""Playback queue and transport stepping for the Compose playlist."""
 from uuid import uuid4
 
 from gi.repository import Gtk
 
 
 class PerformancePlaylist:
-    """Non-widget playback controller backing Prev / Next and Compose perform()."""
+    """Playback controller backing Prev / Next and the Compose playlist view."""
 
     def __init__(self, desk):
         self.desk = desk
         self.state = desk.session.setdefault("playlist", {"entries": [], "current": None})
         self.ended = False
         self.controls = {}
+        self.on_change = None
+
+    def _notify(self):
+        if self.on_change:
+            self.on_change()
 
     def add_button(self, box, ident, label, action, icon=None):
         control = (Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
@@ -31,31 +36,111 @@ class PerformancePlaylist:
     def index(self, ident):
         return next((i for i, row in enumerate(self.entries) if row["id"] == ident), None)
 
+    def item_by_id(self, ident):
+        i = self.index(ident)
+        return self.entries[i] if i is not None else None
+
     @property
     def current(self):
         i = self.index(self.state["current"])
         return self.entries[i] if i is not None else None
 
-    def enqueue(self, key, position=None):
+    def enqueue(self, key, position=None, *, version=None, piece=None, title=None,
+                text=None, source_title=None, bpm=None):
         song = self.desk.songs.get(key) or self.desk.versions.extra.get(key)
-        if not song:
+        if not song and not piece and text is None:
             return False
-        item = dict(id=uuid4().hex, song=key, label=song["title"], targets={},
-                    version=self.desk.versions.default(key))
-        self.entries.insert(len(self.entries) if position is None else position, item)
+        label = title or (song["title"] if song else "Untitled mix")
+        resolved_version = self.desk.versions.default(key) if version is None and song else (version or "")
+        item = dict(
+            id=uuid4().hex,
+            song=key,
+            label=label,
+            targets={},
+            version=resolved_version,
+            piece=piece,
+            pieceTitle=title,
+            pieceText=text,
+            sourceTitle=source_title or (song["title"] if song else label),
+            bpm=bpm if bpm is not None else (song.get("bpm") if song else None),
+        )
+        self.entries.insert(len(self.entries) if position is None else max(0, min(len(self.entries), position)), item)
         self.desk.save()
+        self._notify()
+        return item
+
+    def insert_item(self, item, position=None):
+        item = dict(item)
+        item.setdefault("id", uuid4().hex)
+        item.setdefault("targets", {})
+        item.setdefault("version", "")
+        pos = len(self.entries) if position is None else max(0, min(len(self.entries), position))
+        self.entries.insert(pos, item)
+        self.desk.save()
+        self._notify()
+        return item
+
+    def remove(self, ids):
+        drop = set(ids)
+        if not drop:
+            return False
+        cur_id = self.state.get("current")
+        cur_idx = self.index(cur_id)
+        remaining = [row for row in self.entries if row["id"] not in drop]
+        if len(remaining) == len(self.entries):
+            return False
+        self.state["entries"] = remaining
+        if cur_id in drop:
+            if not remaining:
+                self.state["current"] = None
+                self.desk.load_playlist_item(None, False)
+            else:
+                next_idx = min(cur_idx if cur_idx is not None else 0, len(remaining) - 1)
+                self.state["current"] = remaining[next_idx]["id"]
+                self.desk.load_playlist_item(remaining[next_idx], False)
+        self.desk.save()
+        self._notify()
         return True
 
-    def perform(self, song, version="", piece=None, title=None, text=None):
+    def move(self, ident, target_index):
+        src = self.index(ident)
+        if src is None:
+            return False
+        target = max(0, min(len(self.entries) - 1, target_index))
+        if src == target:
+            return False
+        row = self.entries.pop(src)
+        self.entries.insert(target, row)
+        self.desk.save()
+        self._notify()
+        return True
+
+    def perform(self, song, version="", piece=None, title=None, text=None, *,
+                replace_id=None, source_title=None, bpm=None):
         """Start an explicit choice without consulting the old per-song default."""
         record = self.desk.songs.get(song) or self.desk.versions.extra.get(song)
         if not record and not version:
             self.desk.info = "Recording unavailable"
             return False
-        item = dict(id=uuid4().hex, song=song, label=title or record["title"],
-                    targets={}, version=version, piece=piece, pieceTitle=title, pieceText=text)
-        if self.current and (self.current.get("piece") or self.current["song"]) == (piece or song):
-            self.entries[self.index(self.state["current"])] = item
+        existing_idx = self.index(replace_id) if replace_id else None
+        if existing_idx is None and self.current and (self.current.get("piece") or self.current["song"]) == (piece or song):
+            existing_idx = self.index(self.state["current"])
+        keep_id = self.entries[existing_idx]["id"] if existing_idx is not None else uuid4().hex
+        src = source_title or (record["title"] if record else (title or "Untitled mix"))
+        item = dict(
+            id=keep_id,
+            song=song,
+            label=title or (record["title"] if record else "Untitled mix"),
+            targets=self.entries[existing_idx].get("targets", {}) if existing_idx is not None else {},
+            version=version,
+            piece=piece,
+            pieceTitle=title,
+            pieceText=text,
+            sourceTitle=src,
+            bpm=bpm if bpm is not None else (record.get("bpm") if record else None),
+        )
+        if existing_idx is not None:
+            self.entries[existing_idx] = item
         else:
             self.entries.append(item)
         self.activate(item["id"], True)
@@ -66,6 +151,7 @@ class PerformancePlaylist:
             self.desk.load_playlist_item(None, False)
         self.state.update(entries=[], current=None)
         self.desk.save()
+        self._notify()
 
     def activate(self, ident, play):
         i = self.index(ident)
@@ -76,6 +162,7 @@ class PerformancePlaylist:
         self.state["current"] = ident
         self.desk.load_playlist_item(item, play)
         self.desk.save()
+        self._notify()
 
     def step(self, direction, play=None):
         i = self.index(self.state["current"])
@@ -94,7 +181,7 @@ class PerformancePlaylist:
     def remember_assignment(self, lane, field, value):
         item = self.current
         modes = self.desk.session.setdefault("playlist_hear_modes", {})
-        follow = field == "anchor" and value.startswith("mic:")
+        follow = field == "anchor" and isinstance(value, str) and value.startswith("mic:")
         if field == "anchor":
             if follow or value == "autotune":
                 modes[str(lane)] = value

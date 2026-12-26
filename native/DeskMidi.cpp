@@ -78,7 +78,7 @@ Inputs *desk_midi_open() {
 }
 void desk_midi_close(Inputs *m) { delete m; }
 int desk_midi_scan(Inputs *m) {
-    if (m->offline) return -1;
+    if (!m || !m->watch || m->offline) return -1;
     auto ports = jack_get_ports(m->watch, nullptr, JACK_DEFAULT_MIDI_TYPE, JackPortIsOutput);
     std::set<std::string> current;
     if (ports) {
@@ -108,12 +108,16 @@ int desk_midi_scan(Inputs *m) {
     return static_cast<int>(m->listeners.size());
 }
 const char *desk_midi_source(Inputs *m, int index) {
+    if (!m || index < 0) return nullptr;
+    std::lock_guard guard(m->ports);
+    if (size_t(index) >= m->listeners.size()) return nullptr;
     auto it = m->listeners.begin();
     std::advance(it, index);
     return it->first.c_str();
 }
 // The GTK thread reads whole events while the discovery worker sets up ports.
 int desk_midi_read(Inputs *m, const char *name, Message *out, int capacity) {
+    if (!m || !name || !out || capacity <= 0) return -1;
     std::lock_guard guard(m->ports);
     auto it = m->listeners.find(name);
     if (it == m->listeners.end()) return -1;

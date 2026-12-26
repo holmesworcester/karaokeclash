@@ -97,8 +97,11 @@ def job_progress(job, state):
         return 0.05, "Queued"
     if state != "running":
         return None, ""
-    st = status(job)
-    if isinstance(st.get("progress"), (int, float)):
+    try:
+        st = status(job)
+    except (OSError, ValueError, TypeError):
+        st = {}
+    if isinstance(st, dict) and isinstance(st.get("progress"), (int, float)):
         return max(0.0, min(1.0, float(st["progress"]))), str(st.get("stage", ""))
     log = job / "worker.log"
     if not log.is_file():
@@ -124,9 +127,12 @@ def requests(imports):
     for path in job_root(imports).glob("*/request.json"):
         job = path.parent
         if (job / "delete").exists():
-            with lease(job) as lock:
-                if lock is not None:
-                    shutil.rmtree(job, ignore_errors=True)
+            try:
+                with lease(job) as lock:
+                    if lock is not None:
+                        shutil.rmtree(job, ignore_errors=True)
+            except FileNotFoundError:
+                pass
             continue
         published = (imports / job.name / "song.json").is_file()
         try:
@@ -183,9 +189,8 @@ def retry(job):
         if lock is None:
             return False
         save(job / "status.json", {"state": "queued", "attempt": 0})
-        if (job / "cancel").exists():
-            (job / "cancel").unlink()
-            sync_dir(job)
+        (job / "cancel").unlink(missing_ok=True)
+        sync_dir(job)
         return True
 
 
@@ -249,18 +254,24 @@ def supervise(job, *, wait=False):
     with lease(job, wait=wait) as lock:
         if lock is None:
             return
-        previous = status(job)
-        if (job / "cancel").exists() or previous["state"] not in ("queued", "running"):
+        try:
+            previous = status(job)
+        except (OSError, ValueError, TypeError):
+            previous = {}
+        if not isinstance(previous, dict) or (job / "cancel").exists() or previous.get("state") not in ("queued", "running"):
             return
+        attempt = previous.get("attempt", 0)
+        if type(attempt) is not int:
+            attempt = 0
         if (IMPORTS / job.name / "song.json").is_file():
-            save(job / "status.json", dict(state="ready", attempt=previous["attempt"]))
+            save(job / "status.json", dict(state="ready", attempt=attempt))
             return
         # Every acknowledged addition has a detached worker, including jobs
         # waiting their turn when the desk closes. Serialize CPU-heavy preparation.
         while not (job / "cancel").exists():
             with lease(job.parent, ".preparation.lock") as slot:
                 if slot:
-                    prepare_with_lease(job, previous["attempt"], (lock.fileno(), slot.fileno()))
+                    prepare_with_lease(job, attempt, (lock.fileno(), slot.fileno()))
                     return
             time.sleep(.3)
 

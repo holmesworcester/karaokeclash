@@ -1,11 +1,13 @@
 """The recordings and arrangements visible in Compose, independent of the play queue."""
 from collections import defaultdict
+import os
 from pathlib import Path
 import re
 import tempfile
 import karaoke_files as files
 
 from desk_catalog import SectionLoop
+from lyric_censor import censor_text
 from song_builder_store import VersionStore, database_path
 
 
@@ -27,7 +29,7 @@ def original_lines(desk, key):
     for lane in song.get("rows", {}).values():
         for words, spans in lane:
             if words:
-                events.append((spans[0][0] / 1000 if spans else 0, 1, " ".join(words)))
+                events.append((spans[0][0] / 1000 if spans else 0, 1, censor_text(" ".join(words))))
     for role, section in loops.items():
         if role.startswith("section/") and isinstance(section, SectionLoop):
             events.append((section.begin - start, 0, section.label))
@@ -59,6 +61,8 @@ def save_piece(directory, pieces, key, title, text, version=None):
         temp = Path(handle.name)
         try:
             handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
             handle.close()
             temp.replace(directory / filename)
         finally:
@@ -176,7 +180,7 @@ class ComposeCatalog:
             if title != work["title"]:
                 prefix = path.stem.partition(" — ")[0] + " — " if " — " in path.stem else ""
                 target = path.with_name(prefix + files.safe_name(title) + ".oke")
-                if path.read_text() != previous:
+                if path.read_text(encoding="utf-8") != previous:
                     raise ValueError("This arrangement changed on disk. Reopen it or Save As.")
             files.save_file(library, target, text, previous=previous if target == path else None)
             if target != path:

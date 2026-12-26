@@ -12,32 +12,50 @@ struct SingerClock {
     int subdivisions = 1;
     void grid(const double* times, int count) {
         subdivisions = count < 0 ? 8 : 1;
-        if (count) bars.assign(times, times + std::abs(count));
-        else bars.clear();
+        bars.clear();
+        if (!times || count == 0) return;
+        const size_t n = count < 0 ? size_t(-(int64_t(count))) : size_t(count);
+        if (n < 2) {
+            if (n == 1 && std::isfinite(times[0])) bars.push_back(times[0]);
+            return;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            if (!std::isfinite(times[i]) || (i > 0 && times[i] <= times[i - 1]))
+                return;
+        }
+        bars.assign(times, times + n);
     }
+    double safeBpm() const { return std::isfinite(bpm) && bpm > 0 ? bpm : 120.; }
     double position(double elapsed) const {
+        if (!std::isfinite(elapsed)) return 0.;
         double length = end - start;
-        if (length <= 0)
+        if (!std::isfinite(length) || length <= 0)
             return elapsed;
         return loop ? elapsed - length * std::floor(elapsed / length) : std::clamp(elapsed, 0., length);
     }
     double bar(double t) const {
+        if (!std::isfinite(t)) return 0.;
         if (bars.size() < 2)
-            return (t - origin) * bpm / 240;
+            return (t - origin) * safeBpm() / 240;
         auto i = std::clamp<long>(std::upper_bound(bars.begin(), bars.end(), t) - bars.begin() - 1, 0,
-                                  bars.size() - 2);
-        return (i + (t - bars[i]) / (bars[i + 1] - bars[i])) / subdivisions;
+                                  long(bars.size()) - 2);
+        const double span = bars[i + 1] - bars[i];
+        if (!(span > 0)) return double(i) / subdivisions;
+        return (i + (t - bars[i]) / span) / subdivisions;
     }
     double secondsPerBar(double t) const {
-        if (bars.size() < 2) return 240 / bpm;
-        auto i = std::clamp<long>(std::upper_bound(bars.begin(), bars.end(), t) - bars.begin() - 1, 0, bars.size()-2);
-        return (bars[i+1]-bars[i]) * subdivisions;
+        if (!std::isfinite(t) || bars.size() < 2) return 240 / safeBpm();
+        auto i = std::clamp<long>(std::upper_bound(bars.begin(), bars.end(), t) - bars.begin() - 1, 0,
+                                  long(bars.size()) - 2);
+        const double span = bars[i + 1] - bars[i];
+        return span > 0 ? span * subdivisions : 240 / safeBpm();
     }
     double seconds(double bar) const {
+        if (!std::isfinite(bar)) return origin;
         if (bars.size() < 2)
-            return origin + bar * 240 / bpm;
+            return origin + bar * 240 / safeBpm();
         bar *= subdivisions;
-        auto i = std::clamp<long>(long(bar), 0, bars.size() - 2);
+        auto i = std::clamp<long>(long(std::floor(bar)), 0, long(bars.size()) - 2);
         return bars[i] + (bar - i) * (bars[i + 1] - bars[i]);
     }
 };

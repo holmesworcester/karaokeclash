@@ -3,6 +3,7 @@
 #include "ChoraleSpeechInput.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bitset>
 #include <cmath>
 #include <string>
@@ -73,8 +74,9 @@ class ChoraleHarmony {
     std::array<float,128> period{};
     unsigned warmup=0;
     bool attempted=false;
+    std::atomic<bool> isReady{false};
 public:
-    bool ready() const { return bool(diction); }
+    bool ready() const { return isReady.load(std::memory_order_acquire); }
     void prepare(unsigned rate) {
         if (attempted) return;
         attempted=true;
@@ -99,6 +101,7 @@ public:
             plugin.setParameter(mode,1.f); // Off / Scale / Note / MIDI
         }
         diction.reset(score_diction_new(rate,plugin.latency()));
+        if (diction) isReady.store(true, std::memory_order_release);
     }
     void resetSpeech() { speech.reset(); cycles.reset(); }
     void reset() {
@@ -121,7 +124,7 @@ public:
         const float normalization=1.f/std::sqrt(float(std::max(used,1u)));
         for (unsigned i=0;i<used;++i) {
             unsigned key=order[i];
-            held.set(keys[key]);
+            if (keys[key]>=0 && keys[key]<128) held.set(keys[key]);
             plugin.setParameter(gain[i],gains[key]*normalization);
             plugin.setParameter(pan[i],.5f*(1+pans[key]));
         }
@@ -146,7 +149,7 @@ public:
                 if (scoreHarmony && i<used) {
                     const float *left=plugin.voiceStem(i,0), *right=plugin.voiceStem(i,1);
                     const int key=keys[order[i]];
-                    if (left && right) voices[i].process(left,right,wet.data(),side,n,key,period[key]);
+                    if (left && right && key>=0 && key<128) voices[i].process(left,right,wet.data(),side,n,key,period[key]);
                 } else voices[i].reset();
             }
             score_diction_process(diction.get(),mic,wet.data(),side,n);

@@ -33,11 +33,12 @@ class DjEffects {
     struct Pole {
         double state = 0;
         double low(double x, double coefficient) {
+            if (!std::isfinite(x)) x = 0;
             double delta = coefficient * (x - state);
             double y = state + delta;
             state = y + delta;
-            if (std::abs(state) < 1.e-24) state = 0;
-            return y;
+            if (!std::isfinite(state) || std::abs(state) < 1.e-24) state = 0;
+            return std::isfinite(y) ? y : 0;
         }
     };
     static double warp(double hz) { return std::tan(3.141592653589793 * hz / rate); }

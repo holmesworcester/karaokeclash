@@ -1,19 +1,37 @@
 // B.O.B. (Bombs Over Baghdad) — Outkast
 list Arps
   "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 4 bars
-  "my milkshake" ... "to charge" in milkshake-e60cc3 every 5 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
 
 ? Chant = Arps
 
 B loops $Chant
-  carrier = "synth lead"
+  carrier = "synth lead" + "vibraphone"
   align downbeat
   overflow = fit_period
   wet = 100%
 
 C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
-  carrier = "organ"
-  during = bars 12..33
+  carrier = "organ" + "electric guitar"
+  during = bars 6..8
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "organ" + "electric guitar"
+  during = bars 12..37
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "organ" + "electric guitar"
+  during = bars 54..63
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "organ" + "electric guitar"
+  during = bars 135..139
   align "window" + "wall" every 2 beats
   wet = 100%
 

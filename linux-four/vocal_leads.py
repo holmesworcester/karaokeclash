@@ -74,7 +74,7 @@ def solo_words(rows, lead_power, backing_power, notes):
             n = bisect_left(ends, a + 1)
             if n == len(ends) or ordered[n][0] >= b:
                 continue
-            lo, hi = a // 20, min((b + 19) // 20, len(lead_power), len(backing_power))
+            lo, hi = max(0, a // 20), min((b + 19) // 20, len(lead_power), len(backing_power))
             front, back = lead_power[lo:hi], backing_power[lo:hi]
             active = back > 10 ** (-45 / 10)
             if (

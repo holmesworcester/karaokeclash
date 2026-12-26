@@ -3,6 +3,7 @@ import math
 from pathlib import Path
 import re
 
+from lyric_censor import match_token
 from performance_controls import (CHORD_DIALS, CHORD_SOUNDS, COMP, CONTROLS, DYNAMICS,
                                   VOCODER_PARAMS, VOCODER_PRESETS)
 from song_voice_presets import VOICE_IDS
@@ -277,8 +278,8 @@ def normalized(value):
 
 def _at_words(cue, words):
     when, phrase, occurrence = re.fullmatch(r'(at|after) "([^"]+)"(?: #(\d+))?', cue).groups()
-    text = [normalized(w["text"]) for w in words]
-    wanted = [normalized(word) for word in phrase.split()]
+    text = [match_token(w["text"]) for w in words]
+    wanted = [match_token(word) for word in phrase.split()]
     if not wanted or not all(wanted):
         return None
     remaining = int(occurrence or 1)
@@ -350,5 +351,8 @@ def follow_guide(draft, lead):
     cues = draft.get("micCues", [])
     for event in cues:
         if cue := event.pop("guideCue", None):
-            event["time"] = max(0., _at_words(cue, lead["leadWords"]))
+            at = _at_words(cue, lead["leadWords"])
+            if at is None:
+                raise ValueError(f"No match for {cue} in continuous guide")
+            event["time"] = max(0., at)
     cues.sort(key=lambda event: event["time"])

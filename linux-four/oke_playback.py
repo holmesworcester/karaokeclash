@@ -60,6 +60,7 @@ class MicCues:
     def replace(self, rack, lanes, seconds):
         """Release deleted automation and keep knobs untouched by this edit."""
         previous = rack.cues
+        changed = set()
         if previous:
             for target, value in previous.initial.items():
                 lane, key = target
@@ -67,6 +68,9 @@ class MicCues:
                 rack.suspended.discard(f"mic.{lane+1}.{room_key}")
                 if target not in self.tracks:
                     self.desk.set_lane_control(lane, key, value)
+                    if key in SWITCH_KEYS or key in ("gate_db", "limiter_db", "reverb", "tal.polymode",
+                                                     "tal.oscsync", "tal.osctranspose"):
+                        changed.add(lane)
                 else:
                     self.initial[target] = value
                     if self.tracks[target] == previous.tracks[target]:
@@ -76,6 +80,9 @@ class MicCues:
         rack.cues = self if self.tracks else None
         self.cursor = -1
         self.start(rack, lanes, seconds)
+        if changed and hasattr(self.desk, "chains_view"):
+            for lane in changed:
+                self.desk.chains_view.mic_chains[lane].rebuild()
 
     def apply(self, seconds):
         sample = round(seconds * 48000)

@@ -2,6 +2,9 @@
 import collections
 from datetime import datetime
 from html import escape
+import os
+from pathlib import Path
+import tempfile
 import time
 
 from playlist_extraction import ROOT, batch_items, output, read
@@ -49,20 +52,28 @@ def page(items, active):
                 status = "queued"
             supplemental.append(f"{row} ({status})")
             continue
-        status = item["status"]
+        status = item.get("status", "unknown")
         if status != "ready":
             grouped["awaiting"].append(f"{row} ({status})")
             continue
         job = output(row, item)
         if (job / "complete.json").is_file():
-            summary = read(job / "complete.json")
-            method = "Published sheet recovered on the vocal" if summary.get("publishedAlignment") else summary["lyrics"]
-            grouped["complete"].append(f"{row} ({method})")
-            grouped[method].append(row)
+            try:
+                summary = read(job / "complete.json")
+                method = ("Published sheet recovered on the vocal" if summary.get("publishedAlignment")
+                          else str(summary.get("lyrics", "Unknown")))
+                grouped["complete"].append(f"{row} ({method})")
+                grouped[method].append(row)
+            except (OSError, ValueError, KeyError, TypeError):
+                grouped["review"].append(row)
         elif row in active:
             grouped["active"].append(f"{row} ({model_stage(job)})")
         elif (job / "error.json").is_file():
-            attempts = len(read(job / "error.json"))
+            try:
+                err_data = read(job / "error.json")
+                attempts = len(err_data) if isinstance(err_data, (list, dict)) else 3
+            except (OSError, ValueError, TypeError):
+                attempts = 3
             grouped["review" if attempts >= 3 else "retry"].append(row)
         else:
             grouped["queued"].append(row)
@@ -110,11 +121,27 @@ def page(items, active):
 def update():
     items = batch_items()
     status_file = ROOT / "status.json"
-    status = read(status_file) if status_file.exists() else {}
-    active = status.get("active", []) if time.time() - status.get("updated", 0) < 720 else []
-    temp = DESTINATION.with_suffix(".new")
-    temp.write_text(page(items, active), encoding="utf-8")
-    temp.replace(DESTINATION)
+    try:
+        status = read(status_file) if status_file.exists() else {}
+    except (OSError, ValueError, TypeError):
+        status = {}
+    if not isinstance(status, dict):
+        status = {}
+    updated = status.get("updated", 0)
+    active = (status.get("active", [])
+              if isinstance(updated, (int, float)) and time.time() - updated < 720 else [])
+    DESTINATION.parent.mkdir(parents=True, exist_ok=True)
+    html = page(items, active)
+    with tempfile.NamedTemporaryFile(dir=DESTINATION.parent, suffix=".tmp", delete=False, mode="w", encoding="utf-8") as handle:
+        temp = Path(handle.name)
+        try:
+            handle.write(html)
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
+            temp.replace(DESTINATION)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
@@ -122,7 +149,7 @@ if __name__ == "__main__":
     while True:
         try:
             update()
-        except (OSError, ValueError) as error:
+        except Exception as error:
             print(error, flush=True)
         if "--once" in sys.argv:
             break

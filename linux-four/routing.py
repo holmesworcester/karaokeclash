@@ -303,7 +303,7 @@ class SongLibrary(Playlist):
                 continue
             state = record["state"]
             status = {"queued": "In progress", "running": "In progress", "failed": "Failed",
-                      "cancelled": "Cancelled", "cancelling": "Stopping", "invalid": "Unavailable"}[state]
+                      "cancelled": "Cancelled", "cancelling": "Stopping", "invalid": "Unavailable"}.get(state, "Unavailable")
             clean_title, clean_artist = _request_display(record["source"])
 
             row = Gtk.ListBoxRow(selectable=False, activatable=False)
@@ -548,7 +548,9 @@ class SongLibrary(Playlist):
         # Render the song title and artist as they appear in the library.
         row = source.get_parent()
         width, height = row.get_allocated_width(), row.get_allocated_height()
-        scale = row.get_scale_factor()
+        if width <= 0 or height <= 0:
+            return
+        scale = max(1, row.get_scale_factor())
         surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width * scale, height * scale)
         surface.set_device_scale(scale, scale)
         cr = cairo.Context(surface)
@@ -613,5 +615,5 @@ class SongTarget(Gtk.Button):
         self.set_tooltip_text(f"{self.role} · {title}\nDrop a song or select one in the library and click here.")
 
     def drop(self, widget, context, x, y, data, info, time):
-        key = bytes(data.get_data() or b"").decode()
+        key = bytes(data.get_data() or b"").decode(errors="replace")
         Gtk.drag_finish(context, bool(self.assign(key)), False, time)

@@ -16,6 +16,7 @@ import tempfile
 from typing import NamedTuple
 
 import oke_sounds
+from lyric_censor import match_token
 from oke_sounds import normalized
 import song_builder_audio as audio
 from recording_timing import phase_at, timing_stamp, unsafe
@@ -311,7 +312,7 @@ def parse(text, *, directory=None):
             if m := re.fullmatch(r'backing bars (\d+)\.\.(\d+)', line):
                 levels["backing"] = [int(m[1]), int(m[2]) + 1]
                 continue
-            if m := re.fullmatch(r'continuous guide ([\d.]+)s at bar (\d+) to ([\d.]+)s at bar (\d+)', line):
+            if m := re.fullmatch(r'continuous guide ((?:\d+(?:\.\d+)?|\.\d+))s at bar (\d+) to ((?:\d+(?:\.\d+)?|\.\d+))s at bar (\d+)', line):
                 levels.setdefault("continuous", []).append([float(m[1]), int(m[2]), float(m[3]), int(m[4])])
                 continue
             if m := re.fullmatch(r'interpolate cue "([^"]+)" #([1-9]\d*)', line):
@@ -366,7 +367,7 @@ def parse(text, *, directory=None):
             elif line == "overflow = fit_period":
                 current.fit_period = True
             elif m := re.fullmatch(r'align ("[^"]+"(?: \+ "[^"]+")*) every ([1-9]\d*) beats?', line):
-                current.align = tuple(normalized(w) for w in re.findall(r'"([^"]+)"', m[1]))
+                current.align = tuple(match_token(w) for w in re.findall(r'"([^"]+)"', m[1]))
                 current.spacing = int(m[2])
             elif m := re.fullmatch(r'robot (100|\d{1,2})% vocal', line):
                 current.vocal = int(m[1])
@@ -388,24 +389,38 @@ def parse(text, *, directory=None):
 def fill_bars(source, take):
     """Cut a take on its bar lines so that it loops without a rest.
 
-    The first word marks the downbeat. A sheet can run slightly ahead of its
-    recording, so move the cues onto the bar line that the singer lands on.
+    The main bar is the downbeat nearest the phrase start (or the downbeat a
+    leading pickup walks into). When the opening word itself lands on that
+    downbeat, shift a slightly early lyric sheet onto the bar line. When one or
+    more pickup words lead into the downbeat from the tail of the preceding
+    bar, keep their natural timing and end the final bar before the next
+    pass's pickup.
     """
-    first = round(take["originPhase"])
-    if abs(take["originPhase"] - first) > .125:
-        raise ValueError(f"{take['label']!r} doesn't start on a downbeat. Use every instead of fills")
-    bars = math.ceil(audio.song_phase(source, take["end"])) - first
+    origin = take["originPhase"]
+    first = round(origin)
+    offset = origin - first
+    if offset > .125 or offset <= -.5:
+        raise ValueError(f"{take['label']!r} doesn't start on a downbeat or pickup. Use every instead of fills")
+    end_phase = audio.song_phase(source, take["end"])
+    bars = max(1, math.ceil(end_phase - .05) - first)
     lines = [audio.song_time(source, first + i) for i in range(bars + 1)]
+    has_pickup = take["start"] < lines[0] and (
+        (bool(take.get("words")) and take["words"][0][2] <= lines[0])
+        or offset <= -.125
+    )
+    if has_pickup:
+        return dict(take, start=take["start"], end=min(take["end"], lines[-1]),
+                    fillLines=lines, chantOffset=0.)
     shift = lines[0] - take["start"]
     return dict(take, start=lines[0], end=lines[-1], fillLines=lines, chantOffset=0.,
                 words=[[text, a + shift, min(b + shift, lines[-1])] for text, a, b in take["words"]])
 
 
-def phrase(source, loop, match=1):
+def phrase(source, loop, match=1, *, slot=None):
     # Match on the whole word sheet, preserving echoes and overlapping releases.
     words = sorted(source["leadWords"], key=lambda w: w["start"])
-    tokens = [normalized(w["text"]) for w in words]
-    edges = [[normalized(w) for w in edge.split()] for edge in loop.phrase.split("...")]
+    tokens = [match_token(w["text"]) for w in words]
+    edges = [[match_token(w) for w in edge.split()] for edge in loop.phrase.split("...")]
     if len(edges) > 2 or not all(edges) or not all(all(edge) for edge in edges):
         raise ValueError(f"Expected a phrase or a pair of endpoints in {loop.phrase!r}")
     at = 0
@@ -430,7 +445,8 @@ def phrase(source, loop, match=1):
     # Count written bars from the downbeat nearest the first word. A pickup
     # belongs to that downbeat, even when it starts in the preceding bar.
     period = max(1, math.ceil(position(hi)) - round(origin)) if loop.period == 0 else loop.period
-    return dict(id=f"oke-{loop.mic}-{start}-{at}", label=loop.phrase,
+    suffix = f"-{slot}" if slot is not None else ""
+    return dict(id=f"oke-{loop.mic}-{start}-{at}{suffix}", label=loop.phrase,
                 start=lo, end=hi, originPhase=origin, cycleBars=period,
                 fitRate=max(1., span / period) if period and not loop.fit_off else 1.,
                 startBar=math.floor(origin), endBar=math.ceil(position(hi)),
@@ -449,7 +465,10 @@ def continuous_duet(source, section, loop, lead, first, end, tracks=None):
     if origin < 0 or origin + count >= len(source["bars"]):
         raise ValueError("The duet runs past the end of the source recording")
     downbeat, stop = source["bars"][origin], source["bars"][origin + count]
-    speed = (stop - downbeat) / (lead["bars"][end] - lead["bars"][first])
+    target_dur = lead["bars"][end] - lead["bars"][first]
+    if target_dur <= 0 or stop <= downbeat:
+        raise ValueError("The duet bars have zero duration")
+    speed = (stop - downbeat) / target_dur
     lo = section["start"]
     pickup = (lo - downbeat) / speed
     # A reply can begin before the last word of the call. Keep the sheet's
@@ -512,6 +531,8 @@ def timed_lines(source, section, loop, lead, spans):
     origin = section["originPhase"]
     anchor = round(origin) if loop.align else origin
     bar = median(lead["bars"][i+1] - lead["bars"][i] for a, b in spans for i in range(a, b))
+    if bar <= 0:
+        raise ValueError("The backing bars have zero duration")
     if loop.fit_off or loop.warp == "natural":
         pickup = lo - audio.song_time(source, anchor)
         duration = hi - lo
@@ -521,6 +542,8 @@ def timed_lines(source, section, loop, lead, spans):
         unit = bar / section["fitRate"]
         pickup = (origin - anchor) * unit
         duration = (audio.song_phase(source, hi) - origin) * unit
+    if duration <= 0:
+        raise ValueError("The timed lyric range has zero duration")
     speed = (hi-lo) / duration
     def offset(t):
         return (t-lo) / speed
@@ -574,7 +597,7 @@ def aligned_sections(source, section, loop, lead, spans=None):
                                  "Remove align and every to follow the recording.")
         groups = []
         for i, (first, end) in enumerate(pairwise([*starts, len(words)])):
-            matches = [a for w, a, _ in words[first:end] if normalized(w) in loop.align]
+            matches = [a for w, a, _ in words[first:end] if match_token(w) in loop.align]
             if len(matches) != 1:
                 raise ValueError(f"Expected one accent in line {i+1} of {loop.phrase!r}")
             groups.append((first, end, matches[0]))
@@ -807,9 +830,9 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
     options = []
     warnings = defaultdict(set)
     blocks = []
-    for loop in loops:
+    for loop_index, loop in enumerate(loops):
         source = recording(loop.recording)
-        section = phrase(source, loop)
+        section = phrase(source, loop, slot=loop_index)
         tracks = [track(k) for k in loop.carriers]
         excluded = [track(loop.rests)] if loop.rests else []
         spans = list(runs(lead["bars"], tracks, excluded))

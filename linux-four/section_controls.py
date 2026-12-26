@@ -218,12 +218,14 @@ class SectionControls(Gtk.Box, PassageClocks):
         self.refresh()
 
     def set_repeats(self, repeats, handoff):
-        if handoff is not None:
-            # A shorter replacement can enter during the old pass's final rest.
-            edge = self.desk.backing["downbeats"][handoff]
-            before = [s if s.end <= edge else replace(s, end=edge, last_bar=handoff)
-                      for s in self.repeats if s.start < edge]
-            repeats = before + [s for s in repeats if s.start >= edge]
+        if handoff is not None and self.desk.backing:
+            downbeats = self.desk.backing.get("downbeats") or ()
+            if 0 <= handoff < len(downbeats):
+                # A shorter replacement can enter during the old pass's final rest.
+                edge = downbeats[handoff]
+                before = [s if s.end <= edge else replace(s, end=edge, last_bar=handoff)
+                          for s in self.repeats if s.start < edge]
+                repeats = before + [s for s in repeats if s.start >= edge]
         self.repeats = repeats
 
     def toggle(self, button):
@@ -251,6 +253,10 @@ class SectionControls(Gtk.Box, PassageClocks):
                 region = self.limit(clock.region, d.source_seconds)
                 clock = self.clock(region, grid_position(region, region["start"]))
             panes[slot] = key, choice, clock
+        if d.playing_slot not in panes:
+            if not panes:
+                return
+            d.playing_slot = next(iter(panes))
         master = panes[d.playing_slot][2]
         d.playlist.ended = False
         d.stage_clocks(master, panes, max(0., position-master.region["start"]))

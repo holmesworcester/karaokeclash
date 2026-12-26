@@ -58,8 +58,18 @@ def live_priority():
         yield
     finally:
         if guard is not None:
-            guard.stdin.close()
-            guard.wait()
+            try:
+                guard.stdin.close()
+            except OSError:
+                pass
+            try:
+                guard.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                guard.terminate()
+                try:
+                    guard.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    guard.kill()
 
 
 if __name__ == "__main__":

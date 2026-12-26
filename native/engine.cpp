@@ -12,6 +12,11 @@
 #include <jack/jack.h>
 #include <vector>
 using namespace karaoke_four;
+static inline bool validLane(int lane) { return lane >= 0 && lane < int(lanes); }
+static inline bool validSample(int id) { return id >= 0 && id < FourMixer::maxSamples; }
+static inline float safeClamp(float v, float lo, float hi, float fallback) {
+    return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
+}
 struct Recording {
     std::vector<int16_t> bed, guide;
 };
@@ -59,12 +64,18 @@ struct SourceClock {
         if (std::round(bars) > 0 && std::abs(bars - std::round(bars)) < .00005)
             bars = std::round(bars);
         length = clip.end - clip.start;
+        if (!std::isfinite(length) || length <= 0 || !std::isfinite(bars) || bars <= 0) {
+            length = 0;
+            bars = 0;
+        }
     }
     double global(double t) const {
+        if (!(length > 0) || !(bars > 0) || !std::isfinite(t)) return origin;
         double laps = std::floor(t / length);
         return origin + laps * bars + clip.bar(clip.start + (t - laps * length)) - first;
     }
     double local(double beat) const {
+        if (!(length > 0) || !(bars > 0) || !std::isfinite(beat)) return 0.;
         double phase = beat - origin;
         return clip.seconds(first + (phase - bars * std::floor(phase / bars))) - clip.start;
     }
@@ -86,13 +97,14 @@ struct Track {
     int id = 0;
     // Internal time is measured in 120 BPM frames so a queued bar boundary
     // survives live tempo edits and switches between recordings.
+    double safeBpm() const { return std::isfinite(bpm) && bpm > 0 ? bpm : 120.; }
     double ticks(double sourceFrame) const {
-        if (!clock.length) return sourceFrame * bpm / 120.;
+        if (!(clock.length > 0) || !(clock.bars > 0)) return sourceFrame * safeBpm() / 120.;
         return (clock.global(sourceFrame/48000.) - clock.origin) * 96000.;
     }
     double launchTicks(int64_t frame) const {
         double exact = ticks(frame);
-        if (!clock.length) return exact;
+        if (!(clock.length > 0) || !(clock.bars > 0)) return exact;
         // The control API addresses 48 kHz recording samples. Recover a
         // musical subdivision when that sample is its nearest representation.
         double origin = clock.origin*96000.;
@@ -100,7 +112,7 @@ struct Track {
         return std::abs(sourceFrame(subdivision)-frame) <= .501 ? subdivision : exact;
     }
     double sourceFrame(double ticks) const {
-        if (!clock.length) return ticks * 120. / bpm;
+        if (!(clock.length > 0) || !(clock.bars > 0)) return ticks * 120. / safeBpm();
         double bar = ticks / 96000.;
         double laps = std::floor(bar / clock.bars);
         return 48000. * (laps*clock.length +
@@ -168,6 +180,8 @@ struct Engine {
     std::vector<std::unique_ptr<PanePlan>> retiredPanes;
     std::array<std::unique_ptr<TestSinger>, lanes> current;
     std::vector<std::unique_ptr<TestSinger>> retired;
+    std::array<std::unique_ptr<Sample>, FourMixer::maxSamples> sampleOwners;
+    std::vector<std::unique_ptr<Sample>> retiredSamples;
     double clock = 0;
     const Score *carrier(const char *id) const {
         if (!id || !*id) return nullptr;
@@ -196,11 +210,14 @@ struct Engine {
             double ticks = plan ? std::max(0., clock - (launched ? plan->boundary-plan->offset : plan->origin)) : 0;
             bool run = t && playing.load();
             const double globalBpm = roomBpm.load();
-            double tempo = globalBpm > 0 ? globalBpm : t ? t->bpm : 120.;
+            double tempo = (std::isfinite(globalBpm) && globalBpm > 0) ? globalBpm : (t ? t->safeBpm() : 120.);
             double step = tempo / 120.;
             auto size = std::min(quantum, frames - at);
             auto until = [&](double distance) {
-                return unsigned(std::clamp(std::ceil(distance/step - 1e-7), 1., double(size)));
+                if (!std::isfinite(distance)) return size;
+                const double steps = std::ceil(distance/step - 1e-7);
+                if (!std::isfinite(steps)) return size;
+                return unsigned(std::clamp(steps, 1., double(size)));
             };
             if (run && !launched && plan->next)
                 size = until(plan->boundary - clock);
@@ -208,14 +225,15 @@ struct Engine {
             double bar = ticks/96000. + (t ? t->clock.origin : 0);
             if (t) {
                 double length = t->end - t->start;
+                if (!(length > 0)) { playing = false; run = false; }
                 local = t->sourceFrame(ticks);
                 if (std::abs(local-std::round(local)) < 1e-6) local = std::round(local);
-                pos = t->start + (t->loop ? std::fmod(local, length) : std::min(local, length));
+                pos = length > 0 ? (t->start + (t->loop ? std::fmod(local, length) : std::min(local, length))) : t->start;
                 if (run && pos >= t->end) { playing = false; run = false; }
                 if (run) {
                     // Split at every slope change in the recording-to-room map.
                     double next = t->ticks((std::floor(local/length) + 1)*length);
-                    if (t->clock.length && !t->clock.clip.bars.empty()) {
+                    if (t->clock.length > 0 && t->clock.bars > 0 && !t->clock.clip.bars.empty()) {
                         double phase = t->clock.clip.bar(pos/48000.);
                         double scale = t->clock.clip.subdivisions;
                         double edge = t->clock.clip.seconds((std::floor(phase*scale+1e-8)+1)/scale)*48000.;
@@ -223,11 +241,12 @@ struct Engine {
                     }
                     size = until(next - ticks);
                     speed = (t->sourceFrame(ticks + step*size) - local)/size;
+                    if (!std::isfinite(speed) || speed <= 0) speed = 1.;
                     mix.bpm = tempo;
                     mix.time = pos / 48000.;
                 }
             }
-            if (run && t->clock.length) {
+            if (run && t->clock.length > 0 && t->clock.bars > 0) {
                 for (auto &lane : pane) {
                     auto *schedule = lane.load();
                     if (!schedule) continue;
@@ -236,8 +255,10 @@ struct Engine {
                     if (bar < schedule->boundary && std::isfinite(schedule->boundary))
                         size = until((schedule->boundary-bar)*96000.);
                     auto &source = bar >= schedule->boundary ? schedule->next : schedule->current;
-                    double laps = std::floor((bar-source.origin)/source.bars + 1e-10);
-                    size = until((source.origin + (laps+1)*source.bars-bar)*96000.);
+                    if (source.bars > 0 && source.length > 0) {
+                        double laps = std::floor((bar-source.origin)/source.bars + 1e-10);
+                        size = until((source.origin + (laps+1)*source.bars-bar)*96000.);
+                    }
                 }
             }
             mix.roomBar = run ? bar : NAN;
@@ -388,6 +409,8 @@ const char *desk_open(Engine *e) {
         e->out[i] =
             jack_port_register(c, i ? "right" : "left", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
     if (std::count(e->in, e->in + 4, nullptr) || !e->out[0] || !e->out[1]) {
+        std::fill_n(e->in, 4, nullptr);
+        std::fill_n(e->out, 2, nullptr);
         jack_client_close(c);
         return "Could not register the six audio ports.";
     }
@@ -409,6 +432,8 @@ const char *desk_open(Engine *e) {
     jack_on_shutdown(c, [](void *arg) { static_cast<Engine *>(arg)->offline = true; }, e);
     e->period = jack_get_buffer_size(c);
     if (jack_activate(c)) {
+        std::fill_n(e->in, 4, nullptr);
+        std::fill_n(e->out, 2, nullptr);
         jack_client_close(c);
         return "Could not activate audio.";
     }
@@ -416,6 +441,7 @@ const char *desk_open(Engine *e) {
     return nullptr;
 }
 const char **desk_ports(Engine *e, int capture) {
+    if (!e || !e->client) return nullptr;
     return jack_get_ports(e->client, nullptr, JACK_DEFAULT_AUDIO_TYPE,
                           capture ? JackPortIsOutput : JackPortIsInput);
 }
@@ -424,7 +450,9 @@ void desk_ports_free(const char **p) {
         jack_free(p);
 }
 int desk_route(Engine *e, int capture, int i, const char *name) {
+    if (!e || !e->client || !name || i < 0 || i >= (capture ? 4 : 2)) return -1;
     auto port = capture ? e->in[i] : e->out[i];
+    if (!port) return -1;
     auto self = jack_port_name(port);
     if (*name && jack_port_connected_to(port, name))
         return 0;
@@ -450,29 +478,36 @@ int desk_status(Engine *e, int which) {
     return which == 0 ? e->period.load() : which == 1 ? e->xruns.load() : e->offline.load();
 }
 void desk_note(Engine *e, const char *id, double a, double b, int key) {
+    if (!e || !id || key < 0 || key >= 128 || !std::isfinite(a) || !std::isfinite(b) || b <= a) return;
     e->mix.scores[id].notes.push_back({a, b, key});
 }
 void desk_bass_note(Engine *e, const char *id, double a, double b, int key) {
+    if (!e || !id || key < 0 || key >= 128 || !std::isfinite(a) || !std::isfinite(b) || b <= a) return;
     e->mix.scores[id].bass.push_back({a,b,key});
 }
 void desk_lead_note(Engine *e, const char *id, double a, double b, int key) {
+    if (!e || !id || key < 0 || key >= 128 || !std::isfinite(a) || !std::isfinite(b) || b <= a) return;
     e->mix.scores[id].lead.push_back({a,b,key});
 }
 void desk_score_unison(Engine *e, const char *id, float amount) {
-    e->mix.scores[id].unison=std::clamp(amount,0.f,1.f);
+    if (!e || !id) return;
+    e->mix.scores[id].unison=safeClamp(amount,0.f,1.f,0.f);
 }
 void desk_score_gains(Engine *e, const char *id, const float *gains) {
+    if (!e || !id || !gains) return;
     auto &levels = e->mix.scores[id].gains;
     std::copy_n(gains, levels.size(), levels.begin());
 }
 void desk_score(Engine *e, const char *id, double loop, const int16_t *pcm, int n) {
+    if (!e || !id) return;
     auto &s = e->mix.scores[id];
-    s.loop = loop;
-    s.compile(pcm, n / 2);
+    s.loop = std::isfinite(loop) && loop >= 0 ? loop : 0.;
+    s.compile(pcm && n > 0 ? pcm : nullptr, pcm && n > 0 ? n / 2 : 0);
     s.findSpeechRegister();
 }
 // Build once on the control thread, before any mic can select this immutable score.
 int desk_builder_plugin(Engine *e, int lane, int chorale) {
+    if (!e || !validLane(lane)) return 0;
     return e->mix.lane[lane].effect.prepareBuilderPlugin(chorale);
 }
 void desk_builder_score_carrier(Engine *e, const char *id, const double *notes, int n,
@@ -584,25 +619,31 @@ void desk_score_voice(Engine *e, const char *parent, int slot, const char *score
     base.voices.store(e->voices.back().get());
 }
 void desk_midi_version(Engine *e, int lane, int slot) {
+    if (!e || !validLane(lane)) return;
     e->mix.lane[lane].midiVersion = slot;
 }
 void desk_sample(Engine *e, int id, const float *pcm, int n) {
-    auto &s = e->mix.samples[id];
-    s.rate = 48000;
-    s.data.assign(pcm, pcm + n);
+    if (!e || !validSample(id) || !pcm || n < 0) return;
+    auto next = std::make_unique<Sample>();
+    next->rate = 48000;
+    next->data.assign(pcm, pcm + n);
+    e->mix.sampleSlots[id].store(next.get(), std::memory_order_release);
+    if (e->sampleOwners[id]) e->retiredSamples.push_back(std::move(e->sampleOwners[id]));
+    e->sampleOwners[id] = std::move(next);
 }
-int desk_tal_count(Engine *e,int lane) { return e->mix.lane[lane].effect.talPlugin().parameterCount(); }
+int desk_tal_count(Engine *e,int lane) { return e && validLane(lane) ? e->mix.lane[lane].effect.talPlugin().parameterCount() : 0; }
 const TalParameter *desk_tal_info(Engine *e,int lane,int index) {
-    return e->mix.lane[lane].effect.talPlugin().parameter(index);
+    return e && validLane(lane) ? e->mix.lane[lane].effect.talPlugin().parameter(index) : nullptr;
 }
 const char *desk_tal_display(Engine *e,int lane,int index,float value) {
-    return e->mix.lane[lane].effect.talPlugin().display(index,value);
+    return e && validLane(lane) ? e->mix.lane[lane].effect.talPlugin().display(index,value) : "";
 }
 void desk_tal_set(Engine *e,int lane,int index,float value) {
+    if (!e || !validLane(lane)) return;
     e->mix.lane[lane].effect.talPlugin().setParameter(index,value);
 }
-int desk_chorale_ready(Engine *e, int i) { return e->mix.lane[i].effect.choraleReady(); }
-int desk_tal_ready(Engine *e, int i) { return e->mix.lane[i].effect.talReady(); }
+int desk_chorale_ready(Engine *e, int i) { return e && validLane(i) ? e->mix.lane[i].effect.choraleReady() : 0; }
+int desk_tal_ready(Engine *e, int i) { return e && validLane(i) ? e->mix.lane[i].effect.talReady() : 0; }
 // Offline export of the same projected arrangement selected by the monitor at zero glide.
 int desk_export_notes(Engine *e, const char *anchor, int version, int *out, int capacity) {
     const auto *main = e->carrier(anchor);
@@ -641,6 +682,7 @@ void desk_register_voice_preset(Engine *e, int voice, const double *params) {
     if (namedVoice(voice)) e->mix.voicePresets[firstVoicePreset-voice]=BuilderSound(params);
 }
 void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int flags, const float *v) {
+    if (!e || !validLane(i) || !v) return;
     auto &l = e->mix.lane[i];
     const Score *score=e->carrier(anchor);
     if (namedVoice(voice)) {
@@ -663,57 +705,67 @@ void desk_config(Engine *e, int i, int voice, const char *anchor, int mask, int 
     l.effect.holdNotes = flags & 8;
     l.rubberBandTuning = flags & 16;
     for (int j = 0; j < 8; j++)
-        l.knobs[j] = v[j];
+        l.knobs[j] = safeClamp(v[j], 0.f, 100.f, 0.f);
     auto &d = l.dynamics;
-    d.thresholdDB = v[8];
-    d.ratio = v[9];
-    d.attackMs = v[10];
-    d.releaseMs = v[11];
-    d.maxLiftDB = v[12];
-    d.floorDB = v[13];
+    d.thresholdDB = safeClamp(v[8], -80.f, 0.f, -20.f);
+    d.ratio = safeClamp(v[9], 1.f, 100.f, 6.f);
+    d.attackMs = safeClamp(v[10], .1f, 500.f, 8.f);
+    d.releaseMs = safeClamp(v[11], 1.f, 5000.f, 100.f);
+    d.maxLiftDB = safeClamp(v[12], 0.f, 48.f, 15.f);
+    d.floorDB = safeClamp(v[13], -96.f, 0.f, -48.f);
 }
 void desk_mic_dynamics(Engine *e, int lane, float gate, float ceiling) {
-    if (lane < 0 || lane >= int(lanes)) return;
+    if (!e || !validLane(lane)) return;
     auto &l = e->mix.lane[lane];
-    l.gateDB = std::clamp(gate, -80.f, -12.f);
-    l.dynamics.ceilingDB = std::clamp(ceiling, -36.f, 0.f);
+    l.gateDB = safeClamp(gate, -80.f, -12.f, -80.f);
+    l.dynamics.ceilingDB = safeClamp(ceiling, -36.f, 0.f, 0.f);
 }
 void desk_pitch_shift(Engine *e, int lane, int steps, int wet, int preserve) {
-    if (lane < 0 || lane >= int(lanes)) return;
+    if (!e || !validLane(lane)) return;
     auto &l = e->mix.lane[lane];
     l.semitones = std::clamp(steps, -12, 12);
     l.pitchWet = std::clamp(wet, 0, 100);
     l.preserveFormants = preserve != 0;
 }
 void desk_harmony_mix(Engine *e, int lane, float db, float pan, float width) {
-    if (lane >= 0 && lane < int(lanes)) e->mix.lane[lane].harmonyMix.set(db, pan, width);
+    if (!e || !validLane(lane)) return;
+    if (!std::isfinite(db)) db = 0.f;
+    if (!std::isfinite(pan)) pan = 0.f;
+    if (!std::isfinite(width)) width = 100.f;
+    e->mix.lane[lane].harmonyMix.set(db, pan, width);
 }
 void desk_live_vocals(Engine *e,int i,float ms,int harmonize,unsigned scale) {
+    if (!e || !validLane(i)) return;
     auto &lane=e->mix.lane[i];
-    lane.retuneMs=std::clamp(ms,0.f,400.f);
+    lane.retuneMs=safeClamp(ms,0.f,400.f,40.f);
     lane.addHarmony=harmonize!=0;
     lane.harmonyMask=scale ? scale : 4095;
 }
 void desk_vocoder(Engine *e, int i, float mix, float clarity, float attack, float release) {
+    if (!e || !validLane(i)) return;
     auto &effect=e->mix.lane[i].effect;
-    effect.targetMix=std::clamp(mix*.01f,0.f,1.f);
-    effect.targetClarity=std::clamp(clarity*.01f,0.f,1.f);
-    effect.attackMs=std::clamp(attack,1.f,80.f);
-    effect.releaseMs=std::clamp(release,0.f,300.f);
+    effect.targetMix=safeClamp(mix*.01f,0.f,1.f,1.f);
+    effect.targetClarity=safeClamp(clarity*.01f,0.f,1.f,.5f);
+    effect.attackMs=safeClamp(attack,1.f,80.f,5.f);
+    effect.releaseMs=safeClamp(release,0.f,300.f,40.f);
 }
 void desk_vocoder_shape(Engine *e, int i, float formant, float harmonics, int registerMode) {
+    if (!e || !validLane(i)) return;
     auto &effect=e->mix.lane[i].effect;
     effect.synthRegister=std::clamp(registerMode,-2,1);
-    effect.formant=std::clamp(formant,-12.f,12.f);
-    effect.targetHarmonics=std::clamp(harmonics*.01f,0.f,1.f);
+    effect.formant=safeClamp(formant,-12.f,12.f,0.f);
+    effect.targetHarmonics=safeClamp(harmonics*.01f,0.f,1.f,.55f);
 }
 void desk_harmony_register(Engine *e, int lane, int mode) {
+    if (!e || !validLane(lane)) return;
     e->mix.lane[lane].effect.harmonyRegister=std::clamp(mode,-2,3);
 }
 void desk_stereo_width(Engine *e, int lane, float percent) {
-    e->mix.lane[lane].effect.stereoWidth = std::clamp(percent * .01f, 0.f, 1.f);
+    if (!e || !validLane(lane)) return;
+    e->mix.lane[lane].effect.stereoWidth = safeClamp(percent * .01f, 0.f, 1.f, 1.f);
 }
 void desk_rubber_chord(Engine *e, int lane, int wet, int voices, int toneDB, int cents, int driveDB, int preserve) {
+    if (!e || !validLane(lane)) return;
     auto &sound = e->mix.lane[lane].effect.chordSound;
     sound.wet = std::clamp(wet, 0, 100) * .01f;
     sound.voices = std::clamp(voices, 1, 4);
@@ -723,28 +775,42 @@ void desk_rubber_chord(Engine *e, int lane, int wet, int voices, int toneDB, int
     sound.preserve = preserve != 0;
 }
 void desk_tal_source_level(Engine *e, int lane, float percent) {
-    e->mix.lane[lane].talSourceLevel = std::clamp(percent * .01f, 0.f, 1.f);
+    if (!e || !validLane(lane)) return;
+    e->mix.lane[lane].talSourceLevel = safeClamp(percent * .01f, 0.f, 1.f, 0.f);
 }
 void desk_glide(Engine *e,int lane,float ms) {
-    e->mix.lane[lane].effect.glideMs=std::clamp(ms,0.f,240.f);
+    if (!e || !validLane(lane)) return;
+    e->mix.lane[lane].effect.glideMs=safeClamp(ms,0.f,240.f,100.f);
 }
 void desk_lead_level(Engine *e,int lane,float percent) {
-    e->mix.lane[lane].effect.targetLead=std::clamp(percent*.01f,0.f,1.f);
+    if (!e || !validLane(lane)) return;
+    e->mix.lane[lane].effect.targetLead=safeClamp(percent*.01f,0.f,1.f,.7f);
 }
-void desk_reverb(Engine *e, int i, float mix) { e->mix.lane[i].roomMix = std::clamp(mix, 0.f, .65f); }
-void desk_live(Engine *e, int i, int on) { e->mix.lane[i].live = on; }
+void desk_reverb(Engine *e, int i, float mix) {
+    if (!e || !validLane(i)) return;
+    e->mix.lane[i].roomMix = safeClamp(mix, 0.f, .65f, 0.f);
+}
+void desk_live(Engine *e, int i, int on) {
+    if (!e || !validLane(i)) return;
+    e->mix.lane[i].live = on;
+}
 int desk_hear(Engine *e, int i, int id) {
+    if (!e || !validLane(i)) return 0;
     auto &l = e->mix.lane[i];
-    if (id >= 0 && e->mix.samples[id].data.empty())
-        return 0;
+    if (id >= 0) {
+        if (!validSample(id)) return 0;
+        auto *s = e->mix.sampleSlots[id].load(std::memory_order_acquire);
+        if (!s || s->data.empty()) return 0;
+    }
     l.sampleID = id;
     ++l.token;
     return 1;
 }
-int desk_hearing(Engine *e, int i) { return e->mix.lane[i].sampleID >= 0; }
-float desk_peak(Engine *e, int i) { return e->mix.lane[i].peak.load(); }
+int desk_hearing(Engine *e, int i) { return e && validLane(i) ? e->mix.lane[i].sampleID >= 0 : 0; }
+float desk_peak(Engine *e, int i) { return e && validLane(i) ? e->mix.lane[i].peak.load() : 0.f; }
 void desk_master(Engine *e, float ceiling, int mute) {
-    e->mix.master.ceilingDB = ceiling;
+    if (!e) return;
+    if (std::isfinite(ceiling)) e->mix.master.ceilingDB = std::clamp(ceiling, -60.f, 0.f);
     e->mix.master.muted = mute;
 }
 void desk_buffer(Engine *e, int k) {
@@ -800,8 +866,9 @@ void desk_stage_lane(Engine *e, int lane) { if (e->staged) e->staged->lane = lan
 void desk_test_source(Engine *e, int lane, const int16_t *pcm, int frames, int same,
                       const double *spec, const double *lyricBars, int nl,
                       const double *backingBars, int nb) {
+    if (!e || !validLane(lane)) return;
     std::unique_ptr<TestSinger> source;
-    if (frames > 0) {
+    if (frames > 0 && pcm && spec) {
         auto clock = [](const double *p, const double *bars, int n) {
             SingerClock c{p[0],p[1],p[2],p[3],p[4],int(p[5]),{}};
             c.grid(bars, n);
@@ -819,7 +886,7 @@ void desk_test_source(Engine *e, int lane, const int16_t *pcm, int frames, int s
 }
 void desk_stage_clock_with_vocals(Engine *e, const double *p, const double *grid, int n, const char *score,
                                  const int *rows, int count, const int *keys, int sectionCount) {
-    if (e->staged) {
+    if (e && e->staged && p) {
         e->staged->clock.set(p, grid, n, rows,count,keys,sectionCount);
         e->staged->clock.backingScore = e->carrier(score);
     }
@@ -827,10 +894,11 @@ void desk_stage_clock_with_vocals(Engine *e, const double *p, const double *grid
 void desk_pane_clock_with_vocals(Engine *e, int lane, double boundary,
                      const double *p, const double *grid, int n, const char *score, const int *rows,int count,const int *keys,int sectionCount,
                      const double *q, const double *nextGrid, int m, const char *nextScore, const int *nextRows,int nextCount,const int *nextKeys,int nextSectionCount) {
+    if (!e || !validLane(lane)) return;
     std::unique_ptr<PanePlan> plan;
     if (p) {
         plan = std::make_unique<PanePlan>();
-        plan->boundary = boundary;
+        plan->boundary = q ? boundary : INFINITY;
         plan->current.set(p, grid, n, rows,count,keys,sectionCount);
         plan->current.backingScore = e->carrier(score);
         if (q) {
@@ -860,33 +928,40 @@ void desk_pane_clock(Engine *e, int lane, double boundary,
         q ? next : nullptr, nextGrid, m, nextScore, nullptr, 0, nullptr, 0);
 }
 void desk_collect(Engine *e) {
+    if (!e) return;
     if (!e->readers.load()) {
         e->retired.clear();
         e->retiredPanes.clear();
+        e->retiredSamples.clear();
     }
     if (e->plans.size() > 1 && !e->readers.load())
         e->plans.erase(e->plans.begin(), e->plans.end() - 1);
 }
-void desk_character(Engine *e, int i, unsigned epoch) { e->characters[i].epoch = epoch; }
-int desk_take(Engine *e, int i, CharacterHop *h) { return e->characters[i].requests.pop(*h); }
-int desk_put(Engine *e, int i, const CharacterHop *h) { return e->characters[i].results.push(*h); }
-int desk_wet(Engine *e, int i) { return e->characters[i].converted.load(); }
-int desk_misses(Engine *e, int i) { return e->characters[i].misses.load(); }
+void desk_character(Engine *e, int i, unsigned epoch) { if (e && validLane(i)) e->characters[i].epoch = epoch; }
+int desk_take(Engine *e, int i, CharacterHop *h) { return e && validLane(i) && h ? e->characters[i].requests.pop(*h) : 0; }
+int desk_put(Engine *e, int i, const CharacterHop *h) { return e && validLane(i) && h ? e->characters[i].results.push(*h) : 0; }
+int desk_wet(Engine *e, int i) { return e && validLane(i) ? e->characters[i].converted.load() : 0; }
+int desk_misses(Engine *e, int i) { return e && validLane(i) ? e->characters[i].misses.load() : 0; }
 void desk_render(Engine *e, const float **input, float *l, float *r, unsigned n) {
+    if (!e || !l || !r || n == 0) return;
     e->render(input, l, r, n);
 }
 void desk_tempo(Engine *e, double bpm) {
-    if (std::isfinite(bpm) && bpm > 0) e->roomBpm = bpm;
+    if (e && std::isfinite(bpm) && bpm > 0) e->roomBpm = bpm;
 }
 void desk_score_grid(Engine *e, const char *id, double bpm, double zero, const double *bars, int n) {
-    auto &grid = e->mix.scores.at(id).recordingGrid;
-    grid.bpm = bpm;
-    grid.origin = zero;
+    if (!e || !id) return;
+    auto it = e->mix.scores.find(id);
+    if (it == e->mix.scores.end()) return;
+    auto &grid = it->second.recordingGrid;
+    grid.bpm = std::isfinite(bpm) && bpm > 0 ? bpm : 120.;
+    grid.origin = std::isfinite(zero) ? zero : 0.;
     grid.grid(bars, n);
 }
 void desk_carrier_clock(Engine *e, int lane, int leader, double bpm) {
-    e->mix.lane[lane].scoreBpm = bpm;
-    e->mix.lane[lane].follows = leader;
+    if (!e || !validLane(lane)) return;
+    e->mix.lane[lane].scoreBpm = std::isfinite(bpm) && bpm >= 0 ? bpm : 0.;
+    e->mix.lane[lane].follows = (leader >= 0 && leader < int(lanes)) ? leader : -1;
 }
 void desk_transport(Engine *e, int op, int64_t arg) {
     switch (op) {
@@ -946,22 +1021,24 @@ int desk_launch_at(Engine *e, int64_t boundary, int64_t offset) {
 int desk_launch(Engine *e, int64_t boundary) { return desk_launch_at(e, boundary, 0); }
 int64_t desk_prepare(Engine *e, const int16_t *bed, int frames, const int16_t *guide, int guideFrames,
                      int start, int end, int loop, double bpm, int voiceStart, int voiceEnd) {
-    auto t = std::make_shared<Track>();
-    if (std::max(0, start) >= std::min(frames, end))
+    if (!e || !std::isfinite(bpm) || bpm <= 0)
         return 0;
+    auto t = std::make_shared<Track>();
     if (bed) {
+        if (frames <= 0 || std::max(0, start) >= std::min(frames, end))
+            return 0;
         auto audio = std::make_shared<Recording>();
-        audio->bed.assign(bed, bed + 2ull * frames);
-        if (guideFrames)
-            audio->guide.assign(guide, guide + 2ull * guideFrames);
+        audio->bed.assign(bed, bed + 2ull * size_t(frames));
+        if (guide && guideFrames > 0)
+            audio->guide.assign(guide, guide + 2ull * size_t(guideFrames));
         t->audio = std::move(audio);
     } else {
         auto current = e->currentTimeline().current;
         if (!current)
             return 0;
         t->audio = current->audio;
-        frames = t->audio->bed.size() / 2;
-        if (std::max(0, start) >= std::min(frames, end))
+        frames = int(t->audio->bed.size() / 2);
+        if (frames <= 0 || std::max(0, start) >= std::min(frames, end))
             return 0;
     }
     t->start = start;

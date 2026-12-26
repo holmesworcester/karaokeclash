@@ -59,7 +59,9 @@ class NumberField(Gtk.Entry):
 
     def leave(self):
         """Commit through focus-out and return the keyboard to the transport."""
-        self.get_toplevel().set_focus(None)
+        top = self.get_toplevel()
+        if isinstance(top, Gtk.Window):
+            top.set_focus(None)
 
     def step(self, count, fine=False):
         self.commit()
@@ -77,7 +79,8 @@ class NumberField(Gtk.Entry):
             self.moved = True
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self.leave()
-        _, state = gesture.get_last_event(gesture.get_last_updated_sequence()).get_state()
+        last_event = gesture.get_last_event(gesture.get_last_updated_sequence())
+        state = last_event.get_state()[1] if last_event is not None else 0
         scale = .1 if state & Gdk.ModifierType.SHIFT_MASK else 1
         self.set_value(round(self.origin + round(-dy / PIXELS) * scale, 1))
 
@@ -132,22 +135,30 @@ def with_arrows(field, unit=""):
 def repeat(button, action):
     """Step on press, then keep stepping while the button is held."""
     timer = 0
+    active = False
 
     def stop(*_):
-        nonlocal timer
+        nonlocal timer, active
+        active = False
         if timer:
             GLib.source_remove(timer)
             timer = 0
 
     def again(fine, delay):
         nonlocal timer
+        timer = 0
+        if not active:
+            return False
         action(fine)
-        timer = GLib.timeout_add(delay, lambda: again(fine, 60))
+        if active:
+            timer = GLib.timeout_add(delay, lambda: again(fine, 60))
         return False
 
     def press(_, event):
+        nonlocal active
         if event.type == Gdk.EventType.BUTTON_PRESS and event.button == 1:
             stop()
+            active = True
             again(bool(event.state & Gdk.ModifierType.SHIFT_MASK), 400)
         return False
 

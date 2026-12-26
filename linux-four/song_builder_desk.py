@@ -47,6 +47,8 @@ def _bed(path, song):
             temp = Path(handle.name)
         try:
             render_preview(dict(track, bars=[0., song['seconds']]), {}, {'parts':[]}, 0, 1, None, temp)
+            with temp.open("rb") as written:
+                os.fsync(written.fileno())
             temp.replace(final)
         finally:
             with suppress(FileNotFoundError):
@@ -115,14 +117,20 @@ def performance_passages(lead, sources, draft, *, chant_windows=None):
     duet_entries = {}
     for p in parts:
         a, b = p["startBar"], p["endBar"]
+        if not (0 <= a < b < len(bars)):
+            continue
         edges.update((a, b))
         section = find_section(sources[p["sourceSong"]], p["section"])
         period = cycle(section) if p.get("repeat") else b - a
+        if not period or period <= 0:
+            period = max(1, b - a)
         if p.get("chantChoice"):
             # A carrier can play a short fill before there's room to sing.
             # Audition a complete pass actually present in the test recording.
             for first, start, _, _ in chant_passes(lead, p, section):
                 last = min(first + period, b)
+                if not (0 <= first < len(bars)):
+                    continue
                 passes.update((first, last))
                 window = first, last, min(0., start-bars[first])
                 (checks if last - first == period else short).setdefault(p["mic"], []).append(window)
@@ -130,12 +138,12 @@ def performance_passages(lead, sources, draft, *, chant_windows=None):
                     chant_windows[start] = window
                     if "fillLines" in section:
                         # A live switch can enter on any bar line of the phrase.
-                        chant_windows.update((bars[i], window) for i in range(first+1, last))
+                        chant_windows.update((bars[i], window) for i in range(first+1, min(last, len(bars))))
         else:
             passes.update(range(a, b, period))
             pickup = p.get("pickup", 0.)
             clip = duet_clip(section)
-            if clip:
+            if clip and clip.get("wordOffsets"):
                 # Both stems share an audio file start, but only the caller
                 # sings the pickup. The response may run to the very last beat.
                 pickup = min(0., pickup + clip["wordOffsets"][0][0])
@@ -150,10 +158,12 @@ def performance_passages(lead, sources, draft, *, chant_windows=None):
         for a, b in pairwise(sorted(boundaries)):
             active = [p for p in parts if p["startBar"] <= a < p["endBar"]]
             full = backing and backing[0] <= a < backing[1]
+            if not (0 <= a < b < len(bars)):
+                continue
             start, end = max(0., bars[a]), min(seconds, bars[b])
             if (not active and not full) or start >= end:
                 continue
-            labels = dict.fromkeys([names[key] for p in active for key in p["instruments"]]
+            labels = dict.fromkeys([names.get(key, key) for p in active for key in p["instruments"]]
                                    + [p["partLabel"] for p in active if "partLabel" in p])
             if full:
                 labels["Backing"] = None

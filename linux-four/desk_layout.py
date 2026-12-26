@@ -207,6 +207,51 @@ def skin(window):
       #performance-desk textview.oke-editor, #performance-desk textview.oke-editor text {
         background-color:#212425;color:#eef1ed;font-family:'DejaVu Sans Mono',monospace;font-size:11.5px;}
       #performance-desk textview.oke-editor.drop-target {border:1px solid #f4b46d;}
+
+      /* Column 3: Minimal playlist of separate arrangements & inline .oke drawer */
+      #performance-desk .pl-sel-bar {background-color:#23282a;border-bottom:1px solid #384143;padding:3px 8px;min-height:28px;}
+      #performance-desk .pl-sel-count {font-size:11px;font-weight:600;color:#f4b46d;}
+      #performance-desk button.pl-sel-btn {min-height:20px;padding:0 8px;font-size:10.5px;
+        background-color:#353b3d;color:#e6eae8;border:0;}
+      #performance-desk button.pl-sel-btn:hover {background-color:#464e50;color:#ffffff;}
+      #performance-desk button.pl-sel-btn.merge {background-color:#f4b46d;color:#1b1915;font-weight:600;}
+      #performance-desk button.pl-sel-btn.merge:hover {background-color:#f8c78d;color:#1b1915;}
+      #performance-desk button.pl-sel-btn.merge:disabled {background-color:#343839;color:#6c7371;}
+      #performance-desk button.pl-sel-btn.ghost {background-color:transparent;color:#9da5a3;padding:0 5px;}
+      #performance-desk button.pl-sel-btn.ghost:hover {background-color:#353b3d;color:#ffffff;}
+      #performance-desk .pl-scroll, #performance-desk .pl-scroll viewport,
+      #performance-desk .pl-list {background-color:#252829;}
+      #performance-desk .pl-card {background-color:#292c2d;border-bottom:1px solid #2e3233;}
+      #performance-desk .pl-card.is-playing {background-color:#2d312f;border-left:2px solid #f4b46d;}
+      #performance-desk .pl-card.is-checked {background-color:#2b3336;}
+      #performance-desk .pl-card.is-playing.is-checked {background-color:#303635;}
+      #performance-desk .pl-card.flash-new {background-color:#3d3528;}
+      #performance-desk .pl-card.drop-before {border-top:2px solid #f4b46d;}
+      #performance-desk .pl-card.drop-after {border-bottom:2px solid #f4b46d;}
+      #performance-desk .pl-card.drop-into {border:1px solid #f4b46d;}
+      #performance-desk .pl-row {background-color:transparent;min-height:31px;padding:0 6px 0 4px;}
+      #performance-desk .pl-row.hovered {background-color:rgba(255,255,255,0.04);}
+      #performance-desk .pl-row box {background-color:transparent;}
+      #performance-desk .pl-idx {font-family:'DejaVu Sans Mono',monospace;font-size:10px;color:#747c7a;}
+      #performance-desk .pl-title {font-size:11.5px;font-weight:500;color:#eef1ed;}
+      #performance-desk .pl-card.is-playing .pl-title {font-weight:600;color:#ffffff;}
+      #performance-desk .pl-sub {font-size:11px;color:#8a9290;}
+      #performance-desk .pl-bpm {font-size:10.5px;color:#868e8c;font-feature-settings:"tnum";}
+      #performance-desk .pl-dirty {min-width:5px;min-height:5px;border-radius:99px;background-color:#f4b46d;}
+      #performance-desk button.pl-chk {min-width:14px;min-height:14px;padding:0;background-color:#1e2122;
+        border:1px solid #5e6665;color:#1b1915;}
+      #performance-desk button.pl-chk:hover {border-color:#f4b46d;background-color:#282c2d;}
+      #performance-desk button.pl-chk:checked {background-color:#f4b46d;border-color:#f4b46d;color:#1b1915;}
+      #performance-desk button.pl-chev {min-width:20px;min-height:20px;padding:0;background-color:transparent;
+        border:0;color:#8d9593;}
+      #performance-desk button.pl-chev:hover {background-color:#42484a;color:#ffffff;}
+      #performance-desk button.pl-chev.expanded {color:#f4b46d;}
+      #performance-desk button.pl-rm {min-width:20px;min-height:20px;padding:0;background-color:transparent;
+        border:0;color:#8d9593;font-size:12px;opacity:0;}
+      #performance-desk .pl-row.hovered button.pl-rm,
+      #performance-desk button.pl-rm:hover {opacity:1;}
+      #performance-desk button.pl-rm:hover {background-color:#4c3434;color:#ff9f97;}
+      #performance-desk .pl-drawer {background-color:#1e2122;border-top:1px solid #323738;}
     """)
     Gtk.StyleContext.add_provider_for_screen(
         window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1

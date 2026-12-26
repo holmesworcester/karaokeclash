@@ -327,6 +327,8 @@ def refine_vocal_onsets(source, words, lo, hi):
         return lo, hi, list(raw_starts)
     cut_start = float(source.get("cutStart", 0.0))
     samples = _read_mono_slice(guide, lo + cut_start, hi - lo)
+    if not words:
+        return lo, hi, list(raw_starts)
     hop = RATE // 200  # 5 ms frames
     n = len(samples) // hop
     if n < 4:
@@ -625,7 +627,7 @@ def fit_word_phases(
         for i in range(1, n)
         if placed[i] - placed[i - 1] >= 1e-3
     ]
-    max_used = max((max(r, 1.0 / r) for r in ratios), default=1.0)
+    max_used = max((max(r, 1.0 / r) for r in ratios if r > 0), default=1.0)
     cov_before = sum(profile.mean_coverage(a, b) for a, b in zip(starts, ends)) / n
     cov_after = sum(
         profile.mean_coverage(f, f + d) for f, d in zip(fitted, durs)
@@ -832,13 +834,18 @@ def fit_loop_section(source, section, loop, lead, tracks, spans):
         if b + 1 < len(lead["bars"])
     ]
     bar_sec = float(median(bar_durs)) if bar_durs else 2.0
+    if not math.isfinite(bar_sec) or bar_sec <= 0:
+        raise ValueError("Target bars must have positive duration")
     period_beats = loop.period_beats or (loop.period * 4)
     sub_period_bars = period_beats / 4.0
     cycle_bars = loop.period
     n_subs = max(1, round((cycle_bars * 4) / period_beats))
 
     if loop.warp == "natural":
-        src_bar_sec = float(median(np.diff(source["bars"])))
+        src_diffs = np.diff(source["bars"]) if len(source.get("bars", ())) >= 2 else np.array([])
+        src_bar_sec = float(median(src_diffs)) if len(src_diffs) else bar_sec
+        if not math.isfinite(src_bar_sec) or src_bar_sec <= 0:
+            raise ValueError("Source bars must have positive duration")
         scale = src_bar_sec / bar_sec
         base_attacks = [x * scale for x in src_bar_attacks]
         base_starts = [x * scale for x in src_bar_starts]
@@ -899,6 +906,8 @@ def fit_loop_section(source, section, loop, lead, tracks, spans):
         dst_dur = max_clip_dur
 
     src_dur = clip_src_end - clip_src_start
+    if src_dur <= 0:
+        raise ValueError("Fitted loop clip has zero duration")
     src_anchors = [t - clip_src_start for t in fit_attacks]
     dst_anchors = [t - pickup_sec for t in dst_attack_sec]
     src_kf, dst_kf = build_warpmap(src_anchors, dst_anchors, src_dur, dst_dur)
@@ -958,6 +967,8 @@ def fit_duet_warpmap(source, turns, lo, hi, downbeat, stop, lead, tracks, first,
     """Compute a piecewise-linear warpmap bending continuous-duet entrances to the song's chords."""
     count = end - first
     target_dur = lead["bars"][end] - lead["bars"][first]
+    if target_dur <= 0 or stop <= downbeat:
+        raise ValueError("The duet bars have zero duration")
     speed = (stop - downbeat) / target_dur
     base_dur = (hi - lo) / speed
     pickup = (lo - downbeat) / speed

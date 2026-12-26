@@ -137,10 +137,12 @@ def together(finished, song, names):
             words = lead_words([[[w, *span] for w, span in zip(*row)] for row in rows], song["seconds"])
         if words:
             singers.append(dict(id=part["id"], label=part["label"], words=words))
-        sung = sorted(sung + rows, key=lambda row: row[1][0][0])
+        sung = sorted([r for r in sung + rows if r[1]], key=lambda row: row[1][0][0])
         # One mic has one chart, so an earlier singer's targets win where two overlap.
         chart += [[lo, hi, chord] for a, b, chord in part["backingHarmonyMs"]
                   for lo, hi in gaps(a, b, list(chart))]
+    if not singers:
+        raise ValueError(f"{' + '.join(names)} has no timed lyrics")
     return dict(parts[0], label=" + ".join(p["label"] for p in parts), words=singers[0]["words"], singers=singers,
                 backingHarmonyMs=sorted(chart, key=lambda row: row[0]), audio=[p["audio"] for p in parts if p["audio"]],
                 backing=[p["backing"] for p in parts if p["backing"]])
@@ -227,8 +229,9 @@ def moved(spans, clock, limit):
 
 def place_audio(source, target, clock, seconds, *, channels=1, tail=None):
     """Put a stem at sample zero of the recording. `tail` continues a copy that ends early."""
+    import math
     scale, offset = clock
-    if abs(scale-1) > .005:
+    if not math.isfinite(scale) or not math.isfinite(offset) or abs(scale-1) > .005:
         raise ValueError("Copies of one master differ by less than half a percent in tempo")
     # Resampling keeps every attack in place. A real correction is under one cent of pitch.
     filters = ["aresample=48000", f"asetrate={round(48000/scale)}", "aresample=48000",
@@ -241,12 +244,15 @@ def place_audio(source, target, clock, seconds, *, channels=1, tail=None):
                                               "-of", "csv=p=0", str(source)], text=True))
         length = ends*scale + offset/1000
         command += ["-i", str(tail)]
-        graph += (f"[copy];[1:a]aresample=48000,atrim=start={length-1},asetpts=PTS-STARTPTS[tail];"
+        graph += (f"[copy];[1:a]aresample=48000,atrim=start={max(0.0, length-1)},asetpts=PTS-STARTPTS[tail];"
                   "[copy][tail]acrossfade=d=1")
     draft = target.with_suffix(".next.wv")
-    subprocess.run([*command, "-filter_complex", f"{graph},apad,atrim=end={seconds}",
-                    "-ac", str(channels), "-c:a", "wavpack", str(draft)], check=True)
-    draft.replace(target)
+    try:
+        subprocess.run([*command, "-filter_complex", f"{graph},apad,atrim=end={seconds}",
+                        "-ac", str(channels), "-c:a", "wavpack", str(draft)], check=True)
+        draft.replace(target)
+    finally:
+        draft.unlink(missing_ok=True)
 
 
 def write_reviewed(recordings, name, parts, clock=(1, 0)):

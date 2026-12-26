@@ -219,11 +219,15 @@ public:
                 // TAL accepts whole MIDI keys. In poly mode walk only the
                 // moving lines through the score glide, leaving held keys
                 // alone. Mono uses TAL's own continuous Portamento instead.
-                if (slide.key>=0) {
+                if (slide.key>=0 && slide.key<128) {
                     keys.reset(slide.key);
-                    keys.set(talPoly ? int(slide.pitch+.5f) : slide.key);
+                    const int target=talPoly ? std::clamp(int(std::lround(slide.pitch)), 0, 127) : slide.key;
+                    keys.set(target);
                 }
-                if (melody.key>=0) keys.set(talPoly ? int(melody.pitch+.5f) : melody.key);
+                if (melody.key>=0 && melody.key<128) {
+                    const int target=talPoly ? std::clamp(int(std::lround(melody.pitch)), 0, 127) : melody.key;
+                    keys.set(target);
+                }
                 tal.notes(octave<0 ? keys >> (-12*octave) : keys << (12*octave), i);
                 panReference[i]=carrier;
                 sideDifference[i]=side;
@@ -249,6 +253,7 @@ public:
                 }
             } else {
                 std::fill_n(signal,n,0.f);
+                std::fill_n(voiceSide,n,0.f);
             }
         }
     }

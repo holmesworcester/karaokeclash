@@ -1,7 +1,7 @@
 // Jolene — Dolly Parton
 list Arps
   "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 3 bars
-  "my milkshake" ... "to charge" in milkshake-e60cc3 every 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
 
 ? Chant = Arps
 

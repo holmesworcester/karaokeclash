@@ -54,6 +54,7 @@ class ChordTune {
             int best=-1;
             auto bestRank=std::make_tuple(128,true,0.f);
             for (int key=singer-6;key<=singer+6;++key) {
+                if (key<0 || key>127) continue;
                 const int pc=key%12;
                 if (level[pc]<=0) continue;
                 const bool tied=key==previousVocalKeys[used];

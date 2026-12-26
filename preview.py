@@ -8,13 +8,15 @@ import sys
 def present_desk(app):
     desk = app.window
     display = desk.get_display()
-    operator_monitor = display.get_monitor_at_window(desk.get_window())
-    for index in range(display.get_n_monitors()):
-        if display.get_monitor(index) != operator_monitor:
-            app.stage.fullscreen_on_monitor(desk.get_screen(), index)
-            app.stage.full = True
-            app.show_stage()
-            break
+    gdk_win = desk.get_window()
+    if display is not None and gdk_win is not None:
+        operator_monitor = display.get_monitor_at_window(gdk_win)
+        for index in range(display.get_n_monitors()):
+            if display.get_monitor(index) != operator_monitor:
+                app.stage.fullscreen_on_monitor(desk.get_screen(), index)
+                app.stage.full = True
+                app.show_stage()
+                break
     desk.present()
 
 

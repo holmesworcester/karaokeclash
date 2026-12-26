@@ -2,6 +2,7 @@
 from pathlib import Path
 import karaoke_files as files
 import sqlite3
+import zlib
 
 from song_builder_audio import saved_lead_words
 from song_builder_desk import version_bpm
@@ -34,7 +35,7 @@ class VersionPane:
         def stamp(file):
             try:
                 st = file.stat()
-            except FileNotFoundError:
+            except OSError:
                 return None
             return st.st_ino, st.st_size, st.st_mtime_ns
 
@@ -46,16 +47,16 @@ class VersionPane:
         if revision[1] or self.library:
             try:
                 versions, missing = VersionStore(path, read_only=True).performance_catalog(self.installed, details=details)
-            except sqlite3.Error as exc:
+            except (sqlite3.Error, OSError, ValueError, KeyError, TypeError, zlib.error) as exc:
                 self.desk.info = f"Song versions unavailable · {exc}"
                 return False
         extra = {
-            song: dict(title=snap["title"], artist=snap.get("artist", ""),
+            song: dict(title=snap.get("title", song), artist=snap.get("artist", ""),
                        bpm=version_bpm(snap.get("bars", [])),
-                       words=" ".join(w["text"] for w in saved_lead_words(snap)),
+                       words=" ".join(str(w.get("text", "")) for w in saved_lead_words(snap) if isinstance(w, dict)),
                        available=("guide" in snap.get("_media", {}), bool(snap.get("voices") or snap.get("parts")),
                                   bool(snap.get("sections"))))
-            for song, snap in missing.items()
+            for song, snap in missing.items() if isinstance(snap, dict)
         }
         changed = versions != self.by_song or extra != self.extra or self.files != listing
         self.files = listing

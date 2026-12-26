@@ -20,6 +20,7 @@ import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
 import song_builder_audio as audio
+from lyric_censor import censor_text
 from recording_timing import timing_stamp
 from song_voice_presets import SOUNDS, validate_sounds
 from song_voice_audition import render_mic_preview
@@ -36,6 +37,34 @@ from song_builder_store import VersionStore, database_path
 def normalized(text):
     return "".join(ch for ch in unicodedata.normalize("NFKD", text.casefold())
                    if not unicodedata.combining(ch))
+
+
+def _censor_word_dicts(words):
+    return [dict(w, text=censor_text(w["text"])) if "text" in w else w for w in words]
+
+
+def _censor_section(section):
+    out = dict(section)
+    for field in ("label", "text"):
+        if isinstance(out.get(field), str):
+            out[field] = censor_text(out[field])
+    if "words" in out:
+        out["words"] = [[censor_text(w[0]), *w[1:]] if w else w for w in out["words"]]
+    return out
+
+
+def _censor_public_song(public):
+    out = dict(public)
+    if "leadWords" in out:
+        out["leadWords"] = _censor_word_dicts(out["leadWords"])
+    if "otherLeads" in out:
+        out["otherLeads"] = [dict(lead, words=_censor_word_dicts(lead.get("words", ())))
+                             for lead in out["otherLeads"]]
+    if "sections" in out:
+        out["sections"] = [_censor_section(s) for s in out["sections"]]
+    if "matchSections" in out:
+        out["matchSections"] = [_censor_section(s) for s in out["matchSections"]]
+    return out
 
 
 def number(value, low, high, name, *, integer=False):
@@ -491,7 +520,9 @@ class Builder:
         song, sources = self.resolve(draft, media=False)
         dry = dict(draft, parts=[dict(p, delay=None) for p in draft["parts"]])
         cues = audio.singer_cues(song, audio.compile_draft(song, sources, dry))
-        return dict(**cues, leadWords=audio.saved_lead_words(song), bars=song["bars"],
+        if "words" in cues:
+            cues = dict(cues, words=_censor_word_dicts(cues["words"]))
+        return dict(**cues, leadWords=_censor_word_dicts(audio.saved_lead_words(song)), bars=song["bars"],
                     start=max(0., song["bars"][0]), seconds=song["seconds"])
 
     def _saved_lyrics(self, version):
@@ -570,7 +601,7 @@ class Builder:
                 continue
             for search_text, result in index:
                 if all(term in search_text for term in terms):
-                    rows.append(result)
+                    rows.append(dict(result, label=censor_text(result["label"]), text=censor_text(result["text"])))
         return rows
 
 
@@ -664,7 +695,7 @@ class Handler(BaseHTTPRequestHandler):
             public["matchSections"] = [s for s in match_sections(song) if "passageKind" in s]
             analysis = annotate_sections(song)
             public["sections"] = [dict(s, lyricAnalysis=analysis[s["id"]]) for s in song["sections"]]
-            return self.json(public)
+            return self.json(_censor_public_song(public))
         if route.startswith("api/prepared-audio/"):
             filename = route.removeprefix("api/prepared-audio/")
             if not re.fullmatch(r"[a-f0-9]{64}\.mp3",filename):

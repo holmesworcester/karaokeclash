@@ -15,6 +15,7 @@ from gi.repository import Gtk, Gdk, Pango, PangoCairo
 
 from backing_loops import family_key
 from library import lyric_position
+from lyric_censor import censor_text, censor_words
 from vocal_leads import colour, lead_lanes
 
 
@@ -88,11 +89,19 @@ def word_boxes(layout, words):
 
 def bar_at(song, seconds):
     """Use the recording's measured downbeats, extending its last interval if needed."""
+    if not math.isfinite(seconds):
+        return 0
     grid = song.get("downbeats")
     if grid and len(grid) >= 2:
         index = max(0, min(len(grid) - 2, bisect.bisect_right(grid, seconds) - 1))
-        return max(0, index + math.floor((seconds - grid[index]) / (grid[index + 1] - grid[index])))
-    length = 60 * song.get("meter", 4) / song["bpm"]
+        step = grid[index + 1] - grid[index]
+        if step > 0:
+            return max(0, index + math.floor((seconds - grid[index]) / step))
+    bpm = song.get("bpm", 120)
+    meter = song.get("meter", 4)
+    if not bpm or bpm <= 0 or not meter or meter <= 0:
+        return 0
+    length = 60 * meter / bpm
     return max(0, math.floor((seconds - song.get("beat_zero", 0)) / length))
 
 
@@ -110,8 +119,10 @@ class Phrase(NamedTuple):
 
 
 def loop_position(backing, elapsed):
+    if not math.isfinite(elapsed):
+        return 0, 0.0
     length = backing["end"] - backing["start"]
-    if not backing["loop"] or length <= 0:
+    if not backing.get("loop") or length <= 0:
         return 0, elapsed
     # Both the native transport and its loop boundaries count audio frames.
     lap, frame = divmod(round(elapsed * 48000), max(1, round(length * 48000)))
@@ -120,11 +131,13 @@ def loop_position(backing, elapsed):
 
 def lyric_transport(backing, elapsed, pending, bpm):
     """Look ahead on the room clock without moving the audio or launching a clip."""
+    if not math.isfinite(elapsed) or backing["end"] <= backing["start"]:
+        return backing, elapsed if math.isfinite(elapsed) else 0.0, pending
     clock = ClipClock(backing)
     bar = clock.bar(elapsed) + LYRIC_ADVANCE_MS * bpm / 240_000
     if pending:
         boundary = clock.bar(pending["boundary"])
-        if bar >= boundary:
+        if bar >= boundary and pending["region"]["end"] > pending["region"]["start"]:
             backing = pending["region"]
             clock = ClipClock(backing)
             bar = clock.bar(pending.get("offset", 0)) + (bar - boundary)
@@ -190,10 +203,13 @@ class Pane(Gtk.DrawingArea):
         leads = song.get("vocalLeads", {})
         sheet = lead_lanes(leads) if leads else song.get("rows", {})
         for kind, rows in sheet.items():
-            eligible = sorted((r for r in rows if r[0] and r[1] and (
-                not song.get("performance") and not song.get("cuts")
-                or song["start"] * 1000 <= r[1][0][0] < song["end"] * 1000
-            )), key=lambda r: r[1][0][0])
+            eligible = [
+                (censor_words(words), spans)
+                for words, spans in sorted((r for r in rows if r[0] and r[1] and (
+                    not song.get("performance") and not song.get("cuts")
+                    or song["start"] * 1000 <= r[1][0][0] < song["end"] * 1000
+                )), key=lambda r: r[1][0][0])
+            ]
             by_bar = {}
             if paired:
                 for words, spans in eligible:
@@ -263,7 +279,9 @@ class Pane(Gtk.DrawingArea):
             if window:
                 # Both edges are on the backing clock. Convert their nearby
                 # offsets to the assigned lyric edition's tempo before clipping.
-                rate = 1 if song["track"] == backing["track"] else backing["bpm"] / song["bpm"]
+                song_bpm = song.get("bpm", 120) or 120
+                backing_bpm = backing.get("bpm", 120) or 120
+                rate = 1 if song.get("track") == backing.get("track") else backing_bpm / song_bpm
                 lo = ms + (window[0] - source_now) * 1000 * rate
                 hi = ms + (window[1] - source_now) * 1000 * rate
                 fragment = [(w, (a, min(b, hi))) for w, (a, b) in zip(words, spans)
@@ -276,7 +294,7 @@ class Pane(Gtk.DrawingArea):
                     and row_ms <= spans[-1][1] + 160):
                 visible.append((slot, kind, words, spans, -math.inf if preview else row_ms))
         if not lanes and singing:
-            cue = [x for x in song.get("cue", []) if x]
+            cue = [censor_text(x) for x in song.get("cue", []) if x]
             if cue:
                 visible.append((0, "", cue, [], row_ms))
         return visible, turn
@@ -547,17 +565,19 @@ class Pane(Gtk.DrawingArea):
                             arrival = after + following[0][0]
                             break
                 entry = None
-                if arrival is not None:
+                if arrival is not None and target["end"] > target["start"] and backing["end"] > backing["start"]:
                     out_clock, in_clock = ClipClock(backing), ClipClock(target)
                     bars = in_clock.bar(arrival) - in_clock.bar(at)
                     entry = out_clock.seconds(out_clock.bar(pending["boundary"]) + bars) - offset
         if entry is None and not ranges:
             return None
-        beat = 60 / backing.get("bpm", 120)
+        backing_bpm = backing.get("bpm", 120)
+        beat = 60 / (backing_bpm if backing_bpm and backing_bpm > 0 else 120)
         if section == "Break" and entry is not None and entry - previous < max(2, 4 * beat):
             return None
         # Quantize to the native clock before rounding the displayed seconds.
-        wait = max(0, round((entry - local) * 48000)) / 48000 if entry is not None else None
+        wait = (max(0, round((entry - local) * 48000)) / 48000
+                if entry is not None and math.isfinite(entry - local) else None)
         return section, wait
 
     def draw_pane(self, widget, ctx):
@@ -589,10 +609,14 @@ class Pane(Gtk.DrawingArea):
             self.get_accessible().set_name("Backing" if monochrome else MIC_NAMES[self.index])
             return False
         backing = backing or song
+        if "start" not in backing or "end" not in backing:
+            self.get_accessible().set_name("Backing" if monochrome else MIC_NAMES[self.index])
+            return False
         length = backing["end"] - backing["start"]
-        bar = 240 / backing.get("bpm", 120)
+        backing_bpm = backing.get("bpm", 120)
+        bar = 240 / (backing_bpm if backing_bpm and backing_bpm > 0 else 120)
         edge = math.inf
-        if backing["loop"] and length > 0:
+        if backing.get("loop") and length > 0 and math.isfinite(elapsed):
             edge = length - elapsed % length
         target = backing
         if pending and pending["boundary"] - elapsed <= edge + 0.5 / 48000:
@@ -607,7 +631,8 @@ class Pane(Gtk.DrawingArea):
             incoming_song = self.song_for(target, pair)
             if incoming_song:
                 pickup = max(0, target.get("vocal_window", (target["start"],))[0] - target["start"])
-                warning = 480 / target.get("bpm", 120)
+                target_bpm = target.get("bpm", 120)
+                warning = 480 / (target_bpm if target_bpm and target_bpm > 0 else 120)
                 if self.entrance(incoming_song, target, pending.get("offset", 0), pair, pickup + warning):
                     # The queued entrance supersedes the partner's ordinary next-bar cue.
                     visible = []
@@ -631,16 +656,18 @@ class Pane(Gtk.DrawingArea):
             ctx.set_font_size(16)
             ctx.move_to(12, 21)
             ctx.show_text(turn)
-        description = ["Backing" if monochrome else MIC_NAMES[self.index], song["label"]]
+        description = ["Backing" if monochrome else MIC_NAMES[self.index], song.get("label") or song.get("title") or ""]
         if section:
             label, wait = section
             if wait is not None and hasattr(desk, "tempo") and length > 0:
                 clock = ClipClock(backing)
                 bars = clock.bar(elapsed + wait) - clock.bar(elapsed)
-                wait = round(bars * 240 / desk.tempo.get_value() * 48000) / 48000
-            seconds = math.ceil(wait) if wait is not None else None
+                tempo = desk.tempo.get_value()
+                if tempo and tempo > 0:
+                    wait = round(bars * 240 / tempo * 48000) / 48000
+            seconds = math.ceil(wait) if wait is not None and math.isfinite(wait) else None
             caption = label if seconds is None else f"{label} · {seconds // 60}:{seconds % 60:02}"
-            description.append(label if wait is None else f"{label} · Vocals in {math.ceil(wait)} s")
+            description.append(label if seconds is None else f"{label} · Vocals in {seconds} s")
         if pair:
             description.append(turn)
         for _, row in rows:

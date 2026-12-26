@@ -44,11 +44,7 @@ class VersionStore:
             return
         self.read_only = False
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self.connect()) as db:
-            # Library navigation, lyrics and previews must remain readable while a
-            # performance is archiving its audio blobs in a write transaction.
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
+        schema = """
                 CREATE TABLE IF NOT EXISTS versions (
                     id TEXT PRIMARY KEY, song TEXT NOT NULL, name TEXT NOT NULL,
                     final INTEGER NOT NULL, created TEXT NOT NULL, draft TEXT NOT NULL
@@ -69,20 +65,41 @@ class VersionStore:
                 CREATE TABLE IF NOT EXISTS lyric_reviews (
                     song TEXT, section TEXT, lyric TEXT NOT NULL, review TEXT NOT NULL, PRIMARY KEY(song,section)
                 );
-            """)
-
-            if rebuild:
-                files.index_versions(self.library, db)
-                db.commit()
+            """
+        if rebuild:
+            with tempfile.NamedTemporaryFile(dir=self.path.parent, suffix=".sqlite3", delete=False) as handle:
+                temp_db = Path(handle.name)
+            try:
+                with closing(sqlite3.connect(temp_db, timeout=15)) as db:
+                    db.execute("PRAGMA foreign_keys=ON")
+                    db.execute("PRAGMA journal_mode=WAL")
+                    db.executescript(schema)
+                    files.index_versions(self.library, db)
+                    db.commit()
+                    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                temp_db.replace(self.path)
+            finally:
+                for suffix in ("", "-wal", "-shm"):
+                    Path(str(temp_db) + suffix).unlink(missing_ok=True)
+        else:
+            with closing(self.connect()) as db:
+                # Library navigation, lyrics and previews must remain readable while a
+                # performance is archiving its audio blobs in a write transaction.
+                db.execute("PRAGMA journal_mode=WAL")
+                db.executescript(schema)
         self.read_only = read_only
 
     def connect(self):
         if self.read_only:
-            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.15)
+            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)
         else:
             db = sqlite3.connect(self.path, timeout=15)
-        db.execute("PRAGMA foreign_keys=ON")
-        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.row_factory = sqlite3.Row
+        except Exception:
+            db.close()
+            raise
         return db
 
     @property
@@ -105,6 +122,8 @@ class VersionStore:
                 if not dest.is_file():
                     with files.atomic(dest) as out:
                         shutil.copyfileobj(source, out, length=1024 * 1024)
+                        if os.fstat(source.fileno()).st_mtime_ns != stamp.st_mtime_ns:
+                            raise ValueError("The recording changed during the save. Reload it and try again.")
             elif not db.execute("SELECT 1 FROM media WHERE digest=?", (digest,)).fetchone():
                 row = db.execute("INSERT INTO media(digest, contents) VALUES (?,zeroblob(?))",
                                  (digest, stamp.st_size))
@@ -174,7 +193,7 @@ class VersionStore:
                 db.execute("INSERT INTO sources VALUES (?,?,?)", (saved["id"], key, digest))
             if self.library:
                 files.archive_version(self.library, self, db, saved)
-                if not saved.get("deskRender"):
+                if not saved.get("deskRender") and saved["song"] in sources:
                     text = draft.get("oke")
                     lead = sources[saved["song"]]
                     if not text:

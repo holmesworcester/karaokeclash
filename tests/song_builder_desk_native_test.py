@@ -131,6 +131,98 @@ A leads playlist-lead.full
         with self.assertRaisesRegex(ValueError, "doesn't start on a downbeat"):
             oke.fill_bars(donor, late)
 
+    def test_a_filling_chant_preserves_a_leading_pickup_into_the_main_bar(self):
+        import oke
+        from chant_choice import splice
+        from song_builder_desk import performance_passages
+
+        # 4-bar chorus at 2.0 s/bar with a 1/8-bar (-0.25 s) pickup word "My"
+        # finishing before bar 2 (4.0 s), main downbeats on bars 2..5, and final
+        # word "charge" ending at 11.75 s right before the next pass's "My".
+        words = [
+            dict(text="My", start=3.75, end=3.95, line=0),
+            dict(text="milkshake", start=4.0, end=4.5, line=0),
+            dict(text="they're", start=6.0, end=6.5, line=1),
+            dict(text="Damn", start=8.0, end=8.5, line=2),
+            dict(text="teach", start=10.0, end=10.5, line=3),
+            dict(text="charge", start=11.3, end=11.75, line=3),
+            dict(text="My", start=11.75, end=11.95, line=4),
+            dict(text="milkshake", start=12.0, end=12.5, line=4),
+        ]
+        donor = dict(id="milk", title="Milkshake", seconds=20., bars=[i * 2. for i in range(11)],
+                     leadWords=words, _stems={"guide": "milk.wav"})
+        loop = oke.Loop(1, "my milkshake ... charge", "milk", 4, align="downbeat")
+        take = oke.phrase(donor, loop, 1)
+        section = oke.fill_bars(donor, take)
+        self.assertEqual(section["fillLines"], [4., 6., 8., 10., 12.])
+        self.assertAlmostEqual(section["start"], 3.75)
+        self.assertAlmostEqual(section["end"], 11.75)
+
+        # Slower uneven backing starting after a partial intro bar (bars[0] < 0),
+        # with 10 active bars (2 full 4-bar passes + 2-bar partial tail).
+        bars = [-1.2, 1.5, 4.2, 6.94, 9.66, 12.4, 15.12, 17.84, 20.56, 23.3, 26.02, 28.76]
+        lead = dict(seconds=bars[-1], bars=bars, parts=[dict(id="arp", label="Arp")])
+        part = dict(mic=1, instruments=["arp"], section=section["id"], sourceSong="milk",
+                    repeat=True, chantChoice=True, startBar=0, endBar=11)
+        sources = {"milk": dict(donor, sections=[section])}
+        clips = list(oke.audio.recorded_phrases(lead, sources, [part], 1))
+        # Pass 0: pickup extends bar 1 backward by 1/8 of bar 1 (2.7 * 0.125 = 0.3375 s),
+        # and bar 4 ends at 7/8 of bar 4 before pass 1's pickup.
+        self.assertEqual(len(clips), 10)  # 4 + 4 + 2 bars
+        self.assertAlmostEqual(clips[0][1], 3.75)
+        self.assertAlmostEqual(clips[0][2], 2.25)  # pickup + bar 1 as one seamless clip
+        self.assertAlmostEqual(clips[0][5], 1.5 - 0.125 * (4.2 - 1.5))
+        self.assertAlmostEqual(clips[0][6], 4.2)
+        self.assertAlmostEqual(clips[3][5], 9.66)
+        self.assertAlmostEqual(clips[3][6], 9.66 + 0.875 * (12.4 - 9.66))
+        self.assertAlmostEqual(clips[4][5], 12.4 - 0.125 * (15.12 - 12.4))
+        self.assertLessEqual(clips[3][6], clips[4][5] + 1e-9)
+        # Partial final pass keeps its pickup and stops cleanly at bar 11.
+        self.assertAlmostEqual(clips[8][5], 23.3 - 0.125 * (26.02 - 23.3))
+        self.assertAlmostEqual(clips[9][6], bars[11])
+
+        spans = [(a, b, t) for t, a, b in section["words"]]
+        sung = list(oke.audio._project(donor, lead, part, section, spans))
+        self.assertEqual([t for _, _, t in sung[:6]], ["My", "milkshake", "they're", "Damn", "teach", "charge"])
+        # Main downbeat words land exactly on Heartbeats-style backing downbeats.
+        np.testing.assert_allclose([a for a, _, t in sung[:6] if t != "My" and t != "charge"],
+                                   [1.5, 4.2, 6.94, 9.66])
+        self.assertAlmostEqual(sung[0][0], clips[0][5])  # "My" starts at the pickup
+        self.assertEqual(sung[-1][2], "they're")  # 2-bar tail stops after bar 2
+
+        windows = {}
+        _, _, checks = performance_passages(lead, sources, dict(parts=[part]), chant_windows=windows)
+        self.assertEqual(checks[1][:2], (1, 5))
+        self.assertAlmostEqual(checks[1][2], clips[0][5] - 1.5)
+        self.assertEqual(set(windows), {c[5] for c in clips})
+
+        # Live switch into the pickup-bearing chant lands on an exact chantWindows key.
+        rows = [[[t], [[round(a * 1000), round(b * 1000)]]] for a, b, t in sung]
+        selected_take = dict(rows={"lead": rows}, recordedPhrases=clips, bpm=88.2)
+        _, _, handoff = splice(selected_take, selected_take, 2.0)
+        self.assertIn(handoff, windows)
+
+        # Edge case 1: backing starts at 0.0 s (pickup precedes 0.0 s). Tempo ratio
+        # stays locked so bar 1 downbeat still lands at 0.0 s while audio clips at 0.
+        zero_bars = [i * 2.5 for i in range(6)]
+        zero_lead = dict(seconds=zero_bars[-1], bars=zero_bars, parts=[dict(id="arp", label="Arp")])
+        zero_part = dict(part, startBar=0, endBar=5)
+        zero_clips = list(oke.audio.recorded_phrases(zero_lead, sources, [zero_part], 1))
+        self.assertLess(zero_clips[0][3], 0.)  # unclipped a preserves bar 1 tempo
+        self.assertEqual(zero_clips[0][5], 0.)  # clip_a clamps at 0.0 s
+        self.assertAlmostEqual(zero_clips[0][4], 2.5)
+        zero_sung = list(oke.audio._project(donor, zero_lead, zero_part, section, spans))
+        self.assertEqual(zero_sung[0][2], "milkshake")
+        self.assertAlmostEqual(zero_sung[0][0], 0.)
+
+        # Edge case 2: held final syllable running all the way to lines[-1] trims cleanly
+        # at the next pass's pickup without compressing the final bar's tempo.
+        long_tail = dict(section, end=12.0)
+        long_sources = {"milk": dict(donor, sections=[long_tail])}
+        long_clips = list(oke.audio.recorded_phrases(lead, long_sources, [part], 1))
+        self.assertAlmostEqual(long_clips[3][4], 12.4)  # unclipped b keeps natural bar 4 speed
+        self.assertAlmostEqual(long_clips[3][6], long_clips[4][5])  # clip_b trims at next pickup
+
     def test_meter_keeps_pulses_through_a_missing_beat_and_a_double_time_tail(self):
         import json
         from oke_recordings import four_beat_bars, playlist_edition
@@ -162,9 +254,38 @@ A leads playlist-lead.full
             self.assertTrue(all(p.vocal == 0 for p in parts))
             chants = parts[0].choices
             self.assertGreater(len(chants), 1)
-            self.assertIn("milkshake-e60cc3", {c[1] for c in chants})
+            milkshake = [c for c in chants if c.recording == "milkshake-e60cc3"]
+            self.assertEqual(len(milkshake), 1)
+            self.assertTrue(milkshake[0].fills)
+            self.assertEqual(milkshake[0].period, 4)
             self.assertEqual(len(chants), len({c[1] for c in chants}))
             self.assertTrue(all(p.mic == 2 and p.partner == 3 and p.during for p in parts[1:]))
+
+    def test_mics_carry_the_music_over_drums_alone(self):
+        """With only drums in the Beat, a resting arp must hand over to the duet."""
+        import oke
+        root = Path(__file__).resolve().parents[1]/"examples"
+        performances = {file.stem: oke.parse(file.read_text())
+                        for folder in ("arp", "get-busy") for file in (root/folder).glob("*.oke")}
+        self.assertEqual(len(performances), 49)
+        for name, (_, _, parts, levels) in performances.items():
+            with self.subTest(name):
+                self.assertNotIn("full", levels)
+                self.assertNotIn("backing", levels)
+                spans = [p.during for p in parts if p.mic == 2 and p.during]
+                self.assertEqual(spans, sorted(spans))
+                self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
+        # One riff filed under several instrument labels, and a riff that really rests.
+        arp = {name: parts[0].carriers for name, (_, _, parts, _) in performances.items()}
+        self.assertEqual(arp["david-guetta-feat-sia-titanium"], ["synth lead", "electric guitar", "synth pad"])
+        self.assertEqual(arp["rae-sremmurd-feat-gucci-mane-black-beatles"], ["synth lead", "acoustic guitar"])
+        # KIDS' octave bass line has its low and high notes under different labels.
+        kids = performances["fezzo-kids"][2]
+        self.assertEqual(kids[0].carriers, ["synth lead", "electric bass", "synth bass"])
+        self.assertTrue(all(p.carriers == ["electric guitar"] for p in kids[1:]))
+        glue = performances["sean-paul-tony-cd-kelly-like-glue"][2][1:]
+        self.assertGreater(len(glue), 1)
+        self.assertTrue(all(p.carriers == ["synth bass", "organ"] for p in glue))
 
     def test_teardrop_and_heartbeats_play_their_own_instruments_over_drums_alone(self):
         import oke
@@ -2106,6 +2227,34 @@ class FolderLibrary(unittest.TestCase):
         self.assertEqual(source.read_text(),"A leads First.full\n  drums -3 dB\n")
         self.assertCountEqual([p.read_text() for p in self.works.glob("*.oke")],
                               [source.read_text(),replacement])
+
+    def test_saving_a_pasted_song_before_playing_it_leaves_the_old_arrangement_alone(self):
+        original = "A leads First.full\n  drums -3 dB\n"
+        source = self.works / "First.oke"
+        source.write_text(original)
+        d = self.desk()
+        view = d.compose_view
+        key = "oke:First.oke"
+        view.catalog.works[key]["song"] = "one"
+        songs = dict(two=dict(id="two", title="Second", label="Second", track="two", artist="", bpm=120,
+                              start=0, end=4, loop=False, rows={}))
+        pasted = "A leads Second.full\n  drums -6 dB\n"
+        with patch.dict(d.songs, songs), patch.object(type(view.catalog), "resolve", return_value="two"):
+            view._set_now_playing_text("First", original, key)
+            view.editor.get_buffer().set_text(pasted)
+            view._save_piece()
+        self.assertEqual(source.read_text(), original)
+        self.assertEqual((self.works / "Second.oke").read_text(), pasted)
+        self.assertEqual(view.piece_name.get_text(), "Second")
+        # An edit on the same recording still saves to its own file.
+        edited = original + "  guide -2 dB\n"
+        with patch.object(type(view.catalog), "resolve", return_value="one"):
+            view.catalog.works[key]["song"] = "one"
+            view._set_now_playing_text("First", original, key)
+            view.editor.get_buffer().set_text(edited)
+            view._save_piece()
+        self.assertEqual(source.read_text(), edited)
+        self.assertCountEqual([p.name for p in self.works.glob("*.oke")], ["First.oke", "Second.oke"])
 
     def test_rebuild_from_copied_folder_uses_archived_audio_without_old_paths(self):
         import shutil

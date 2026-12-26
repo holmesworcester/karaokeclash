@@ -37,7 +37,7 @@ class RoomReverb {
             diffuser[i].prepare(rate, times[4 + i]);
     }
     void process(float *x, unsigned n, float mix) {
-        if (mix <= 0) {
+        if (!std::isfinite(mix) || mix <= 0) {
             if (active) {
                 for (auto &t : comb)
                     t.clear();
@@ -47,21 +47,26 @@ class RoomReverb {
             }
             return;
         }
+        mix = std::min(mix, 1.f);
         active = true;
         for (unsigned i = 0; i < n; ++i) {
+            const float in = std::isfinite(x[i]) ? x[i] : 0.f;
             float wet = 0;
             for (auto &t : comb) {
                 const float tail = t.delayed();
                 t.lowpass += .43f * (tail - t.lowpass);
-                t.put(x[i] + .72f * t.lowpass);
+                if (!std::isfinite(t.lowpass)) t.lowpass = 0.f;
+                const float next = in + .72f * t.lowpass;
+                t.put(std::isfinite(next) ? next : 0.f);
                 wet += .25f * tail;
             }
             for (auto &t : diffuser) {
                 const float delayed = t.delayed(), next = delayed - .5f * wet;
-                t.put(wet + .5f * next);
-                wet = next;
+                const float pushed = wet + .5f * next;
+                t.put(std::isfinite(pushed) ? pushed : 0.f);
+                wet = std::isfinite(next) ? next : 0.f;
             }
-            x[i] += mix * wet;
+            x[i] = in + mix * wet;
         }
     }
 };

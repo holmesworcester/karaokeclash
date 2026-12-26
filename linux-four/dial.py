@@ -13,6 +13,7 @@ class Dial(Gtk.Scale):
     mixed = GObject.Property(type=bool, default=False)
 
     def __init__(self, name, lo, hi, value, default, unit, *, step=1, formatter=None, performance=False, mini=False):
+        step = step if isinstance(step, (int, float)) and math.isfinite(step) and step > 0 else 1
         adjustment = Gtk.Adjustment(
             value=value, lower=lo, upper=hi, step_increment=step, page_increment=min(hi-lo, 5*step)
         )
@@ -39,6 +40,19 @@ class Dial(Gtk.Scale):
         )
         self.connect("value-changed", lambda _: self.queue_draw())
         self.connect("notify::mixed", lambda *_: self.queue_draw())
+        self.connect("unmap", self._release_grab)
+        self.connect("destroy", self._release_grab)
+
+    def _release_grab(self, *_):
+        if self.origin is None:
+            return
+        self.origin = None
+        try:
+            if self.has_grab():
+                self.grab_remove()
+            self._set_cursor(None)
+        except RuntimeError:
+            pass
 
     def set_value(self, value):
         # A group can be mixed even if its first member already has this value.
@@ -83,14 +97,13 @@ class Dial(Gtk.Scale):
         amount = (y - event.y_root) / 140 * (bounds.get_upper() - bounds.get_lower())
         step = bounds.get_step_increment()
         moved = v + amount * (0.12 if event.state & Gdk.ModifierType.SHIFT_MASK else 1)
-        self.set_value(bounds.get_lower() + round((moved - bounds.get_lower()) / step) * step)
+        if step > 0:
+            moved = bounds.get_lower() + round((moved - bounds.get_lower()) / step) * step
+        self.set_value(moved)
         return True
 
     def do_button_release_event(self, event):
-        if self.has_grab():
-            self.grab_remove()
-        self.origin = None
-        self._set_cursor(None)
+        self._release_grab()
         return True
 
     def do_scroll_event(self, event):

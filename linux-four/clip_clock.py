@@ -40,6 +40,8 @@ def native_grid(song):
 
 def grid_position(song, value, inverse=False):
     """Convert between fractional bars and recording seconds on the runtime's grid."""
+    if not math.isfinite(value):
+        return 0.0
     grid, count = native_grid(song)
     scale = 8 if count < 0 else 1
     if grid and len(grid) >= 2:
@@ -48,8 +50,12 @@ def grid_position(song, value, inverse=False):
         i = math.floor(value) if inverse else bisect.bisect_right(grid, value) - 1
         i = max(0, min(len(grid) - 2, i))
         length = grid[i + 1] - grid[i]
-        return grid[i] + (value - i) * length if inverse else (i + (value - grid[i]) / length) / scale
-    origin, bar = song.get("beat_zero", 0), 240 / song.get("bpm", 120)
+        if length > 0:
+            return grid[i] + (value - i) * length if inverse else (i + (value - grid[i]) / length) / scale
+    bpm = song.get("bpm", 120)
+    if not bpm or not math.isfinite(bpm) or bpm <= 0:
+        bpm = 120
+    origin, bar = song.get("beat_zero", 0), 240 / bpm
     return origin + value * bar if inverse else (value - origin) / bar
 
 
@@ -76,6 +82,8 @@ class ClipClock:
         if abs(bars - round(bars)) < 0.00005 and round(bars) > 0:
             bars = round(bars)
         length = r["end"] - r["start"]
+        if length <= 0 or bars <= 0:
+            return 0.0 if inverse else self.origin
         if inverse:
             laps, phase = divmod(value - self.origin, bars)
             return laps * length + grid_position(r, first + phase, inverse=True) - r["start"]
@@ -91,6 +99,10 @@ class ClipClock:
     def next_edge(self, elapsed, interval):
         if interval == "cycle":
             length = self.region["end"] - self.region["start"]
+            if length <= 0:
+                return elapsed
             return (math.floor(elapsed / length) + 1) * length
         step = float(interval)
+        if not math.isfinite(step) or step <= 0:
+            return elapsed
         return self.seconds((math.floor(self.bar(elapsed) / step + 1e-9) + 1) * step)

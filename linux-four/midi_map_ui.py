@@ -34,6 +34,8 @@ class WidgetControl:
             return list(range(len(w.get_model() or ()))), w.get_active(), w.set_active
         if isinstance(w, Gtk.TreeView):
             model, selected = w.get_selection().get_selected()
+            if model is None:
+                return [], None, lambda _i: None
             active = model.get_path(selected).get_indices()[0] if selected else None
             return list(range(len(model))), active, lambda i: w.set_cursor(Gtk.TreePath.new_from_indices([i]))
         if isinstance(w, Gtk.Notebook):
@@ -43,6 +45,8 @@ class WidgetControl:
             return rows, w.get_selected_row(), w.select_row
         if isinstance(w, Gtk.StackSwitcher):
             stack = w.get_stack()
+            if stack is None:
+                return [], None, lambda _c: None
             return stack.get_children(), stack.get_visible_child(), stack.set_visible_child
 
     def increment(self):
@@ -167,6 +171,8 @@ class MidiMap:
         self.start()
 
     def start(self):
+        if self.closed:
+            return
         if not self.timer and (self.maps.entries or self.maps.learning):
             self.next_scan = 0
             self.timer = GLib.timeout_add(4, self.poll)
@@ -217,8 +223,11 @@ class MidiMap:
     def edit(self, *_):
         if self.editing or self.selected not in self.maps.entries:
             return
+        mode_id = self.mode.get_active_id()
+        if not mode_id:
+            return
         entry = self.maps.entries[self.selected]
-        entry.update(mode=self.mode.get_active_id(), min=self.low.get_value()/100,
+        entry.update(mode=mode_id, min=self.low.get_value()/100,
                      max=self.high.get_value()/100)
         self.maps.save()
 
@@ -365,6 +374,9 @@ class MidiMap:
         return False
 
     def poll(self):
+        if self.closed:
+            self.timer = None
+            return False
         if not self.maps.learning and not self.maps.entries:
             self.input.close()
             self.status.set_text("")
@@ -379,16 +391,28 @@ class MidiMap:
             self.input.scan()
             self.next_scan = now + 1
         self.maps.advance(now)
+        if self.closed:
+            self.timer = None
+            return False
         events, lost = self.input.read()
         for name in lost:
             self.maps.disconnect(name)
         for received, event in events:
+            if self.closed:
+                self.timer = None
+                return False
             bound = self.maps.event(event, now)
+            if self.closed:
+                self.timer = None
+                return False
             if bound:
                 self.show_options()
                 if bound in self.maps.controls:
                     self.maps.controls[bound].redraw()
             self.latency = (self.input.lib.desk_midi_now()-received)/1000
+        if self.closed:
+            self.timer = None
+            return False
         if now >= self.next_label:
             count = len(self.input.sources)
             text = f"MIDI · {count} input{'s' if count != 1 else ''}" if self.input.handle else "MIDI · JACK unavailable"
@@ -400,9 +424,17 @@ class MidiMap:
         return True
 
     def close(self):
+        if self.closed:
+            return
         self.closed = True
         if self.timer:
             GLib.source_remove(self.timer)
-        GObject.remove_emission_hook(Gtk.Widget, "map", self.hook)
-        self.maps.mode(False)
+            self.timer = None
+        if self.hook:
+            GObject.remove_emission_hook(Gtk.Widget, "map", self.hook)
+            self.hook = None
+        self.maps.held.clear()
+        self.maps.ramps.clear()
+        self.maps.armed = None
+        self.maps.learning = False
         self.input.shutdown()

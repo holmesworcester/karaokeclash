@@ -55,7 +55,8 @@ def recalculate_cues(parsed, version):
     lead = sources[draft["song"]]
     blocks = []
     for loop in loops:
-        parts = [p for p in draft["parts"] if p["mic"] in (loop.mic, loop.partner)]
+        mics = (loop.mic, loop.partner) if loop.partner else (loop.mic,)
+        parts = [p for p in draft["parts"] if p["mic"] in mics]
         if not parts:
             return None
         if block := oke.cue_block(loop, parts):
@@ -139,7 +140,7 @@ class LiveEdits:
             self.job = None
         if self.staged:
             # A native launch may have landed between the last tick and this key.
-            if self.staged[0] is not None:
+            if self.staged[0] is not None and not self.desk.closed and self.desk.audio.ptr is not None:
                 self.desk.audio.call("cancel")
                 self.sync()
             self.staged = None
@@ -223,7 +224,8 @@ class LiveEdits:
             plan.prepare(d, edit)
         else:
             plan = None
-        edge = d.master_clock.next_edge(d.scheduling_time(), .25) if playing else d.elapsed()
+        edge = (d.master_clock.next_edge(d.scheduling_time(), .25)
+                if playing and d.master_clock is not None else d.elapsed())
         if playing and not d.backing["loop"] and edge >= d.duration:
             self.message("End of song · press Play to hear the edit")
             return
@@ -246,16 +248,22 @@ class LiveEdits:
         self.staged = None
         if d.playlist.current is not item or d.closed:
             return
-        if plan:
-            plan.commit(d, edit, cues)
-            v._version = item["version"] = plan.version
-            item.pop("liveCues", None)
-            item["pieceText"] = None
-            v.cache_take(v._piece, text, plan.version)
-        else:
-            cues.replace(d.version_rack, d.session["builder_previous_mix"]["lanes"], d.sections.position())
-            # Keep unsaved previews out of the file and its immutable cached take.
-            item.update(liveCues=edit.events, pieceText=text)
+        try:
+            if plan:
+                plan.commit(d, edit, cues)
+                v._version = item["version"] = plan.version
+                item.pop("liveCues", None)
+                item["pieceText"] = None
+                v.cache_take(v._piece, text, plan.version)
+            else:
+                prev = d.session.get("builder_previous_mix")
+                lanes = prev["lanes"] if isinstance(prev, dict) and "lanes" in prev else [{} for _ in range(4)]
+                cues.replace(d.version_rack, lanes, d.sections.position())
+                # Keep unsaved previews out of the file and its immutable cached take.
+                item.update(liveCues=edit.events, pieceText=text)
+        except Exception as exc:
+            self.message(str(exc) or type(exc).__name__, error=True)
+            return
         v._loaded_text = text
         item["piece"] = v._piece
         self.message()
@@ -290,6 +298,8 @@ class Replacement:
                 raise ValueError("The new loop has no playable audio")
             clock = self.window.clock(region, grid_position(region, region["start"]))
             self.panes[song["builderMic"]] = key, "full", clock
+        if self.slot not in self.panes:
+            self.slot = next(iter(self.panes))
         self.key, _, self.clock = self.panes[self.slot]
 
     def prepare(self, d, edit):
@@ -301,7 +311,7 @@ class Replacement:
         d.audio.call("stage_clock", *d.audio.clock_args(self.clock))
 
     def launch(self, d, edge, playing):
-        elapsed = edge % d.duration if d.backing["loop"] else edge
+        elapsed = edge % d.duration if d.backing["loop"] and d.duration > 0 else edge
         region = self.clock.region
         pos = d.backing["start"] + elapsed - region["start"]
         if not 0 <= pos < region["end"] - region["start"]:
@@ -338,13 +348,14 @@ class Replacement:
         same_roles = (d.backing is not None and d.backing.get("builderVersion") == rack.scope
                       and roles(d.builder_songs) == roles(edit.songs))
         if same_roles:
-            lanes = d.session["builder_previous_mix"]["lanes"]
+            prev = d.session.get("builder_previous_mix")
+            lanes = prev["lanes"] if isinstance(prev, dict) and "lanes" in prev else [{} for _ in range(4)]
             rack.scope = self.version
             maps = d.midi_map.maps
-            maps.use_version(d.session["version_midi"][self.version], rack.active)
+            maps.use_version(d.session.setdefault("version_midi", {}).setdefault(self.version, {}), rack.active)
             for song in edit.songs.values():
                 lane = song["builderMic"] - 1
-                old = d.songs[d.strips[lane]["lyrics"]]
+                old = d.songs.get(d.strips[lane]["lyrics"], {})
                 for name in ("robotVoice", "robotFallback"):
                     if name in old:
                         song[name] = old[name]
@@ -366,6 +377,7 @@ class Replacement:
         d.loops.update(self.loops)
         d.song_families.update({key: key for key in edit.songs})
         d.master_clock, d.backing = self.clock, self.clock.region
+        d.playing_slot = self.slot
         d.slot_clocks = self.panes
         d.active_path, d.source_seconds = edit.path, self.seconds
         d.active_assignment = self.key

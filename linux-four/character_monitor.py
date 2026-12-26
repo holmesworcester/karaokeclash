@@ -156,7 +156,7 @@ class LiveHomer:
 
     def stop(self):
         self.stop_event.set()
-        self.thread.join()
+        self.thread.join(timeout=2.0)
         self.worker.stop()
 
 

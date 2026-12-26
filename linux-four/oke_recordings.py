@@ -165,7 +165,7 @@ def continuous(song, folder, spans, gain, output, correction=None):
         head = round((position(rows[0][0][0]) - origin) * RATE)
         release = tail - round((position(rows[-1][-1][1]) - origin) * RATE)
         left = min(tail, max(0, head // 2))
-        right = 0 if final else max(0, release)
+        right = 0 if final else min(tail - left, max(0, release))
         weight = np.linspace(0, 1, left, dtype="f4")[:, None]
         guide[i:i+left] += (take[:left] - guide[i:i+left]) * weight
         guide[i+left:i+tail-right] = take[left:tail-right]
@@ -193,8 +193,10 @@ def prepare(song, settings, data, output):
             raise ValueError("Missing synchronized instrumental")
         # Drums plus a quieter copy of the rest of the accompaniment. Subtract
         # the drum contribution already present in the instrumental.
-        gain = 10 ** (settings["full"] / 20)
-        drum = 10 ** (settings.get("drums", 0) / 20)
+        full_db = max(-120., min(24., float(settings["full"])))
+        drum_db = max(-120., min(24., float(settings.get("drums", 0))))
+        gain = 10 ** (full_db / 20)
+        drum = 10 ** (drum_db / 20)
         if gain > drum:
             raise ValueError("Full accompaniment cannot exceed the percussion level")
         target = output / "full.flac"
@@ -215,6 +217,8 @@ def prepare(song, settings, data, output):
     if "backing" in settings:
         bars = song["bars"]
         a, b = settings["backing"]
+        if not original.exists():
+            original = original.with_suffix(".wv")
         if not 0 <= a < b < len(bars) or not original.is_file():
             raise ValueError("Expected a full instrumental on the same clock as the drums")
         combined = read(stems["drums"], 2).copy()
@@ -361,17 +365,21 @@ def prepare_turns(source, output):
                     splits[key] = split_hold(extract(vowel, stop), round((entry-vowel)*RATE))
                 split = splits[key][channel]
                 a = round((entry-start)*RATE)
-                part = split[round((entry-vowel)*RATE):]
+                offset = max(0, round((entry-vowel)*RATE))
+                part = split[offset:]
+                if a < 0:
+                    part = part[-a:]
+                    a = 0
                 count = min(len(raw)-a, len(part))
                 if count > 0:
                     raw[a:a+count] = part[:count]
             # When the caller's next pickup comes earlier on the backing,
             # shorten the steady vowel in the middle and retain its recorded
             # release. Neither singer changes pitch or syllable speed.
-            length = round((clip["end"]-start)*RATE)
+            length = max(0, round((clip["end"]-start)*RATE))
             if held_word and len(raw) > length:
-                onset = round((held_word[0]-start)*RATE)
-                edge = (length-onset)//2
+                onset = max(0, round((held_word[0]-start)*RATE))
+                edge = min(length, len(raw) - length, (length - onset) // 2)
                 if edge > 0:
                     phase = np.linspace(0, np.pi/2, edge, dtype="f4")
                     raw[length-edge:length] = raw[length-edge:length]*np.cos(phase) + raw[-edge:]*np.sin(phase)

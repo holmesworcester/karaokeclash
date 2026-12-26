@@ -92,7 +92,8 @@ struct FourMixer {
     std::atomic<double> bpm{101}, sync{0};
     std::atomic<unsigned> revision{0};
     unsigned lastRevision = 0;
-    Sample samples[10];
+    static constexpr int maxSamples = 10;
+    std::array<std::atomic<const Sample *>, maxSamples> sampleSlots{};
     std::map<std::string, Score> scores;
     std::array<BuilderSound,voicePresetSlots> voicePresets{};
     Score auditionPitch;
@@ -117,7 +118,9 @@ struct FourMixer {
             time = sync.load();
             lastRevision = rev;
         }
-        double beat = 60 / bpm.load();
+        const double rawBpm = bpm.load();
+        const double safeBpm = std::isfinite(rawBpm) && rawBpm > 0 ? rawBpm : 120.;
+        double beat = 60 / safeBpm;
         std::fill_n(left, n, 0);
         std::fill_n(right, n, 0);
         Block audition, rawCarrier, carrierSide;
@@ -152,7 +155,7 @@ struct FourMixer {
             float peak = 0;
             const Score *score = l.score.load();
             int leader = l.follows.load();
-            unsigned source = leader >= 0 ? unsigned(leader) : j;
+            unsigned source = (leader >= 0 && leader < int(lanes)) ? unsigned(leader) : j;
             const Score *clip = clipScore[source];
             const bool onClip = score && clip && !score->backingFamily.empty()
                 && score->backingFamily == clip->backingFamily;
@@ -192,23 +195,29 @@ struct FourMixer {
                 continue;
             }
             const VoiceGate::Threshold threshold(gateDB);
+            const Sample *sampleRef = (id >= 0 && id < maxSamples) ? sampleSlots[id].load(std::memory_order_acquire) : nullptr;
             for (unsigned i = 0; i < n; i++) {
-                float x = live ? captured[j][i] : 0;
+                float raw = live ? captured[j][i] : 0;
+                float x = std::isfinite(raw) ? raw : 0.f;
                 float meter = x; // Keep showing the raw room level with the gate shut.
                 if (gateLive) x *= l.inputGate.next(x, threshold);
                 if (id >= 0) {
-                    const auto &s = samples[id];
-                    size_t at = l.samplePos;
-                    if (at < s.data.size()) {
-                        if (id == 0) {
-                            x += s.data[at];
-                            meter = x;
-                        } else {
-                            // Keep the mic feeding its worker while the example plays.
-                            audition[i] = meter = s.data[at];
-                            ++auditionFrames;
+                    if (sampleRef) {
+                        size_t at = size_t(std::max(0., l.samplePos));
+                        if (at < sampleRef->data.size()) {
+                            if (id == 0) {
+                                x += sampleRef->data[at];
+                                meter = x;
+                            } else {
+                                // Keep the mic feeding its worker while the example plays.
+                                audition[i] = meter = sampleRef->data[at];
+                                ++auditionFrames;
+                            }
+                            l.samplePos += sampleRef->rate / rate;
+                        } else if (l.token.load() == token) {
+                            int expected = id;
+                            l.sampleID.compare_exchange_strong(expected, -1);
                         }
-                        l.samplePos += s.rate / rate;
                     } else if (l.token.load() == token) {
                         int expected = id;
                         l.sampleID.compare_exchange_strong(expected, -1);
@@ -233,8 +242,11 @@ struct FourMixer {
                 const auto *tonality=clipKey[source];
                 unsigned key=tonality ? tonality->at(at,end) : 0;
                 unsigned count=n-pos;
-                if (std::isfinite(end) && step>0)
-                    count=unsigned(std::clamp(std::ceil((end-at)/step-1e-7),1.,double(count)));
+                if (std::isfinite(end) && std::isfinite(at) && step>0) {
+                    const double dist = std::ceil((end-at)/step-1e-7);
+                    if (std::isfinite(dist))
+                        count=unsigned(std::clamp(dist,1.,double(count)));
+                }
                 if (runChart) {
                     // With no backing chart the same Rubber Band reader tunes just the lead.
                     static const BackingLine empty;

@@ -18,8 +18,12 @@ class LiveDynamics {
     float attackMs = 0, releaseMs = 0, attackStep = 0, releaseStep = 0;
     float ceilingDB = 0, ceiling = 1;
 
-    float step(float ms) const { return -std::expm1(-1000.f / (ms * rate)); }
-    static float amplitude(float db) { return std::pow(10.f, db / 20.f); }
+    static float finiteOr(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
+    float step(float ms) const {
+        const float safeMs = std::max(.1f, finiteOr(ms, 10.f));
+        return -std::expm1(-1000.f / (safeMs * rate));
+    }
+    static float amplitude(float db) { return std::pow(10.f, std::clamp(finiteOr(db, 0.f), -120.f, 48.f) / 20.f); }
 
 public:
     void prepare(float hz, float liftDelayMs = 0) {
@@ -40,14 +44,22 @@ public:
     // Below the room floor the upward part of the curve returns to unity.
     void processSinger(float *samples, unsigned frames, const DynamicsControls &controls, float *side=nullptr) {
         const bool enabled = controls.compressor.load();
-        const float threshold = controls.thresholdDB.load(), floor = controls.floorDB.load();
-        const float slope = 1.f - 1.f / controls.ratio.load(), maxLift = controls.maxLiftDB.load();
-        const float attack = controls.attackMs.load(), release = controls.releaseMs.load();
+        const float threshold = std::clamp(finiteOr(controls.thresholdDB.load(), -20.f), -80.f, 0.f);
+        const float floor = std::clamp(finiteOr(controls.floorDB.load(), -48.f), -96.f, 0.f);
+        const float ratio = std::clamp(finiteOr(controls.ratio.load(), 6.f), 1.f, 100.f);
+        const float slope = 1.f - 1.f / ratio;
+        const float maxLift = std::clamp(finiteOr(controls.maxLiftDB.load(), 15.f), 0.f, 48.f);
+        const float attack = std::clamp(finiteOr(controls.attackMs.load(), 8.f), .1f, 500.f);
+        const float release = std::clamp(finiteOr(controls.releaseMs.load(), 100.f), 1.f, 5000.f);
         if (attack != attackMs) { attackMs = attack; attackStep = step(attack); }
         if (release != releaseMs) { releaseMs = release; releaseStep = step(release); }
+        if (!std::isfinite(power) || power < 0.f) power = 0.f;
+        if (!std::isfinite(vocalGain) || vocalGain < 0.f) vocalGain = 1.f;
         for (unsigned i = 0; i < frames; ++i) {
-            const float sample = samples[i];
-            power += rmsStep * (sample * sample + (side ? side[i]*side[i] : 0) - power);
+            const float sample = std::isfinite(samples[i]) ? samples[i] : 0.f;
+            const float sideSample = side && std::isfinite(side[i]) ? side[i] : 0.f;
+            power += rmsStep * (sample * sample + sideSample * sideSample - power);
+            if (!std::isfinite(power)) power = 0.f;
             // Evaluate the dB curve every 16 samples independently of callback size.
             if (controlCountdown == 0) {
                 controlCountdown = 16;
@@ -67,7 +79,7 @@ public:
             vocalGain += speed * (target - vocalGain);
             if (std::abs(target - vocalGain) < .0001f) vocalGain = target;
             samples[i] = sample * vocalGain;
-            if (side) side[i] *= vocalGain;
+            if (side) side[i] = sideSample * vocalGain;
         }
     }
 
@@ -75,20 +87,24 @@ public:
     // Attack is immediate. A new peak also interrupts any release in progress.
     void finishMix(float *left, float *right, unsigned frames, const DynamicsControls &controls,
                    bool bypassAtZero = false) {
-        const float db = controls.ceilingDB.load();
+        const float rawDb = controls.ceilingDB.load();
+        const float db = std::isfinite(rawDb) ? std::clamp(rawDb, -60.f, 0.f) : -6.f;
         if (bypassAtZero && db == 0) { limitGain = 1; return; }
         if (db != ceilingDB) { ceilingDB = db; ceiling = amplitude(db); }
         const bool muted = controls.muted.load();
+        if (!std::isfinite(limitGain) || limitGain < 0.f) limitGain = 1.f;
         for (unsigned i = 0; i < frames; ++i) {
-            const float peak = std::max(std::abs(left[i]), std::abs(right[i]));
+            const float l = std::isfinite(left[i]) ? left[i] : 0.f;
+            const float r = std::isfinite(right[i]) ? right[i] : 0.f;
+            const float peak = std::max(std::abs(l), std::abs(r));
             const float allowed = peak > ceiling ? ceiling / peak : 1.f;
             limitGain = std::min(allowed, limitGain + limiterRelease * (1.f - limitGain));
             if (allowed == 1.f && limitGain > .9998f) limitGain = 1.f;
             if (muted) unmuteGain = 0;
             else unmuteGain = std::min(1.f, unmuteGain + 1.f / (.005f * rate));
             const float gain = limitGain * unmuteGain;
-            left[i] *= gain;
-            right[i] *= gain;
+            left[i] = l * gain;
+            right[i] = r * gain;
         }
     }
     float singerPower() const { return power; }
