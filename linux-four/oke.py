@@ -25,6 +25,7 @@ import oke_fit
 from song_builder_playlist import FinishedRecordings, PREFIX
 from song_builder import validate
 from song_builder_store import VersionStore, database_path
+import song_parts
 from song_parts import cast, mix_guides
 
 
@@ -54,6 +55,23 @@ class Loop:
     period_beats: int | None = None
     elide: float | None = None
     elide_by_bar: list = field(default_factory=list)
+    match: int = 1
+    joined: list = field(default_factory=list)  # More quotes to sing in the same pass, as (phrase, match).
+    place: str | None = None
+    fade_bars: int = 0
+    strike: tuple = ()
+    decay: tuple = ()
+    chant: tuple = ()
+    accent_beats: tuple[int, ...] = ()
+
+
+QUOTE = r'"[^"]+"(?: #[1-9]\d*)?(?: \.\.\. "[^"]+")?'
+
+
+def quotes(text):
+    """`"yuuu" #3 + "crank dat" ... "boy"` as pairs of a phrase and which match to take."""
+    for m in re.finditer(r'"([^"]+)"(?: #([1-9]\d*))?(?: \.\.\. "([^"]+)")?', text):
+        yield m[1] + (" ... " + m[3] if m[3] else ""), int(m[2] or 1)
 
 
 PARTS = r'([\w-]+\.[\w-]+(?: \+ [\w-]+\.[\w-]+)*)'
@@ -68,6 +86,23 @@ def named_parts(text):
     if len(names) > 1 and "full" in names:
         raise ValueError("full is the whole lyric sheet. Name each singer instead")
     return recordings[0], list(names)
+
+
+def elision(line):
+    """How far notes ring into the rests after them: the bar it starts from, or None, and a fraction."""
+    if m := re.fullmatch(r'elide(?: at bar ([1-9]\d*))? = (100(?:\.0+)?|\d{1,2}(?:\.\d+)?)%', line):
+        return int(m[1])-1 if m[1] else None, float(m[2])/100
+    return None
+
+
+def open_rests(settings, mics, elide, by_bar):
+    """The vocoder's own glide joins notes across short gaps. Leave it off where rests are written to stay
+    open, unless the author sets it."""
+    if all(amount is None or amount >= .9999 for amount in (elide, *(a for _, a in by_bar))):
+        return settings
+    if any("vocoder.7" in values for group in settings for values in group["targets"].values()):
+        return settings
+    return [dict(cue="start", line=0, targets={str(m): {"vocoder.7": 0.} for m in mics}), *settings]
 
 
 class Chant(NamedTuple):
@@ -243,7 +278,7 @@ def parse(text, *, directory=None):
                     raise ValueError(error + "A duet needs two different performers")
                 current = Loop("ABCD".index(m[1]), m[3], m[4], None, partner="ABCD".index(m[2]))
                 loops.append(current)
-            elif m := re.fullmatch(r'([BCD](?: \+ [BCD])?) loops? "([^"]+(?:" \.\.\. "[^"]+)?)" in ([\w-]+)(?: every ([1-9]\d*) (bars?|beats?))?', line):
+            elif m := re.fullmatch(rf'([BCD](?: \+ [BCD])?) loops? ({QUOTE}(?: \+ {QUOTE})*) in ([\w-]+)(?: every ([1-9]\d*) (bars?|beats?))?', line):
                 mics = ["ABCD".index(c) for c in m[1].split(" + ")]
                 if len(set(mics)) != len(mics):
                     raise ValueError(error + "A duet needs two different performers")
@@ -257,7 +292,8 @@ def parse(text, *, directory=None):
                 else:
                     period_bars = count
                     period_beats = count * 4
-                current = Loop(mics[0], m[2].replace('" ... "', ' ... '), m[3], period_bars,
+                (words, match), *joined = quotes(m[2])
+                current = Loop(mics[0], words, m[3], period_bars, match=match, joined=joined,
                                partner=mics[-1] if len(mics) > 1 else 0, period_beats=period_beats)
                 loops.append(current)
             elif m := re.fullmatch(rf'A leads {PARTS}', line):
@@ -267,12 +303,16 @@ def parse(text, *, directory=None):
                 if names != ["full"]:
                     levels["leadParts"] = names
                 current = levels
-            elif m := re.fullmatch(rf'([BCD]) sings {PARTS}', line):
-                recording, names = named_parts(m[2])
-                current = dict(mic="ABCD".index(m[1]), recording=recording, parts=names)
+            elif m := re.fullmatch(rf'([BCD]) sings {PARTS}|([BCD](?: \+ [BCD])+) sing {PARTS}', line):
+                recording, names = named_parts(m[2] or m[4])
+                mic, *partners = ("ABCD".index(c) for c in (m[1] or m[3]).split(" + "))
+                current = dict(mic=mic, recording=recording, parts=names)
+                if partners:
+                    current["partners"] = partners
                 singers = levels.setdefault("singers", [])
-                if any(s["mic"] == current["mic"] for s in singers):
-                    raise ValueError(error + f"{m[1]} already sings a part")
+                taken = [i for s in [*singers, current] for i in song_parts.team(s)]
+                if again := next((i for i in taken if taken.count(i) > 1), None):
+                    raise ValueError(error + f"{'ABCD'[again]} already sings a part")
                 singers.append(current)
             else:
                 raise ValueError(error + f"Unsupported instruction {line!r}")
@@ -280,10 +320,19 @@ def parse(text, *, directory=None):
                 mics = [current.mic] + ([current.partner] if current.partner else [])
                 current.mic_settings = oke_sounds.part_settings(lines, number, sounds, mics)
             elif isinstance(current, dict):
-                settings = oke_sounds.part_settings(lines, number, sounds, [current.get("mic", 0)],
-                                                    named=current is not levels)
+                sings = current is not levels
+                carriers, splits = ([], []) if sings else (None, None)
+                settings = oke_sounds.part_settings(lines, number, sounds,
+                                                    song_parts.team(current) if sings else [0],
+                                                    named=sings, carriers=carriers, splits=splits)
                 if settings:
                     current["micSettings"] = settings
+                if carriers:
+                    current["carriers"] = carriers
+                if splits:
+                    if "partners" not in current or len(current["parts"]) > 1:
+                        raise ValueError(f"Line {splits[0][2]}: Split one part between singers, such as B + C sing")
+                    current["splits"] = [[bar, mode] for bar, mode, _ in sorted(splits)]
         elif raw.startswith("  ") and current is levels:
             if m := re.fullmatch(r'repeat(?: bars ([1-9]\d*)\.\.([1-9]\d*))? forever', line):
                 if "repeat" in levels:
@@ -320,11 +369,24 @@ def parse(text, *, directory=None):
                     raise ValueError(error + "Specify the continuous guide first")
                 levels["interpolate"] = [m[1], int(m[2])]
                 continue
-            m = re.fullmatch(r'(drums|guide) (?:= )?([+-]?\d+(?:\.\d+)?) dB', line)
+            m = re.fullmatch(r'(drums|bass|guide) (?:= )?([+-]?\d+(?:\.\d+)?) dB', line)
             if not m or m[1] in levels:
                 raise ValueError(error + "Expected one level per stem, e.g. drums -6 dB")
             levels[m[1]] = float(m[2])
         elif raw.startswith("  ") and isinstance(current, dict):
+            if m := re.fullmatch(r"split = (unison|lines)", line):
+                if "partners" not in current or "split" in current:
+                    raise ValueError(error + "Split one part between singers once, such as B + C sing")
+                if m[1] == "lines" and len(current["parts"]) > 1:
+                    raise ValueError(error + "Split the lines of one part. Give each singer their own part instead")
+                current["split"] = m[1]
+                continue
+            if elided := elision(line):
+                if elided[0] is None:
+                    current["elide"] = elided[1]
+                else:
+                    current["elideByBar"] = sorted([*current.get("elideByBar", ()), elided])
+                continue
             m = re.fullmatch(r'sound = "([\w-]+)"', line)
             if not m or "sound" in current:
                 raise ValueError(error + 'Expected one sound for this part, e.g. sound = "doin-it-right"')
@@ -343,6 +405,7 @@ def parse(text, *, directory=None):
             elif line in ("align downbeat", "align first word"):
                 current.align = "downbeat" if line == "align downbeat" else ()
                 current.spacing = 0
+                current.accent_beats = ()
             elif line == "allow cross meter":
                 current.cross_meter = True
             elif line in ("fit off", "fit = off"):
@@ -351,14 +414,34 @@ def parse(text, *, directory=None):
                 current.fit = float(m[1]) / 100.0
             elif m := re.fullmatch(r'articulation = (100(?:\.0+)?|\d{1,2}(?:\.\d+)?)%', line):
                 current.articulation = float(m[1]) / 100.0
-            elif m := re.fullmatch(r'elide = (100(?:\.0+)?|\d{1,2}(?:\.\d+)?)%', line):
-                current.elide = float(m[1]) / 100.0
-            elif m := re.fullmatch(r'elide at bar ([1-9]\d*) = (100(?:\.0+)?|\d{1,2}(?:\.\d+)?)%', line):
-                current.elide_by_bar.append((int(m[1]) - 1, float(m[2]) / 100.0))
+            elif elided := elision(line):
+                if elided[0] is None:
+                    current.elide = elided[1]
+                else:
+                    current.elide_by_bar.append(elided)
+            elif m := re.fullmatch(r'fade_in = ([1-9]\d*) bars?', line):
+                if current.fade_bars:
+                    raise ValueError(error + "Duplicate fade_in")
+                current.fade_bars = int(m[1])
+            elif m := re.fullmatch(r'strike = (\+?\d+(?:\.\d+)?)\s*dB over (\d+)\s*ms', line):
+                if current.strike or not 0 < float(m[1]) <= 12 or not 10 <= int(m[2]) <= 5000:
+                    raise ValueError(error + "Use one strike of up to +12 dB over 10 to 5000 ms")
+                current.strike = (float(m[1]), int(m[2]))
+            elif m := re.fullmatch(r'decay = (-\d+(?:\.\d+)?)\s*dB over (\d+)\s*ms', line):
+                if current.decay or not -60 <= float(m[1]) < 0 or not 10 <= int(m[2]) <= 30000:
+                    raise ValueError(error + "Use one decay down to -60 dB over 10 to 30000 ms")
+                current.decay = (float(m[1]), int(m[2]))
+            elif m := re.fullmatch(r'chant = "([^"]+)" every (\d+(?:\.\d+)?) bars? at (\d+(?:\.\d+)?)x', line):
+                import chant_library
+                if current.chant or float(m[2]) not in chant_library.BAR_MULTIPLES or float(m[3]) not in chant_library.SPEED_LABELS:
+                    raise ValueError(error + "Choose one chant with desk bar and speed multiples")
+                current.chant = (m[1], float(m[2]), float(m[3]))
             elif line in ("warp = tempo", "warp = natural"):
                 current.warp = line.split("= ", 1)[1]
             elif m := re.fullmatch(r'shift = (.+)', line):
                 current.shift = oke_fit.parse_shift(m[1])
+            elif m := re.fullmatch(r'place = "([^"]+)"', line):
+                current.place = m[1]
             elif m := re.fullmatch(r'max_stretch = (\d+(?:\.\d+)?)', line):
                 val = float(m[1])
                 if not 1.05 <= val <= 2.5:
@@ -366,9 +449,13 @@ def parse(text, *, directory=None):
                 current.max_stretch = val
             elif line == "overflow = fit_period":
                 current.fit_period = True
-            elif m := re.fullmatch(r'align ("[^"]+"(?: \+ "[^"]+")*) every ([1-9]\d*) beats?', line):
+            elif m := re.fullmatch(r'align ("[^"]+"(?: \+ "[^"]+")*) '
+                                   r'(?:every ([1-9]\d*) beats?|on beats ([1-9]\d*(?:, *[1-9]\d*)*))', line):
                 current.align = tuple(match_token(w) for w in re.findall(r'"([^"]+)"', m[1]))
-                current.spacing = int(m[2])
+                current.spacing = int(m[2] or 0)
+                current.accent_beats = tuple(int(b)-1 for b in m[3].split(",")) if m[3] else ()
+                if any(a >= b for a, b in pairwise(current.accent_beats)):
+                    raise ValueError(error + "Accent beats must be in increasing order")
             elif m := re.fullmatch(r'robot (100|\d{1,2})% vocal', line):
                 current.vocal = int(m[1])
             elif m := re.fullmatch(r'wet = (100|\d{1,2})%', line):
@@ -381,6 +468,16 @@ def parse(text, *, directory=None):
         raise ValueError("Unused chant choice")
     if not lead or any(not p.carriers for p in loops):
         raise ValueError("Expected A leads <title>.full and a carrier for each loop")
+    for p in loops:
+        if p.joined and not p.place:
+            raise ValueError("Say where joined quotes go, such as place = \"yuuu crank dat soul-ja boy\"")
+        if p.place and (p.partner or p.choices or not p.period_beats):
+            raise ValueError("place needs one singer and a loop with every, such as every 2 beats")
+        if p.place and (p.fit_off or p.align != "downbeat" or p.fit_period
+                        or any(v is not None for v in (p.fit, p.shift, p.warp, p.articulation, p.max_stretch))):
+            raise ValueError("place puts each word on an attack. Leave out fit, shift, warp, articulation and align")
+    if "bass" in levels and ("full" in levels or "backing" in levels):
+        raise ValueError("Choose the isolated bass or the original accompaniment, which already includes bass")
     if any(p.fit_off and (p.fit_period or p.period is None or p.fit is not None) for p in loops):
         raise ValueError("fit off requires a loop without fit_period or fit percentage")
     return lead, charts, loops, levels
@@ -589,10 +686,20 @@ def aligned_sections(source, section, loop, lead, spans=None):
     mics = [loop.mic, loop.partner] if loop.partner else [loop.mic]
     if loop.align == "downbeat" or not loop.align:
         groups = [(0, len(words), audio.bar_time(grid, origin) if loop.align else words[0][1])]
+        accents = (0,)
     else:
+        accents = loop.accent_beats or tuple(i * loop.spacing for i in range(len(starts)))
+        if len(accents) != len(starts):
+            raise ValueError(f"Choose one accent beat for each of the {len(starts)} lines")
         for index in passes:
-            if index + loop.period < len(lead["bars"]) and len(starts)*loop.spacing != beat_count(index):
-                raise ValueError(f"Bar {index+1} has a {beat_count(index)}-beat loop, but "
+            if index + loop.period >= len(lead["bars"]):
+                continue
+            count = beat_count(index)
+            if loop.accent_beats:
+                if accents[-1] >= count:
+                    raise ValueError(f"Accent beat {accents[-1]+1} falls outside the {count}-beat loop at bar {index+1}")
+            elif len(starts)*loop.spacing != count:
+                raise ValueError(f"Bar {index+1} has a {count}-beat loop, but "
                                  f"{len(starts)} lines × {loop.spacing} beats need {len(starts)*loop.spacing}. "
                                  "Remove align and every to follow the recording.")
         groups = []
@@ -616,7 +723,7 @@ def aligned_sections(source, section, loop, lead, spans=None):
     # beat for the entrance and one shared origin for cues, notes and audio.
     pickups = [words[first][1] - zero for first, _, zero in groups]
     def entrance(index, j):
-        return audio.turn_beat(lead, index, j*loop.spacing) + pickups[j]
+        return audio.turn_beat(lead, index, accents[j]) + pickups[j]
 
     for lane, mic in enumerate(mics):
         clips, sheet, lines = [], [], []
@@ -639,7 +746,7 @@ def aligned_sections(source, section, loop, lead, spans=None):
             if not math.isfinite(initial):
                 raise ValueError("The backing ends before the selected accent")
             clip = dict(start=a, end=b, offset=initial-lead["bars"][passes[0]],
-                        accentBeats=j*loop.spacing, pickup=pickups[j],
+                        accentBeats=accents[j], pickup=pickups[j],
                         wordOffsets=[[lo-a, min(hi,b)-a] for _,lo,hi in words[first:end]])
             if j in overlaps:
                 clip["hold"] = overlaps[j]
@@ -711,32 +818,13 @@ def check_timing(lead, donor, section, loop, spans, warnings):
 
 def cue_block(loop, placements):
     """Bind one loop's automation to the actual entrances of its singers."""
-    # Non-legato elide relies on written rests staying open; disable default
-    # score glide (which welds common pitches across <=160ms gaps) unless
-    # the author explicitly set vocoder.glide.
-    mic_settings = list(loop.mic_settings)
-    needs_zero_glide = (
-        (loop.elide is not None and loop.elide < 0.9999)
-        or any(v < 0.9999 for _, v in loop.elide_by_bar)
-    )
-    if needs_zero_glide:
-        explicit_glide = any(
-            "vocoder.7" in vals
-            for grp in mic_settings
-            for vals in grp.get("targets", {}).values()
-        )
-        if not explicit_glide:
-            mics_list = [loop.mic] + ([loop.partner] if loop.partner else [])
-            mic_settings.insert(0, dict(
-                cue="start", line=0,
-                targets={str(m): {"vocoder.7": 0.0} for m in mics_list},
-            ))
+    mics = [loop.mic] + ([loop.partner] if loop.partner else [])
+    mic_settings = open_rests(loop.mic_settings, mics, loop.elide, loop.elide_by_bar)
     if mic_settings:
         entrances = {}
         for p in placements:
             span = p["startBar"], p["endBar"]
             entrances[span] = min(entrances.get(span, 0.), p.get("pickup", 0.))
-        mics = [loop.mic] + ([loop.partner] if loop.partner else [])
         return mic_settings, mics, [(a, b, offset) for (a, b), offset in entrances.items()]
 
 
@@ -822,17 +910,20 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
         # A named singer using a carrier voice needs their own notes, just as
         # with a quoted Song Builder preset. Natural singers keep their lead sheet.
         for singer in levels.get("singers", []):
-            for group in singer.get("micSettings", []):
-                voice = group["targets"][str(singer["mic"])].get("voice")
-                if voice in oke_sounds.CARRIERS:
-                    singer.setdefault("sound", "desk-clear")
-        parts, roles = cast(finished, lead, levels.get("leadParts"), levels.get("singers", ()))
+            oke_sounds.carry_notes(singer)
+            if singer.keys() & {"elide", "elideByBar"}:
+                if "sound" not in singer:
+                    raise ValueError(f"elide shapes the notes of a vocoder. Give {singer['parts'][0]} a sound or a carrier")
+                singer["micSettings"] = open_rests(singer.get("micSettings", []), song_parts.team(singer),
+                                                   singer.get("elide"), singer.get("elideByBar", ()))
+        parts, roles = cast(finished, lead, levels.get("leadParts"), levels.get("singers", ()), track)
     options = []
+    chants = {}
     warnings = defaultdict(set)
     blocks = []
     for loop_index, loop in enumerate(loops):
         source = recording(loop.recording)
-        section = phrase(source, loop, slot=loop_index)
+        section = phrase(source, loop, loop.match, slot=loop_index)
         tracks = [track(k) for k in loop.carriers]
         excluded = [track(loop.rests)] if loop.rests else []
         spans = list(runs(lead["bars"], tracks, excluded))
@@ -864,6 +955,9 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
             if len({o["label"] for o in options}) != len(options):
                 raise ValueError("Choose distinct chant titles")
             lanes = [(loop.mic, audio.find_section(source, options[0]["section"]))]
+        elif loop.place:
+            quoted = [section, *(phrase(source, replace(loop, phrase=words), match) for words, match in loop.joined)]
+            lanes = [(loop.mic, oke_fit.place_on_attacks(source, quoted, loop, lead, tracks, spans))]
         elif loop.period is not None:
             if not loop.partner and (loop.fit is not None or loop.warp == "tempo" or loop.shift is not None
                                      or (loop.period_beats is not None and loop.period_beats % 4 != 0)):
@@ -911,6 +1005,14 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
                     part["elide"] = loop.elide
                 if loop.elide_by_bar:
                     part["elideByBar"] = sorted(loop.elide_by_bar)
+                if loop.fade_bars and first == spans[0][0]:
+                    if first + loop.fade_bars > end:
+                        raise ValueError("The fade_in must fit in the opening run of the part")
+                    part["fadeBars"] = loop.fade_bars
+                if loop.strike:
+                    part["strikeDb"], part["strikeMs"] = loop.strike
+                if loop.decay:
+                    part["decayDb"], part["decayMs"] = loop.decay
                 if lane.get("clips"):
                     opening = lane["clips"][0]
                     at = audio._turn_start(lead, first, opening)
@@ -922,6 +1024,18 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
                 parts.append(part)
         if block := cue_block(loop, parts[placed:]):
             blocks.append(block)
+        if loop.chant:
+            import chant_library
+            label, period, speed = loop.chant
+            matches = [e for e in chant_library.catalog_entries() if label in (e["id"], e["label"])]
+            if len(matches) != 1:
+                raise ValueError(f"Choose a unique library chant title or ID for {label!r}")
+            entry = chant_library.extend_entry(matches[0], period * speed)
+            recording(entry["recording"])
+            for mic in {p["mic"] for p in parts[placed:]}:
+                if str(mic) in chants:
+                    raise ValueError("Choose one opening library chant per mic")
+                chants[str(mic)] = dict(entry=entry, bars=period, speed=speed)
     # There is one initial blend per mic. An implicit choice on an earlier
     # loop must not hide the first explicit setting on a later loop.
     authored = {part["mic"] for part in parts if "robotVocal" in part}
@@ -939,6 +1053,8 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
                  sourceRevisions={k: s["revision"] for k, s in sources.items()}, **roles)
     if warnings:
         draft["timingWarnings"] = {key: sorted(bars) for key,bars in warnings.items()}
+    if chants:
+        draft["libraryChants"] = chants
     if options:
         if any(p["mic"] == options[0]["mic"] and not p.get("chantChoice") for p in parts):
             raise ValueError("Reserve one mic for the chant choice")

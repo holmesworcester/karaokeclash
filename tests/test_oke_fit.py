@@ -1,7 +1,10 @@
 """Tests for parameterized .oke rhythm fitting, key-frame warping, and Get Busy arrangements."""
+import math
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 import wave
 
 import numpy as np
@@ -310,6 +313,86 @@ class OkeFitAudioWarpTest(unittest.TestCase):
             # Both half-bar clips share one deduplicated warped FLAC stem.
             self.assertEqual(lane["clips"][0]["stem"], lane["clips"][1]["stem"])
 
+    def test_written_words_and_syllables_land_on_the_carriers_attacks(self):
+        sr, bar = 48000, 2.4
+        guide = np.zeros(12 * sr, dtype=np.float32)
+        words = []
+        def say(text, at, length, *bursts):
+            """One word, with a burst of its own pitch for each syllable."""
+            words.append(dict(text=text, start=at, end=at + length, line=len(words) // 5))
+            for offset, hz in bursts:
+                i, n = round((at + offset) * sr), round(.13 * sr)
+                guide[i:i+n] += .5 * np.sin(2 * np.pi * hz * np.arange(n) / sr) * np.minimum(1, np.arange(n)[::-1] / 1500)
+        for start, hz in ((1., 200), (6., 300)):  # The second take is higher.
+            say("Yuuu", start, .5, (0, hz))
+            say("crank", start + 1.5, .2, (0, hz * 1.5))
+            say("dat,", start + 1.75, .2, (0, hz * 2))
+            say("Soulja", start + 2., .4, (0, hz * 2.5), (.17, hz * 3))
+            say("Boy", start + 2.45, .3, (0, hz * 3.5))
+        horns = (0, 2, 3, 4, 5, 6)
+        lead = dict(id="lead", title="Lead", bars=[i * bar for i in range(5)], seconds=4 * bar, parts=[dict(
+            id="horns", label="horns", notes=[[(b + s / 16) * bar, (b + s / 16) * bar + .08, 60, 100]
+                                              for b in range(4) for half in (0, 8) for s in (half + h for h in horns)])])
+        source = dict(id="donor", title="Donor", bars=[i * 2. for i in range(7)], seconds=12., sections=[], leadWords=words)
+        _, _, (loop,), _ = oke.parse("""A leads Lead.full
+B loops "yuuu" #1 + "crank" #2 ... "boy" in Donor every 2 beats
+  carrier = "horns"
+  place = "yuuu crank dat soul-ja boy"
+""")
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_mono_wav(Path(tmp) / "guide.wav", guide)
+            source["_stems"] = {"guide": str(Path(tmp) / "guide.wav")}
+            quoted = [oke.phrase(source, loop, 1), oke.phrase(source, oke.replace(loop, phrase="crank ... boy"), 2)]
+            lane = oke_fit.place_on_attacks(source, quoted, loop, lead, lead["parts"], [(0, 4)])
+            source["sections"].append(lane)
+            prepare_turns(source, Path(tmp))
+            part = dict(mic=1, sourceSong="donor", section=lane["id"], startBar=0, endBar=4, repeat=True, rate=1)
+            heard = np.zeros(round(5 * bar * sr))  # With a second of silence in front.
+            for stem, offset, duration, a, *_ in audio.recorded_phrases(lead, {"donor": source}, [part], 1):
+                clip = oke_fit._read_mono_slice(stem, offset, duration)
+                i = round((1 + a) * sr)
+                heard[i:i+len(clip)] += clip
+            cues = list(audio._project(source, lead, part, lane, [(a, b, w) for w, a, b in lane["words"]]))
+        self.assertEqual(lane["text"], "Yuuu crank dat, Soulja Boy")
+        # The first quote comes from the first take and the rest from the second.
+        pitches = (200, 450, 600, 750, 900, 1050)
+        t = np.arange(round(.02 * sr)) / sr
+        for half in range(8):
+            for attack, hz in zip(horns, pitches):
+                at = (half / 2 + attack / 16) * bar
+                def level(start):
+                    i = round((1 + start) * sr)
+                    return abs(np.dot(heard[i:i+len(t)], np.exp(-2j * np.pi * hz * t)))
+                levels = np.array([level(at + d) for d in np.arange(-.05, .08, .005)])
+                rise = np.flatnonzero(levels > .5 * levels.max())[0] * .005 - .05 + .01
+                self.assertAlmostEqual(rise, 0, delta=.02, msg=(half, hz))
+            starts = [a for a, _, _ in cues[5*half:5*half+5]]
+            np.testing.assert_allclose(starts, [(half / 2 + s / 16) * bar for s in (0, 2, 3, 4, 6)], atol=.012)
+
+    def test_place_says_what_does_not_fit(self):
+        head = 'A leads Lead.full\nB loops "yuuu" + "crank dat" in Donor every 2 beats\n  carrier = "horns"\n'
+        for text, message in ((head, "place"), (head + '  place = "yuuu crank dat"\n  fit = 50%\n', "Leave out fit"),
+                              (head.replace(" every 2 beats", "") + '  place = "yuuu crank dat"\n', "every")):
+            with self.assertRaisesRegex(ValueError, message):
+                oke.parse(text)
+        *_, (loop,), _ = oke.parse(head + '  place = "yuuu crank dat"\n')
+        words = [dict(text=w, start=a, end=a + .3, line=0) for w, a in (("Yuuu", 0.), ("crank", .5), ("dat", 1.))]
+        source = dict(id="d", title="Donor", bars=[0., 2., 4.], seconds=4., sections=[], leadWords=words, _stems={})
+        lead = dict(bars=[0., 2., 4.], parts=[dict(notes=[[b + s, b + s + .1, 60, 100] for b in range(4) for s in (0, .25, .5, .75)])])
+        def place(written):
+            quoted = [oke.phrase(source, oke.replace(loop, phrase=p)) for p in ("yuuu", "crank dat")]
+            return oke_fit.place_on_attacks(source, quoted, oke.replace(loop, place=written), lead, lead["parts"], [(0, 2)])
+        with self.assertRaisesRegex(ValueError, "has 4 attacks every 2 beats, on sixteenths 0 2 4 6. place has 3"):
+            place("yuuu crank dat")
+        with self.assertRaisesRegex(ValueError, "'soulja' in place isn't the next word"):
+            place("yuuu crank dat soulja")
+        with self.assertRaisesRegex(ValueError, "no room for 'dat'"):
+            place("yuuu . . crank")
+        # A dot leaves an attack to the instrument.
+        lane = place("yuuu . crank dat")
+        starts = [clip["pickup"] + clip["accentBeats"] / 2 + w[0] for clip in lane["clips"][:2] for w in clip["wordOffsets"]]
+        np.testing.assert_allclose(starts, [0, .5, .75], atol=1e-6)
+
     def test_single_short_outlier_bar_does_not_squash_final_word(self):
         # 8 bars at 2.0s/bar, except one glitchy short bar (1.4s) at bar 7.
         bars = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 13.4, 15.4]
@@ -482,6 +565,45 @@ A leads target.full
                 "single-opt", zone,
             )
             self.assertEqual(draft_opt["okeLevels"]["full"], -16.0)
+
+    def test_sequenced_arps_sing_through_their_full_recordings(self):
+        """I Feel Love, Blue Monday and Smalltown Boy use full imports, not the older practice cuts."""
+        from song_builder_playlist import FinishedRecordings
+        data = Path("/mnt/storage/holmes-karaoke")
+        zone = data / "tracks/midi-zone"
+        if not zone.is_dir():
+            self.skipTest("The song library is not on this computer")
+        # Reads the installed recordings; saves nothing there.
+        environment = mock.patch.dict(os.environ, KARAOKE_DATA=str(data),
+                                      KARAOKE_IMPORTS=str(data / "private/linux-four/songs"))
+        environment.start()
+        self.addCleanup(environment.stop)
+        arps = Path(__file__).resolve().parents[1] / "examples/arp"
+        for name, bars in (("donna-summer-i-feel-love", 188), ("new-order-blue-monday", 246),
+                           ("bronski-beat-smalltown-boy", 170)):
+            with self.subTest(name):
+                text = (arps / (name + ".oke")).read_text()
+                recording = oke.parse(text)[0]
+                self.assertTrue(recording.startswith("playlist-" + name))
+                try:
+                    timing = FinishedRecordings.for_zone(zone).analysis(recording)["lyricTiming"]
+                except (KeyError, OSError):
+                    self.skipTest("The three full recordings are not installed")
+                # Words come from the published sheet, not from speech recognition.
+                self.assertTrue(timing["source"].startswith("LRCLIB"))
+                draft, sources = oke.arrange(text, "Arp", zone)
+                lead = sources[draft["song"]]
+                self.assertEqual(len(lead["bars"]) - 1, bars)
+                bass = next(t for t in audio.carrier_tracks(lead) if t["label"] == "synth bass")
+                played = {bar for a, b in oke.runs(lead["bars"], [bass], []) for bar in range(a, b)}
+                for option in draft["chantOptions"]:
+                    score = audio.compile_draft(lead, sources, audio.choose_chant(draft, option))
+                    def sung(mics):
+                        return {math.floor(audio.bar_phase(lead["bars"], (e["start"] + e["end"]) / 2))
+                                for e in score["events"] if e["mic"] in mics}
+                    self.assertGreater(len(sung({1}) & played), .97 * len(played), option["label"])
+                    # Nobody waits more than ten bars for the first robot line.
+                    self.assertLessEqual(min(sung({1, 2, 3})), 10)
 
 
 if __name__ == "__main__":

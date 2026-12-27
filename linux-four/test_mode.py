@@ -5,7 +5,7 @@ from threading import Event
 
 from gi.repository import Gtk
 
-from test_singing import prepare_vocal
+from test_singing import rehearsal_vocal
 
 
 class TestMode:
@@ -48,8 +48,22 @@ class TestMode:
             cancel.set()
             job.cancel()
 
+    def _song_for_key(self, key):
+        if not key:
+            return None
+        d = self.desk
+        if hasattr(d, "chant_choice"):
+            virtual = d.chant_choice.virtual_song(key)
+            if virtual is not None:
+                return virtual
+        return d.songs.get(key)
+
     def song_key(self, lane):
         d = self.desk
+        if hasattr(d, "chant_choice"):
+            override = d.chant_choice.test_song(lane)
+            if override is not None:
+                return override[0]
         backing, _, _ = d.pane_transport(lane)
         song = d.stage.panes[lane].song_for(backing, None, d.strips[lane]["anchor"])
         if song and song.get("id") in d.songs:
@@ -107,7 +121,7 @@ class TestMode:
         self.assigned = []
         for lane, strip in enumerate(d.strips):
             name = self.song_key(lane)
-            song = d.songs.get(name, {})
+            song = self._song_for_key(name) or {}
             if song.get("continuousGuide") or song.get("recordedPhrases") or (
                     song.get("guide") and any(song.get("rows", {}).values())):
                 self.assigned.append(lane)
@@ -151,10 +165,13 @@ class TestMode:
                 self.messages[lane] = "Preparing test vocal" if key else ""
             if not self.pending[lane]:
                 continue
-            song = d.songs[key]
+            song = self._song_for_key(key)
+            if song is None:
+                self.pending[lane] = False
+                continue
             if key not in self.jobs and key not in self.dry_sources:
                 cancel = Event()
-                self.jobs[key] = self.pool.submit(prepare_vocal, song, cancel), cancel
+                self.jobs[key] = self.pool.submit(rehearsal_vocal, song, cancel), cancel
             if d.ready and (key in self.dry_sources or self.jobs[key][0].done()):
                 self.pending[lane] = False
                 try:

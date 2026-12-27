@@ -6,9 +6,13 @@ CONTROLS = {
     "dj.filter": ("Filter", -100, 100, 0),
     **{f"dj.eq.{band}": (band.title() + " EQ", 0, 200, 100) for band in ("low", "mid", "high")},
 }
-COMP = (("threshold", "Threshold dB", -36, -8, -8), ("ratio", "Ratio", 1, 16, 8),
+# A singer reaches the compressor near SUNG_DB, so it takes about 4 dB off and puts `makeup` back.
+COMP = (("threshold", "Threshold dB", -36, -8, -26), ("ratio", "Ratio", 1, 16, 3),
         ("attack", "Attack ms", 1, 100, 8), ("release", "Release ms", 30, 800, 100),
-        ("max_lift", "Max lift dB", 0, 48, 45), ("room_floor", "Room floor dB", -75, -25, -66))
+        ("makeup", "Makeup dB", 0, 24, 14), ("room_floor", "Room floor dB", -75, -25, -66))
+SUNG_DB = -20
+# The automatic level belongs to the mic and whoever holds it, so no song, mix or .oke file has it.
+GAIN = (-12, 48)
 DYNAMICS = (("gate_db", "Gate dB", -80, -12, -68, -80), ("limiter_db", "Limiter dB", -36, 0, -1, 0))
 for key, label, low, high, default in COMP:
     CONTROLS["mic.all.compressor." + key] = (label, low, high, default)
@@ -31,10 +35,42 @@ for lane in range(1, 5):
         ("vocoder.2", "Vocal attack ms", 1, 80, 5), ("vocoder.3", "Vocal release ms", 0, 300, 40),
         ("vocoder.4", "Formant shift", -12, 12, 0), ("vocoder.5", "Carrier harmonics", 0, 100, 55),
         ("vocoder.7", "Glide ms", 0, 240, 100), ("stereo_width", "Stereo width", 0, 100, 100),
-        ("values.4", "Delay time", 0, 5, 2), ("values.5", "Feedback", 0, 85, 30),
+        ("values.4", "Delay time", 0, 11, 2), ("values.5", "Feedback", 0, 85, 30),
         ("values.6", "Delay mix", 0, 100, 23), ("values.7", "Phrase echo", 0, 100, 57),
     ):
         CONTROLS[f"mic.{lane}.{key}"] = (f"Mic {lane} · {label}", low, high, default)
+
+
+def without_lift(mix):
+    """Older mixes made the compressor even out the singers too, with up to 45 dB of lift. Their
+    numbers would mean something else now, so those mics take today's compressor."""
+    old = tuple(key.removesuffix("max_lift") for key in mix if key.endswith(".compressor.max_lift"))
+    return {key: value for key, value in mix.items() if not key.startswith(old) or key.endswith("room_floor")}
+
+
+def octaves(hz):
+    """A frequency knob counts semitones up from 20 Hz, so every octave is the same turn."""
+    return 12 * math.log2(hz / 20)
+
+
+# The engine knows these by the same names. Each one is off at its resting value.
+MIC_EFFECTS = (
+    # Strip key, label, unit, lowest, highest, resting value, hint.
+    ("filter_low", "Low cut", "Hz", 0, 120, 0, "Take away everything below this. 24 dB an octave."),
+    ("filter_high", "High cut", "Hz", 0, 120, 120, "Take away everything above this. 24 dB an octave."),
+    ("filter_resonance", "Resonance", "dB", 0, 24, 0, "Let the high cut ring at its edge. The voice below it steps back."),
+    ("filter_presence", "Presence", "dB", 0, 12, 0, "Lift the voice around 2.5 kHz, like a phone or a small radio."),
+    ("drive", "Drive", "dB", 0, 24, 0, "Break up the voice. It follows how loud this mic is."),
+    ("double", "Double", "%", 0, 100, 0, "A copy of the voice on each side. At 100% they sing without the one in the middle."),
+    ("flange", "Flange", "%", -100, 100, 0, "A sweep through the voice, once a bar. Below zero the copy is upside down."),
+    ("flange_time", "Flange hold", "ms", 0, 5, 0, "Stand still here instead of sweeping."),
+    ("delay_low_cut", "Echo low cut", "Hz", 0, 120, 0, "Take the lows out of the echo."),
+    ("delay_tone", "Echo tone", "Hz", 0, 120, 120, "Take the highs out of the echo."),
+    ("delay_pan", "Echo pan", "%", -100, 100, 0, "Put the echo to one side. The voice stays where it is."),
+    ("reverb_time", "Reverb time", "s", 0, 5, 0, "Ring this long in a wide hall. Off is the short room."),
+    ("pan", "Pan", "%", -100, 100, 0, "Where this mic sits between the speakers, with everything on it."),
+)
+
 
 def validate_controls(controls):
     from desk_midi import valid

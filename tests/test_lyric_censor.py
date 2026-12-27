@@ -192,10 +192,10 @@ class LyricCensorTests(unittest.TestCase):
         self.assertEqual(from_censored["end"], from_raw["end"])
 
         # _at_words resolves both forms and never confuses "n____" with "n".
-        self.assertEqual(_at_words('at "n____"', lead_words), 2.3)
-        self.assertEqual(_at_words(f'at "{raw_word}"', lead_words), 2.3)
-        self.assertEqual(_at_words('at "n"', lead_words), 0.5)
-        self.assertEqual(_at_words('after "n_____"', lead_words), 3.5)
+        self.assertEqual(_at_words('at "n____"', {0: lead_words}), 2.3)
+        self.assertEqual(_at_words(f'at "{raw_word}"', {0: lead_words}), 2.3)
+        self.assertEqual(_at_words('at "n"', {0: lead_words}), 0.5)
+        self.assertEqual(_at_words('after "n_____"', {0: lead_words}), 3.5)
 
     def test_song_builder_public_payload_censoring_is_non_mutating(self):
         raw_word = _tok("N", "ig", "ga")

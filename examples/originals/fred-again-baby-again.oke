@@ -1,0 +1,98 @@
+// Baby again.. — Fred again.., Skrillex & Four Tet
+// One singer on the recording's own backing, with the vocal treated like the record.
+// Sing anything: the mic lands on G, and on D for the high section.
+// The vocal opens up and fades in through the first 16 bars, repeats bounce left and right.
+status = review
+tags = original sound, dance
+
+A leads playlist-fred-again-skrillex-four-tet-baby-again--7215289191bc36.full
+  tempo = original
+  drums = -6 dB
+  backing = full -6 dB
+  guide = -6 dB
+
+  voice = autotune
+  engine = rubberband
+  retune = 0ms
+  tune.notes = G
+  compressor = on
+  highpass = 180Hz
+  lowpass = 600Hz
+  volume = -9dB
+  reverb = 35%
+  delay = on
+  delay.pingpong = on
+  delay.time = 1/8
+  delay.feedback = 40%
+  delay.mix = 22%
+  delay.highpass = 300Hz
+  delay.lowpass = 2200Hz
+
+  // Bar 7: the voice enters muffled, then opens and comes up.
+  at bar 8
+    lowpass = 650Hz
+    volume = -7dB
+  at bar 9
+    lowpass = 750Hz
+    volume = -6dB
+  at bar 10
+    lowpass = 900Hz
+    volume = -5dB
+  at bar 11
+    lowpass = 1000Hz
+    volume = -4dB
+  at bar 12
+    lowpass = 1100Hz
+    volume = -3dB
+  at bar 13
+    lowpass = 1300Hz
+    volume = -2dB
+  at bar 14
+    lowpass = 1500Hz
+    volume = -1dB
+  at bar 15
+    lowpass = 1800Hz
+    volume = 0dB
+    reverb = 25%
+  at bar 17
+    lowpass = 2300Hz
+  at bar 19
+    lowpass = 2600Hz
+  at bar 21
+    lowpass = 3500Hz
+  at bar 23
+    lowpass = off
+    reverb = 18%
+
+  // The drop.
+  at bar 31
+    highpass = 150Hz
+    reverb = 12%
+    delay.mix = 16%
+  at bar 47
+    reverb = 20%
+    delay.mix = 24%
+  at bar 51
+    reverb = 12%
+    delay.mix = 16%
+
+  // High section.
+  at bar 107
+    tune.notes = D
+  at bar 129
+    tune.notes = G
+    delay.time = 1/8.
+    delay.mix = 22%
+  at bar 147
+    reverb = 8%
+
+  // The last chops, thinner and farther away.
+  at bar 163
+    lowpass = 2500Hz
+    reverb = 22%
+    delay.mix = 30%
+    delay.feedback = 50%
+  at bar 169
+    volume = -3dB
+  at bar 173
+    volume = -6dB

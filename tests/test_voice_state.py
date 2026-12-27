@@ -14,8 +14,14 @@ from desk import (RUBBER_CHORD, PITCH_SHIFT, CHORD_TUNE, TUNELET, TAL_VOCODER,
 from dial import Dial
 from desk_audio import DeskAudio
 from desk_midi import decode
+from performance_controls import MIC_EFFECTS, octaves
 from tal_pad import TalPad
 from vocoder_controls import VOCODER_PRESETS
+
+
+def pump():
+    while Gtk.events_pending():
+        Gtk.main_iteration()
 
 
 def walk(root):
@@ -95,6 +101,36 @@ class VoiceState(unittest.TestCase):
         restored = self.open_desk()
         for mic, values in values_by_mic.items():
             self.assertEqual(tuple(restored.strips[mic - 1][key] for key in keys), values)
+
+    def test_each_mic_keeps_its_own_effects_and_the_panel_switches_them(self):
+        desk = self.desk
+        chain = desk.chains_view.mic_chains[1]
+        rest = {key: value for key, *_, value, _ in MIC_EFFECTS}
+        self.assertEqual({key: desk.strips[1][key] for key in rest}, rest)
+        for kind, key, start in (("filter", "filter_presence", 6), ("drive", "drive", 6), ("double", "double", 45),
+                                 ("flange", "flange", 50)):
+            chain._add_device(kind)
+            dial = chain.dials["mic.2." + key]
+            self.assertTrue(dial.get_mapped())
+            self.assertEqual(desk.strips[1][key], start)
+            dial.set_value(start + 2)
+            power = next(w for w in walk(chain.strip) if w.get_name() == f"chain.mic.2.{kind}.enabled")
+            power.set_active(False)
+            pump()
+            self.assertEqual(desk.strips[1][key], 0)
+            self.assertEqual(chain.dials["mic.2." + key].value_text(0), "Off")
+            next(w for w in walk(chain.strip) if w.get_name() == f"chain.mic.2.{kind}.enabled").set_active(True)
+            pump()
+            self.assertEqual(desk.strips[1][key], start + 2)
+        chain._add_device("delay")
+        chain.dials["mic.2.delay_tone"].set_value(octaves(2000))
+        self.assertEqual(chain.dials["mic.2.delay_tone"].value_text(octaves(2000)), "2.0 kHz")
+        saved = dict(desk.strips[1])
+        desk.flush()
+        restored = self.open_desk()
+        for key in rest:
+            self.assertEqual(restored.strips[1][key], saved[key], key)
+            self.assertEqual(restored.strips[0][key], rest[key], key)
 
     def test_rubber_band_engines_follow_the_selected_mic(self):
         desk = self.desk

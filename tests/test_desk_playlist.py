@@ -438,6 +438,7 @@ class PlaylistDesk(unittest.TestCase):
         library = desk.library
         desk.songs["Missing"] = dict(songs["Slow"], id="Missing", title="Missing", track="Missing", bpm=None)
         desk.refresh_lists()
+        desk.jobs.close()  # Keep the real import poll from clearing the synthetic pending row.
         library.show_requests({root: dict(source="Pending", state="running", notes="")}, lambda *_: None)
         pump(.15)
 
@@ -459,9 +460,11 @@ class PlaylistDesk(unittest.TestCase):
         self.assertEqual(visible(), [("Slow", "89"), ("Middle", "101"), ("Fast", "126"), ("Missing", "—")])
         self.assertIs(library.rows.get_row_at_index(0), library.request_rows[root])
         self.assertEqual(self.order(desk), ["Middle"])
-        library.search.set_text("Band")
+        library.search.set_text("s")
+        self.assertEqual([key for key, _ in visible()], ["Slow", "Fast", "Missing"])
         library.search.emit("activate")
         self.assertEqual(self.order(desk), ["Middle", "Slow"])
+        library.search.set_text("")
         pointer("mousemove", x, y, "click", 1)
         self.assertEqual(bpm.get_sort_order(), Gtk.SortType.DESCENDING)
         self.assertEqual(visible(), [("Fast", "126"), ("Middle", "101"), ("Slow", "89"), ("Missing", "—")])

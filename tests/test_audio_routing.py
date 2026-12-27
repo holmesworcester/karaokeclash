@@ -13,10 +13,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import FP
 from desk import Desk, Gtk, TAL_VOCODER, VOCODER_HOLD, settings
 from desk_audio import DeskAudio
+from performance_controls import SUNG_DB
 
 
 class AudioRouting(unittest.TestCase):
     # Each song and stem has a distinct stereo sample. The guide is mono.
+    SUNG = int(32768 * 10**(SUNG_DB / 20))  # Every test vocal arrives at one level, whatever its recording's.
     STEMS = {
         "red": ((100, 220), (310, 460), 1100),
         "blue": ((510, 630), (710, 890), 2100),
@@ -489,8 +491,7 @@ class AudioRouting(unittest.TestCase):
             d.test.refresh()
             time.sleep(.002)
         backing = self.STEMS["red"][0]
-        red_vocal = self.STEMS["red"][2]
-        blue_vocal = self.STEMS["blue"][2]
+        red_vocal = blue_vocal = self.SUNG
         self.assert_output(self.render(1024)[-64:], backing, red_vocal + blue_vocal)
 
         # Plain click solos Backing exclusively and greys out unsoloed meters without muting them.
@@ -565,7 +566,7 @@ class AudioRouting(unittest.TestCase):
         while d.test.pending[1] and time.monotonic() < deadline:
             d.test.refresh()
             time.sleep(.002)
-        singer = self.STEMS["blue"][2]
+        singer = self.SUNG
         self.assert_output(self.render(256), (100, 220), singer)
         volume.set_value(50)
         self.assert_output(self.render(512)[-64:], (50, 110), singer)
@@ -615,17 +616,17 @@ class AudioRouting(unittest.TestCase):
             d.test.refresh()
             time.sleep(.002)
         self.assertEqual(d.test.messages[1], "Test vocal")
-        self.assert_output(self.render(128), self.STEMS["red"][0], self.STEMS["blue"][2])
+        self.assert_output(self.render(128), self.STEMS["red"][0], self.SUNG)
         self._set_mix(2, "mute")
-        self.assert_output(self.render(64), self.STEMS["red"][0], self.STEMS["blue"][2])
+        self.assert_output(self.render(64), self.STEMS["red"][0], self.SUNG)
         self._set_mix(2, "stripped")
         self._set_source(2)
         d.install()
         self.render(12000)
         d.tick()
-        self.assert_output(self.render(64), self.STEMS["blue"][1], self.STEMS["blue"][2])
+        self.assert_output(self.render(64), self.STEMS["blue"][1], self.SUNG)
         self._set_mix(2, "mute")
-        self.assert_output(self.render(64), (0, 0), self.STEMS["blue"][2])
+        self.assert_output(self.render(64), (0, 0), self.SUNG)
         d.test.buttons[1].clicked()
         self.assert_output(self.render(64), (0, 0))
         self._set_mix(2, "stripped")

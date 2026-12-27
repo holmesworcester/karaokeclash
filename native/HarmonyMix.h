@@ -1,18 +1,18 @@
 #pragma once
 #include <algorithm>
-#include <atomic>
+#include "Dial.h"
 #include <cmath>
 #include <vector>
 
 // Mix the generated backing into the lane's mid/side signal.
 class HarmonyMix {
-    std::atomic<float> level{1.f}, pan{0.f}, width{0.f};
     std::vector<float> history;
     size_t early = 0, write = 0, valid = 0;
     float step = 0, leftGain = 1, rightGain = 1, spread = 0;
     bool active = false;
 
 public:
+    Dial<float> level{1.f}, pan{0.f}, width{0.f};
     void prepare(double rate) {
         early = std::max(1L, std::lround(.011 * rate));
         history.assign(std::max(2L, std::lround(.023 * rate)), 0.f);

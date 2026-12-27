@@ -7,6 +7,7 @@ import subprocess
 import numpy as np
 
 from audio import DATA, decode
+from performance_controls import SUNG_DB
 
 
 def phrase_recording(song):
@@ -63,6 +64,17 @@ def recorded_vocal(song, cancelled):
     return pcm
 
 
+def at_singing_level(pcm):
+    """Records mix their singers at any level. A rehearsal arrives as the desk would level a singer."""
+    blocks = pcm[:len(pcm) // 4800 * 4800].reshape(-1, 4800).astype("f4") / 32768
+    power = np.square(blocks).mean(axis=1)
+    if not len(power) or not power.max():
+        return pcm
+    sung = power[power >= .01 * power.max()].mean()
+    gain = min(10 ** (SUNG_DB / 20) / np.sqrt(sung), 32000 / max(1, abs(pcm.astype("i4")).max()))
+    return (pcm * np.float32(gain)).astype("<i2")
+
+
 def prepare_vocal(song, cancelled=None, *, source="extracted"):
     """Decode and slice the extracted vocal recording for a song or arrangement."""
     if source == "computer":
@@ -111,3 +123,8 @@ def prepare_vocal(song, cancelled=None, *, source="extracted"):
             pcm[start:end] = guide[start:end]
         return pcm
     raise ValueError("No extracted vocal for this song")
+
+
+def rehearsal_vocal(song, cancelled=None):
+    """What a test vocal plays on the desk."""
+    return at_singing_level(prepare_vocal(song, cancelled))

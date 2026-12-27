@@ -1,13 +1,14 @@
 #pragma once
 #include <algorithm>
-#include <atomic>
+#include "Dial.h"
 #include <cmath>
 
 // The desk writes these values. Each render callback reads them once per block.
 struct DynamicsControls {
-    std::atomic<bool> compressor{true}, muted{false};
-    std::atomic<float> thresholdDB{-20}, ratio{6}, attackMs{8}, releaseMs{100};
-    std::atomic<float> maxLiftDB{15}, floorDB{-48}, ceilingDB{-6};
+    Dial<bool> compressor{true}, muted{false};
+    Dial<float> thresholdDB{-20}, ratio{6}, attackMs{8}, releaseMs{100};
+    Dial<float> maxLiftDB{15}, floorDB{-48}, ceilingDB{-6};
+    Dial<float> makeupDB{0}; // The same boost at every level, so it never opens up on a silence.
 };
 
 class LiveDynamics {
@@ -49,6 +50,7 @@ public:
         const float ratio = std::clamp(finiteOr(controls.ratio.load(), 6.f), 1.f, 100.f);
         const float slope = 1.f - 1.f / ratio;
         const float maxLift = std::clamp(finiteOr(controls.maxLiftDB.load(), 15.f), 0.f, 48.f);
+        const float makeup = std::clamp(finiteOr(controls.makeupDB.load(), 0.f), 0.f, 24.f);
         const float attack = std::clamp(finiteOr(controls.attackMs.load(), 8.f), .1f, 500.f);
         const float release = std::clamp(finiteOr(controls.releaseMs.load(), 100.f), 1.f, 5000.f);
         if (attack != attackMs) { attackMs = attack; attackStep = step(attack); }
@@ -71,7 +73,7 @@ public:
                     if (aboveFloor < liftDelay) change = std::min(change, 0.f);
                 }
                 if (change > 0) change *= std::clamp((db - floor) / 6.f, 0.f, 1.f);
-                targetGain = amplitude(change);
+                targetGain = amplitude(change + makeup);
             }
             --controlCountdown;
             const float target = enabled ? targetGain : 1.f;
@@ -83,20 +85,32 @@ public:
         }
     }
 
-    // One gain for the complete stereo mic return, including both delay tails.
-    // Attack is immediate. A new peak also interrupts any release in progress.
-    void finishMix(float *left, float *right, unsigned frames, const DynamicsControls &controls,
-                   bool bypassAtZero = false) {
+    // Hold one singer's peaks as mid and side, before their fader. The fader then changes how loud
+    // the voice is and nothing else.
+    void limitSinger(float *mid, float *side, unsigned frames, const DynamicsControls &controls) {
+        if (controls.ceilingDB.load() == 0) { limitGain = 1; return; }
+        limit(mid, side, frames, controls, [](float m, float s) { return std::abs(m) + std::abs(s); });
+    }
+    void finishMix(float *left, float *right, unsigned frames, const DynamicsControls &controls) {
+        limit(left, right, frames, controls, [](float l, float r) { return std::max(std::abs(l), std::abs(r)); });
+    }
+    float singerPower() const { return power; }
+    float singerGain() const { return vocalGain; }
+    float limiterGain() const { return limitGain; }
+
+private:
+    // One gain for both channels. Attack is immediate. A new peak also interrupts any release in progress.
+    template <class Peak>
+    void limit(float *left, float *right, unsigned frames, const DynamicsControls &controls, Peak loudest) {
         const float rawDb = controls.ceilingDB.load();
         const float db = std::isfinite(rawDb) ? std::clamp(rawDb, -60.f, 0.f) : -6.f;
-        if (bypassAtZero && db == 0) { limitGain = 1; return; }
         if (db != ceilingDB) { ceilingDB = db; ceiling = amplitude(db); }
         const bool muted = controls.muted.load();
         if (!std::isfinite(limitGain) || limitGain < 0.f) limitGain = 1.f;
         for (unsigned i = 0; i < frames; ++i) {
             const float l = std::isfinite(left[i]) ? left[i] : 0.f;
             const float r = std::isfinite(right[i]) ? right[i] : 0.f;
-            const float peak = std::max(std::abs(l), std::abs(r));
+            const float peak = loudest(l, r);
             const float allowed = peak > ceiling ? ceiling / peak : 1.f;
             limitGain = std::min(allowed, limitGain + limiterRelease * (1.f - limitGain));
             if (allowed == 1.f && limitGain > .9998f) limitGain = 1.f;
@@ -107,7 +121,4 @@ public:
             right[i] = r * gain;
         }
     }
-    float singerPower() const { return power; }
-    float singerGain() const { return vocalGain; }
-    float limiterGain() const { return limitGain; }
 };

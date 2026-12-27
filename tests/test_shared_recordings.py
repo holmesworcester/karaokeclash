@@ -103,8 +103,11 @@ class SharedRecordings(unittest.TestCase):
             self.assertEqual(desk.library.items[recording].get_accessible().get_name(), "Firework fixture · Test")
         desk.library.search.set_text("signal")
         pump()
-        self.assertTrue(desk.library.items[key].get_child_visible())
-        self.assertFalse(desk.library.items["studio-firework/full"].get_child_visible())
+        for recording in (key, "studio-firework/full"):
+            self.assertFalse(desk.library.items[recording].get_child_visible())
+        desk.library.search.set_text("firework")
+        for recording in (key, "studio-firework/full"):
+            self.assertTrue(desk.library.items[recording].get_child_visible())
         guide = prepare_vocal(song, source="extracted")
         self.assertTrue(np.any(guide[12000:48000]))
         self.assertFalse(np.any(guide[56000:]))
@@ -150,6 +153,9 @@ class SharedRecordings(unittest.TestCase):
         desk.compose_view.arrangements_btn.clicked()
         self.assertTrue(desk.library.items["arr:" + take["id"]].get_child_visible())
         self.assertFalse(desk.library.items[key].get_child_visible())
+        desk.library.search.set_text("signal")
+        self.assertFalse(desk.library.items["arr:" + take["id"]].get_child_visible())
+        desk.library.search.set_text("firework")
         desk.compose_view.originals_btn.clicked()
         self.assertTrue(desk.library.items[key].get_child_visible())
         self.assertEqual(q.current["version"], "")

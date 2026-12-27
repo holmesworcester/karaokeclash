@@ -4,7 +4,7 @@ import math
 import os
 from pathlib import Path
 
-from performance_controls import COMP, DYNAMICS
+from performance_controls import COMP, DYNAMICS, GAIN
 
 REPO_DEFAULTS = Path(__file__).with_name("mic-defaults.json")
 
@@ -50,7 +50,10 @@ def load_mic_defaults(state_path=None):
                 comp.update(value)
             else:
                 merged[key] = value
+    gains = merged.get("gain_db")
+    gains = gains if isinstance(gains, list) and len(gains) == 4 else [0] * 4
     result = {
+        "gain_db": [_num(value, *GAIN, 0) for value in gains],
         "ceiling_db": _num(merged.get("ceiling_db"), -24, -1, -1),
         "gate_db": _num(merged.get("gate_db"), *_DYN_BOUNDS["gate_db"]),
         "limiter_db": _num(merged.get("limiter_db"), *_DYN_BOUNDS["limiter_db"]),

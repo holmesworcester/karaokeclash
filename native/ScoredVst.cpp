@@ -6,6 +6,7 @@
 #include <cmath>
 #include <codecvt>
 #include <locale>
+#include <map>
 #include <vector>
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
@@ -55,12 +56,16 @@ std::string utf8(const TChar *text) {
     return std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>().to_bytes(text);
 }
 
-class Setting : public Borrowed<IParamValueQueue> {
+class Setting : public Borrowed<IParamValueQueue>, public Holdable {
+    std::atomic<unsigned> &revision;
+    float over = 0;
+    bool holding = false;
 public:
     TalParameter meta{};
     std::atomic<float> target{0};
     float applied = 0;
-    Setting(const ParameterInfo &info, bool tal) {
+    Setting(const ParameterInfo &info, bool tal, std::atomic<unsigned> &revision) : revision(revision) {
+        stage = voice;
         meta.id = info.id;
         meta.steps = info.stepCount;
         meta.flags = info.flags;
@@ -72,7 +77,7 @@ public:
             // and sub levels). Send the actual dial values in the silent warmup.
             applied = -1;
             if (!std::strcmp(meta.name,"inputmode") || !std::strcmp(meta.name,"sidechain")) {
-                meta.initial = 0; // MIDI synth carrier and microphone modulator only
+                meta.initial = 0; // The host switches carrier routing at block boundaries.
                 meta.flags |= ParameterInfo::kIsReadOnly;
             }
             // TAL reports both switches as continuous. The four transpose
@@ -88,6 +93,15 @@ public:
         }
         target = meta.initial;
     }
+    float stepped(float value) const {
+        value=std::clamp(value,0.f,1.f);
+        return meta.steps ? std::round(value*meta.steps)/meta.steps : value;
+    }
+    float load() const { return holding ? over : target.load(); }
+    void hold(float value) override { over=stepped(value); keep(); }
+    void keep() override { holding=!(meta.flags & ParameterInfo::kIsReadOnly); ++revision; }
+    void drop() override { holding=false; ++revision; }
+    bool held() const override { return holding; }
     tresult PLUGIN_API queryInterface(const TUID iid, void **out) override {
         return identify(iid, IParamValueQueue_iid, out);
     }
@@ -108,14 +122,18 @@ class Parameters : public Borrowed<IParameterChanges> {
     unsigned sent = 0;
 public:
     std::vector<std::unique_ptr<Setting>> list;
-    Setting *bypass = nullptr, *polyMode = nullptr;
+    Setting *bypass = nullptr, *polyMode = nullptr, *inputMode = nullptr;
+    void externalCarrier(bool on) {
+        if (inputMode && inputMode->target.exchange(float(on)) != float(on)) ++revision;
+    }
     bool load(IEditController *controller, bool tal) {
         for (int i=0;i<controller->getParameterCount();++i) {
             ParameterInfo info{};
             if (controller->getParameterInfo(i,info)!=kResultOk) return false;
-            list.push_back(std::make_unique<Setting>(info,tal));
+            list.push_back(std::make_unique<Setting>(info,tal,revision));
             if (info.flags & ParameterInfo::kIsBypass) bypass=list.back().get();
             if (tal && !std::strcmp(list.back()->meta.name,"polymode")) polyMode=list.back().get();
+            if (tal && !std::strcmp(list.back()->meta.name,"inputmode")) inputMode=list.back().get();
         }
         changed.reserve(list.size());
         return !list.empty();
@@ -124,8 +142,7 @@ public:
     void set(int i,float value) {
         auto *param=at(i);
         if (!param || !std::isfinite(value) || (param->meta.flags & ParameterInfo::kIsReadOnly)) return;
-        value=std::clamp(value,0.f,1.f);
-        if (param->meta.steps) value=std::round(value*param->meta.steps)/param->meta.steps;
+        value=param->stepped(value);
         if (param->target.exchange(value)!=value) ++revision;
     }
     // Control-thread edits are collected by the audio thread at the next block.
@@ -135,7 +152,7 @@ public:
         sent=current;
         changed.clear();
         for (auto &param:list) {
-            float value=param->target.load();
+            float value=param->load();
             if (value!=param->applied) {
                 param->applied=value;
                 changed.push_back(param.get());
@@ -197,11 +214,12 @@ class Module {
 
 public:
     Host host;
-    explicit Module(VstKind kind) {
+    explicit Module(VstKind kind, const char *instrument = nullptr) {
         bool tal=kind==VstKind::Tal;
-        const char *name=tal ? "TAL-Vocoder-2" : "Chorale";
+        const char *name=instrument ? "VST3 instrument" : tal ? "TAL-Vocoder-2" : "Chorale";
         const char *path=std::getenv(tal ? "KARAOKE_TAL_VST3" : "KARAOKE_CHORALE_VST3");
         if (!path) path=tal ? KARAOKE_TAL_PATH : KARAOKE_CHORALE_PATH;
+        if (instrument) path=instrument;
         library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
         if (!library) {
             std::fprintf(stderr, "%s: %s\n", name, dlerror());
@@ -218,7 +236,7 @@ public:
             PClassInfo candidate{};
             if (factory->getClassInfo(index, &candidate) == kResultOk &&
                 !std::strcmp(candidate.category, kVstAudioEffectClass) &&
-                !std::strcmp(candidate.name, name)) {
+                (instrument || !std::strcmp(candidate.name, name))) {
                 info = candidate;
                 break;
             }
@@ -252,12 +270,24 @@ std::shared_ptr<Module> module(VstKind kind) {
     static const auto chorale=std::make_shared<Module>(VstKind::Chorale);
     return chorale;
 }
+
+// Only the control thread loads user-selected instruments. Multiple mics share
+// the module but each owns its own component, note state and parameters.
+std::shared_ptr<Module> instrumentModule(const char *path) {
+    static std::map<std::string,std::weak_ptr<Module>> modules;
+    auto &cached=modules[path];
+    if (auto loaded=cached.lock()) return loaded;
+    auto result=std::make_shared<Module>(VstKind::Instrument,path);
+    cached=result;
+    return result;
+}
 } // namespace
 
 struct ScoredVst::Processor {
     VstKind kind;
     const std::shared_ptr<Module> plugin;
-    explicit Processor(VstKind kind) : kind(kind), plugin(module(kind)) {}
+    explicit Processor(VstKind kind, const char *path=nullptr)
+        : kind(kind), plugin(path ? instrumentModule(path) : module(kind)) {}
     IComponent *component = nullptr;
     IAudioProcessor *audio = nullptr;
     IEditController *controller = nullptr;
@@ -266,7 +296,8 @@ struct ScoredVst::Processor {
     Parameters params;
     Notes notes;
     bool initialized = false, active = false, processing = false;
-    std::array<float, blockSize> right{};
+    std::array<float, blockSize> right{}, synthLeft{}, silence{};
+    int channels=2;
     struct Stem {
         std::array<std::array<float,blockSize>,2> samples{};
         std::array<float *,2> channels{};
@@ -295,15 +326,17 @@ struct ScoredVst::Processor {
         if (component->queryInterface(IAudioProcessor_iid, reinterpret_cast<void **>(&audio)) != kResultOk)
             return false;
         bool tal=kind==VstKind::Tal;
-        // TAL declares an auxiliary bus. Leave it disabled for the MIDI synth.
-        SpeakerArrangement inputs[] = {tal ? SpeakerArr::kStereo : SpeakerArr::kMono, SpeakerArr::kEmpty};
+        const bool synth=kind==VstKind::Instrument;
+        if (synth && (component->getBusCount(kAudio,kInput)!=0 ||
+                      component->getBusCount(kEvent,kInput)<1)) return false;
+        SpeakerArrangement inputs[] = {tal ? SpeakerArr::kStereo : SpeakerArr::kMono, SpeakerArr::kStereo};
         // Chorale's first auxiliary bus is the lead. Its next buses are the
         // separately pitched MIDI voices, in the same order as the held keys.
         std::vector<SpeakerArrangement> outputs(component->getBusCount(kAudio,kOutput),SpeakerArr::kEmpty);
         if (outputs.empty()) return false;
         outputs.front()=SpeakerArr::kStereo;
         outputBuses.resize(outputs.size());
-        if (!tal && outputs.size()>=6) {
+        if (kind==VstKind::Chorale && outputs.size()>=6) {
             stems.resize(4);
             for (unsigned i=0;i<stems.size();++i) {
                 outputs[i+2]=SpeakerArr::kStereo;
@@ -313,48 +346,74 @@ struct ScoredVst::Processor {
                 outputBuses[i+2].channelBuffers32=stem.channels.data();
             }
         }
-        if (audio->setBusArrangements(inputs,tal ? 2 : 1,outputs.data(),outputs.size())!=kResultOk)
-            return false;
+        if (audio->setBusArrangements(synth ? nullptr : inputs,synth ? 0 : tal ? 2 : 1,
+                                     outputs.data(),outputs.size())!=kResultOk) {
+            if (!synth) return false;
+            outputs.front()=SpeakerArr::kMono;
+            if (audio->setBusArrangements(nullptr,0,outputs.data(),outputs.size())!=kResultOk) return false;
+            channels=1;
+        }
         ProcessSetup setup{kRealtime, kSample32, blockSize, rate};
         if (audio->setupProcessing(setup) != kResultOk) return false;
-        if (component->activateBus(kAudio, kInput, 0, true) != kResultOk ||
-            (tal && component->activateBus(kAudio, kInput, 1, false) != kResultOk) ||
+        if ((!synth && component->activateBus(kAudio, kInput, 0, true) != kResultOk) ||
+            (tal && component->activateBus(kAudio, kInput, 1, true) != kResultOk) ||
             component->activateBus(kAudio, kOutput, 0, true) != kResultOk)
             return false;
         for (unsigned i=0;i<stems.size();++i)
             if (component->activateBus(kAudio,kOutput,i+2,true)!=kResultOk) return false;
-        if (component->getBusCount(kEvent,kInput)>0) component->activateBus(kEvent,kInput,0,true);
+        if (component->getBusCount(kEvent,kInput)>0 &&
+            component->activateBus(kEvent,kInput,0,true)!=kResultOk && synth) return false;
         active = component->setActive(true) == kResultOk;
         processing = active && audio->setProcessing(true) == kResultOk;
         if (!processing) return false;
-        controller=plugin->controller(component);
-        if (!controller || controller->initialize(&plugin->host)!=kResultOk) return false;
-        controllerStarted=true;
+        if (component->queryInterface(IEditController_iid,reinterpret_cast<void **>(&controller))!=kResultOk) {
+            controller=plugin->controller(component);
+            if (controller) {
+                if (controller->initialize(&plugin->host)!=kResultOk) return false;
+                controllerStarted=true;
+            }
+        }
+        if (!controller && !synth) return false;
         // JUCE publishes the parameter list only once the two VST3 components connect.
-        component->queryInterface(IConnectionPoint_iid,reinterpret_cast<void **>(&componentPoint));
-        controller->queryInterface(IConnectionPoint_iid,reinterpret_cast<void **>(&controllerPoint));
-        if (!componentPoint || !controllerPoint) return false;
-        componentPoint->connect(controllerPoint);
-        controllerPoint->connect(componentPoint);
-        if (!params.load(controller,tal)) return false;
+        if (controllerStarted) {
+            component->queryInterface(IConnectionPoint_iid,reinterpret_cast<void **>(&componentPoint));
+            controller->queryInterface(IConnectionPoint_iid,reinterpret_cast<void **>(&controllerPoint));
+            if (componentPoint && controllerPoint) {
+                componentPoint->connect(controllerPoint);
+                controllerPoint->connect(componentPoint);
+            }
+        }
+        if (controller && !params.load(controller,tal) && !synth) return false;
         std::array<float,64> mic{}, wet{};
         return render(mic.data(),wet.data(),mic.size());
     }
 
-    bool render(float *mic, float *wet, unsigned frames) {
-        float *main[] = {mic, mic}, *stereo[] = {wet, right.data()};
-        AudioBusBuffers in;
+    bool render(float *mic, float *wet, unsigned frames, Processor *synth=nullptr) {
+        // In TAL's external carrier mode the instrument goes to main and
+        // the singer to the auxiliary input. Never mix the dry synth into the desk.
+        float *main[] = {mic, mic}, *aux[] = {silence.data(),silence.data()};
+        if (synth) {
+            if (!synth->render(nullptr,synthLeft.data(),frames)) return false;
+            main[0]=synthLeft.data();
+            main[1]=synth->channels==1 ? main[0] : synth->right.data();
+            aux[0]=aux[1]=mic;
+        }
+        params.externalCarrier(synth!=nullptr);
+        float *stereo[] = {wet, right.data()};
+        AudioBusBuffers in[2];
         auto &out=outputBuses.front();
         for (auto &bus:outputBuses) bus.silenceFlags=0;
-        out.numChannels = 2;
-        in.channelBuffers32 = main;
+        out.numChannels = channels;
+        in[0].channelBuffers32 = main;
+        in[1].numChannels=2;
+        in[1].channelBuffers32=aux;
         out.channelBuffers32 = stereo;
         ProcessData data;
         data.numSamples = frames;
-        in.numChannels=kind==VstKind::Tal ? 2 : 1;
-        data.numInputs=1;
+        in[0].numChannels=kind==VstKind::Tal ? 2 : 1;
+        data.numInputs=kind==VstKind::Instrument ? 0 : kind==VstKind::Tal ? 2 : 1;
         data.numOutputs = int32(outputBuses.size());
-        data.inputs = &in;
+        data.inputs = data.numInputs ? in : nullptr;
         data.outputs = outputBuses.data();
         const float previousMode=params.polyMode ? params.polyMode->applied : 0;
         data.inputParameterChanges = params.collect();
@@ -379,8 +438,16 @@ void ScoredVst::prepare(double rate) {
     auto next = std::make_unique<Processor>(kind);
     processor = next->start(rate) ? std::move(next) : nullptr;
 }
-bool ScoredVst::render(float *mic, float *wet, unsigned frames, float *side) {
-    if (!processor || frames>blockSize || !processor->render(mic,wet,frames)) return false;
+bool ScoredVst::loadInstrument(const char *path, double rate) {
+    if (kind!=VstKind::Instrument) return false;
+    auto next=std::make_unique<Processor>(kind,path);
+    if (!next->start(rate)) return false;
+    processor=std::move(next);
+    return true;
+}
+bool ScoredVst::render(float *mic, float *wet, unsigned frames, float *side, ScoredVst *instrument) {
+    if (!processor || frames>blockSize ||
+        !processor->render(mic,wet,frames,instrument ? instrument->processor.get() : nullptr)) return false;
     if (side) for (unsigned i=0;i<frames;++i) {
         side[i]=.5f*(processor->right[i]-wet[i]);
         wet[i]+=side[i];
@@ -407,6 +474,7 @@ const char *ScoredVst::display(int i,float value) const {
     return result.c_str();
 }
 void ScoredVst::setParameter(int i,float value) { if (processor) processor->params.set(i,value); }
+Holdable *ScoredVst::dial(int i) const { return processor ? processor->params.at(i) : nullptr; }
 void ScoredVst::notes(const std::bitset<128> &keys,unsigned offset) {
     if (processor) processor->notes.update(keys,offset);
 }
@@ -418,7 +486,7 @@ int ScoredVst::parameterIndex(const char *name) const {
 }
 bool ScoredVst::polyphonic() const {
     auto *mode=processor ? processor->params.polyMode : nullptr;
-    return mode && mode->target.load() >= .5f;
+    return mode && mode->load() >= .5f;
 }
 unsigned ScoredVst::latency() const {
     return processor ? processor->audio->getLatencySamples() : 0;

@@ -25,8 +25,12 @@ def read(path):
 
 
 def phrase_rows(rows, bpm):
-    """An ASR token per row carries timing, but no authored lyric-line boundaries."""
-    if len(rows) < 4 or not all(len(words) == len(spans) == 1 for words, spans in rows):
+    """An ASR token per row carries timing, but no authored lyric-line boundaries.
+
+    The importer joins tokens heard on one identical span, so a row can hold several.
+    """
+    if len(rows) < 4 or not all(words and len(words) == len(spans) and all(s == spans[0] for s in spans)
+                                for words, spans in rows):
         return rows
     result = []
     bar_ms = 240000 / max(1, bpm)
@@ -35,11 +39,11 @@ def phrase_rows(rows, bpm):
         if result:
             line, times = result[-1]
             elapsed = start - times[0][0]
-            if (len(line) < 8 and start-times[-1][1] < 650 and not line[-1].endswith((".", "!", "?"))
+            if (len(line) + len(words) <= 8 and start-times[-1][1] < 650 and not line[-1].endswith((".", "!", "?"))
                     and (elapsed < bar_ms * 1.8 or len(line) < 3) and times[-1][1]-times[-1][0] < bar_ms):
-                line.append(words[0]); times.append([start,end])
+                line.extend(words); times.extend([start,end] for _ in words)
                 continue
-        result.append(([words[0]],[[start,end]]))
+        result.append((list(words),[[start,end] for _ in words]))
     return result
 
 

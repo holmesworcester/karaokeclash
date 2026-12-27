@@ -1,0 +1,47 @@
+// Another Night — Real McCoy
+list Arps
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "synth lead" + "synth strings"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "piano" + "synth bass" + "organ"
+  during = bars 1..5
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "piano" + "synth bass" + "organ"
+  during = bars 30..53
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "piano" + "synth bass" + "organ"
+  during = bars 62..65
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "piano" + "synth bass" + "organ"
+  during = bars 70..85
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "piano" + "synth bass" + "organ"
+  during = bars 110..116
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+A leads playlist-real-mccoy-another-night--b120c17786a8f3.full
+  meter = 4/4
+  drums = -10 dB
+  guide = -3 dB

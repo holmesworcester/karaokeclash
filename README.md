@@ -62,10 +62,10 @@ On one display the operator desk opens first. Choose **Audience** to open the si
 
 Press **Tab** or use the two icons at the top right to switch between **Audio chains** and **Playlist**. Playlist opens the Compose screen. The backing and four mic rows stay on the left in both views.
 
-Use the two icons beside search to switch libraries. Each remembers its own search and selection while you work.
+Use the two icons beside search to switch libraries. Your search carries over and matches only the song title in the **Song** or **Source** column. Each library remembers its own selection.
 
 - The record icon opens **Originals**. Select a recording to read its timed lyrics and instrumental passages in the middle. The number beside its title opens every arrangement that uses it, including as a chant. Different recordings with the same title and artist retain their own lyrics and timing.
-- The stacked tracks icon opens **Arrangements**. Search by arrangement name, source title, artist or lyrics. Select a result to read the saved `.oke` text. The preview marks reconstructed text for older Song Builder scores. Opening one plays its saved score.
+- The stacked tracks icon opens **Arrangements**. Select a result to read the saved `.oke` text. The preview marks reconstructed text for older Song Builder scores. Opening one plays its saved score.
 
 One click previews silently. Double-click a row or press **Enter** to play it in the editor on the right. Opening an original puts a single reference such as `A leads SweetDreams.full` in the editor. Original recordings stay read-only. To build a new arrangement, drag a row or preview heading into the editor. Drag a lyric line for a quoted source reference, or a block of arrangement text for its instructions.
 
@@ -75,6 +75,8 @@ The desk also reads saved Song Builder arrangements at `KARAOKE_SONG_BUILDER_DB`
 
 Use the microphone-and-play icon beside mute and solo on a mic row to switch that mic between live input and its test vocal. Use **All mics → Test vocals** to switch the group. All mics also holds master mute, the output ceiling, the shared compressor and the current performance knobs. **MIDI Map** learns hardware keys, CC and pitch bend. Global mappings and mic levels stay with the desk when the song changes.
 
+Each voice goes through its gate, voice effect, compressor and limiter, followed by delay, reverb and its fader. **Comp** levels singers by itself. While a mic has words to sing, the desk turns that singer up or down over a few seconds until they match everybody else. It holds still between their lines, so neither a rest nor the others in the speakers turn the mic up. The compressor then evens out single words and adds a fixed **Makeup**. **Auto level** in the Comp device shows how far each singer is being turned. The desk remembers it for next time, and no song or `.oke` file can change it. Test vocals skip it, because they already arrive at that level. To start a new desk with other levels, change `gain_db` in `mic-defaults.json` beside its session file.
+
 Each fader’s track is also that mic’s level meter. It shows the input peak from −60 to 0 dBFS, before the fader and effects, and holds the last peak for about a second. Set the interface gain so singing fills more than half the track: yellow starts at −9 dBFS and red at −3 dBFS.
 
 The mics connect when the desk opens and stay silent until a song is playing. The square under each fader mutes that mic: lit is on, empty is muted. A muted mic’s level turns grey, and its character voice keeps running so it returns at once. The desk remembers mutes. MIDI control IDs are `mic.1.mute` through `mic.4.mute`.
@@ -82,11 +84,19 @@ The mics connect when the desk opens and stay silent until a song is playing. Th
 Each mic has **Gate** and **Limiter** beside **Delay**. Both work independently of **Comp**, start off, and switch off on double-click. They save per mic.
 
 - **Gate** silences the live input before voice effects between phrases. Start at −48 dB and raise the threshold until the room goes quiet. Lower it if soft words disappear. The raw meter still shows room sound. The gate opens over 5 ms, holds for 250 ms and fades over 60 ms. It cannot separate background noise from singing while open. Test vocals and prerecorded samples bypass the input gate.
-- **Limiter** caps that mic’s stereo peaks after volume, delay and reverb. Try −12 dB. Lower the ceiling for stronger limiting. The master limiter still protects the combined output.
+- **Limiter** caps the voice before its delay, reverb and fader, so the fader changes only the volume. Try −12 dB. Lower the ceiling for stronger limiting. The master limiter still protects the combined output.
 
-The four mic faders use `mic.1.volume` through `mic.4.volume` (0–200%, unity at 100%). Linked backing controls use `mic.backing.reverb` and `mic.backing.compressor.{threshold,ratio,attack,release,max_lift,room_floor}`. A linked dial reads **Mixed** when its mics differ. The existing `mic.all.compressor.*` controls in **Desk settings → All mics** apply to all four mics.
+The four mic faders use `mic.1.volume` through `mic.4.volume` (0–200%, unity at 100%). Linked backing controls use `mic.backing.reverb` and `mic.backing.compressor.{threshold,ratio,attack,release,makeup,room_floor}`. A linked dial reads **Mixed** when its mics differ. The existing `mic.all.compressor.*` controls in **Desk settings → All mics** apply to all four mics.
 
 The desk CI runs the Compose and audio chain tests in `mise run test-source-desk` and the editor playback tests in `mise run test-song-builder-desk`. For a focused run with GTK 3, Xvfb, xdotool and the Linux desk build dependencies, use `mise run test-desk-chains`. Run `mise run test-desk-playlist` for GTK gestures and native output on synthetic recordings. `mise run test-installed-playlist` exercises the same desk and its separate audience window on the installed library. The provisioned Song Builder library test saves a version in the browser with a desk already open, plays its mic parts and measures the rendered output.
+
+The **record button**, the circle at the top right, saves what the room sings. It is red while on and starts off each time the desk opens. While it is red, every play is a take of its own. A take ends when the song stops, ends or jumps to another place, and a loop keeps going in one take. Pressing the button mid-song starts a take there, or ends one. Takes go to `Takes/<song — arrangement>/<date and time>/` in the karaoke library, as 24-bit 48 kHz WAV files that all start on the same sample:
+
+- `Red.wav`, `Gold.wav`, `Green.wav` and `Blue.wav` hold each mic as it arrives, before the gate and every effect. A mic that heard nothing has no file.
+- `Mix.wav` is what the room heard.
+- `take.json` has the song, tempo, voices, loudest level on each mic and where in the song the take starts.
+
+A take under one second is dropped as a slip. An hour with all four mics uses about 3 GB. If the disk fills up, the button turns itself off and says why. The MIDI control ID is `desk.record`. Takes are recordings, so no backup includes them.
 
 Each session writes `~/.local/state/karaoke-playground-four/sessions/session-*.jsonl`, and the newest 40 are kept. A line a minute records dropouts, callback timing, mic peaks and machine load. Song, tempo, voice, mute and device changes are logged as they happen. A `problem` line covers audio dropouts, late character voices, clipping mics, a lost audio server and missing real-time priority, with the song, position, settings and load at that moment. A `busiest` line then names the programs using the most CPU. `desk too slow` means the desk’s own work overran its callback. `audio held up` means the audio thread was kept waiting. A large `memory_pages_scanned` beside it points to the kernel freeing or compacting memory, which can stall even real-time audio. Nothing in the log is audio, and it stays on this computer.
 
@@ -469,7 +479,7 @@ In any saved `.oke` version, **Ctrl+Left** and **Ctrl+Right** skip between the a
 
 For a duet that continues through the hook and into the verse until the arp returns, search **Arrangements** for **Sweet Dreams** and open **Arp · Full hook**. [Sing through each arp break](PERFORMANCE-LANGUAGE.md#sing-through-each-arp-break) shows how to import it and write the two parts.
 
-The [arp arrangements](examples/arp) each keep two chant choices in one version. Open **Arp · Chant** and use **Red chant** beside the tempo to switch to Milkshake or its partner. Choose while paused to replace the whole take, or switch during playback to finish the cues already on screen. See [Switch chants on the desk](PERFORMANCE-LANGUAGE.md#switch-chants-on-the-desk) for a playable file and import command.
+Each microphone's **Audio chains** strip includes a **Chant** module beside its Gate, Compressor, Voice, Reverb, and Limiter settings. Pick any chant from the curated chants list (or an arrangement's own chant choices), a **bar multiple** (`1/4`, `1/2`, `1`, `2`, `3`, `4`, `6`, `8`, `12`, `16`, `32`, or `Full`), and a **speed multiple** (`1/4×`–`4×`) to experiment on the fly without modifying the song; whatever default is picked automatically is directly selected on the buttons. When importing chants into the library, ignore any single selected line—start on the downbeat of the song's first chorus and keep going forward from there across the bar grid. Choose while paused to replace the whole take, or switch during playback to finish the cues already on screen. See [Switch chants on the desk](PERFORMANCE-LANGUAGE.md#switch-chants-on-the-desk) for details.
 
 These arrangements and both Sweet Dreams examples start their robot mics in **TAL Vocoder** with [separate wet and source levels](PERFORMANCE-LANGUAGE.md#adjust-the-default-robot-sound). Red starts at 73% wet and 24% source. Turn **Source vocal** to 0% to hear just the robot. Changes are local to each version.
 

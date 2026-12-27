@@ -145,6 +145,10 @@ run = "bash scripts/test-song-builder-desk --timing"
 description = "Build the native mixer and perform a saved web arrangement in a private GTK desk with synthetic mic input"
 run = "bash scripts/test-song-builder-desk"
 
+[tasks.test-plugin-bridge]
+description = "Sing through a real Windows VST3 in Wine, kill Wine mid-song and time four plug-ins for a minute. Needs x86-64, 3 GB and scripts/install-plugin-bridge FOLDER, then --test-plugin. Skips without them"
+run = "bash scripts/test-song-builder-desk --plugin-bridge"
+
 [tasks.test-song-parts]
 description = "Sing the named parts of one recording from .oke and measure each mic's harmony, tuning and robot notes"
 run = "bash scripts/test-song-builder-desk --song-parts"

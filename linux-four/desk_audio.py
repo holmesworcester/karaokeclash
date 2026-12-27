@@ -72,7 +72,6 @@ class DeskAudio(Audio):
             "builder_plugin": (I, (P, I, I)),
             "register_voice_preset": (None, (P, I, C.POINTER(D))),
             "builder_score_voiced": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, C.POINTER(D), D, C.POINTER(D), I)),
-            "builder_score_carrier": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, C.POINTER(D), D, C.POINTER(D), I, C.POINTER(D), I)),
             "builder_score": (None, (P, S, C.POINTER(D), I, C.POINTER(D), I, D, C.POINTER(D), I)),
             "score_voice": (None, (P, S, I, S, C.POINTER(I), I)),
             "score_variant": (None, (P, S, I, S)),
@@ -91,12 +90,31 @@ class DeskAudio(Audio):
             "tal_info": (C.POINTER(TalParameter), (P, I, I)),
             "tal_display": (S, (P, I, I, F)),
             "tal_set": (None, (P, I, I, F)),
+            "tal_tail": (None, (P, I, F)),
+            "mic_envelope": (I, (P, I, S, C.POINTER(D), I)),
+            "instrument": (I, (P, I, S)),
+            "instrument_count": (I, (P, I)),
+            "instrument_info": (C.POINTER(TalParameter), (P, I, I)),
+            "instrument_set": (None, (P, I, I, F)),
+            "plugin": (I, (P, I, S, I)),
+            "plugin_state": (I, (P, I)),
+            "plugin_play": (None, (P, I)),
+            "plugin_message": (S, (P, I)),
+            "plugin_missed": (I, (P, I)),
+            "plugin_realtime": (I, (P, I)),
+            "plugin_count": (I, (P, I)),
+            "plugin_info": (C.POINTER(TalParameter), (P, I, I)),
+            "plugin_display": (S, (P, I, I, F)),
+            "plugin_value": (F, (P, I, I, S)),
+            "plugin_set": (None, (P, I, I, F)),
             "chorale_ready": (I, (P, I)),
             "tal_ready": (I, (P, I)),
             "has_carrier": (I, (P, S)),
             "mic_dynamics": (None, (P, I, F, F)),
             "pitch_shift": (None, (P, I, I, I, I)),
             "harmony_mix": (None, (P, I, F, F, F)),
+            "mic_setting": (I, (P, I, S, F)),
+            "mic_tone": (None, (P, I, F, F, F, F, I, U)),
             "live_vocals": (None, (P, I, F, I, U)),
             "config": (None, (P, I, I, S, I, I, FP)),
             "live": (None, (P, I, I)),
@@ -110,6 +128,11 @@ class DeskAudio(Audio):
             "backing_volume": (None, (P, F)),
             "backing_peak": (F, (P,)),
             "mic_volume": (None, (P, I, F)),
+            "mic_mute": (None, (P, I, I)),
+            "mic_gain": (None, (P, I, F)),
+            "mic_gain_now": (F, (P, I)),
+            "mic_follow": (None, (P, I, I)),
+            "words": (I, (P, I, C.POINTER(D), C.POINTER(I), I, C.POINTER(S), FP, FP)),
             "dj": (None, (P, I, F)),
             "master": (None, (P, F, I)),
             "buffer": (None, (P, I)),
@@ -120,6 +143,7 @@ class DeskAudio(Audio):
             "wet": (I, (P, I)),
             "misses": (I, (P, I)),
             "render": (None, (P, C.POINTER(FP), FP, FP, U)),
+            "render_stems": (None, (P, C.POINTER(FP), FP, FP, FP, U)),
             "tune_recording_at": (None, (SP, I, U, F)),
             "test_lanes": (None, (P, U)),
             "test_level": (None, (P, I, F)),
@@ -139,6 +163,10 @@ class DeskAudio(Audio):
             "carrier_clock": (None, (P, I, I, D)),
             "score_grid": (None, (P, S, D, D, C.POINTER(D), I)),
             "transport": (None, (P, I, L)),
+            "record": (None, (P, I)),
+            "recording": (U, (P,)),
+            "record_lost": (U, (P,)),
+            "record_read": (U, (P, FP, U, C.POINTER(U), C.POINTER(D))),
             "playing": (I, (P,)),
             "prepare": (L, (P, SP, I, SP, I, I, I, I, D, I, I)),
             "stage_clock": (None, (P, C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I)),
@@ -150,8 +178,11 @@ class DeskAudio(Audio):
             "clock": (L, (P,)),
             "track": (L, (P, SP, I, SP, I, I, I, I, D)),
         }
+        carrier = (*specs["builder_score_voiced"][1], C.POINTER(D), I)
+        specs["builder_score_carrier"] = (None, carrier)
+        specs["builder_score_shaped"] = (None, (*carrier, C.POINTER(D), I))
         for name, (result, args) in specs.items():
-            if name == "builder_score_carrier" and not hasattr(self.lib, "desk_builder_score_carrier"):
+            if name in ("builder_score_carrier", "builder_score_shaped") and not hasattr(self.lib, "desk_" + name):
                 continue
             f = getattr(self.lib, "desk_" + name)
             f.restype, f.argtypes = result, args
@@ -616,8 +647,10 @@ class DeskAudio(Audio):
         a, b = r.get("vocal_window", (r["start"], r["end"]))
         tuning = vocal_key_source(r)
         root = vocal_scale_mask(tuning["key"]) if tuning.get("key") else 0
-        spec = (D * 10)(r["start"], r["end"], r["bpm"], r.get("beat_zero", 0),
-                       clock.origin, a, b, lyric_track == r["track"], r.get("album_bar_offset", 0), root)
+        # The grid can be a straight line through the song, so the measured bar lines go along.
+        lines = r.get("downbeats", ())
+        spec = (D * (11 + len(lines)))(r["start"], r["end"], r["bpm"], r.get("beat_zero", 0), clock.origin, a, b,
+                                      lyric_track == r["track"], r.get("album_bar_offset", 0), root, len(lines), *lines)
         bars, grid_size = native_grid(r)
         events = r.get("backingHarmonyMs", ())
         if r.get("lyricPart") and "backingHarmonyByLead" in r:

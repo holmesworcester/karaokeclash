@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <vector>
@@ -27,8 +28,38 @@ class RoomReverb {
     std::array<Tap, 4> comb;
     std::array<Tap, 2> diffuser;
     bool active = false;
+    float send = 1;
+    unsigned still = 0;
+
+    float next(float in) {
+        float wet = 0;
+        for (auto &t : comb) {
+            const float tail = t.delayed();
+            t.lowpass += .43f * (tail - t.lowpass);
+            if (!std::isfinite(t.lowpass)) t.lowpass = 0.f;
+            const float next = in + .72f * t.lowpass;
+            t.put(std::isfinite(next) ? next : 0.f);
+            wet += .25f * tail;
+        }
+        for (auto &t : diffuser) {
+            const float delayed = t.delayed(), next = delayed - .5f * wet;
+            const float pushed = wet + .5f * next;
+            t.put(std::isfinite(pushed) ? pushed : 0.f);
+            wet = std::isfinite(next) ? next : 0.f;
+        }
+        return wet;
+    }
 
   public:
+    void clear() {
+        for (auto &t : comb)
+            t.clear();
+        for (auto &t : diffuser)
+            t.clear();
+        active = false;
+        still = 0;
+    }
+    bool ringing() const { return active; }
     void prepare(double rate) {
         constexpr double times[] = {.0297, .0371, .0411, .0437, .0051, .0017};
         for (unsigned i = 0; i < comb.size(); ++i)
@@ -36,37 +67,32 @@ class RoomReverb {
         for (unsigned i = 0; i < diffuser.size(); ++i)
             diffuser[i].prepare(rate, times[4 + i]);
     }
-    void process(float *x, unsigned n, float mix) {
+    // Close the send to let the room ring out under a voice that no longer feeds it.
+    void process(float *x, unsigned n, float mix, bool open = true) {
         if (!std::isfinite(mix) || mix <= 0) {
-            if (active) {
-                for (auto &t : comb)
-                    t.clear();
-                for (auto &t : diffuser)
-                    t.clear();
-                active = false;
-            }
+            if (active) clear();
+            send = 1;
             return;
         }
         mix = std::min(mix, 1.f);
         active = true;
         for (unsigned i = 0; i < n; ++i) {
             const float in = std::isfinite(x[i]) ? x[i] : 0.f;
-            float wet = 0;
-            for (auto &t : comb) {
-                const float tail = t.delayed();
-                t.lowpass += .43f * (tail - t.lowpass);
-                if (!std::isfinite(t.lowpass)) t.lowpass = 0.f;
-                const float next = in + .72f * t.lowpass;
-                t.put(std::isfinite(next) ? next : 0.f);
-                wet += .25f * tail;
-            }
-            for (auto &t : diffuser) {
-                const float delayed = t.delayed(), next = delayed - .5f * wet;
-                const float pushed = wet + .5f * next;
-                t.put(std::isfinite(pushed) ? pushed : 0.f);
-                wet = std::isfinite(next) ? next : 0.f;
-            }
-            x[i] = in + mix * wet;
+            send += std::clamp(float(open) - send, -1.f / 240, 1.f / 240);
+            x[i] = in + mix * next(send * in);
+        }
+    }
+    // Add only the reflections of `feed`. A silent feed rings out and then costs nothing.
+    void add(const float *feed, float *out, unsigned n) {
+        constexpr unsigned longest = 4800;
+        for (unsigned i = 0; i < n; ++i) {
+            const float in = std::isfinite(feed[i]) ? feed[i] : 0.f;
+            if (!active && in == 0) continue;
+            active = true;
+            const float wet = next(in);
+            out[i] += wet;
+            still = in == 0 && std::abs(wet) < 1.e-5f ? still + 1 : 0;
+            if (still > longest) clear();
         }
     }
 };

@@ -12,6 +12,7 @@ clean, author-facing parameters (no hand-edited per-word nudges):
 from dataclasses import dataclass
 import ctypes
 from functools import lru_cache
+from itertools import pairwise
 import math
 from pathlib import Path
 from statistics import median
@@ -20,6 +21,7 @@ import subprocess
 import numpy as np
 
 import song_builder_audio as audio
+from lyric_censor import match_token
 
 RATE = 48000
 _BINS_PER_BAR = 64
@@ -961,6 +963,89 @@ def fit_loop_section(source, section, loop, lead, tracks, spans):
         clips=clips,
         text=" ".join(w[0] for w in single_sheet),
     )
+
+
+def syllables(source, word, count):
+    """Where a recorded word's syllables begin. Listen for each one near its even share of the word."""
+    _, a, b = word
+    heard = detect_acoustic_onsets(source, a, b, min_sep=.06) if count > 1 else []
+    share = (b - a) / count
+    found = [a]
+    for even in (a + share * i for i in range(1, count)):
+        near = [t for t in heard if abs(t - even) < .4 * share and t > found[-1] + .05]
+        found.append(min(near, key=lambda t: abs(t - even)) if near else even)
+    return found
+
+
+def place_on_attacks(source, quoted, loop, lead, tracks, spans):
+    """Sing each written word or syllable on the carrier's next attack. Every quote is a clip of its own."""
+    period = loop.period_beats / 4
+    attacks = [phase for phase, _ in carrier_profile(lead["bars"], tracks, spans, period=period).attacks]
+    written = [item.split("-") for item in loop.place.split()]
+    needed = sum(map(len, written))
+    if needed != len(attacks):
+        at = " ".join(f"{round(phase * 16, 1):g}" for phase in attacks)
+        raise ValueError(f"The carrier has {len(attacks)} attacks every {loop.period_beats} beats, on sixteenths {at}. "
+                         f"place has {needed}. Split a word with - or skip an attack with .")
+    bar = float(median(lead["bars"][i+1] - lead["bars"][i] for a, b in spans for i in range(a, b)))
+    entries = iter(attacks)
+    wanted = [(item, [next(entries) for _ in item]) for item in written]
+    wanted = [(item, phases) for item, phases in wanted if item != ["."]]
+
+    # Match the written words in order. A word that isn't written falls between its neighbours.
+    takes = []
+    for section in quoted:
+        rows, marks, heads = [], [], []
+        for word in section["words"]:
+            phases = [None]
+            if wanted and "".join(map(match_token, wanted[0][0])) == match_token(word[0]):
+                phases = wanted.pop(0)[1]
+            heads.append(len(rows))
+            rows += [[word[0], a, b] for a, b in pairwise([*syllables(source, word, len(phases)), word[2]])]
+            marks += phases
+        lo, hi, heard = refine_vocal_onsets(source, rows, section["start"], section["end"])
+        anchors = [(t, phase) for t, phase in zip(heard, marks) if phase is not None]
+        if not anchors:
+            raise ValueError(f"place has no word of {section['label']!r}, or has it out of order")
+        takes.append((section, lo, hi, [heard[i] for i in heads], anchors))
+    if wanted:
+        raise ValueError(f"{'-'.join(wanted[0][0])!r} in place isn't the next word of the loop")
+
+    # Open each quote at its recorded speed, but only halfway back to the attack before it.
+    openings = []
+    for i, (_, lo, _, _, anchors) in enumerate(takes):
+        before = takes[i-1][4][-1][1] - (0 if i else period)
+        openings.append(min(anchors[0][0] - lo, .5 * (anchors[0][1] - before) * bar))
+    clips, sheet, lines = [], [], []
+    repeats = round(loop.period / period)
+    for repeat in range(repeats):
+        for i, (section, _, hi, starts, anchors) in enumerate(takes):
+            (first, attack), (last, final) = anchors[0], anchors[-1]
+            following = (i + 1) % len(takes)
+            until = takes[following][4][0][1] + (0 if following else period)
+            # The last syllable may hurry a little. A longer one is cut where the next quote opens.
+            tail = min(hi - last, (until - final) * bar - openings[following] - .01)
+            begin, end = first - openings[i], min(hi, last + 1.3 * tail)
+            length = openings[i] + (final - attack) * bar + tail
+            times = build_warpmap([t - begin for t, _ in anchors],
+                                  [openings[i] + (phase - attack) * bar for _, phase in anchors], end - begin, length)
+            offsets = []
+            lines += [len(sheet) + first_word for first_word in section["lineStarts"] if first_word or not i]
+            for (text, _, stop), start in zip(section["words"], starts):
+                if start >= end - .015:
+                    raise ValueError(f"There is no room for {text!r} after the last attack in place")
+                a, b = max(begin, start), min(end, max(stop, start + .015))
+                offsets.append([eval_warpmap(a - begin, *times), eval_warpmap(b - begin, *times)])
+                sheet.append([text, a, b])
+            beats = (repeat * period + attack) * 4
+            whole = math.floor(beats + 1e-6)
+            pickup = (beats - whole) / 4 * bar - openings[i]
+            clips.append(dict(start=0., end=length, accentBeats=whole, pickup=pickup, offset=whole / 4 * bar + pickup,
+                              sourceStart=begin, sourceEnd=end, warpMap=list(times), wordOffsets=offsets))
+    return dict(quoted[0], id=f"{quoted[0]['id']}-placed-{loop.mic}", cycleBars=loop.period, fitRate=1.,
+                start=min(c["sourceStart"] for c in clips), end=max(c["sourceEnd"] for c in clips),
+                words=sheet, lineStarts=lines, clips=clips,
+                text=" ".join(text for text, _, _ in sheet[:len(sheet) // repeats]))
 
 
 def fit_duet_warpmap(source, turns, lo, hi, downbeat, stop, lead, tracks, first, end, loop):

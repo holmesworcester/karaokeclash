@@ -1,0 +1,17 @@
+// I Could Be The One (Radio Edit) — Avicii & Nicky Romero
+list Arps
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "electric piano" + "synth lead"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+A leads playlist-avicii-nicky-romero-i-could-be-the-one-radio-edit--02f8eca9a7e562.full
+  meter = 4/4
+  drums = -10 dB
+  guide = -4 dB

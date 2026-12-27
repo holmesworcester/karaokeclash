@@ -1,0 +1,17 @@
+// Sittin' Sidewayz — Paul Wall feat. Big Pokey
+list Arps
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 8 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 8 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "electric guitar"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+A leads playlist-paul-wall-feat-big-pokey-sittin-sidewayz--68d41dd3e06283.full
+  meter = 4/4
+  drums = -10 dB
+  guide = -5 dB

@@ -22,7 +22,7 @@ def descendants(widget):
 
 
 class MicControls(unittest.TestCase):
-    def test_library_lists_each_recording_once_and_searches_title_and_artist(self):
+    def test_library_lists_each_recording_once_and_searches_only_the_title(self):
         songs = calibrated_catalog(catalog())
         # Two independently imported recordings of the same song retain their artist
         # and assignment ID, including when the library refreshes during a search.
@@ -32,6 +32,7 @@ class MicControls(unittest.TestCase):
                 songs[key] = dict(id=key, title="Twin recordings", artist=artist,
                                   label=f"Twin recordings · {cut}", cuts=[cut],
                                   loopRole="teaser" if cut == "teaser" else None)
+        songs["b/teaser"]["rows"] = {"lead": [(["echo"], [(100, 500)])]}
         loops = backing_loops(songs)
         library = SongLibrary()
         self.addCleanup(library.destroy)
@@ -48,14 +49,14 @@ class MicControls(unittest.TestCase):
         library.search.set_text("Twin recordings")
         self.assertEqual(visible(), {"a/full", "b/full"})
         library.search.set_text("twin recordings full")
-        self.assertEqual(visible(), {"a/full"})
+        self.assertEqual(visible(), set())
         library.show_catalog(songs, loops)
-        self.assertEqual(visible(), {"a/full"})
-        for mode in ("teaser", "main"):
-            library.search.set_text("twin recordings " + mode)
+        self.assertEqual(visible(), set())
+        for term in ("teaser", "main", "orchestra", "echo"):
+            library.search.set_text("twin recordings " + term)
             self.assertEqual(visible(), set())
 
-    def test_library_shows_titles_and_artists_and_keeps_edition_notes_searchable(self):
+    def test_library_shows_artists_and_edition_notes_but_searches_the_displayed_title(self):
         albums = "Original studio album version from Under Construction."
         songs = {
             "work/full": dict(title="Work It", artist="Missy Elliott",
@@ -77,8 +78,11 @@ class MicControls(unittest.TestCase):
             self.assertEqual(row.get_accessible().get_description(), "Backing only")
             self.assertEqual(row.get_accessible().get_name(), " · ".join(expected))
         self.assertIn(albums, library.items["work/full"].get_tooltip_text())
-        library.search.set_text("under construction")
-        self.assertEqual([k for k, row in library.items.items() if row.get_child_visible()], ["work/full"])
+        for query in ("under construction", "Missy Elliott", "studio version", "album version"):
+            library.search.set_text(query)
+            self.assertFalse(any(row.get_child_visible() for row in library.items.values()), query)
+        library.search.set_text("club mix")
+        self.assertEqual([k for k, row in library.items.items() if row.get_child_visible()], ["tipsy/full"])
 
     @unittest.skipUnless((Path(__file__).resolve().parents[1]/"linux-four"/"loop-presets.json").is_file(),
                          "requires the installed recording chart")
@@ -162,6 +166,7 @@ class MicControls(unittest.TestCase):
         desk.vocal_modes = []
         desk.vocal_engines = []
         desk.harmony_mixes = []
+        desk.mic_effects = []
         desk.midi_map = Mock()
         desk.vocoder_panels = []
         desk.tal_panels = []

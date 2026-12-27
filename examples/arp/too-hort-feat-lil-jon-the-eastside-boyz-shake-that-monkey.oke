@@ -1,0 +1,17 @@
+// Shake That Monkey — Too $hort feat. Lil' Jon & The EastSide Boyz
+list Arps
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "marimba" + "synth lead"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+A leads playlist-too-hort-feat-lil-jon-the-eastside-boyz-shake-that-monkey--c1757a2ac8e9e4.full
+  meter = 4/4
+  drums = -10 dB
+  guide = -6 dB

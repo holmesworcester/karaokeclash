@@ -8,12 +8,14 @@ part of the same name.
 A `lead-harmony` part does two jobs. A singer can take it on their own mic, and its
 `intervalsMs` stay the autoharmony targets of the lead it follows.
 """
-from itertools import groupby
+from itertools import groupby, pairwise
 import json
 import math
 from pathlib import Path
 import re
 import subprocess
+
+import numpy as np
 
 from backing_harmonies import partition_rows, shared_words
 from extraction import check_rows
@@ -159,11 +161,57 @@ def gaps(start, end, taken):
         yield start, end
 
 
-def cast(finished, song, lead_parts, singers):
+def team(singer):
+    """The mics of one `sings` line, in the order they are written."""
+    return [singer["mic"], *singer.get("partners", ())]
+
+
+def turns(part, turn, count, modes, bars):
+    """One singer's lines, and the times their recorded voice is open. `modes` says from which bar they
+    alternate and from which everybody sings. Each change starts over with the first singer."""
+    lines = {}
+    for word in part["words"]:
+        lines.setdefault(word["line"], []).append(word)
+    order = sorted(lines.values(), key=lambda line: line[0]["start"])
+    edges = [0.]
+    for a, b in pairwise(order):
+        edges.append(max(edges[-1], (max(w["end"] for w in a) + b[0]["start"]) / 2))
+    edges.append(math.inf)
+    mine, spans, place, section = [], [], 0, None
+    for line, start, end in zip(order, edges, edges[1:]):
+        middle = bar_phase(bars, (line[0]["start"] + max(w["end"] for w in line)) / 2)
+        now = max(i for i, (bar, _) in enumerate(modes) if not i or bar <= middle + 1e-6)
+        if now != section:
+            section, place = now, 0
+        if modes[now][1] == "unison" or place % count == turn:
+            mine += line
+            if spans and spans[-1][1] == start:
+                start = spans.pop()[0]
+            spans.append((start, end))
+        place += 1
+    if not mine:
+        raise ValueError(f"{part['label']} has fewer lines than singers")
+    words = sorted(mine, key=lambda w: w["start"])
+    return dict(part, words=words, singers=[dict(part["singers"][0], words=words)]), spans
+
+
+def carried(singer, mic, own, track):
+    """Which backing tracks this mic plays from each bar. An empty list is the part's own notes."""
+    rows = {0: []} if own else {}
+    # A setting for one mic wins over the one they share.
+    for bar, only, names in sorted(singer.get("carriers", ()), key=lambda row: row[1] is not None):
+        if only in (None, mic):
+            rows[bar] = [track(name)["id"] for name in names]
+    if 0 not in rows:
+        raise ValueError(f"{singer['parts'][0]} needs written notes or a carrier before a vocoder can play it")
+    return [[bar, ids] for bar, ids in sorted(rows.items())]
+
+
+def cast(finished, song, lead_parts, singers, track):
     """Give each mic its own parts. A natural voice gets a lead sheet, a robot gets a carrier."""
     mics = [0]
     guides, labels, placed = {}, {}, []
-    song["otherLeads"], song["_mix"] = [], {}
+    song["otherLeads"], song["_mix"], song["_turns"] = [], {}, {}
 
     def take(mic, names, stem):
         part = together(finished, song, names)
@@ -187,26 +235,55 @@ def cast(finished, song, lead_parts, singers):
         part = take(0, lead_parts, "guide")
         song.update(leadWords=part["words"], leadSingers=part["singers"], backingHarmonyMs=part["backingHarmonyMs"])
     for singer in singers:
-        mic, names = singer["mic"], singer["parts"]
-        part = take(mic, names, "part-" + "-".join(names))
-        if not singer.get("sound"):
-            mics.append(mic)
-            song["otherLeads"].append({k: part[k] for k in ("label", "words", "singers", "backingHarmonyMs")})
-            continue
-        if singer["sound"] not in SOUNDS:
+        names, stem = singer["parts"], "part-" + "-".join(singer["parts"])
+        if singer.get("sound") and singer["sound"] not in SOUNDS:
             raise ValueError(f"Unknown sound {singer['sound']!r}. Choose {', '.join(SOUNDS)}")
-        if len(names) > 1:
+        if singer.get("sound") and len(names) > 1:
             raise ValueError("A vocoder plays the notes of one part. Give each part its own mic")
-        if not any(voice["id"] == part["id"] for voice in song["voices"]):
-            raise ValueError(f"{names[0]} needs written notes before a vocoder can play it")
-        for section in passages(song["bars"], song["seconds"], part["words"]):
-            section.update(id=f"part-{part['id']}-{section['startBar']+1}", label=part["label"])
-            song["sections"].append(section)
-            # The part's own notes are the carrier. Its words follow the recording.
-            placed.append(dict(mic=mic, sourceSong=song["id"], section=section["id"], voice=part["id"],
-                               startBar=section["startBar"], endBar=section["endBar"], repeat=False, rate=1,
-                               mode="singer", instruments=[], voicePreset=singer["sound"], robotVocal=0.,
-                               partLabel=part["label"]))
+        whole = take(singer["mic"], names, stem)
+        if singer.get("notesOptional") and not any(v["id"] == whole["id"] and v["notes"] for v in song["voices"]):
+            del singer["sound"]  # The plug-in hears only the singer.
+        guide = song["_stems"].get(stem)
+        modes = [[0, singer.get("split", "unison")], *singer.get("splits", ())]
+        if modes[-1][0] >= len(song["bars"])-1:
+            raise ValueError(f"The recording ends before the split changes at bar {modes[-1][0]+1}")
+        for turn, mic in enumerate(team(singer)):
+            part, own = whole, ""
+            labels[str(mic)] = whole["label"]
+            if "partners" in singer:
+                own = MICS[mic].lower() + "-"
+                if guide:
+                    guides[str(mic)] = stem
+            if any(mode == "lines" for _, mode in modes):
+                part, spans = turns(whole, turn, len(team(singer)), modes, song["bars"])
+                if guide:
+                    guides[str(mic)] = f"{stem}-{MICS[mic].lower()}"
+                    song["_stems"][guides[str(mic)]] = guide
+                    song["_turns"][guides[str(mic)]] = spans
+            if not singer.get("sound"):
+                mics.append(mic)
+                song["otherLeads"].append({k: part[k] for k in ("label", "words", "singers", "backingHarmonyMs")})
+                continue
+            voice = next((v for v in song["voices"] if v["id"] == part["id"]), None)
+            carriers = carried(singer, mic, voice and voice["notes"], track)
+            if late := next((bar for bar, _ in carriers if bar >= len(song["bars"])-1), None):
+                raise ValueError(f"The recording ends before the carrier changes at bar {late+1}")
+            if not voice:
+                song["voices"].append(dict(id=part["id"], label=part["label"], notes=[]))
+            for section in passages(song["bars"], song["seconds"], part["words"]):
+                section.update(id=f"part-{part['id']}-{own}{section['startBar']+1}", label=part["label"])
+                song["sections"].append(section)
+                # The part's own notes are the carrier. Its words follow the recording.
+                placed.append(dict(mic=mic, sourceSong=song["id"], section=section["id"], voice=part["id"],
+                                   startBar=section["startBar"], endBar=section["endBar"], repeat=False, rate=1,
+                                   mode="singer", instruments=[], voicePreset=singer["sound"], robotVocal=0.,
+                                   partLabel=part["label"]))
+                placed[-1].update({key: singer[key] for key in ("elide", "elideByBar") if key in singer})
+                if singer.get("carriers"):
+                    placed[-1].update(carriers=carriers,
+                                      instruments=sorted({name for _, ids in carriers for name in ids}))
+        if guide and stem not in guides.values():
+            del song["_stems"][stem]  # Every singer has a share of it instead.
     return placed, dict(leadMics=mics, partGuides=guides, micLabels=labels)
 
 
@@ -217,6 +294,19 @@ def mix_guides(song, output):
         inputs = [arg for path in paths for arg in ("-i", path)]
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *inputs, "-filter_complex",
                         f"amix=inputs={len(paths)}:normalize=0", "-c:a", "flac", str(target)], check=True)
+        song["_stems"][stem] = str(target)
+    for stem, spans in song.pop("_turns", {}).items():
+        from audio import decode
+        pcm = decode(song["_stems"][stem], 1).astype("f4")
+        # Fade over 10 ms in the gap between two singers' lines.
+        t = np.arange(len(pcm)) / 48000
+        level = np.zeros_like(pcm)
+        for a, b in spans:
+            lo, hi = (round(min(x, len(pcm)/48000)*48000) for x in (max(0., a-.005), b+.005))
+            level[lo:hi] = np.maximum(level[lo:hi], np.clip(np.minimum(t[lo:hi]-a, b-t[lo:hi])/.01+.5, 0, 1))
+        target = output / (stem + ".flac")
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "1", "-i", "-",
+                        "-c:a", "flac", str(target)], input=(pcm*level).round().astype("<i2").tobytes(), check=True)
         song["_stems"][stem] = str(target)
 
 

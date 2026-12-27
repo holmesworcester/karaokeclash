@@ -49,6 +49,8 @@ def skin(window):
       #performance-desk #desk-transport button:hover {background-color:#4b5152;color:#ffffff;}
       #performance-desk #desk-transport button:checked {background-color:#475153;color:#ffffff;}
       #performance-desk #desk-transport button.midi-map-btn:checked {background-color:#f4b46d;color:#242627;}
+      #performance-desk #desk-transport button.record-btn:checked {background-color:transparent;color:#f0383e;}
+      #performance-desk #desk-transport button.record-btn:checked:hover {background-color:#4b5152;color:#ff5a5f;}
 
       /* Segmented Playlist / Audio chains toggle */
       #performance-desk #desk-transport .view-switch,
@@ -74,6 +76,7 @@ def skin(window):
       #performance-desk .chain-dev.folded {background-color:#393d3e;}
       #performance-desk .chain-dev.folded:hover {background-color:#434849;}
       #performance-desk .chain-dev.bypassed .dev-body {opacity:0.38;}
+      #performance-desk .chain-dev.chant-dev.bypassed .dev-body {opacity:1.0;}
       #performance-desk .chain-dev.dragging {opacity:0.42;}
       #performance-desk .chain-dev.drop-before {border-left:2px solid #f4b46d;}
       #performance-desk .chain-dev.drop-after {border-right:2px solid #f4b46d;}
@@ -107,6 +110,25 @@ def skin(window):
       #performance-desk button.tal-pill:hover {background-color:#444a4b;color:#ffffff;}
       #performance-desk button.tal-pill:checked {background-color:#f4b46d;color:#17191a;border-color:#815926;}
 
+      /* Inline Chant selector (searchable scrollable list + exposed Bars & Speed pills) */
+      #performance-desk .chant-active-badge {font-size:9.5px;color:#f4b46d;font-weight:500;}
+      #performance-desk entry.chant-search-inline {background-image:none;background-color:#1a1d1e;color:#f0eeea;
+        border:1px solid #3c4041;border-radius:0;box-shadow:none;min-height:20px;padding:0 5px;font-size:10px;}
+      #performance-desk entry.chant-search-inline:focus {border-color:#f4b46d;}
+      #performance-desk .chant-list-scroll, #performance-desk .chant-list-scroll viewport,
+      #performance-desk .chant-list-box {background-color:#202324;}
+      #performance-desk .chant-list-scroll {border:1px solid #3a3e3f;}
+      #performance-desk button.chant-list-item {background-image:none;background-color:transparent;border:0;
+        border-radius:0;box-shadow:none;min-height:17px;padding:1px 5px;font-size:10px;color:#e0e3e1;}
+      #performance-desk button.chant-list-item:hover {background-color:#353a3b;color:#ffffff;}
+      #performance-desk button.chant-list-item.current {background-color:#424a4b;color:#f4b46d;font-weight:600;}
+      #performance-desk .chant-list-sub {color:#8a9290;font-size:9px;}
+      #performance-desk button.chant-pill {background-image:none;min-height:17px;min-width:30px;padding:0 4px;
+        font-size:9.5px;background-color:#292c2d;color:#d6dad8;border:1px solid #424748;border-radius:0;box-shadow:none;}
+      #performance-desk button.chant-pill:hover {background-color:#444a4b;color:#ffffff;}
+      #performance-desk button.chant-pill:checked {background-color:#f4b46d;color:#17191a;
+        border-color:#815926;font-weight:600;}
+
       /* Ableton amber power dot */
       #performance-desk button.pwr-dot {min-width:10px;min-height:10px;padding:0;border-radius:99px;
         background-color:#555a5c;border:1px solid #242627;}
@@ -134,6 +156,8 @@ def skin(window):
       popover.chain-pop button.chain-menu-item:hover {background-color:#3c4142;}
       popover.chain-pop button.chain-menu-item.current {background-color:#424a4b;}
       popover.chain-pop .menu-sub {color:#9aa2a0;font-size:10.5px;}
+      popover.chain-pop entry.chant-search {background-image:none;background-color:#1a1d1e;color:#f0eeea;
+        border:1px solid #3c4041;border-radius:0;box-shadow:none;min-height:24px;padding:1px 6px;font-size:11.5px;}
       popover.audio-io-pop {border:1px solid #3c4041;border-radius:0;box-shadow:none;}
       popover.audio-io-pop label {color:#c5cac8;font-size:11px;}
       popover.audio-io-pop separator {background:#383c3d;min-height:1px;}
@@ -309,6 +333,11 @@ def _draw_audio_io_icon(ctx, w, h):
     ctx.stroke()
 
 
+def _draw_record_icon(ctx, w, h):
+    ctx.arc(w / 2, h / 2, h * .42, 0, 6.2832)
+    ctx.fill()
+
+
 def _draw_audience_icon(ctx, w, h):
     ctx.set_line_width(1.4)
     ctx.rectangle(1.2, 1.4, w - 2.4, h - 5.2)
@@ -348,6 +377,14 @@ def arrange(desk, outer, header):
     tab_audio.add(_cairo_icon(15, 13, _draw_chains_icon, tab_audio))
     view_switch.pack_start(tab_compose, False, False, 0)
     view_switch.pack_start(tab_audio, False, False, 0)
+
+    record = desk.record_button = Gtk.ToggleButton()
+    record.set_name("desk.record")
+    record.get_accessible().set_name("Record")
+    record.get_style_context().add_class("record-btn")
+    record.set_tooltip_text("Record every play as its own take")
+    record.add(_cairo_icon(15, 13, _draw_record_icon, record))
+    record.connect("toggled", lambda button: desk.takes.set_active(button.get_active()))
 
     audio_io = desk.audio_io_button = Gtk.Button()
     audio_io.set_name("desk.audio_io")
@@ -406,8 +443,8 @@ def arrange(desk, outer, header):
     header.set_halign(Gtk.Align.END)
     header.set_valign(Gtk.Align.START)
     for widget in (
+        record,
         with_arrows(desk.tempo, ""),
-        desk.chant_choice,
         desk.midi_map.toggle,
         audio_io,
         audience_btn,

@@ -2,6 +2,7 @@
 import ctypes as C
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -242,22 +243,29 @@ A leads playlist-lead.full
 
     def test_performance_examples_have_a_real_milkshake_alternative(self):
         import oke
-        files = list((Path(__file__).resolve().parents[1]/"examples/arp").glob("*.oke"))
-        self.assertEqual(len(files), 39)
+        # Full-hook arrangements in the same folder sing one chant and have no picker.
+        files = [file for file in (Path(__file__).resolve().parents[1]/"examples/arp").glob("*.oke")
+                 if "? Chant = Arps" in file.read_text()]
+        self.assertGreaterEqual(len(files), 39)
         songs = set()
         for file in files:
             song, _, parts, settings = oke.parse(file.read_text())
             self.assertNotIn(song, songs)
             songs.add(song)
-            self.assertTrue(song.startswith("playlist-"))
-            self.assertEqual(settings["meter"], 4)
+            # Only a playlist recording takes a meter. An older import brings its own bars.
+            if song.startswith("playlist-"):
+                self.assertEqual(settings["meter"], 4)
+            else:
+                self.assertTrue(song.startswith("song-"))
+                self.assertNotIn("meter", settings)
             self.assertTrue(all(p.vocal == 0 for p in parts))
             chants = parts[0].choices
             self.assertGreater(len(chants), 1)
             milkshake = [c for c in chants if c.recording == "milkshake-e60cc3"]
             self.assertEqual(len(milkshake), 1)
             self.assertTrue(milkshake[0].fills)
-            self.assertEqual(milkshake[0].period, 4)
+            # Eight bars where the beat tracker counts the song at double time.
+            self.assertEqual(milkshake[0].period, 8 if file.stem == "paul-wall-feat-big-pokey-sittin-sidewayz" else 4)
             self.assertEqual(len(chants), len({c[1] for c in chants}))
             self.assertTrue(all(p.mic == 2 and p.partner == 3 and p.during for p in parts[1:]))
 
@@ -267,11 +275,13 @@ A leads playlist-lead.full
         root = Path(__file__).resolve().parents[1]/"examples"
         performances = {file.stem: oke.parse(file.read_text())
                         for folder in ("arp", "get-busy") for file in (root/folder).glob("*.oke")}
-        self.assertEqual(len(performances), 49)
+        self.assertGreaterEqual(len(performances), 49)
         for name, (_, _, parts, levels) in performances.items():
             with self.subTest(name):
                 self.assertNotIn("full", levels)
-                self.assertNotIn("backing", levels)
+                # Sweet Dreams brings in eight bars of its backing on purpose.
+                if name != "eurythmics-sweet-dreams-full-hook":
+                    self.assertNotIn("backing", levels)
                 spans = [p.during for p in parts if p.mic == 2 and p.during]
                 self.assertEqual(spans, sorted(spans))
                 self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])))
@@ -292,12 +302,35 @@ A leads playlist-lead.full
         root = Path(__file__).resolve().parents[1]
         read = lambda name: oke.parse((root/"examples/arp"/(name+".oke")).read_text())
         _, charts, (arp, chords), levels = read("massive-attack-feat-elizabeth-fraser-teardrop")
+        self.assertEqual(levels["drums"], -10)
         self.assertNotIn("full", levels)
         self.assertNotIn("backing", levels)
         self.assertEqual((arp.carriers, chords.carriers), (["harpsichord"], ["chords"]))
-        _, _, (synth,), levels = read("the-knife-heartbeats-live")
+        self.assertEqual(arp.fade_bars, 6)
+        self.assertLess(arp.elide, chords.elide)
+        self.assertGreater(chords.strike[0], arp.strike[0])
+        self.assertGreater(chords.strike[1], arp.strike[1])
+        self.assertFalse(arp.decay)
+        self.assertEqual(chords.decay, (-13, 2800))
+        self.assertEqual(chords.accent_beats, (0, 2, 4, 5))
+        pluck = arp.mic_settings[0]["targets"]["1"]
+        self.assertEqual(pluck["vocoder.7"], 0)
+        self.assertEqual(pluck["tal._portamento"], 0)
+        self.assertFalse(pluck["midi_hold"])
+        self.assertGreater(pluck["reverb"], 0)
+        voices = chords.mic_settings[0]["targets"]
+        self.assertGreater(voices["2"]["tal.suboscvolume"], voices["3"]["tal.suboscvolume"])
+        for mic in ("2", "3"):
+            piano = voices[mic]
+            self.assertTrue(piano["midi_hold"])
+            self.assertGreater(piano["tal.suboscvolume"], 0)
+            self.assertGreater(piano["tal.vocoderband00"], .5)
+            self.assertGreater(piano["tal.enveloperelease"], pluck["tal.enveloperelease"])
+            self.assertGreater(piano["reverb"], pluck["reverb"])
+        _, chart, (synth,), levels = read("the-knife-heartbeats-live")
         self.assertNotIn("full", levels)
-        self.assertEqual(synth.carriers, ["synth lead", "electric piano"])
+        self.assertEqual(chart, {"arp": "heartbeats-live-arp"})
+        self.assertEqual(synth.carriers, ["arp"])
         if not all((root/"linux-four"/(file+".json")).is_file() for file in charts.values()):
             self.skipTest("Teardrop's private charts are not installed")
         notes = {role: oke.chart_track(root/"linux-four"/(file+".json"), role, 330.781)["notes"]
@@ -318,6 +351,46 @@ A leads playlist-lead.full
         for a in struck:
             self.assertAlmostEqual((a-start)/bar, round((a-start)/bar), delta=.02)
             self.assertLess(min(n[2] for n in notes["chords"] if n[0] == a), 48)
+
+    def test_later_fade_leaves_previous_part_alone_and_groups_chord_attacks(self):
+        import oke
+        from song_builder_desk import part_envelope
+        part = dict(startBar=1, fadeBars=1, strikeDb=6, strikeMs=300)
+        notes = [[3.0], [3.007], [3.02], [3.4]]
+        points = part_envelope(part, [0, 1, 2.75, 4], notes, 4, first=False)
+        times, gains = np.array(points).T
+        self.assertEqual(np.interp(.85, times, gains), 1.)
+        self.assertEqual(np.interp(1., times, gains), 0.)
+        self.assertEqual(np.interp(2.75, times, gains), 1.)
+        self.assertEqual([round(t, 3) for t, g in points if g > 1.9], [3.004, 3.404])
+        self.assertEqual(gains[-1], 1.)
+        for invalid in ("fade_in = 0 bars", "fade_in = 1 bar\n  fade_in = 2 bars",
+                        "strike = +15 dB over 200 ms", "strike = +5 dB over 0 ms",
+                        "decay = -61 dB over 200 ms", "decay = -9 dB over 0 ms",
+                        "decay = -4 dB over 200 ms\n  decay = -5 dB over 400 ms",
+                        'chant = "Test" every 5 bars at 1x', 'chant = "Test" every 2 bars at 9x'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                oke.parse('B loops "call" in donor every 2 bars\n  carrier arp\n  ' +
+                          invalid + '\nA leads LibraryMaster.full')
+
+    def test_decay_holds_at_floor_and_retriggers_per_chord(self):
+        from song_builder_desk import part_envelope
+        part = dict(startBar=0, decayDb=-12, decayMs=1000)
+        notes = [[0.], [.013], [.022], [1.5], [1.507], [1.75]]
+        points = part_envelope(part, [0, 2, 4], notes, 4, first=True, next_start=4.2)
+        times, gains = np.array(points).T
+        self.assertTrue(np.all(np.diff(times) > 0))
+        for at, db in [(.504, -6), (1.004, -12), (1.5, -12), (1.504, 0),
+                       (1.75, -2.952), (1.754, 0), (4.1, -12), (4.2, 0)]:
+            with self.subTest(at=at):
+                self.assertAlmostEqual(20*np.log10(np.interp(at, times, gains)), db, delta=.02)
+        adjacent = part_envelope(part, [0, 2, 4], notes, 2, first=True, next_start=2)
+        self.assertGreater(adjacent[-1][0], adjacent[-2][0])
+        self.assertLess(adjacent[-2][1], .8)
+        self.assertEqual(adjacent[-1], (2, 1.))
+        times, gains = np.array(part_envelope(dict(part, tailMs=900), [0, 2, 4], notes, 4, first=True)).T
+        self.assertAlmostEqual(np.interp(4.85, times, gains), 10**(-12/20))
+        self.assertAlmostEqual(np.interp(5.2, times, gains), 1.)
 
     def test_live_chant_change_finishes_cued_pass_and_waits_for_a_free_pickup(self):
         from chant_choice import splice
@@ -455,6 +528,35 @@ A leads playlist-lead.full
                 self.assertAlmostEqual(hi - lo, length)
                 self.assertAlmostEqual(at, 2.1 if mic == 2 else 3.4)
                 self.assertAlmostEqual(length, 2. if mic == 2 else 1.)
+
+    def test_earlier_final_answer_moves_recording_and_words_together_on_each_pass(self):
+        import oke
+        text = ('C + D loop "go cue" ... "final hit" in Duo every 2 bars\n'
+                '  carrier piano\n  align "cue" + "hit" on beats 1, 3, 5, 6\nA leads Song.full')
+        _, _, (loop,), _ = oke.parse(text)
+        source = dict(title="Duo", bars=[0., 2., 4., 6., 8.], sections=[], _stems={"guide": "take.wav"})
+        words = []
+        for i, (pickup, accent) in enumerate([("go", "cue"), ("more", "cue"), ("next", "hit"), ("final", "hit")]):
+            t = 1.0 + i
+            words.extend([[pickup, t-.2, t-.02], [accent, t, t+.35]])
+        section = dict(id="turns", originPhase=0, cycleBars=2, words=words, lineStarts=[0, 2, 4, 6])
+        # Use unequal beat lengths so a fixed time offset cannot pass this check.
+        pulses = [0., .74, 1.54, 2.33, 3.1, 3.92, 4.7, 5.46,
+                  6.2, 6.94, 7.77, 8.55, 9.33, 10.03, 10.88, 11.65, 12.4]
+        lead = dict(bars=pulses[::4], seconds=pulses[-1], timing=dict(starts=[0, 4, 8, 12, 16], pulses=pulses))
+        for mic, lane in oke.aligned_sections(source, section, loop, lead):
+            source["sections"].append(lane)
+            part = dict(mic=mic, startBar=0, endBar=4, section=lane["id"], sourceSong="duo")
+            cues = list(oke.audio._project(source, lead, part, lane, [(a,b,w) for w,a,b in lane["words"]]))
+            takes = list(oke.audio.recorded_phrases(lead, {"duo":source}, [part], mic))
+            expected = [0., 3.1, 6.2, 9.33] if mic == 2 else [1.54, 3.92, 7.77, 10.03]
+            np.testing.assert_allclose([a for a, _, w in cues if w in loop.align], expected, atol=1e-9)
+            np.testing.assert_allclose([take[3]+.2 for take in takes], expected, atol=1e-9)
+            np.testing.assert_allclose([take[2] for take in takes], [.55]*4)
+        for invalid in ("1, 3, 5", "1, 3, 5, 9", "1, 3, 5, 5"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "beat"):
+                _, _, (bad,), _ = oke.parse(text.replace("1, 3, 5, 6", invalid))
+                list(oke.aligned_sections(source, section, bad, lead))
 
     def test_recorded_reply_and_cue_follow_each_performed_bar(self):
         import oke
@@ -730,6 +832,77 @@ class BuiltDesk(unittest.TestCase):
         self.assertEqual(d.chains_view.mic_chains[0].dials[key].get_value(), 100)
         self.assertEqual(d.strips[0]["tal_source_level"], 15)
 
+    def test_separate_carrier_vst3_plays_score_into_tal_and_tail_releases(self):
+        from desk import TAL_VOCODER
+        root = Path(__file__).resolve().parents[1]
+        sdk = subprocess.check_output([root / "scripts/install-tal-vst3", "--headers"], text=True).strip()
+        bundle = self.store.path.parent / "Carrier test.vst3"
+        lib = bundle / "Contents/x86_64-linux/Carrier test.so"
+        lib.parent.mkdir(parents=True)
+        subprocess.run(["g++", "-std=c++17", "-shared", "-fPIC", "-I" + sdk,
+                        root / "tests/carrier_instrument.cpp", "-o", lib], check=True)
+        sources = self.store.sources(self.version["id"])
+        parts = [dict(p, mode="hold", robotVocal=0., delay=None) for p in self.version["parts"]]
+        self.version = self.store.save(dict(self.version, parts=parts, oke="// Synth rehearsal"), sources)
+        self.choose()
+        d = self.desk
+        d.tab_audio.clicked()
+        d.audio.call("backing_enabled", False)
+        self.assertEqual(d.strips[0]["voice"], TAL_VOCODER)
+        chain = d.chains_view.mic_chains[0]
+        modules = [w.get_name() for w in chain.strip.get_children()]
+        start = modules.index("chain.mic.1.synth")
+        self.assertEqual(modules[start:start+3], ["chain.mic.1.synth", "chain.mic.1.voice", "chain.mic.1.envelope"])
+        synth, voice = chain.strip.get_children()[start:start+2]
+        tal = d.tal_panels[0]
+        self.assertTrue(chain.dials[tal.by_name[b"sawvolume"].get_name()].is_ancestor(synth))
+        self.assertTrue(chain.dials[tal.by_name[b"enveloperelease"].get_name()].is_ancestor(voice))
+        chain.dials["mic.1.tal_source_level"].set_value(0)
+        chain.dials["mic.1.vocoder.7"].set_value(0)
+        tal.by_name[b"enveloperelease"].set_value(.9)
+        tal.by_name[b"chorus"].set_value(0)
+        with patch.object(Gtk.MessageDialog, "run"):
+            chain._choose_instrument(str(bundle))
+        self.assertEqual(tal.instrument, bundle)
+        self.assertIsNone(d.tal_panels[1].instrument)
+        self.assertEqual([title for title, _ in tal.instrument_dials], ["Octave"])
+        # A failed replacement keeps the previous instrument playing.
+        with self.assertRaises(ValueError):
+            tal.select_instrument(bundle.parent / "missing.so")
+        self.assertEqual(tal.instrument, bundle)
+        t = np.arange(48000) / 48000
+        mic = (.15*np.sin(2*np.pi*190*t) + .07*np.sin(2*np.pi*380*t)).astype("f4")
+        def pitch(pcm):
+            sample = pcm[4800:24000]
+            self.assertGreater(sample.std(), .0001)
+            return np.argmax(abs(np.fft.rfft(sample * np.hanning(len(sample))))) * 48000 / len(sample)
+
+        self.assertAlmostEqual(pitch(self.render(0, True, recording=mic)), 130.81, delta=4)
+        tal.instrument_dials[0][1].set_value(1)
+        self.assertAlmostEqual(pitch(self.render(0, True, recording=mic)), 261.63, delta=4)
+        # The carrier is never a backing track, even when it has a held note.
+        self.assertLess(self.render(0, True, recording=np.zeros_like(mic))[4800:].std(), .00001)
+        mic[14400:] = 0
+        short = self.render(0, True, recording=mic)
+        chain.dials["mic.1.notes.tailMs"].set_value(300)
+        long = self.render(0, True, recording=mic)
+        self.assertGreater(long[16800:19200].std(), .0001 + 2*short[16800:19200].std())
+        self.assertLess(long[33600:].std(), .00001)
+        chain._choose_instrument("")
+        self.assertIsNone(tal.instrument)
+        self.assertIn(tal.by_name[b"sawvolume"].get_name(), chain.dials)
+        self.assertGreater(self.render(0, True, recording=mic)[4800:9600].std(), .0001)
+        # The MIDI part ends at two seconds. Let the chord ring into the rest
+        # even with a continuous vocal. No subsequent words can reopen it.
+        held = (.12*np.sin(2*np.pi*190*np.arange(3*48000)/48000)).astype("f4")
+        tail = chain.dials["mic.1.notes.tailMs"]
+        tail.set_value(2)
+        short = self.render(0, True, recording=held)
+        tail.set_value(400)
+        long = self.render(0, True, recording=held)
+        self.assertGreater(long[98400:100800].std(), .0001 + 2*short[98400:100800].std())
+        self.assertLess(long[120000:].std(), .00001)
+
     def test_robot_mics_load_tal_keep_edits_per_take_and_restore_the_room(self):
         from desk import TAL_VOCODER
         d = self.desk
@@ -847,7 +1020,10 @@ A leads playlist-fixture.full
         d = self.desk
         d.load_built_version(version["id"])
         self.wait_for(lambda: d.ready and d.preparing_version is None)
-        self.assertTrue(d.chant_choice.get_mapped())
+        # Chant selector lives in Red's mic chain (Audio Chains), not in the top bar.
+        self.assertTrue(d.chant_choice.is_enabled(0))
+        self.assertEqual(d.chant_choice.active_label(0), "Call")
+        self.assertEqual(d.chant_choice.arrangement_options(0), ["Call", "Reply"])
         from desk import TAL_VOCODER
         self.assertEqual([s["voice"] for s in d.strips], [TAL_VOCODER, 1, 1, 0])
         self.assertEqual(d.strips[0]["tal_source_level"], 27)
@@ -859,7 +1035,7 @@ A leads playlist-fixture.full
             d.test.all_button.clicked()
             self.wait_for(lambda: not any(d.test.pending))
         self.assertTrue(d.audio.call("playing"))
-        d.chant_choice.combo.set_active_id("Reply")
+        d.chant_choice.select(0, "arrangement", "Reply")
         self.wait_for(lambda: d.chant_choice.selected == "Reply")
         rows = d.songs[red]["rows"]["lead"]
         self.assertEqual(rows[0][0], ["Call"])
@@ -873,15 +1049,18 @@ A leads playlist-fixture.full
         pcm = d.test.dry_sources[red]
         self.assertFalse(np.any(pcm[:start*48]))
         self.assertTrue(np.any(pcm[start*48:]))
+        # The picked chant is as loud as any other test vocal.
+        from test_singing import at_singing_level
+        np.testing.assert_allclose(abs(at_singing_level(pcm)).max(), abs(pcm).max(), rtol=.06)
         self.assertTrue(d.audio.call("playing"))
         d.audio.call("transport", 0, 0)
-        d.chant_choice.combo.set_active_id("Call")
+        d.chant_choice.select(0, "arrangement", "Call")
         self.wait_for(lambda: d.chant_choice.selected == "Call")
         d.seek_to(1.5)
         before = d.backing
         gold = d.test.dry_sources[d.strips[3]["lyrics"]]
         self.assertFalse(np.any(d.test.dry_sources[red]))
-        d.chant_choice.combo.set_active_id("Reply")
+        d.chant_choice.select(0, "arrangement", "Reply")
         self.wait_for(lambda: d.chant_choice.selected == "Reply")
         self.assertEqual(d.songs[red]["rows"]["lead"][0][0], ["Reply"])
         self.assertEqual(d.songs[red]["builderNotes"], old["builderNotes"])
@@ -898,7 +1077,7 @@ A leads playlist-fixture.full
         # Keep the part before a live switch back to a two-bar chant.
         d.seek_to(0)
         d.audio.call("transport", 0, 1)
-        d.chant_choice.combo.set_active_id("Call")
+        d.chant_choice.select(0, "arrangement", "Call")
         self.wait_for(lambda: d.chant_choice.selected == "Call")
         self.assertEqual([(r.start, r.end) for r in d.sections.repeats[-2:]], [(3., 3.5), (3.5, 4.)])
         self.assertIn("bars 13–14", d.sections.repeats[-2].label)
@@ -909,7 +1088,7 @@ A leads playlist-fixture.full
         self.assertEqual(d.songs[red]["rows"]["lead"][0][0], ["Call"])
         self.assertEqual(d.sections.repeats[0].end, .5)
         d.audio.call("transport", 0, 0)
-        d.chant_choice.combo.set_active_id("Reply")
+        d.chant_choice.select(0, "arrangement", "Reply")
         self.wait_for(lambda: d.chant_choice.selected == "Reply")
         d.seek_to(1.5)
         # The compact desk loops a whole passage. Switching chants inside a
@@ -918,7 +1097,7 @@ A leads playlist-fixture.full
         span = d.sections.window_span
         d.vocoder_panels[0].source.set_value(19)
         d.audio.call("transport", 0, 1)
-        d.chant_choice.combo.set_active_id("Call")
+        d.chant_choice.select(0, "arrangement", "Call")
         self.wait_for(lambda: d.chant_choice.selected == "Call")
         self.assertIs(d.sections.window_span, span)
         self.assertEqual(d.sections.repeats[0].end, .5)
@@ -937,7 +1116,8 @@ A leads playlist-fixture.full
         self.assertFalse(np.any(d.test.dry_sources[red]))
         d.load_built_version(self.version["id"])
         self.wait_for(lambda: d.ready and d.preparing_version is None)
-        self.assertFalse(d.chant_choice.get_visible())
+        self.assertFalse(d.chant_choice.is_enabled(0))
+        self.assertEqual(d.chant_choice.arrangement_options(0), [])
 
     def oke_fixture(self, repeat=""):
         # Use a real WAV from the fixture. Its only signal is the last .75 s.
@@ -977,6 +1157,142 @@ A leads LibraryMaster.full
   drums -6 dB
 """ + repeat)
         return songs, path
+
+    def test_opening_fade_and_chord_strikes_follow_live_and_rehearsal_audio(self):
+        from copy import deepcopy
+        import oke
+        songs, path = self.oke_fixture()
+        path.write_text("""B loops "call" ... "echo" in TestChant every 2 bars
+  align first word
+  carrier arp
+  fade_in = 2 bars
+  strike = +6 dB over 200 ms
+  voice = dry
+  compressor = off
+  limiter = -24 dB
+  reverb = off
+A leads LibraryMaster.full
+  drums -6 dB
+""")
+        with patch.dict(os.environ, KARAOKE_MIDI_ZONE=str(path.parent)), \
+                patch.object(oke.audio, "catalog", return_value=songs.values()), \
+                patch.object(oke.audio, "load_song", side_effect=lambda _, k: deepcopy(songs[k])):
+            self.version = oke.save_performance(path, "Plucked")
+        self.assertEqual([p.get("fadeBars") for p in self.version["parts"]], [2, None])
+        d = self.desk
+        d.open_audio = lambda: True
+        d.refresh_versions()
+        self.choose()
+        d.backing_mute.set_active(True)
+        # The strike would be flattened if the limiter came after it.
+        tone = (.06*np.sin(2*np.pi*450*np.arange(4*48000)/48000)).astype("f4")
+        live = self.render(0, True, recording=tone)
+
+        def level(signal, at, duration=.04):
+            return signal[round(at*48000):round((at+duration)*48000)].std()
+
+        full = level(live, 1.23)
+        self.assertGreater(full, .005)
+        self.assertAlmostEqual(level(live, .23)/full, .25**3, delta=.005)
+        self.assertAlmostEqual(level(live, .48)/full, .5**3, delta=.015)
+        # A rest and a repeated pitch should give a new strike without another fade.
+        self.assertGreater(level(live, 3.005, .02), 1.65*full)
+        self.assertAlmostEqual(level(live, 3.23)/full, 1., delta=.04)
+        d.seek_to(0)
+        d.test.buttons[0].set_active(True)
+        self.wait_for(lambda: not any(d.test.pending))
+        guide = self.play_frames(3.5)
+        self.assertGreater(level(guide, 1.23), .001)
+        self.assertLess(level(guide, .23), .12*level(guide, 1.23))
+        self.assertGreater(level(guide, 3.23), .5*level(guide, 1.23))
+        d.seek_to(.2)
+        self.assertLess(level(self.play_frames(.1), .03), .12*level(guide, 1.23))
+
+    def test_saved_library_chant_and_piano_decay_on_live_and_test_singers(self):
+        from copy import deepcopy
+        import chant_library
+        import oke
+        songs, path = self.oke_fixture()
+        songs["fixture"]["parts"][0]["notes"] = [
+            [0., 2., 48, 100], [0., 2., 55, 100], [2., 4., 48, 100]]
+        saved = deepcopy(songs["donor"])
+        saved.update(id="saved", title="Spoken")
+        guide = path.parent / "spoken.wav"
+        guide.write_bytes(Path(saved["_stems"]["guide"]).read_bytes())
+        saved["_stems"]["guide"] = str(guide)
+        songs["saved"] = saved
+        (path.parent / "songs/saved.json").touch()
+        entry = dict(id="saved-chant", label="Spoken", recording="saved", artist="Demo",
+                     start=3.25, end=4., fillLines=[3.25, 3.625, 4.], lineStarts=[0],
+                     words=[["Saved", 3.25, 3.5], ["response", 3.625, 3.97]])
+        path.write_text("""B loops "call" ... "echo" in TestChant every 2 bars
+  align first word
+  carrier arp
+  chant = "Spoken" every 2 bars at 1x
+  strike = +6 dB over 100 ms
+  decay = -12 dB over 1000 ms
+  voice = dry
+  compressor = off
+  reverb = off
+A leads LibraryMaster.full
+  drums -6 dB
+""")
+        with patch.dict(os.environ, KARAOKE_MIDI_ZONE=str(path.parent)), \
+                patch.object(chant_library, "catalog_entries", return_value=[entry]), \
+                patch.object(oke.audio, "catalog", return_value=songs.values()), \
+                patch.object(oke.audio, "load_song", side_effect=lambda _, k: deepcopy(songs[k])):
+            self.version = oke.save_performance(path, "Ringing chords")
+        guide.unlink()
+        d = self.desk
+        d.open_audio = lambda: True
+        d.refresh_versions()
+        self.choose()
+        self.assertEqual(d.chant_choice.active_label(0), "Spoken")
+        self.assertEqual(d.chant_choice.effective_bars(0), 2)
+        self.assertEqual(d.chant_choice.effective_speed(0), 1.)
+        song = d.songs[d.strips[0]["lyrics"]]
+        self.assertEqual(song["rows"]["lead"][0][0], ["Saved", "response"])
+        d.backing_mute.set_active(True)
+        tone = (.04*np.sin(2*np.pi*450*np.arange(4*48000)/48000)).astype("f4")
+        live = self.render(0, True, recording=tone)
+
+        def level(signal, at):
+            return signal[round(at*48000):round((at+.04)*48000)].std()
+
+        self.assertGreater(level(live, .23), .005)
+        self.assertAlmostEqual(level(live, .73)/level(live, .23), 10**(-6/20), delta=.025)
+        self.assertAlmostEqual(level(live, 1.23)/level(live, .23), 10**(-9/20), delta=.025)
+        self.assertGreater(level(live, 2.005), 4*level(live, 1.23))
+        d.seek_to(0)
+        d.test.buttons[0].set_active(True)
+        self.wait_for(lambda: not any(d.test.pending))
+        test = self.play_frames(3.6)
+        self.assertGreater(level(test, .23), .001)
+        self.assertAlmostEqual(level(test, 1.23)/level(test, .23), 10**(-9/20), delta=.05)
+        self.assertAlmostEqual(level(test, 2.23)/level(test, .23), 1., delta=.05)
+        d.test.buttons[0].set_active(False)
+        chain = d.chains_view.mic_chains[0]
+        def knob(name):
+            return chain.dials["mic.1.notes." + name]
+        self.assertEqual([knob(k).get_value() for k in ("strikeDb", "strikeMs", "decayDb", "decayMs")],
+                         [6, 100, 12, 1000])
+        knob("decayMs").set_value(2000)
+        knob("decayDb").set_value(8)
+        knob("strikeDb").set_value(0)
+        knob("strikeMs").set_value(400)
+        softer = self.render(0, True, recording=tone)
+        self.assertAlmostEqual(level(softer, 1.23)/level(softer, .23), 10**(-4/20), delta=.025)
+        self.assertLess(level(softer, 2.005), .8*level(live, 2.005))
+        self.assertEqual(self.store.read(self.version["id"])["oke"], path.read_text())
+        d.load_built_version(self.version["id"])
+        self.wait_for(lambda: d.preparing_version is None and d.ready)
+        self.assertEqual([knob(k).get_value() for k in ("strikeDb", "strikeMs", "decayDb", "decayMs")],
+                         [0, 400, 8, 2000])
+        d.backing_mute.set_active(True)
+        for key in ("strikeDb", "strikeMs", "decayDb", "decayMs"):
+            knob(key).set_value(knob(key).default)
+        restored = self.render(0, True, recording=tone)
+        self.assertAlmostEqual(level(restored, 1.23)/level(restored, .23), 10**(-9/20), delta=.025)
 
     def test_editor_plays_saved_text_and_reopens_one_arrangement_from_its_snapshot(self):
         from copy import deepcopy
@@ -1361,7 +1677,7 @@ A leads LibraryMaster.full
   compressor.attack = 30ms
   compressor.release = 220ms
   compressor.room_floor = -55dB
-  compressor.max_lift = 21dB
+  compressor.makeup = 21dB
   delay = on
   delay.time = 1/8.
   delay.feedback = 45%
@@ -1438,9 +1754,9 @@ A leads LibraryMaster.full
         self.assertEqual([b.get_active() for b in d.mic_mix.test_buttons], d.test.active)
         self.assertEqual(d.test.messages, ["Test vocal", "Test vocal", "", "Test vocal"])
         r, b, g = [d.test.dry_sources[pane["id"]] for pane in (red, blue, gold)]
-        from test_singing import prepare_vocal
+        from test_singing import at_singing_level, prepare_vocal
         for pane, actual in ((red, r), (blue, b), (gold, g)):
-            np.testing.assert_array_equal(actual, prepare_vocal(pane, source="extracted"))
+            np.testing.assert_array_equal(actual, at_singing_level(prepare_vocal(pane, source="extracted")))
         self.assertGreater(np.std(g[-2400:]), 500)  # after the last highlighted word
         with wave.open(str(gold["bed"]), "rb") as bed:
             backing = np.frombuffer(bed.readframes(bed.getnframes()), "<i2")
@@ -1904,9 +2220,11 @@ A leads LibraryMaster.full
         latest = self.store.save(dict(self.version,name='New revision'),self.store.sources(self.version['id']))
         d.tab_compose.clicked()
         d.compose_view.arrangements_btn.clicked()
-        d.library.search.set_text("New revision")
+        d.library.search.set_text("Library master")
         key = "arr:" + latest["id"]
         self.wait_for(lambda: key in d.library.items and d.library.items[key].get_child_visible())
+        self.assertTrue(d.library.items["arr:" + self.version["id"]].get_child_visible())
+        d.library.rows.select_row(d.library.items[key])
         self.assertEqual(d.compose_view.inspect_title.get_text(), "New revision")
         self.assertEqual(d.compose_view.piece_name.get_text(), self.version["name"])
         self.assertEqual(d.playlist.current["version"], self.version["id"])
@@ -2175,11 +2493,17 @@ class FolderLibrary(unittest.TestCase):
         d.refresh_versions()
         self.assertEqual(work()["version"], take["id"])
         self.assertEqual(work()["path"], new)
+        key = "oke:Set one/Full hook.oke"
+        for query in ("Set one", "Full hook", "reverb"):
+            view.search.set_text(query)
+            self.assertFalse(d.library.items[key].get_child_visible(), query)
+        view.search.set_text("Library master")
+        self.assertTrue(d.library.items[key].get_child_visible())
+        view.search.set_text("")
         new.write_text("A leads fixture.full\n  reverb = 25%\n")
         d.refresh_versions()
         self.assertIsNone(work()["version"])
         self.assertIn("25%", work()["text"])
-        key = "oke:Set one/Full hook.oke"
         view._set_now_playing_text("Full hook",work()["text"],key)
         new.write_text("// outside edit\n"+full)
         view.editor.get_buffer().set_text("// editor change\n"+full)

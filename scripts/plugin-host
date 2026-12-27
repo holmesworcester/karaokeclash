@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Start one voice plug-in for the desk, without its window: plugin-host PLUGIN.vst3 RATE.
+set -euo pipefail
+repo=$(dirname "$(dirname "$(realpath "$0")")")
+plugin=$1
+unset DISPLAY WAYLAND_DISPLAY
+if [[ ! -d $plugin/Contents/x86_64-linux ]]; then
+    source "$repo/scripts/plugin-bridge-env"
+    # yabridge leaves its sockets behind when a plug-in stops short. Clear those of processes that are gone.
+    run=${XDG_RUNTIME_DIR:-/tmp}/karaoke-plugins
+    for old in "$run"/[0-9]*; do [[ -d /proc/${old##*/} ]] || rm -rf "$old"; done
+    export YABRIDGE_TEMP_DIR=$run/$$
+    mkdir -p "$YABRIDGE_TEMP_DIR"
+    # yabridge is a Linux plug-in that points at the Windows one. Four mics can make the same one at once.
+    name=$(basename "$plugin" .vst3)
+    module=$(realpath "$plugin")
+    if [[ -d $module ]]; then module=$(find "$module/Contents/x86_64-win" -name '*.vst3' -print -quit); fi
+    plugin=$KARAOKE_BRIDGE/bridged/$name.vst3
+    linux=$plugin/Contents/x86_64-linux/$name.so windows=$plugin/Contents/x86_64-win/$name.vst3
+    mkdir -p "$(dirname "$linux")" "$(dirname "$windows")"
+    cp "$XDG_DATA_HOME/yabridge/libyabridge-chainloader-vst3.so" "$linux.$$"
+    ln -sfn "$module" "$windows.$$"
+    mv -fT "$linux.$$" "$linux"
+    mv -fT "$windows.$$" "$windows"
+fi
+exec "${KARAOKE_PLUGIN_PROCESS_BINARY:-$repo/build/plugin-host}" "$plugin" "${@:2}"

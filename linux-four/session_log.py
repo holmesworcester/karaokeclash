@@ -115,6 +115,7 @@ class SessionLog:
         self.problems = {}
         self.xruns = 0
         self.late = [0] * 4
+        self.takes = 0
         self.state = {}
         self.known = set()
         self.peaks = [0.] * 4
@@ -178,6 +179,9 @@ class SessionLog:
         self.state = scene
         if changed:
             self.write("change", position=round(d.elapsed(), 1), **changed)
+        for folder in d.takes.saved[self.takes:]:
+            self.write("take", folder=str(folder))
+            self.takes += 1
         peaks = [d.audio.call("peak", i) for i in range(4)]
         self.peaks = [max(pair) for pair in zip(self.peaks, peaks)]
         for name, peak in zip(MIC_NAMES, peaks):

@@ -6,9 +6,9 @@
 
 // Control-thread targets. The audio thread alone owns the blend and EQ history.
 struct RubberChordSound {
-    std::atomic<float> wet{1}, treble{1}, detune{0}, drive{0};
-    std::atomic<unsigned> voices{4};
-    std::atomic<bool> preserve{true};
+    Dial<float> wet{1}, treble{1}, detune{0}, drive{0};
+    Dial<unsigned> voices{4};
+    Dial<bool> preserve{true};
 private:
     float mix = -1, high = 1, lowMid = 0, lowSide = 0, heat = 0;
 public:

@@ -390,13 +390,13 @@ class SongLibrary(Playlist):
 
             description = "\n".join(filter(None, (clean_title, clean_artist, record["source"], status, record["notes"])))
             row.get_accessible().set_name(description)
-            row.terms = searchable(description)
+            row.terms = searchable(clean_title)
             row.add(ev)
             self.rows.insert(row, 0)
             self.request_rows[job] = row
             row.show_all()
 
-    def show_catalog(self, songs, loops, midi_available=None, extra=None, versions=None):
+    def show_catalog(self, songs, loops, midi_available=None, extra=None):
         entries = []
         for key in loops:
             song = songs[key]
@@ -409,12 +409,7 @@ class SongLibrary(Playlist):
             families.setdefault(family_key(song), []).append(song)
         for key, options in loops.items():
             row = self.items[key]
-            # Index the already-loaded lyric sheets, including alternate cuts,
-            # once per catalog refresh. Typing never reads a media file.
             editions = families[family_key(songs[key])]
-            words = " ".join(word for song in editions for lines in song.get("rows", {}).values()
-                             for phrase, _ in lines for word in phrase)
-            row.terms += " " + searchable(songs[key]["title"] + " " + words)
             guide = any(song.get("guide") and song["guide"].is_file() for song in editions)
             midi = (midi_available(key) if midi_available is not None else bool(songs[key].get("score")))
             has_sections = any(option.startswith("section/") for option in options)
@@ -423,7 +418,6 @@ class SongLibrary(Playlist):
             request = songs[key].get("importRequest")
             if request:
                 prompt = request["notes"]
-                row.terms += " " + searchable(request["source"] + " " + prompt)
                 row.set_tooltip_text("\n".join(filter(None, (row.get_accessible().get_name(), request["source"], prompt))))
             estimate = songs[key].get("keyDetection", {})
             if "disagreesWith" in estimate:
@@ -431,13 +425,9 @@ class SongLibrary(Playlist):
                 row.set_tooltip_text("\n".join(filter(None, (row.get_tooltip_text(), hint))))
         for key, song in (extra or {}).items():
             row = self.items[key]
-            row.terms += " " + searchable(song.get("words", ""))
             if song.get("arrangement"):
                 self.arrangement_metadata(row, bool(song.get("starred")), song.get("status") or "", song.get("tags") or ())
             self.features(row, *song["available"], recording_bpm(song))
-        if versions:
-            for key, row in self.items.items():
-                row.terms += " " + searchable(" ".join(name for _, name, _ in versions(key)))
         self.align_titles()
         self.rows.invalidate_filter()
         self.sort_results()
@@ -501,11 +491,11 @@ class SongLibrary(Playlist):
 
     def refill(self, entries):
         super().refill(entries)
-        for key, _, artist, _ in entries:
+        for key, title, artist, _ in entries:
             row = self.items[key]
             row.artist = searchable(artist).strip()
-            # Imported song IDs can end in /full. Search the displayed song and artist.
-            row.terms = searchable(row.get_accessible().get_name())
+            # Search only the displayed Song (Originals) or Source (Arrangements).
+            row.terms = searchable(title)
             row.title_label, *details = row.get_child().get_children()
             row.artist_label = details[0] if details else None
             row.title_label.set_width_chars(1)

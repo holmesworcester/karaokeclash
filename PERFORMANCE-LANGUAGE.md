@@ -27,7 +27,7 @@ tags = party, duet, 80s
 
 - `status = star`, `status = approved` and shorthand `star` all mark the arrangement as starred (`★`) in **Arrangements**. Other status names such as `status = draft` or `status = review` are also accepted.
 - `tags = ...` (or repeatable `tag ...` lines) add comma-separated tags.
-- **Arrangements** displays `★` and `Tags` columns, sorts by either column (clicking `★` puts starred arrangements at the top), and matches `star`, `approved`, status names, and tag names in search.
+- In **Arrangements**, click `★` to put starred arrangements first or `Tags` to sort by tag. Search matches only the title in the **Source** column.
 
 ### Skip and loop sections on the desk
 
@@ -100,10 +100,35 @@ B loops "buy it" in technologic-cd4715 every 2 bars
 
 A note activates the bar containing its midpoint and each full bar it spans. The loop repeats from the first downbeat of each run of eligible bars and stops when the run ends. A part with no playable bars fails import.
 
+- `fade_in = 6 bars` brings a loop in gradually on the Linux desk. The fade must fit inside the first run of eligible bars. Later runs start at full level. Seeking into the opening restores the level at that point.
+- `strike = +4 dB over 175 ms` gives each new carrier chord a short accent. Use up to +12 dB over 10 to 5000 ms. Notes struck within 30 ms share one accent.
+- `decay = -13 dB over 2800 ms` fades a held chord by 13 dB over 2.8 seconds. It stays at that level until the next chord starts a fresh attack. Choose a drop of up to 60 dB over 10 to 30000 ms. You can use decay alone or combine it with a strike. These controls shape the live mic and test singer before reverb, so the room keeps ringing and the backing stays at its own level.
+- Use `align "window" + "wall" on beats 1, 3, 5, 6` for unevenly spaced replies. Count beats from 1 at the start of each loop. Give one increasing beat number per line and one matching word per line. In a two-bar loop in 4/4, the last two accents fall on the first two beats of the second bar. Each pickup moves with its accent at the original singing speed.
 - Add `every N bars` to specify the repeat period yourself. For a solo loop with an explicit period, `align downbeat` is the default. The closest source downbeat lines up with each repetition on the backing. A pickup can start before that beat. The guide and highlighted words keep the same offsets in seconds from that beat.
 - `align first word` puts the first word on the beat and fits the phrase as one clip. Add `fit off` on its own indented line to keep the original speed. Use a longer period if the words cannot fit. Existing saved takes keep their timing. When importing an older text with no alignment setting, add `align first word` to retain that entrance.
 - `C + D loop` alternates the source lines, starting with C. For exact accents, `align "window" + "wall" every 2 beats` places one matching word per line on the backing. Only use that override when each line has exactly one named accent and the lines fill the loop at that spacing. When a held word overlaps a reply in a mono guide, the importer estimates the sustained frequencies from the solo vowel and assigns the remainder to the reply. Some bleed can remain. The caller can hold the vowel until their own next pickup. If necessary the importer shortens its middle while retaining the recorded release.
+- `#2` after a quote takes the second match, as in `B loops "watch me" #2 ... "crank dat" in CrankThat every 2 beats`.
 - MIDI supplies the notes for robot parts. The desk disables pitch correction on those mics. Omit the blend setting on a new loop to get the default robot sound. The existing `robot 0% vocal` and `wet = 100%` forms use this same default. A written dry blend such as `robot 25% vocal` uses the built-in vocoder at 75% wet. Explicit Song Builder voice presets also keep their selected engine.
+
+#### Put words on a riff
+
+`fit` guesses which syllable goes with which note. Use `place` to say it yourself.
+
+```oke
+B loops "yuuu" #3 + "crank dat soulja boy" #2 in CrankThat every 2 beats
+  carrier = horns
+  place = "yuuu crank dat soul-ja boy"
+```
+
+The words go on the carrier's attacks in order, one each. These horns play six notes every two beats, so "Soulja" takes two.
+
+- A hyphen splits a word over several attacks. The desk listens for each syllable near its even share of the word.
+- A dot skips an attack, as in `place = "yuuu . dat"`.
+- A word you leave out falls between its neighbours.
+- `+` joins quotes from one recording into one pass. Each can have its own `#N`.
+- The syllables must use up the attacks. If they don't, the error lists the attacks that come back on every pass, in sixteenths.
+
+`place` needs one singer and a period such as `every 2 beats`. It takes the place of `fit`, `shift`, `warp`, `articulation` and `align`.
 
 ### Sing the parts of one recording
 
@@ -122,8 +147,52 @@ B sings DoinItRight.robot
 | `B sings Title.nate` | Red sings another part in a natural voice, on the same clock. |
 | `A leads Title.pink + Title.nate` | Blue shows both singers in one window, each in their own color. The other mics stay free. |
 | `sound = "doin-it-right"` | The mic goes through a vocoder that plays the part's own notes. |
+| `carrier = "synth pad"` | The vocoder plays that backing track in place of the part's own notes. |
+| `B + C sing Title.robot` | Two or three singers share one part, each in their own window. |
+| `split = lines` | They take turns, one lyric line each. The default is `split = unison`. |
+| `elide = 75%` | How long the vocoder's notes ring into the rests after them. At `0%` each is a short hit, at `100%` it holds to the next one. |
 
 Each `sings` line takes a second window for its singer. Join parts with `+` to keep a duet in one window, for one person or two people sharing a mic. Lines they sing together appear once, in the first singer's color. **Test vocal** plays both of them, and **Autoharmony** follows whoever has a harmony at that moment.
+
+To share one part between singers, name their mics together.
+
+```oke
+A leads DoinItRight.lead
+B + C sing DoinItRight.robot
+  sound = "doin-it-right"
+  split = lines
+  C.volume = 80%
+```
+
+With `split = lines`, B takes the first line, C the next, and so on. Each window shows only that singer's lines, and each **Test vocal** sings only those lines. With `split = unison` both have the whole part. Settings go to every singer, and `B.` or `C.` changes one of them. Cues count through all the singers' words together.
+
+Singers can trade lines in the verses and join up in the hooks. Write `split` under a bar.
+
+```oke
+B + C sing DoinItRight.robot
+  sound = "doin-it-right"
+  split = lines
+  at bar 17
+    split = unison
+  at bar 33
+    split = lines
+```
+
+A line belongs to the bar where its middle falls, so a pickup goes with the line it opens. Each passage of `split = lines` starts again with B.
+
+A vocoder can play something other than the part. Name a track of the backing by its display name, or a chart by its role, and join several with `+`. The part can be one with no notes of its own.
+
+```oke
+A leads Title.lead
+B sings Title.choir
+  carrier = "synth pad"
+  at bar 33
+    carrier = "synth pad" + bass
+```
+
+A chord holds until the track plays its next one, so words can ring over short stabs. If the track is silent through a passage the singer has, the import fails and names the bar. Change the carrier at that bar, or name a second track. A carrier can change at a bar but not on a word. Without a written `sound` or `voice` the mic uses the desk's default vocoder.
+
+Some sounds, such as `"doin-it-right"`, hold a chord until the next one even where the part has rests. Write `elide` when a riff should stay choppy. It works on the part's own notes and on a carrier, and `elide at bar 33 = 100%` changes it from there. The rests are silent, so add a little `reverb` if they sound too bare.
 
 Every part comes from the recording A leads. To borrow words from a different song, write a loop. A mic that sings a natural part is reserved for the whole song. `lead` is the main singer and `harmony` is the harmony that follows them, unless the recording has a part with that exact name. Use a unique playlist title or the full `playlist-…` ID.
 
@@ -212,38 +281,193 @@ C + D sing "to the window" ... in GetLow
 
 A named sound with `voice = tal` starts the plug-in from its factory patch. An individual `tal.ess` or EQ change adjusts just that control. TAL's return and source are independent sends. Use `tal.source = 0%` for a completely vocoded voice. The older `wet = 75%` still chooses the built-in blend. A scored voice needs carrier notes. A named singer such as `B sings Title.robot` can supply that part's own notes.
 
+### Shape the instrument while playing
+
+Open **Audio chains** and find a mic playing a scored loop. **TAL Synth** plays its notes, **TAL Vocoder** shapes that sound with the singer, and **Hit & decay** sets how the combined sound fades before reverb. Each panel folds separately. The panels stay together when you move the voice.
+
+| Knob | What to listen for |
+| --- | --- |
+| Hit | Boost at each new chord. Turn it down to Off to hear the unaccented notes. |
+| Hit time | How long the extra punch lasts. |
+| Decay | How far the chord fades while a vowel continues. Turn clockwise for a deeper fade. |
+| Fade time | How long the fade takes. The next chord starts a fresh attack. |
+| Tail | How long TAL takes to close when the singer pauses or a chord ends. To let the last chord ring into a rest, try 400 ms with TAL Vocoder’s Rel knob at 90%. Rel controls how long the vocal bands ring. |
+
+The graph shows one held chord over a bar. Drag a dial vertically, hold Shift for finer changes, or double-click to restore its written value. Changes in **Hit & decay** stay with that mic and version. The desk leaves the `.oke` text intact. Use `strike` and `decay` in the file to share these settings with another desk.
+
+To use an external instrument, click **TAL Synth ▾**. Pick a locally installed Linux x86-64 VST3 instrument or open a trusted `.vst3` bundle or its `.so` module. The desk sends MIDI notes to the instrument, routes its mono or stereo output into TAL and sends the mic to TAL’s sidechain. The host supports instruments with a MIDI input and no audio inputs. It displays the plug-in's exposed controls as normalized knobs. Select **TAL Synth** again to return to the built-in oscillators. Each mic keeps its instrument selection for this session. Opening an arrangement never loads third-party code from a path in the file.
+
+#### Put an effect on a word
+
+Use `on` to hold settings only while certain words are sung. Everything else in the line stays as it was.
+
+```oke
+A leads Title.full
+  on "mind" #2
+    delay.time = 1/8.
+    delay.feedback = 45%
+    delay.mix = 40%
+  on "line", "time" #2, "okay"
+    sound = Throw
+  on every "lights"
+    reverb = 45%
+  on "never told" ... "told ya"
+    pitch.shift = -5st
+```
+
+| Line | Result |
+| --- | --- |
+| `on "mind"` | The first time this part sings "mind". Quote several words to match a phrase. |
+| `on "mind" #2` | The second time. |
+| `on "line", "time" #2` | Each of these, with one set of settings. |
+| `on every "lights"` | Every time. `every` covers the whole list, so leave out the numbers. In a loop it includes each pass. |
+| `on "never told" ... "told ya"` | From one phrase through the end of the next match of the other. |
+
+An echo or reverb on a word is a throw. Only those words feed it, and the tail rings on over the dry singing that follows. Each thrown echo keeps its own time and feedback until it dies away. Seeking, stopping, looping back and changing songs cut the tail. Writing any `delay` setting switches the echo on for that word, and any `pitch` setting switches on `voice = pitch`.
+
+A live singer is never exactly on the recording. The effect starts halfway into the gap before the word, at most half a beat early. It ends halfway into the gap after it, at most one beat late.
+
+At the end of the word each setting goes back to whatever is in force by then, including an `at` cue or a dial you moved in the meantime. The dials don't move during a word. If two `on` blocks cover the same word, the one written later in the file wins for each setting they share. When several singers share a part or a loop, `#2` counts through all their words, and the effect lands on the mic that sings them. People who share one mic, as in `A leads Title.anna + Title.ben`, are matched one at a time, so a phrase is found even while somebody else holds a word over it.
+
+Use `->` to move a setting while the words are sung. It starts at the first value when the effect opens and reaches the second when it ends.
+
+```oke
+A leads Title.full
+  on "told" #8, "told" #11
+    filter.high = 3.4kHz -> 700Hz
+    filter.resonance = 24dB
+  on "never over"
+    volume = 100% -> 20%
+```
+
+Cutoffs move evenly in octaves and other settings evenly in their own unit. `->` works with `filter.low`, `filter.high`, `filter.resonance`, `filter.presence`, `drive`, `double`, `flange`, `pan` and `volume`, and only under `on`.
+
+Use `delay.hold` to loop a word until another one. It repeats at the same level and brightness each time, and stops where this mic next starts to sing the word you name.
+
+```oke
+B sings Title.verse
+  on "time", "time" #2
+    delay.time = 1/8
+    delay.mix = 56%
+    delay.hold = until "we"
+```
+
+`delay.mix` sets how loud the repeats are. `delay.feedback` has no effect on a held word. If an echo of the same length is already running on the mic, the words still in it stay in the loop. Nothing sung after the held word gets in. Stopping, seeking or changing the song ends the loop.
+
+Any mic setting can go under `on`, with three limits:
+
+- A Voice Changer character can't change on one word.
+- A carrier voice such as `vocoder` needs notes, so it works on a `sings` or `loops` part and not on A. If a `sings` part uses one only under `on`, the singer has a natural voice everywhere else.
+- Use bar cues on an interchangeable chant.
+
+#### Filter, drive, double, flange and space
+
+These shape the voice itself and where it sits. Each is off until you write it.
+
+```oke
+A leads Title.full
+  double = 45%
+  on every "I need you right now"
+    filter.low = 300Hz
+    filter.high = 4kHz
+    filter.presence = 8dB
+    drive = 6dB
+    delay.time = 1/4
+    delay.tone = 2kHz
+```
+
+- **Filter:** `filter.low` takes away everything below a frequency and `filter.high` everything above one, both at 24 dB an octave. `filter.presence` lifts the voice around 2.5 kHz. `filter.resonance` makes the voice ring at the high cut. It needs `filter.high`. The rest of the voice steps back as the ring grows, by 14 dB at `24dB`, so the peak stays within about 3 dB of the dry one.
+- **Drive** breaks up the voice, loud words more than soft ones. It follows how loud the mic has been over the last seconds, so a quiet mic breaks up like a loud one.
+- **Double** puts a copy of the voice on each side, about 15 ms late and 8 cents flat on the left, 25 ms late and 8 cents sharp on the right. The voice in the middle steps back as the copies grow, so the loudness stays the same. At `45%` the sides sit about 7 dB under the middle. At `100%` only the two copies are left, like two takes panned hard left and right. It works on any voice, including `voice = pitch`.
+- **Flange** sweeps through the voice once a bar and is widest on the recording's bar lines, also with `tempo = original`. The percentage is its depth. `flange.time = 1ms` makes it stand still at that delay. Below zero, as in `flange = -40%`, the copy is upside down, which moves the dips.
+- **Echo:** `delay.tone` takes the highs out of what you hear of an echo and `delay.low_cut` the lows, both at 12 dB an octave. Every repeat has the same tone. `delay.pan` puts the echo to one side while the voice stays where it is.
+
+- **Reverb:** `reverb.time = 3.5s` moves the voice from the short room to a wide hall that rings that long. `reverb` stays the amount. From 1.5 seconds up it is as loud as in the short room, and a shorter hall is quieter. The highs die away first.
+- **Pan:** `pan = -40%` moves a mic to the left, with its echo and reverb.
+
+The voice goes through the filter, drive and double, then the compressor and limiter, the flange, the echo, the reverb and the pan. An echo repeats the word with everything that was on it.
+
 #### Mic setting reference
 
 Use the same names under a sound, a part or a cue. A space before a unit is optional. Switches accept `on` and `off`. The importer checks the desk's ranges and reports errors by line.
 
 | Control | Settings and examples |
 | --- | --- |
-| Output | `volume = -3dB` or `volume = 80%` (0–200%), `mute = on`, `reverb = 20%` (0–65% or `off`), `width = 90%`, `lead = 70%`, `hold_notes = on` |
+| Output | `volume = -3dB` or `volume = 80%` (0–200%), `mute = on`, `pan = -40%` (-100% is left), `reverb = 20%` (0–65% or `off`), `reverb.time = 3.5s` (up to 5s, or `off` for the short room), `width = 90%`, `lead = 70%`, `hold_notes = on` |
 | Voice | `voice = dry`, `autotune`, `autoharmony`, `vocoder`, `hold`, `tal`, `pitch`, `chord` (Rubber Band), `chord.tunelet` or `chord.chorale`. Also accepts a desk preset ID or a quoted Voice Changer name. |
 | Tuning | `engine = tunelet` or `rubberband`, `retune = 40ms`, `harmony_level = -4dB`, `harmony_pan = -30%`, `harmony_width = 60%`. `autoharmony = off` keeps tuning. `autotune = off` selects dry. |
-| Pitch shift | `pitch.shift = -3st`, `pitch.wet = 70%`, `pitch.formants = on` |
+| Pitch shift | `pitch.shift = -3st`, `pitch.wet = 70%`, `pitch.formants = on`. The shifted voice comes out about 12 ms after the singer, or 22 ms when it is more than four semitones down. With `pitch.wet` below 100% the dry voice waits for it, so the two sound together. |
 | Chord Tune | `chord.sound = "Warm choir"`, `chord.wet = 90%`, `chord.voices = 3`, `chord.tone = +2dB`, `chord.detune = 5ct`, `chord.drive = 4dB`, `chord.formants = on` |
 | Classic vocoder | `vocoder.preset = "Tight speech"`, `vocoder.wet = 90%`, `vocoder.consonants = 60%`, `vocoder.attack = 5ms`, `vocoder.release = 40ms`, `vocoder.formant = -2st`, `vocoder.harmonics = 50%`, `vocoder.glide = 20ms` |
 | TAL levels | `tal.wet`, `tal.source`, `tal.output`, `tal.mod`, `tal.carrier`, `tal.ess`, `tal.release`, `tal.harmonics`, `tal.chorus`, `tal.compand`, `tal.pulse`, `tal.saw`, `tal.noise`, `tal.sub`, `tal.sub_octave`, `tal.portamento` and `tal.unknown` take percentages. |
 | TAL tone | `tal.eq[1]` through `tal.eq[11]`, `tal.pulse_fine`, `tal.saw_fine` and `tal.tune` take −1 to +1. `tal.pulse_tune` and `tal.saw_tune` take −12st to +12st or a raw percentage. |
 | TAL switches | `tal.voices = mono` or `poly`, `tal.sync = on`, `tal.bypass = off`, `tal.transpose = -1`, `0`, `+1` or `+2` octaves |
-| Dynamics | `gate = -60dB`, `limiter = -3dB` (both accept `off`), `compressor = on`, `compressor.threshold = -14dB`, `compressor.ratio = 4:1`, `compressor.attack = 8ms`, `compressor.release = 100ms`, `compressor.max_lift = 12dB`, `compressor.room_floor = -66dB` |
+| Plug-in | `plugin = "Test Voice"` with `voice = plugin`, then the plug-in's own controls, such as `plugin.lpc_order = 60%`. `plugin.source = 20%` adds the dry mic. See [Sing through a plug-in](#sing-through-a-plug-in). |
+| Filter | `filter.low = 300Hz`, `filter.high = 4kHz` (20Hz–20kHz or `off`), `filter.resonance = 24dB` (0–24dB), `filter.presence = 8dB` (0–12dB) |
+| Drive, double, flange | `drive = 6dB` (0–24dB), `double = 45%`, `flange = 50%` (-100–100%), `flange.time = 1ms` (0–5ms). All accept `off`. |
+| Dynamics | `gate = -60dB`, `limiter = -3dB` (both accept `off`), `compressor = on`, `compressor.threshold = -14dB`, `compressor.ratio = 4:1`, `compressor.attack = 8ms`, `compressor.release = 100ms`, `compressor.makeup = 12dB`, `compressor.room_floor = -66dB` |
 | Pulse | `pulse = on`, `pulse.depth = 80%`, `pulse.length = 50%`, `pulse.blend = 90%`, `pulse.tone = 45%`, `pulse.echo = 60%` |
+| One word | `on "mind" #2` holds the settings under it [while those words are sung](#put-an-effect-on-a-word). |
+| Delay | `delay = on`, `delay.feedback = 30%`, `delay.mix = 20%`, `delay.low_cut = 1kHz`, `delay.tone = 2kHz` (or `off`), `delay.pan = 80%` (-100% is left), `delay.hold = until "word"` under `on`, `delay.time = 1/8`. Time accepts `1/32`, `1/16`, `1/8`, `1/8.`, `1/4`, `1/2`, `1/8t`, `1/16.`, `1/4t`, `1/4.`, `1/2.` and `1/1`, in that order on the dial. A dot makes a note half as long again and `t` is a triplet. An echo longer than four seconds plays at half its length. |
 | Delay | `delay = on`, `delay.feedback = 30%`, `delay.mix = 20%`, `delay.time = 1/8`. Time accepts `1/32`, `1/16`, `1/8`, `1/8.`, `1/4` and `1/2`. |
+| Echo tone | `delay.pingpong = on` bounces repeats left and right. `delay.highpass = 300Hz` and `delay.lowpass = 2200Hz` thin and darken them. |
+| Voice filter | `highpass = 180Hz`, `lowpass = 600Hz`, 24 dB per octave, `off` to clear. Cutoffs glide, so steps written at successive bars sound like a sweep. |
+| Fixed notes | `tune.notes = G` or `tune.notes = G D`. With `voice = autotune`, the voice lands only on these notes instead of the song's key. |
 
-Solo, test inputs, hardware routing and calibration remain local to the desk. Ramps, custom live sliders and recording knob movements remain outside the current importer.
+The voice filter, echo tone and fixed notes have no dial on the desk. They last while the arrangement is loaded. They can't change on one word: under `on "word"`, use `filter.low`, `filter.high`, `delay.low_cut`, `delay.tone` and `delay.pan` instead. Fade a voice by writing `volume` at successive bars. See [Baby again..](examples/originals/fred-again-baby-again.oke).
+
+Solo, test inputs, hardware routing, calibration and each mic’s automatic level remain local to the desk. Ramps between cues, custom live sliders and recording knob movements remain outside the current importer.
+
+### Sing through a plug-in
+
+Any VST3 effect on the computer can be a mic's voice. Pick it from the voice menu in **Audio chains**, or name it in the file:
+
+```oke
+sound Robot
+  voice = plugin
+  plugin = "My Vocoder"
+  plugin.shift = 45%
+  plugin.mode = "Talk Box"
+  plugin.source = 10%
+
+B sings Title.robot
+  sound = Robot
+  on "never"
+    plugin.shift = 80%
+```
+
+- `plugin` is the plug-in's file name without `.vst3`. A file can't give a path. A mic uses one plug-in for the whole arrangement.
+- Each control has the plug-in's own name in lower case, with `_` for spaces and signs. **LPC Order** is `plugin.lpc_order`. A second control with the same name ends in `_2`, and so does one called Source. A wrong name lists the right ones.
+- A value is a share of the control's range, `on`, `off`, or the plug-in's own text in quotes. A `sound` with `voice = plugin` starts from the plug-in's own settings.
+- The mic is the main input. The part's carrier goes to the sidechain and its notes arrive as MIDI. A part without notes sends only the mic.
+- Every control is a dial in **Audio chains** and can be mapped to MIDI. The plug-in's window never opens.
+
+Each plug-in runs in a process of its own, so its sound is one sound card block late, 5.3 ms at 256 frames, plus any delay of its own. The desk never waits for it. If it stalls or crashes, that mic goes dry and the desk starts it again. After three restarts in a minute it stays off. A plug-in that is missing or won't start leaves the singer dry, and the status line says why.
+
+For Windows plug-ins, run `scripts/install-plugin-bridge FOLDER` on an x86-64 computer with Ubuntu 26.04. It puts Wine and yabridge in that folder, about 3 GB, without root. Copy a `.vst3` into the folder it prints, or run a vendor's installer with `scripts/install-plugin-bridge --run SETUP.exe`. When a plug-in has a Linux build too, the desk uses that one. Windows plug-ins can read your files, as any program you run can, so install only ones you trust. Four bridged plug-ins take 8 of the 15 realtime processes the system allows each user, so don't run a second desk full of them beside the first.
+
+`mise run test-plugin-bridge` checks the bridge with the free TAL-Vocoder-2. Add it with `scripts/install-plugin-bridge --test-plugin`.
 
 ### Switch chants on the desk
 
-Open [Dreams](examples/arp/fleetwood-mac-dreams.oke) from **Arrangements**. If the file is missing, copy it into the folder.
+Each microphone has a **Chant** module in **Audio chains** beside its Gate, Compressor, Voice, Reverb, and Limiter settings. When open, it displays a searchable, scrollable chants list (press **Enter** in the search field when a single match remains to select it) alongside exposed **bar multiple** (`1/4`, `1/2`, `1`, `2`, `3`, `4`, `6`, `8`, `12`, `16`, `32`, or `Full`) and **speed multiple** (`1/4×`, `1/2×`, `3/4×`, `1×`, `1.5×`, `2×`, or `4×`) buttons; whatever setting is automatically picked is directly selected on those buttons, and switching chants resets both to default. Like the other live microphone pipeline settings, mic chant selections are for on-the-fly experimentation and are not saved back into the song or `.oke` file.
 
-Choose **Red chant**. Switch on Red’s test vocal to hear the recorded part. With them off, sing the chosen words live. The carrier, Blue lead, other mics and transport stay in place.
+- While paused, switching chants or bar multiples changes the whole take, including earlier cues.
+- During playback, the mic finishes the passes already cued and enters cleanly on the next complete pass. Seeking or activating a loop promotes the new chant across the whole song immediately.
+- Use the module's amber power dot to bypass a chant and return that mic to the song's default lyrics without changing the carrier, other mics, or transport.
+- For two-singer chants (such as call-and-response hooks like *Get Low* or *Crank That*), a compact **Part** selector (`Call` / `Response`, `Lead` / `Reply`) appears beside Speed. The first mic defaults to the first part; when a second mic picks the same chant, it automatically selects the next untaken singer part and copies the first mic's Bars & Speed so the two singers stay locked together.
+- Reopening a saved `.oke` arrangement restores its opening chant on any mic declared with `$Chant`.
+- To save a specific opening choice, add `chant = "Get Low" every 4 bars at 1x` under a loop. Use a unique chant title or library ID and numeric bar and speed multiples from the desk. This sets the opening lyrics and test recording for the entire mic. A shared loop gives each of its mics the same chant. The saved version archives the guide and timing. Live changes still last only for the session.
 
-- While paused, switching changes the whole take, including earlier cues.
-- During playback, Red finishes the passes already cued. The new chant starts at its next complete entrance. There may be a rest. If no entrance remains, pause to change the whole take.
-- Reopening the version restores the first entry. Reorder the list in the file to change the default on the next import.
+#### Importing chants: start at the first chorus and keep going
 
-The current importer supports one picker on a dedicated mic. Give each choice a different recording title and its own repeat period. For example, the [Titanium arrangement](examples/arp/david-guetta-feat-sia-titanium.oke) uses this loop.
+When importing a song into the chants library, do **not** isolate or restrict it to a single selected lyric line. Use the following starting rule:
+
+1. Start at the **downbeat of the song's first chorus** (preserving any natural leading pickup words into beat 1, without trailing orphan words from the preceding bar).
+2. **Keep going continuously forward** from that first-chorus downbeat across a steady, regularized 4/4 bar grid (caching 16 bars in `chant_library.json` and extending on demand to the full installed recording when `32` or `Full` is selected) so every bar multiple (`1/4`, `1/2`, `1`, `2`, `4`, `8`, `16`, `32`, `Full`) loops cleanly without mid-chant speed jumps, locked to the backing song's downbeats.
+3. Verify the opening downbeat alignment, readable lyrics, and extracted vocal guide energy across slow, mid-tempo, and fast backing songs before adding the chant to `linux-four/chant_library.json`.
+
+The current `.oke` importer also supports an arrangement-local picker on a dedicated mic. Give each choice a different recording title and its own repeat period. For example, the [Titanium arrangement](examples/arp/david-guetta-feat-sia-titanium.oke) uses this loop.
 
 ```oke
 list Arps
@@ -279,6 +503,8 @@ For playlist backings, `meter = 4/4` groups the detected beats in fours, interpo
 ### Keep the backing and lead continuous
 
 Under `A leads`, set `drums` and `guide` gains in dB. In the arp examples, `drums = -10 dB` and `backing = full -16 dB` keep the original accompaniment under the robot mics, with the drums 6 dB louder. **Stripped** keeps only the drums under the singers. The accompaniment level must be at or below the drum level. The isolated lead plays continuously on Blue when test vocals are on.
+
+For a rhythm section alone, add `bass = -13 dB` next to `drums = -10 dB`. **Full** plays the two recordings together with the original bass timing, even while the singers rest. **Stripped** plays just the drums. The song folder needs an isolated `bass.wv`, `bass.flac` or `bass.wav`. Omit `backing = full` and `backing bars` because the original accompaniment already includes bass.
 
 The older Sweet Dreams file uses three optional instructions for a sparse drum stem and unreliable line edits. Its `backing bars` and `continuous guide` anchors still count from **zero**. Choose either a full accompaniment or selected backing bars.
 

@@ -76,6 +76,8 @@ class VersionRack:
         self.suspended.clear()
         self.robot_mics = ()
         self.cues = None
+        for panel in d.plugin_panels:
+            panel.cue = ""
         targets = {key: maps.controls[key].w for key in CONTROLS if key in maps.controls}
         originals = d.session.pop("version_room_values", {})
         for key, value in originals.items():

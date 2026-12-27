@@ -1,15 +1,20 @@
 """Ableton-style horizontal scrollable, drag-reorderable audio device chains."""
 import math
-from gi.repository import Gdk, GLib, GObject, Gtk
+from pathlib import Path
+from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 
 from audio import VOICES
 from audience import MIC_NAMES
+from chant_library import BAR_MULTIPLES, SPEED_MULTIPLES, format_bars
 from chord_controls import SOUNDS as CHORD_SOUNDS
 from dial import Dial
 from dj_controls import DJ_CONTROLS
 from mic_mix import COMPRESSOR_FIELDS
+from performance_controls import MIC_EFFECTS, octaves
 from song_voice_presets import LIVE_VOICES, SOUNDS as SONG_VOICE_SOUNDS
-from tal_controls import TITLES as TAL_TITLES
+from tal_controls import TITLES as TAL_TITLES, installed_instruments
+from note_controls import SETTINGS as NOTE_SETTINGS
+from plugin_controls import PLUGIN_VOICE, installed, is_windows
 from tal_pad import TalPad
 from vocoder_controls import VOCODER_PRESETS
 
@@ -37,6 +42,7 @@ DEFAULT_BACKING_CHAIN = [
 ]
 
 DEFAULT_MIC_CHAIN = [
+    {"kind": "chant", "folded": False},
     {"kind": "gate", "folded": True},
     {"kind": "comp", "folded": True},
     {"kind": "voice", "folded": False},
@@ -48,6 +54,7 @@ DEVICE_LABELS = {
     "filter": "Filter",
     "eq3": "EQ Three",
     "ceiling": "Ceiling",
+    "chant": "Chant",
     "gate": "Gate",
     "comp": "Comp",
     "voice": "Voice",
@@ -55,7 +62,22 @@ DEVICE_LABELS = {
     "delay": "Delay",
     "reverb": "Reverb",
     "limiter": "Limiter",
+    "drive": "Drive",
+    "double": "Double",
+    "flange": "Flange",
+    "pan": "Pan",
 }
+
+# Each knob's caption, and where it starts when an operator adds the device.
+MIC_EFFECT_KNOBS = {
+    "filter": {"filter_low": ("Low cut", octaves(300)), "filter_high": ("High cut", octaves(4000)),
+               "filter_resonance": ("Reson.", 0), "filter_presence": ("Presence", 6)},
+    "drive": {"drive": ("Drive", 6)},
+    "double": {"double": ("Level", 45)},
+    "flange": {"flange": ("Depth", 50), "flange_time": ("Hold", 0)},
+    "pan": {"pan": ("Pan", 30)},
+}
+MIC_EFFECTS_OFF = {key: rest for key, _, _, _, _, rest, _ in MIC_EFFECTS}
 
 TAL_TRANSPOSES = (
     ("0.0", "−1 oct"),
@@ -286,6 +308,9 @@ def _active_voice_spec(desk, lane):
         return "clear", "Classic Vocoder"
     if v == TAL_VOCODER:
         return "tal", "TAL Vocoder"
+    if v == PLUGIN_VOICE:
+        name = desk.plugin_panels[lane].name or s["plugin"]
+        return f"plugin:{name}", name or "Plug-in"
     if v in (RUBBER_CHORD, CHORD_TUNE, TUNELET):
         return "chord", "Chord Tune"
     if v == PITCH_SHIFT:
@@ -336,6 +361,13 @@ def _select_voice_plugin(desk, lane, choice_key, *, last_character=3):
         desk.voice(lane, target)
         if desk.strips[lane]["voice"] == target:
             desk.vocal_modes[lane].set_active_id("off")
+    elif choice_key.startswith("plugin:"):
+        desk.strips[lane]["plugin"] = choice_key.split(":", 1)[1]
+        desk.plugin_panels[lane].cue = ""
+        desk.voice(lane, PLUGIN_VOICE)
+        if desk.strips[lane]["voice"] == PLUGIN_VOICE:
+            desk.vocal_modes[lane].set_active_id("off")
+            desk.plugin_panels[lane].poll()
     elif choice_key.startswith("song:"):
         target = int(choice_key.split(":", 1)[1])
         desk.voice(lane, target)
@@ -366,7 +398,9 @@ def _plugin_menu_groups(desk):
     if len(VOICES) > 2:
         curated.append(("char:2", VOICES[2], "Native"))
     others = [("dry", "Dry", "")]
-    return primary, curated, others
+    plugins = [(f"plugin:{name}", name, "Windows VST3" if is_windows(path) else "VST3")
+               for name, path in installed().items()]
+    return primary, plugins, curated, others
 
 
 def _popover_menu(anchor, sections, active_key, on_choose):
@@ -407,6 +441,26 @@ def _popover_menu(anchor, sections, active_key, on_choose):
     return pop
 
 
+def _scroll_row_into_view(scroll, container, widget):
+    if not widget.get_visible() or not widget.get_mapped():
+        return False
+    coords = widget.translate_coordinates(container, 0, 0)
+    if coords is None:
+        return False
+    _, y = coords
+    h = widget.get_allocated_height()
+    adj = scroll.get_vadjustment()
+    page = adj.get_page_size()
+    val = adj.get_value()
+    if page <= 0:
+        return False
+    if y < val:
+        adj.set_value(max(adj.get_lower(), y - 4))
+    elif y + h > val + page:
+        adj.set_value(min(max(adj.get_lower(), adj.get_upper() - page), y + h - page + 4))
+    return False
+
+
 def _format_db_off(off_val):
     return lambda v: "Off" if round(v) <= off_val else f"{v:.0f} dB"
 
@@ -445,9 +499,12 @@ class ChannelChain(Gtk.ScrolledWindow):
         self._saved_values = {}
         self._last_voice = None
         self._last_character = 3
+        self.auto_level = None
         self._gpu_spinner = None
         self._gpu_err = None
         self._gpu_state = None
+        self._chant_ui = None
+        self._syncing_chant = False
         self.devices = self._load_chain_state()
         self.dials = {}
         self.tal_eq = None
@@ -467,6 +524,8 @@ class ChannelChain(Gtk.ScrolledWindow):
             if valid:
                 if self.lane is not None and not any(d["kind"] == "voice" for d in valid):
                     valid.append({"kind": "voice", "folded": False})
+                if self.lane is not None and not any(d["kind"] == "chant" for d in valid):
+                    valid.insert(0, {"kind": "chant", "folded": False})
                 return valid
         return [dict(item) for item in default]
 
@@ -487,6 +546,8 @@ class ChannelChain(Gtk.ScrolledWindow):
                 return self._saved_values.get("ceiling_on", True)
             return True
         i = self.lane
+        if kind == "chant":
+            return d.chant_choice.is_enabled(i) if hasattr(d, "chant_choice") else False
         if kind == "gate":
             return d.dynamics_controls[i]["gate_db"].get_value() > -79.5
         if kind == "comp":
@@ -501,6 +562,8 @@ class ChannelChain(Gtk.ScrolledWindow):
             return d.lane_controls[i]["pulse_enabled"].get_active()
         if kind == "delay":
             return d.lane_controls[i]["delay_enabled"].get_active()
+        if kind in MIC_EFFECT_KNOBS:
+            return any(d.mic_effects[i].dials[key].get_value() != MIC_EFFECTS_OFF[key] for key in MIC_EFFECT_KNOBS[kind])
         return True
 
     def _set_device_enabled(self, kind, on):
@@ -536,6 +599,10 @@ class ChannelChain(Gtk.ScrolledWindow):
             return
 
         i = self.lane
+        if kind == "chant":
+            if hasattr(d, "chant_choice"):
+                d.chant_choice.set_enabled(i, on)
+            return
         if kind == "gate":
             w = d.dynamics_controls[i]["gate_db"]
             if on:
@@ -577,6 +644,14 @@ class ChannelChain(Gtk.ScrolledWindow):
             d.lane_controls[i]["pulse_enabled"].set_active(on)
         elif kind == "delay":
             d.lane_controls[i]["delay_enabled"].set_active(on)
+        elif kind in MIC_EFFECT_KNOBS and on != self._device_enabled(kind):
+            dials = {key: d.mic_effects[i].dials[key] for key in MIC_EFFECT_KNOBS[kind]}
+            values = self._saved_values.get(kind) or {key: start for key, (_, start) in MIC_EFFECT_KNOBS[kind].items()}
+            if not on:
+                self._saved_values[kind] = {key: dial.get_value() for key, dial in dials.items()}
+                values = MIC_EFFECTS_OFF
+            for key, dial in dials.items():
+                dial.set_value(values[key])
 
     def _toggle_fold(self, index):
         if not (0 <= index < len(self.devices)):
@@ -596,7 +671,7 @@ class ChannelChain(Gtk.ScrolledWindow):
         self.rebuild()
 
     def _remove_device(self, index):
-        if not (0 <= index < len(self.devices)) or self.devices[index]["kind"] == "voice":
+        if not (0 <= index < len(self.devices)) or self.devices[index]["kind"] in ("voice", "chant"):
             return
         kind = self.devices[index]["kind"]
         self._set_device_enabled(kind, False)
@@ -700,8 +775,13 @@ class ChannelChain(Gtk.ScrolledWindow):
         dot.get_accessible().set_name(f"{DEVICE_LABELS.get(kind, kind)} power")
         dot.set_tooltip_text("Bypass / enable")
         def toggled(btn):
+            if self._syncing_chant and kind == "chant":
+                return
             self._set_device_enabled(kind, btn.get_active())
-            GLib.idle_add(self._safe_rebuild)
+            if kind == "chant":
+                self.sync_chant_state()
+            else:
+                GLib.idle_add(self._safe_rebuild)
         dot.connect("toggled", toggled)
         return dot
 
@@ -741,18 +821,32 @@ class ChannelChain(Gtk.ScrolledWindow):
 
         i = self.lane
         lc = d.lane_controls[i]
-        if kind == "gate":
+        if kind == "chant":
+            self._populate_chant_body(body)
+        elif kind == "gate":
             add_knob(
                 d.dynamics_controls[i]["gate_db"], "Threshold",
                 formatter=_format_db_off(-80), default=defs["gate_db"],
             )
         elif kind == "comp":
             comp = d.compressor_controls[i]
-            labels = ("Threshold", "Ratio", "Attack", "Release", "Max Lift", "Floor")
+            labels = ("Threshold", "Ratio", "Attack", "Release", "Makeup", "Floor")
             for (field, _), lbl in zip(COMPRESSOR_FIELDS, labels):
                 add_knob(comp[field], lbl, default=defs["compressor"][field])
+            cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+            cell.set_tooltip_text("How far the desk is turning this singer up or down. It follows them over a few "
+                                  "seconds, holds still while they rest, and works whenever Comp is on.")
+            self.auto_level = Gtk.Label()
+            self.auto_level.set_name(f"mic.{i + 1}.auto_level")
+            self.auto_level.set_size_request(50, 40)  # As tall as a dial with its value, to line up.
+            for label in (Gtk.Label(label="Auto level"), self.auto_level):
+                label.get_style_context().add_class("knob-cap")
+                cell.pack_start(label, False, False, 0)
+            body.pack_start(cell, False, False, 0)
+            self.sync_level()
         elif kind == "reverb":
             add_knob(lc["reverb"], "Dry/Wet")
+            add_knob(d.mic_effects[i].dials["reverb_time"], "Time")
         elif kind == "limiter":
             add_knob(
                 d.dynamics_controls[i]["limiter_db"], "Ceiling",
@@ -764,9 +858,257 @@ class ChannelChain(Gtk.ScrolledWindow):
         elif kind == "delay":
             for lbl, dial in lc["delay_dials"]:
                 add_knob(dial, lbl)
+            for key, lbl in (("delay_low_cut", "Low cut"), ("delay_tone", "Tone"), ("delay_pan", "Pan")):
+                add_knob(d.mic_effects[i].dials[key], lbl)
+        elif kind in MIC_EFFECT_KNOBS:
+            for key, (lbl, _) in MIC_EFFECT_KNOBS[kind].items():
+                add_knob(d.mic_effects[i].dials[key], lbl)
         elif kind == "voice":
             self._populate_voice_body(body, add_knob)
         return body
+
+    def _populate_chant_body(self, body):
+        d = self.desk
+        i = self.lane
+        cc = d.chant_choice
+        st = cc.lanes[i]
+
+        # Left column: inline search entry + scrollable chant list
+        list_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.FILL)
+        list_col.set_vexpand(True)
+        list_col.set_hexpand(False)
+        list_col.set_size_request(210, -1)
+
+        search = Gtk.SearchEntry()
+        search.set_name(f"chain.mic.{i + 1}.chant.search")
+        search.get_accessible().set_name(f"{MIC_NAMES[i]} search chants")
+        search.set_placeholder_text("Search chants…")
+        search.get_style_context().add_class("chant-search-inline")
+        list_col.pack_start(search, False, False, 0)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_overlay_scrolling(True)
+        scroll.set_vexpand(True)
+        scroll.set_hexpand(False)
+        scroll.set_min_content_width(210)
+        scroll.set_min_content_height(52)
+        scroll.get_style_context().add_class("chant-list-scroll")
+
+        list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        list_box.set_name(f"chain.mic.{i + 1}.chant.list")
+        list_box.get_style_context().add_class("chant-list-box")
+        scroll.add(list_box)
+        list_col.pack_start(scroll, True, True, 0)
+
+        rows = []  # [(btn, mode, chant_id, search_text)]
+
+        def add_item(mode, chant_id, label, sub="", tip="", search_text=""):
+            btn = Gtk.Button()
+            btn.set_can_focus(False)
+            btn.get_style_context().add_class("chant-list-item")
+            if tip:
+                btn.set_tooltip_text(tip)
+            row = Gtk.Box(spacing=6)
+            lbl = Gtk.Label(label=label, xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=18)
+            row.pack_start(lbl, True, True, 0)
+            if sub:
+                sl = Gtk.Label(label=sub, xalign=1, ellipsize=Pango.EllipsizeMode.END, max_width_chars=12)
+                sl.get_style_context().add_class("chant-list-sub")
+                row.pack_end(sl, False, False, 0)
+            btn.add(row)
+            btn.connect("clicked", lambda _, m=mode, cid=chant_id: cc.select(i, m, cid))
+            list_box.pack_start(btn, False, False, 0)
+            rows.append((btn, mode, chant_id, search_text.casefold()))
+
+        add_item("off", None, "Off", "Song", "Use the song's own lyrics on this mic", "off")
+
+        arr_opts = tuple(cc.arrangement_options(i))
+        arr_sep = None
+        if arr_opts:
+            arr_sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+            list_box.pack_start(arr_sep, False, False, 1)
+            for name in arr_opts:
+                add_item(
+                    "arrangement", name, name, "Song",
+                    f"Arrangement chant: {name}", f"{name} song chant",
+                )
+
+        lib_entries = cc.library_entries()
+        lib_ids = tuple(e["id"] for e in lib_entries)
+        lib_sep = None
+        if lib_entries:
+            lib_sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+            list_box.pack_start(lib_sep, False, False, 1)
+            for entry in lib_entries:
+                artist = entry.get("artist", "")
+                preview = entry.get("preview", "")
+                tip = f"{entry['label']} — {artist}\n{preview}" if artist else preview
+                haystack = f"{entry['label']} {artist} {preview}"
+                add_item("library", entry["id"], entry["label"], artist, tip, haystack)
+
+        def on_filter(entry_w):
+            query = entry_w.get_text().strip().casefold()
+            terms = query.split()
+            for idx, (btn, _m, _cid, hay) in enumerate(rows):
+                if idx == 0:
+                    btn.set_visible(not terms or "off".startswith(query))
+                else:
+                    btn.set_visible(all(t in hay for t in terms))
+            if arr_sep is not None:
+                arr_sep.set_visible(not terms)
+            if lib_sep is not None:
+                lib_sep.set_visible(not terms)
+
+        def on_activate(entry_w):
+            on_filter(entry_w)
+            visible = [(m, cid) for btn, m, cid, _ in rows if btn.get_visible()]
+            if len(visible) == 1:
+                m, cid = visible[0]
+                entry_w.set_text("")
+                cc.select(i, m, cid)
+
+        def on_key(entry_w, ev):
+            if ev.keyval == Gdk.KEY_Escape and entry_w.get_text():
+                entry_w.set_text("")
+                return True
+            return False
+
+        search.connect("changed", on_filter)
+        search.connect("activate", on_activate)
+        search.connect("key-press-event", on_key)
+
+        body.pack_start(list_col, False, False, 0)
+
+        sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+        sep.get_style_context().add_class("tal-sep")
+        body.pack_start(sep, False, False, 0)
+
+        # Middle column: exposed Bars multiple pill buttons (4x3)
+        bars_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        bars_cap = Gtk.Label(label="Bars", xalign=0)
+        bars_cap.get_style_context().add_class("knob-cap-mini")
+        bars_grid = Gtk.Grid(column_spacing=2, row_spacing=2, column_homogeneous=True)
+        bars_grid.set_name(f"chain.mic.{i + 1}.chant.bars")
+        bars_grid.get_accessible().set_name(f"{MIC_NAMES[i]} chant bars")
+        bar_btns = {}
+        for idx, val in enumerate(BAR_MULTIPLES):
+            lbl = format_bars(val)
+            key = "full" if val == "full" else f"{val:g}"
+            btn = Gtk.ToggleButton(label=lbl)
+            btn.set_can_focus(False)
+            btn.set_name(f"chain.mic.{i + 1}.chant.bars.{key}")
+            btn.get_style_context().add_class("chant-pill")
+            btn.set_tooltip_text(
+                "Continue through the full recording from first chorus" if val == "full" else
+                ("Loop 1 bar from first chorus" if val == 1 else f"Loop {lbl} bars from first chorus")
+            )
+
+            def on_bar_click(b, v=val):
+                if self._syncing_chant:
+                    return
+                if not b.get_active():
+                    self._syncing_chant = True
+                    try:
+                        b.set_active(True)
+                    finally:
+                        self._syncing_chant = False
+                    return
+                cc.set_bars(i, v)
+
+            btn.connect("toggled", on_bar_click)
+            bars_grid.attach(btn, idx % 4, idx // 4, 1, 1)
+            bar_btns[val] = btn
+        bars_col.pack_start(bars_cap, False, False, 0)
+        bars_col.pack_start(bars_grid, False, False, 0)
+        body.pack_start(bars_col, False, False, 0)
+
+        # Right column: exposed Speed multiple pill buttons (3x3)
+        spd_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        spd_cap = Gtk.Label(label="Speed", xalign=0)
+        spd_cap.get_style_context().add_class("knob-cap-mini")
+        spd_grid = Gtk.Grid(column_spacing=2, row_spacing=2, column_homogeneous=True)
+        spd_grid.set_name(f"chain.mic.{i + 1}.chant.speed")
+        spd_grid.get_accessible().set_name(f"{MIC_NAMES[i]} chant speed")
+        spd_btns = {}
+        for idx, (val, lbl, sub) in enumerate(SPEED_MULTIPLES):
+            key = f"{val:g}"
+            btn = Gtk.ToggleButton(label=lbl)
+            btn.set_can_focus(False)
+            btn.set_name(f"chain.mic.{i + 1}.chant.speed.{key}")
+            btn.get_style_context().add_class("chant-pill")
+            btn.set_tooltip_text(f"{lbl} — {sub}" if sub else f"{lbl} speed multiple")
+
+            def on_spd_click(b, v=val):
+                if self._syncing_chant:
+                    return
+                if not b.get_active():
+                    self._syncing_chant = True
+                    try:
+                        b.set_active(True)
+                    finally:
+                        self._syncing_chant = False
+                    return
+                cc.set_speed(i, v)
+
+            btn.connect("toggled", on_spd_click)
+            spd_grid.attach(btn, idx % 3, idx // 3, 1, 1)
+            spd_btns[val] = btn
+        spd_col.pack_start(spd_cap, False, False, 0)
+        spd_col.pack_start(spd_grid, False, False, 0)
+        body.pack_start(spd_col, False, False, 0)
+
+        # Optional Part column: shown only when the selected chant has 2+ singers.
+        part_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        part_col.set_no_show_all(True)
+        part_cap = Gtk.Label(label="Part", xalign=0)
+        part_cap.get_style_context().add_class("knob-cap-mini")
+        part_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        part_box.set_name(f"chain.mic.{i + 1}.chant.parts")
+        part_box.get_accessible().set_name(f"{MIC_NAMES[i]} chant singer part")
+        part_col.pack_start(part_cap, False, False, 0)
+        part_col.pack_start(part_box, False, False, 0)
+        part_cap.show()
+        part_box.show()
+        body.pack_start(part_col, False, False, 0)
+
+        if self._chant_ui is not None:
+            self._chant_ui.update(
+                expanded=True,
+                scroll=scroll,
+                list_box=list_box,
+                search=search,
+                rows=rows,
+                bar_btns=bar_btns,
+                spd_btns=spd_btns,
+                part_col=part_col,
+                part_box=part_box,
+                part_btns={},
+                part_sig=(),
+                signature=(arr_opts, lib_ids),
+                last_active=(st.mode, st.chant_id),
+            )
+
+    def _populate_plugin_body(self, body, panel):
+        if panel.message or not panel.dials:
+            note = Gtk.Label(label=panel.message or "Choose a plug-in")
+            note.get_style_context().add_class("knob-cap")
+            body.pack_start(note, False, False, 4)
+        cell, _ = self._make_knob(self.desk.vocoder_panels[self.lane].source, "Dry mic", mini=True)
+        body.pack_start(cell, False, False, 0)
+        body.pack_start(self._dial_grid([(dial.get_accessible().get_name(), dial) for dial in panel.dials if dial]), True, True, 0)
+
+    def _dial_grid(self, dials):
+        """Every control a plug-in lists, in its own order."""
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        scroll.set_min_content_width(300)
+        grid = Gtk.Grid(column_spacing=4, row_spacing=1, valign=Gtk.Align.CENTER)
+        for idx, (title, origin) in enumerate(dials):
+            cell, _ = self._make_knob(origin, title[:12], mini=True)
+            grid.attach(cell, idx//2, idx%2, 1, 1)
+        scroll.add(grid)
+        return scroll
 
     def _populate_tal_body(self, body, vocoder, tal):
         i = self.lane
@@ -780,7 +1122,7 @@ class ChannelChain(Gtk.ScrolledWindow):
         }
 
         # Section 1: Flat XY Pad + 2x6 Blend & Vocoder mini knobs
-        if all(k in by_name for k in (b"pulsevolume", b"noisevolume", b"harmonics")):
+        if not tal.instrument and all(k in by_name for k in (b"pulsevolume", b"noisevolume", b"harmonics")):
             pad = TalPad(MIC_NAMES[i])
             pad.bind(by_name, vocoder)
             pad.set_no_show_all(False)
@@ -802,12 +1144,116 @@ class ChannelChain(Gtk.ScrolledWindow):
             body.pack_start(note, False, False, 4)
             return
 
-        # Divider between Blend/Vocoder and Oscillators
-        sep1 = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
-        sep1.get_style_context().add_class("tal-sep")
-        body.pack_start(sep1, False, False, 1)
+        self._populate_tal_eq(body, by_name)
 
-        # Section 2: Oscillator pills (Poly/Mono, Sync, Transp, Panic) + 2-row Oscillator mini knobs
+    def _instrument_picker(self, button):
+        tal = self.desk.tal_panels[self.lane]
+        installed = [(str(p), p.stem, "VST3") for p in installed_instruments()]
+        if tal.instrument and not any(key == str(tal.instrument) for key, *_ in installed):
+            installed.insert(0, (str(tal.instrument), tal.instrument.stem, "VST3"))
+        sections = [[("", "TAL Synth", "Built in")], installed,
+                    [("folder", "Open VST3 bundle…", ".vst3"), ("file", "Open Linux module…", ".so")]]
+        _popover_menu(button, sections, str(tal.instrument or ""), self._choose_instrument)
+
+    def _choose_instrument(self, key):
+        if key in ("folder", "file"):
+            action = Gtk.FileChooserAction.SELECT_FOLDER if key == "folder" else Gtk.FileChooserAction.OPEN
+            dialog = Gtk.FileChooserDialog(title="Choose a trusted Linux VST3 instrument",
+                                           transient_for=self.desk.window, action=action)
+            dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Open", Gtk.ResponseType.OK)
+            key = dialog.get_filename() if dialog.run() == Gtk.ResponseType.OK else None
+            dialog.destroy()
+            if not key:
+                return
+        try:
+            self.desk.tal_panels[self.lane].select_instrument(Path(key) if key else None)
+        except ValueError as exc:
+            dialog = Gtk.MessageDialog(transient_for=self.desk.window, modal=True,
+                                       message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE,
+                                       text=str(exc))
+            dialog.run()
+            dialog.destroy()
+            return
+        self.rebuild()
+
+    def _companion(self, kind, title, reset, *, picker=None):
+        # The synth feeds the voice, and the envelope shapes its output. Keep
+        # them adjacent when the voice is moved, with independent fold states.
+        prefix = f"chain.mic.{self.lane+1}.{kind}"
+        folded = self.desk.session.setdefault("chain_folds", {})
+        frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        frame.set_name(prefix)
+        frame.get_style_context().add_class("chain-dev")
+
+        def toggle(_):
+            folded[prefix] = not folded.get(prefix, False)
+            self.desk.save()
+            self.rebuild()
+
+        fold = Gtk.Button()
+        fold.set_name(prefix + ".fold")
+        fold.get_style_context().add_class("dev-icon-btn")
+        if folded.get(prefix):
+            frame.get_style_context().add_class("folded")
+            label = Gtk.Label(label=title)
+            label.set_angle(90)
+            label.get_style_context().add_class("fold-name")
+            fold.add(label)
+            fold.set_tooltip_text("Expand " + title)
+            fold.connect("clicked", toggle)
+            frame.pack_start(fold, True, True, 0)
+            return frame, None
+        head = Gtk.Box(spacing=4)
+        head.get_style_context().add_class("dev-head")
+        fold.set_label("▾")
+        fold.set_tooltip_text("Fold " + title)
+        fold.connect("clicked", toggle)
+        head.pack_start(fold, False, False, 0)
+        if picker:
+            pick = Gtk.Button(label=title + " ▾")
+            pick.set_name(prefix + ".picker")
+            pick.get_style_context().add_class("dev-pick")
+            pick.set_tooltip_text("Choose the synth that plays this mic’s notes into TAL Vocoder")
+            pick.connect("clicked", picker)
+            head.pack_start(pick, False, False, 0)
+        else:
+            label = Gtk.Label(label=title, xalign=0)
+            label.get_style_context().add_class("dev-title")
+            head.pack_start(label, False, False, 0)
+        button = Gtk.Button(label="↺")
+        button.set_name(prefix + ".reset")
+        button.get_style_context().add_class("dev-icon-btn")
+        button.set_tooltip_text("Reset " + title)
+        button.connect("clicked", lambda _: (reset(), self.rebuild()))
+        head.pack_end(button, False, False, 0)
+        frame.pack_start(head, False, False, 0)
+        body = Gtk.Box(spacing=6)
+        body.get_style_context().add_class("dev-body")
+        frame.pack_start(body, True, True, 0)
+        return frame, body
+
+    def _synth_device(self):
+        i = self.lane
+        tal = self.desk.tal_panels[i]
+        by_name = tal.by_name
+        def reset():
+            if tal.instrument:
+                for _, dial in tal.instrument_dials:
+                    dial.set_value(dial.default)
+            else:
+                tal.reset_section(True)
+        title = f"Synth · {tal.instrument.stem}" if tal.instrument else "TAL Synth"
+        frame, body = self._companion("synth", title, reset, picker=self._instrument_picker)
+        if body is None:
+            return frame
+        if tal.instrument:
+            if not tal.instrument_dials:
+                body.pack_start(Gtk.Label(label="MIDI → TAL Vocoder"), True, True, 4)
+            else:
+                body.pack_start(self._dial_grid(tal.instrument_dials), True, True, 0)
+            return frame
+
+        # TAL's internal carrier.
         pills = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
         if b"polymode" in by_name:
             poly_dial = by_name[b"polymode"]
@@ -894,8 +1340,36 @@ class ChannelChain(Gtk.ScrolledWindow):
                 osc_grid.attach(cell, row2_col, 1, 1, 1)
                 row2_col += 1
         body.pack_start(osc_grid, False, False, 0)
+        return frame
 
-        # Section 3: 11-band Vocoder EQ strip
+    def _envelope_device(self, is_tal):
+        panel = self.desk.note_panels[self.lane]
+        def reset():
+            for dial in panel.dials.values():
+                dial.set_value(dial.default)
+        frame, body = self._companion("envelope", "Hit & decay", reset)
+        if body is not None:
+            body.set_orientation(Gtk.Orientation.VERTICAL)
+            body.set_spacing(3)
+            plot = Gtk.DrawingArea()
+            plot.set_size_request(-1, 21)
+            plot.set_tooltip_text("Level of a single held chord over one bar, before the mic goes quiet")
+            plot.connect("draw", panel.draw)
+            body.pack_start(plot, True, True, 0)
+            controls = Gtk.Box(spacing=6)
+            body.pack_start(controls, False, False, 0)
+            for key, caption, *_ in NOTE_SETTINGS:
+                if key == "tailMs" and not is_tal:
+                    continue
+                origin = panel.dials[key]
+                cell, dial = self._make_knob(origin, caption)
+                dial.set_tooltip_text(origin.get_tooltip_text())
+                dial.connect("value-changed", lambda _: plot.queue_draw())
+                controls.pack_start(cell, False, False, 0)
+        return frame
+
+    def _populate_tal_eq(self, body, by_name):
+        i = self.lane
         band_dials = [
             (n, by_name[f"vocoderband{n:02d}".encode()])
             for n in range(11)
@@ -961,6 +1435,9 @@ class ChannelChain(Gtk.ScrolledWindow):
 
         elif vkey == "tal":
             self._populate_tal_body(body, vocoder, tal)
+
+        elif vkey.startswith("plugin:"):
+            self._populate_plugin_body(body, d.plugin_panels[i])
 
         elif vkey == "chord":
             col = opts_col()
@@ -1051,6 +1528,14 @@ class ChannelChain(Gtk.ScrolledWindow):
         else:
             add_knob(vocoder.width, "Width")
 
+    def sync_level(self):
+        if self.auto_level is None:
+            return
+        on = self.desk.strips[self.lane]["compressor"]
+        text = f"{self.desk.audio.call('mic_gain_now', self.lane):+.0f} dB" if on else "Off"
+        if self.auto_level.get_text() != text:
+            self.auto_level.set_text(text)
+
     def sync_gpu_status(self):
         """Update the Voice Changer header spinner / red error dot without rebuilding."""
         if self.lane is None or self._gpu_spinner is None or self._gpu_err is None:
@@ -1083,6 +1568,8 @@ class ChannelChain(Gtk.ScrolledWindow):
         frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         sc = frame.get_style_context()
         sc.add_class("chain-dev")
+        if kind == "chant":
+            sc.add_class("chant-dev")
         if folded:
             sc.add_class("folded")
         if not enabled:
@@ -1134,6 +1621,8 @@ class ChannelChain(Gtk.ScrolledWindow):
             dot = self._power_dot(kind, enabled)
             dot.set_margin_top(5)
             frame.pack_start(dot, False, False, 0)
+            if kind == "chant" and self.lane is not None:
+                self._chant_ui = dict(frame=frame, dot=dot, expanded=False)
             ev = Gtk.EventBox()
             ev.set_tooltip_text(f"{title} · Double-click to expand · Drag to reorder")
             lbl = Gtk.Label(label=title)
@@ -1143,7 +1632,7 @@ class ChannelChain(Gtk.ScrolledWindow):
             lbl.get_style_context().add_class("fold-name")
             ev.add(lbl)
             frame.pack_start(ev, True, True, 0)
-            self._wire_drag_and_fold(ev, frame, index, removable=(kind != "voice"))
+            self._wire_drag_and_fold(ev, frame, index, removable=(kind not in ("voice", "chant")))
             return frame
 
         # Expanded Ableton device: title bar (amber dot + title/picker, status/reset/hover-remove)
@@ -1152,7 +1641,8 @@ class ChannelChain(Gtk.ScrolledWindow):
         head_ev.set_tooltip_text("Double-click to fold · Drag to reorder")
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         head.get_style_context().add_class("dev-head")
-        head.pack_start(self._power_dot(kind, enabled), False, False, 0)
+        dot = self._power_dot(kind, enabled)
+        head.pack_start(dot, False, False, 0)
 
         vkey = None
         if kind == "voice" and self.lane is not None:
@@ -1171,6 +1661,15 @@ class ChannelChain(Gtk.ScrolledWindow):
             pick.connect("clicked", open_plugins)
             head.pack_start(pick, False, False, 0)
             head.pack_start(Gtk.Box(), True, True, 0)
+        elif kind == "chant" and self.lane is not None:
+            tl = Gtk.Label(label=title, xalign=0)
+            tl.get_style_context().add_class("dev-title")
+            head.pack_start(tl, False, False, 0)
+            badge = Gtk.Label(xalign=1, ellipsize=Pango.EllipsizeMode.END, max_width_chars=24)
+            badge.set_name(f"chain.mic.{self.lane + 1}.chant.active")
+            badge.get_style_context().add_class("chant-active-badge")
+            head.pack_end(badge, True, True, 0)
+            self._chant_ui = dict(frame=frame, dot=dot, badge=badge, expanded=False)
         else:
             tl = Gtk.Label(label=title, xalign=0)
             tl.get_style_context().add_class("dev-title")
@@ -1198,7 +1697,7 @@ class ChannelChain(Gtk.ScrolledWindow):
             self._gpu_state = None
 
         # Subtle hover-only × remove button on removable devices (pack_end first so it's rightmost)
-        if kind != "voice":
+        if kind not in ("voice", "chant"):
             rm = Gtk.Button(label="×")
             rm.set_can_focus(False)
             rm.set_name(f"chain.{prefix}.{kind}.remove")
@@ -1223,28 +1722,133 @@ class ChannelChain(Gtk.ScrolledWindow):
             rst.set_can_focus(False)
             rst.set_name(f"chain.{prefix}.tal.reset")
             rst.get_accessible().set_name("Reset TAL Vocoder")
-            rst.set_tooltip_text("Reset TAL Vocoder parameters")
+            rst.set_tooltip_text("Reset TAL Vocoder and EQ")
             rst.get_style_context().add_class("dev-icon-btn")
-            rst.connect("clicked", lambda _: (self.desk.tal_panels[self.lane].reset(), self.rebuild()))
+            rst.connect("clicked", lambda _: (self.desk.tal_panels[self.lane].reset_section(False), self.rebuild()))
             head.pack_end(rst, False, False, 0)
 
         head_ev.add(head)
-        self._wire_drag_and_fold(head_ev, frame, index, removable=(kind != "voice"))
+        self._wire_drag_and_fold(head_ev, frame, index, removable=(kind not in ("voice", "chant")))
         frame.pack_start(head_ev, False, False, 0)
         frame.pack_start(self._build_device_body(kind), True, True, 0)
         return frame
+
+    def sync_chant_state(self, *, scroll_active=True):
+        """Update the Chant device widgets in place without rebuilding the whole chain."""
+        if self.lane is None or self._chant_ui is None or not hasattr(self.desk, "chant_choice"):
+            return
+        ui = self._chant_ui
+        cc = self.desk.chant_choice
+        i = self.lane
+        st = cc.lanes[i]
+        if ui.get("expanded"):
+            sig = (tuple(cc.arrangement_options(i)), tuple(e["id"] for e in cc.library_entries()))
+            if sig != ui.get("signature"):
+                self.rebuild()
+                return
+        enabled = cc.is_enabled(i)
+        self._syncing_chant = True
+        try:
+            ui["dot"].set_active(enabled)
+            sc = ui["frame"].get_style_context()
+            if enabled:
+                sc.remove_class("bypassed")
+            else:
+                sc.add_class("bypassed")
+            if not ui.get("expanded"):
+                return
+            badge = ui["badge"]
+            badge.set_text("" if not enabled else cc.active_label(i))
+            badge.set_tooltip_text(cc.active_tooltip(i))
+
+            active_btn = None
+            for btn, mode, cid, _ in ui["rows"]:
+                is_cur = (st.mode == mode and (mode == "off" or st.chant_id == cid))
+                bsc = btn.get_style_context()
+                if is_cur:
+                    bsc.add_class("current")
+                    active_btn = btn
+                else:
+                    bsc.remove_class("current")
+
+            eff_bars = cc.effective_bars(i)
+            for val, btn in ui["bar_btns"].items():
+                if val == "full" or eff_bars == "full":
+                    active = (val == eff_bars)
+                else:
+                    active = abs(float(val) - float(eff_bars)) < 1e-4
+                btn.set_active(active)
+
+            eff_speed = cc.effective_speed(i)
+            for val, btn in ui["spd_btns"].items():
+                btn.set_active(abs(float(val) - float(eff_speed)) < 1e-4)
+
+            parts = tuple(cc.available_parts(i))
+            part_col = ui["part_col"]
+            part_box = ui["part_box"]
+            if len(parts) > 1:
+                if parts != ui.get("part_sig"):
+                    for child in part_box.get_children():
+                        child.destroy()
+                    p_btns = {}
+                    for pid, plbl in parts:
+                        btn = Gtk.ToggleButton(label=plbl)
+                        btn.set_can_focus(False)
+                        btn.set_name(f"chain.mic.{i + 1}.chant.part.{pid}")
+                        btn.get_style_context().add_class("chant-pill")
+                        btn.set_tooltip_text(f"Sing {plbl} part")
+
+                        def on_part_click(b, p=pid):
+                            if self._syncing_chant:
+                                return
+                            if not b.get_active():
+                                self._syncing_chant = True
+                                try:
+                                    b.set_active(True)
+                                finally:
+                                    self._syncing_chant = False
+                                return
+                            cc.set_part(i, p)
+
+                        btn.connect("toggled", on_part_click)
+                        part_box.pack_start(btn, False, False, 0)
+                        btn.show()
+                        p_btns[pid] = btn
+                    ui["part_btns"] = p_btns
+                    ui["part_sig"] = parts
+                eff_part = cc.effective_part(i)
+                for pid, btn in ui["part_btns"].items():
+                    btn.set_active(pid == eff_part)
+                part_col.show()
+            else:
+                part_col.hide()
+        finally:
+            self._syncing_chant = False
+
+        cur_key = (st.mode, st.chant_id)
+        if scroll_active and active_btn is not None and cur_key != ui.get("last_active"):
+            ui["last_active"] = cur_key
+            GLib.idle_add(_scroll_row_into_view, ui["scroll"], ui["list_box"], active_btn)
 
     def rebuild(self):
         for child in self.strip.get_children():
             child.destroy()
         self.dials.clear()
         self.tal_eq = None
+        self.auto_level = None
         self._gpu_spinner = None
         self._gpu_err = None
         self._gpu_state = None
+        self._chant_ui = None
 
         for idx, dev in enumerate(self.devices):
+            voice = self.lane is not None and dev["kind"] == "voice"
+            tal = voice and _active_voice_spec(self.desk, self.lane)[0] == "tal"
+            if tal and self.desk.tal_panels[self.lane].params:
+                self.strip.pack_start(self._synth_device(), False, False, 0)
             self.strip.pack_start(self._build_device_widget(idx, dev), False, False, 0)
+            if voice and self.desk.note_panels[self.lane].song:
+                self.strip.pack_start(self._envelope_device(tal), False, False, 0)
 
         add_btn = Gtk.Button(label="+")
         prefix = "backing" if self.lane is None else f"mic.{self.lane + 1}"
@@ -1256,11 +1860,13 @@ class ChannelChain(Gtk.ScrolledWindow):
             [("filter", "Filter", ""), ("eq3", "EQ Three", ""), ("ceiling", "Ceiling", "")]
             if self.lane is None else
             [("gate", "Gate", ""), ("comp", "Comp", ""), ("pulse", "Pulse", ""),
-             ("delay", "Delay", ""), ("reverb", "Reverb", ""), ("limiter", "Limiter", "")]
+             ("delay", "Delay", ""), ("reverb", "Reverb", ""), ("limiter", "Limiter", ""),
+             *((kind, DEVICE_LABELS[kind], "") for kind in MIC_EFFECT_KNOBS)]
         )
         add_btn.connect("clicked", lambda b: _popover_menu(b, [pool], None, self._add_device))
         self.strip.pack_start(add_btn, False, False, 0)
         self.strip.show_all()
+        self.sync_chant_state(scroll_active=False)
         self.sync_gpu_status()
 
 
@@ -1284,3 +1890,7 @@ class AudioChainsView(Gtk.Box):
     def sync_gpu_status(self):
         for chain in self.mic_chains:
             chain.sync_gpu_status()
+
+    def sync_levels(self):
+        for chain in self.mic_chains:
+            chain.sync_level()

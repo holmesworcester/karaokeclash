@@ -8,12 +8,12 @@
 #include "Score.h"
 #include "VocalBass.h"
 
-constexpr int vocoderHold = -1, talVocoder = -3;
+constexpr int vocoderHold = -1, talVocoder = -3, pluginVoice = -7;
 inline bool isVocoder(int voice) { return voice == 1 || voice == vocoderHold || voice == talVocoder; }
 constexpr int firstVoicePreset = -100, voicePresetSlots = 32;
 inline bool namedVoice(int voice) { return voice<=firstVoicePreset && voice>firstVoicePreset-voicePresetSlots; }
 inline bool fullyWet(int voice) { return tunesChord(voice) || voice == talVocoder || namedVoice(voice); }
-inline bool usesCarrier(int voice) { return voice == 1 || voice == vocoderHold || fullyWet(voice); }
+inline bool usesCarrier(int voice) { return voice == 1 || voice == vocoderHold || voice == pluginVoice || fullyWet(voice); }
 
 class ScoredVoiceEffect {
     ScoredVst tal{VstKind::Tal};
@@ -21,6 +21,7 @@ class ScoredVoiceEffect {
     CarrierStereo talStereo;
     int lastMode=0;
     unsigned quietFrames=0, quietHold=0;
+    Pitches ringing;
     BuilderVoice builder;
     ClearVoice vocoder;
     LiveDynamics modulator;
@@ -36,13 +37,15 @@ class ScoredVoiceEffect {
     double rate=0, nextTime=0;
     float gate=0, mix=1.f, clarity=.5f, harmonics=.55f, lastAttack=5, lastRelease=40, lastFormant=0;
 public:
-    std::atomic<bool> holdNotes{false};
+    std::atomic<ScoredVst *> instrument{nullptr};
+    std::atomic<float> tailMs{2.f};
+    Dial<bool> holdNotes{false};
     RubberChordSound chordSound;
-    std::atomic<float> stereoWidth{1.f};
+    Dial<float> stereoWidth{1.f};
     float width=1.f;
-    std::atomic<int> synthRegister{0}, harmonyRegister{-3}; // Earlier clients shared the carrier register.
-    std::atomic<float> glideMs{100}, targetLead{.7f};
-    std::atomic<float> targetMix{1.f}, targetClarity{.5f}, attackMs{5}, releaseMs{40}, formant{0}, targetHarmonics{.55f};
+    Dial<int> synthRegister{0}, harmonyRegister{-3}; // Earlier clients shared the carrier register.
+    Dial<float> glideMs{100}, targetLead{.7f};
+    Dial<float> targetMix{1.f}, targetClarity{.5f}, attackMs{5}, releaseMs{40}, formant{0}, targetHarmonics{.55f};
 private:
     void updateEnvelope() {
         float semitones=formant.load();
@@ -151,7 +154,12 @@ public:
         lastScore=&score; nextTime=time+n*speed/rate;
         std::array<float,ScoredVst::blockSize> panReference, sideDifference, wet, wetGain, wetBass;
         const float targetWidth=stereoWidth.load();
-        const bool talPoly=mode==talVocoder && tal.polyphonic();
+        auto *synth=mode==talVocoder ? instrument.load() : nullptr;
+        const bool talPoly=mode==talVocoder && (synth || tal.polyphonic());
+        const float tail=tailMs.load();
+        const float closeStep=float(1000/(tail*rate));
+        if (changed || jumped || tail<=2) ringing.reset();
+        if (synth) tal.notes({},0);
         if (changed) width=targetWidth;
         if (tunesChord(mode)) {
             const int voicing=harmonyRegister.load();
@@ -213,8 +221,8 @@ public:
                 // TAL's analysis filters can ring after the singer stops. The
                 // short hold bridges zero crossings and closes on a silent mic.
                 quietFrames=std::abs(input)>1.e-5f ? 0 : std::min(quietFrames+1,quietHold);
-                float target=quietFrames<quietHold ? 1.f : 0.f;
-                gate+=std::clamp(target-gate,-float(1/(.002*rate)),float(1/(.002*rate)));
+                float target=quietFrames<quietHold && (active || tail<=2) ? 1.f : 0.f;
+                gate+=std::clamp(target-gate,-closeStep,float(1/(.002*rate)));
                 Pitches keys=notes ? *notes : Pitches{};
                 // TAL accepts whole MIDI keys. In poly mode walk only the
                 // moving lines through the score glide, leaving held keys
@@ -228,10 +236,19 @@ public:
                     const int target=talPoly ? std::clamp(int(std::lround(melody.pitch)), 0, 127) : melody.key;
                     keys.set(target);
                 }
-                tal.notes(octave<0 ? keys >> (-12*octave) : keys << (12*octave), i);
+                // Keep the last chord alive during a release into a rest. Stop
+                // feeding new syllables into it. A new attack replaces it at once.
+                if (tail>2) {
+                    if (active) ringing=keys;
+                    else if (gate>0) {
+                        keys=ringing;
+                        normalized[i]=0;
+                    } else ringing.reset();
+                }
+                (synth ? *synth : tal).notes(octave<0 ? keys >> (-12*octave) : keys << (12*octave), i);
                 panReference[i]=carrier;
                 sideDifference[i]=side;
-                wetGain[i]=active ? mix*gate : 0;
+                wetGain[i]=active || keys.any() ? mix*gate : 0;
                 wetBass[i]=mix*gate*lowVoice;
                 continue;
             }
@@ -244,7 +261,7 @@ public:
             signal[i]=limitVoice(input+gate*mix*(voiced-input)+mix*lowVoice);
         }
         if (mode==talVocoder) {
-            if (tal.render(normalized.data(),wet.data(),n,voiceSide)) {
+            if (tal.render(normalized.data(),wet.data(),n,voiceSide,synth)) {
                 for (unsigned i=0;i<n;++i) {
                     signal[i]=limitVoice(wetGain[i]*wet[i]+wetBass[i]);
                     if (score.stereo)

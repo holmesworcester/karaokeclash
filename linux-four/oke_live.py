@@ -13,10 +13,11 @@ from backing_loops import backing_loops
 from clip_clock import grid_position
 import oke
 import oke_sounds
+import plugin_controls
 from oke_playback import MicCues
 from playback import playback_files
 import song_builder_desk as builder
-from test_singing import prepare_vocal
+from test_singing import rehearsal_vocal
 
 
 EDIT_QUIET_MS = 350
@@ -108,7 +109,7 @@ def build(text, title, directory, previous, version, recording, path, stripped, 
             song.update(chosen)
             first["okeRepeats"] = chosen["okeRepeats"]
         if testing[song["builderMic"]-1] and (song.get("continuousGuide") or song.get("recordedPhrases")):
-            pcm[key] = prepare_vocal(song, cancel)
+            pcm[key] = rehearsal_vocal(song, cancel)
     return Preview(first.get("micCues", []), songs, pcm, bed, target, chant)
 
 
@@ -204,6 +205,10 @@ class LiveEdits:
                 if edit.songs and (active_path != d.active_path or d.pending or d.loading or d.actions or
                                    chant != (d.chant_choice.selected if d.chant_choice.key else None)):
                     self.changed()
+                    return False
+                if not plugin_controls.ready(d, edit.events):
+                    self.job = job
+                    GLib.timeout_add(30, ready)
                     return False
                 cues = MicCues(d, edit.events)
                 if edit.songs:

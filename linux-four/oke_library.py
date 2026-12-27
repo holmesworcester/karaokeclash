@@ -116,23 +116,13 @@ class ComposeCatalog:
                 sources.add(lead)
             work["song"] = lead
             source = d.songs.get(lead) or d.versions.extra.get(lead, {})
-            words = [text, str(work.get("path", ""))]
-            if meta["starred"]:
-                words.extend(("star", "starred", "approved", "★"))
-            if meta["status"]:
-                words.append(meta["status"])
-            for tag in meta["tags"]:
-                words.extend((tag, "#" + tag))
             for song in sources:
                 self.using[song].add(key)
-                s = d.songs.get(song) or d.versions.extra.get(song, {})
-                words.extend((song, s.get("artist", ""), s.get("title", ""), s.get("words", "")))
             source_title = source.get("title", "")
             rows[key] = dict(
                 title=source_title or work["title"],
                 artist=("⚠ " + work["error"] if work.get("error") else work["title"] if source_title else ""),
                 bpm=source.get("bpm"),
-                words=" ".join(words),
                 available=(False, False, False),
                 arrangement=True,
                 starred=meta["starred"],
@@ -192,13 +182,6 @@ class ComposeCatalog:
         if version:
             files.remember(library, target, version, text)
         return "oke:" + str(target.relative_to(directory))
-
-    def add_lyrics(self, rows):
-        # Reuse the searchable recording sheets already indexed by SongLibrary.
-        for song, keys in self.using.items():
-            if song in rows:
-                for key in keys:
-                    rows[key].terms += " " + rows[song].terms
 
     def resolve(self, label):
         if label in self.by_id:

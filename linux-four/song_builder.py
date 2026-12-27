@@ -158,6 +158,13 @@ def validate(draft, lead, sources):
             raise ValueError("Choose half, normal or double speed")
         number(part.get("glideMs", 0), 0, 5000, "Glide")
         number(part.get("sustainMs", 0), 0, 5000, "Sustain")
+        number(part.get("fadeBars", 0), 0, end-first, "Fade bars", integer=True)
+        if "strikeDb" in part or "strikeMs" in part:
+            number(part.get("strikeDb"), 0, 12, "Strike level")
+            number(part.get("strikeMs"), 10, 5000, "Strike decay")
+        if "decayDb" in part or "decayMs" in part:
+            number(part.get("decayDb"), -60, 0, "Decay level")
+            number(part.get("decayMs"), 10, 30000, "Decay time")
         number(part.get("offsetBeats", 0), -32, 32, "Beat offset")
         delay = part.get("delay") or {}
         beats = number(delay.get("beats", 0), 0, 16, "Delay fraction")
@@ -509,6 +516,10 @@ class Builder:
         snapshots = self.saved_sources(base, audio=media) if base else {}
         lead = self.source(draft["song"], draft.get("arrangement"), snapshots)
         sources = {lead["id"]: lead}
+        for chant in draft.get("libraryChants", {}).values():
+            key = chant["entry"]["recording"]
+            if key not in sources:
+                sources[key] = self.source(key, snapshots=snapshots)
         for part in [*draft["parts"], *draft.get("chantOptions", [])]:
             key = part["sourceSong"]
             if key not in sources:

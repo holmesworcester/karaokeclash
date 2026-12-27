@@ -265,17 +265,18 @@ class DeskChainsAndCompose(unittest.TestCase):
     def test_device_chain_fold_reorder_add_power_bypass_and_persistence(self):
         desk, state = self._make_desk()
         chain = desk.chains_view.mic_chains[0]
-        self.assertEqual([d["kind"] for d in chain.devices], ["gate", "comp", "voice", "reverb", "limiter"])
-        # Comp is before Voice and folded by default; Voice is expanded by default.
-        self.assertTrue(chain.devices[1]["folded"])
-        self.assertFalse(chain.devices[2]["folded"])
+        self.assertEqual([d["kind"] for d in chain.devices], ["chant", "gate", "comp", "voice", "reverb", "limiter"])
+        # Chant is expanded first; Comp is before Voice and folded by default; Voice is expanded by default.
+        self.assertFalse(chain.devices[0]["folded"])
+        self.assertTrue(chain.devices[2]["folded"])
+        self.assertFalse(chain.devices[3]["folded"])
 
         # Double-click Comp folded strip expands it; double-click title bar folds it again.
         comp_frame = next(w for w in chain.strip.get_children() if w.get_name() == "chain.mic.1.comp")
         self.assertIn("folded", comp_frame.get_style_context().list_classes())
-        chain._toggle_fold(1)
+        chain._toggle_fold(2)
         pump(0.05)
-        self.assertFalse(chain.devices[1]["folded"])
+        self.assertFalse(chain.devices[2]["folded"])
         self.assertIn("mic.1.compressor.threshold", chain.dials)
 
         # Power dot toggles real compressor enable state.
@@ -286,10 +287,10 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertFalse(desk.compressor_controls[0]["enabled"].get_active())
 
         # Reordering moves Reverb before Comp, and adding Delay appends Delay.
-        chain._reorder(3, 1, after=False)
+        chain._reorder(4, 2, after=False)
         chain._add_device("delay")
         pump(0.05)
-        self.assertEqual([d["kind"] for d in chain.devices], ["gate", "reverb", "comp", "voice", "limiter", "delay"])
+        self.assertEqual([d["kind"] for d in chain.devices], ["chant", "gate", "reverb", "comp", "voice", "limiter", "delay"])
         self.assertTrue(desk.lane_controls[0]["delay_enabled"].get_active())
 
         # Chain order and fold state persist across restart.
@@ -299,8 +300,482 @@ class DeskChainsAndCompose(unittest.TestCase):
         desk2.open_audio = lambda: True
         pump(0.08)
         chain2 = desk2.chains_view.mic_chains[0]
-        self.assertEqual([d["kind"] for d in chain2.devices], ["gate", "reverb", "comp", "voice", "limiter", "delay"])
-        self.assertFalse(chain2.devices[2]["folded"])
+        self.assertEqual([d["kind"] for d in chain2.devices], ["chant", "gate", "reverb", "comp", "voice", "limiter", "delay"])
+        self.assertFalse(chain2.devices[3]["folded"])
+
+    def test_per_mic_chant_selector_bar_multiples_and_no_top_bar_switch(self):
+        import chant_library
+        desk, _ = self._make_desk()
+
+        # Chant selector is NOT in the top-right corner bar; it lives in every mic's Audio chain
+        # with an inline searchable scrollable list and exposed Bars & Speed buttons.
+        self.assertFalse(any("chant" in (w.get_name() or "") for w in walk(desk.corner_tools)))
+        for lane in range(4):
+            chain = desk.chains_view.mic_chains[lane]
+            by_name = {w.get_name(): w for w in walk(chain.strip) if w.get_name()}
+            for suffix in (
+                "chant", "chant.search", "chant.list", "chant.bars", "chant.speed",
+                "chant.bars.0.25", "chant.bars.0.5", "chant.bars.4", "chant.bars.6",
+                "chant.bars.32", "chant.bars.full",
+                "chant.speed.0.25", "chant.speed.1", "chant.speed.4", "chant.enabled",
+            ):
+                self.assertIn(f"chain.mic.{lane + 1}.{suffix}", by_name)
+                self.assertTrue(by_name[f"chain.mic.{lane + 1}.{suffix}"].get_mapped(), suffix)
+            self.assertNotIn(f"chain.mic.{lane + 1}.chant.bars.auto", by_name)
+            self.assertNotIn(f"chain.mic.{lane + 1}.chant.speed.auto", by_name)
+            self.assertNotIn(f"chain.mic.{lane + 1}.chant.remove", by_name)
+            chant_x = by_name[f"chain.mic.{lane + 1}.chant"].translate_coordinates(chain.strip, 0, 0)[0]
+            self.assertLessEqual(chant_x, 12, f"mic {lane + 1} chant should sit flush-left, got x={chant_x}")
+
+        # Curated library is populated with continuous first-chorus chants (or synthetic fallback on source-only CI).
+        entries = desk.chant_choice.library_entries()
+        if not entries:
+            synth_words = [
+                "My", "milkshake", "brings", "all", "the", "boys", "to", "the",
+                "yard", "and", "they're", "like", "it's", "better", "than", "yours",
+                "damn", "right", "it's", "better", "than", "yours", "i", "could",
+                "teach", "you", "but", "i", "have", "to", "charge", "now",
+            ] * 2
+            synth = [
+                dict(
+                    id="kelis-milkshake", label="Milkshake", songTitle="Milkshake", artist="Kelis",
+                    recording="milkshake-e60cc3", opening="My milkshake brings", firstBar=3,
+                    maxBars=16, defaultBars=4, naturalBars=4, continuous=True, sourceBpm=113.0,
+                    offset=-0.12, hasPickup=True, preview="My milkshake brings all the boys to the yard",
+                    start=3.75, end=35.9, cutStart=0.0,
+                    fillLines=[4.0 + i * 2.0 for i in range(17)],
+                    words=[[w, 4.0 + i * 0.5, 4.45 + i * 0.5] for i, w in enumerate(synth_words)],
+                    lineStarts=[0, 8, 16, 24, 32, 40, 48, 56],
+                ),
+                dict(
+                    id="other-chant", label="Jump Around", songTitle="Jump Around", artist="House Of Pain",
+                    recording="jump-around", opening="Jump around", firstBar=1,
+                    maxBars=8, defaultBars=4, naturalBars=4, continuous=True, sourceBpm=107.0,
+                    offset=0.0, hasPickup=False, preview="Jump around jump around jump up and get down",
+                    start=0.0, end=16.0, cutStart=0.0,
+                    fillLines=[i * 2.0 for i in range(9)],
+                    words=[[w, i * 0.5, 0.45 + i * 0.5] for i, w in enumerate(["Jump", "around"] * 16)],
+                    lineStarts=[0, 8, 16, 24],
+                ),
+                dict(
+                    id="get-low-duet", label="Get Low", songTitle="Get Low", artist="Lil Jon",
+                    recording="get-low-970afa", opening="To the window", firstBar=14,
+                    maxBars=8, defaultBars=4, naturalBars=4, continuous=True, hasFullParts=True,
+                    sourceBpm=101.0, offset=-0.14, hasPickup=True,
+                    preview="To the window · To the wall",
+                    start=29.18, end=48.13, cutStart=0.0,
+                    fillLines=[29.489 + i * 2.376 for i in range(9)],
+                    words=[
+                        ["To", 29.18, 29.37], ["the", 29.38, 29.50], ["window", 29.51, 31.56],
+                        ["To", 31.56, 31.75], ["the", 31.78, 31.91], ["wall", 31.94, 32.55],
+                        ["Till", 33.91, 34.13], ["the", 34.13, 34.21], ["sweat", 34.21, 34.57],
+                        ["drop", 34.57, 34.87], ["down", 34.87, 35.15], ["my", 35.15, 35.35], ["balls", 35.45, 35.99],
+                    ],
+                    lineStarts=[0, 3, 6],
+                    parts=[
+                        dict(
+                            id="call", label="Call", start=29.18, end=35.99, lineStarts=[0, 3, 6],
+                            words=[
+                                ["To", 29.18, 29.37], ["the", 29.38, 29.50], ["window", 29.51, 31.56],
+                                ["To", 31.56, 31.75], ["the", 31.78, 31.91], ["wall", 31.94, 32.55],
+                                ["Till", 33.91, 34.13], ["the", 34.13, 34.21], ["sweat", 34.21, 34.57],
+                                ["drop", 34.57, 34.87], ["down", 34.87, 35.15], ["my", 35.15, 35.35], ["balls", 35.45, 35.99],
+                            ],
+                        ),
+                        dict(
+                            id="response", label="Response", start=30.38, end=36.43, lineStarts=[0, 3, 6],
+                            words=[
+                                ["To", 30.38, 30.56], ["the", 30.59, 30.72], ["window", 30.75, 31.55],
+                                ["To", 32.76, 32.90], ["the", 32.91, 33.03], ["wall", 33.05, 33.82],
+                                ["My", 35.45, 35.89], ["balls", 36.05, 36.43],
+                            ],
+                        ),
+                    ],
+                ),
+            ]
+            self.enterContext(patch.object(chant_library, "_bundled_entries", return_value=tuple(synth)))
+            for ch in desk.chains_view.mic_chains:
+                ch.rebuild()
+            entries = desk.chant_choice.library_entries()
+        else:
+            self.assertGreaterEqual(len(entries), 80)
+        milkshake = next(e for e in entries if "milkshake" in e["label"].casefold())
+        self.assertTrue(milkshake.get("continuous"))
+        self.assertGreaterEqual(milkshake.get("maxBars", 0), 8)
+
+        # Load a plain song shared across all four mics.
+        desk.load_playlist_item({"id": "p1", "song": "blue", "label": "Blue Monday"}, False)
+        pump(0.08)
+        self.assertEqual(desk.strips[0]["lyrics"], "blue")
+        self.assertEqual(desk.strips[1]["lyrics"], "blue")
+
+        # Inline search filters the scrollable list; Enter selects ONLY when a single item matches.
+        chain0 = desk.chains_view.mic_chains[0]
+        by_name0 = {w.get_name(): w for w in walk(chain0.strip) if w.get_name()}
+        search0 = by_name0["chain.mic.1.chant.search"]
+        list0 = by_name0["chain.mic.1.chant.list"]
+        # Empty query (multiple rows visible): Enter does nothing.
+        search0.set_text("")
+        search0.emit("activate")
+        pump(0.04)
+        self.assertFalse(desk.chant_choice.is_enabled(0))
+
+        # Narrow to 1 match ("milkshake"): visible list has 1 row, and Enter selects it immediately.
+        search0.set_text("milkshake")
+        pump(0.04)
+        visible_items = [
+            w for w in list0.get_children()
+            if isinstance(w, Gtk.Button) and w.get_visible()
+        ]
+        self.assertEqual(len(visible_items), 1)
+        search0.emit("activate")
+        pump(0.06)
+        self.assertEqual(search0.get_text(), "")
+        self.assertTrue(desk.chant_choice.is_enabled(0))
+        self.assertFalse(desk.chant_choice.is_enabled(1))
+        self.assertEqual(desk.chant_choice.lanes[0].chant_id, milkshake["id"])
+        # Auto-picked concrete bar & speed settings are directly selected (no hidden Auto state).
+        self.assertTrue(by_name0["chain.mic.1.chant.bars.4"].get_active())
+        self.assertTrue(by_name0["chain.mic.1.chant.speed.1"].get_active())
+        self.assertEqual(desk.chant_choice.bars_label(0), "4b")
+        self.assertEqual(desk.chant_choice.speed_label(0), "1×")
+
+        # Click exposed 4-bar button on Mic 1; only Mic 1 uses the chant.
+        by_name0["chain.mic.1.chant.bars.4"].clicked()
+        pump(0.06)
+        pane0_song = desk.stage.panes[0].song_for(desk.songs["blue"], None)
+        pane1_song = desk.stage.panes[1].song_for(desk.songs["blue"], None)
+        backing_song = desk.mic_mix.previews[0].song_for(desk.songs["blue"], None)
+        self.assertIsNot(pane0_song, desk.songs["blue"])
+        self.assertIs(pane1_song, desk.songs["blue"])
+        self.assertIs(backing_song, desk.songs["blue"])
+        words_4b = [w for row_words, _ in pane0_song["rows"]["lead"] for w in row_words]
+        self.assertIn("milkshake", " ".join(words_4b).casefold())
+        pass0_end_4b = pane0_song["checkBars"][1] - pane0_song["checkBars"][0]
+        self.assertEqual(pass0_end_4b, 4)
+
+        # Clicking exposed bar buttons (2 bars vs 8 bars) loops shorter/longer from the first chorus.
+        by_name0["chain.mic.1.chant.bars.2"].clicked()
+        pump(0.05)
+        pane0_2b = desk.stage.panes[0].song_for(desk.songs["blue"], None)
+        self.assertEqual(pane0_2b["checkBars"][1] - pane0_2b["checkBars"][0], 2)
+        by_name0["chain.mic.1.chant.bars.8"].clicked()
+        pump(0.05)
+        pane0_8b = desk.stage.panes[0].song_for(desk.songs["blue"], None)
+        self.assertEqual(pane0_8b["checkBars"][1] - pane0_8b["checkBars"][0], 8)
+        # First pass of 8-bar loop contains more words than first pass of 2-bar loop.
+        bar_ms = 240000 / desk.songs["blue"]["bpm"]
+        pass1_2b = [w for ws, sp in pane0_2b["rows"]["lead"] for w, (a, _) in zip(ws, sp) if a < bar_ms * 2]
+        pass1_8b = [w for ws, sp in pane0_8b["rows"]["lead"] for w, (a, _) in zip(ws, sp) if a < bar_ms * 8]
+        self.assertGreater(len(pass1_8b), len(pass1_2b))
+
+        # Exposed speed buttons (1/4x .. 4x) stretch or compress source bars per backing bar.
+        by_name0["chain.mic.1.chant.bars.4"].clicked()
+        pass1_counts = []
+        for speed, btn_key, expected_label in [
+            (0.25, "0.25", "1/4×"),
+            (0.5, "0.5", "1/2×"),
+            (1.0, "1", "1×"),
+            (2.0, "2", "2×"),
+            (4.0, "4", "4×"),
+        ]:
+            by_name0[f"chain.mic.1.chant.speed.{btn_key}"].clicked()
+            pump(0.04)
+            self.assertTrue(by_name0[f"chain.mic.1.chant.speed.{btn_key}"].get_active())
+            self.assertEqual(desk.chant_choice.speed_label(0), expected_label)
+            song_sp = desk.stage.panes[0].song_for(desk.songs["blue"], None)
+            self.assertAlmostEqual(song_sp["speedMult"], speed, places=3)
+            spans = [s for _, sp in song_sp["rows"]["lead"] for s in sp]
+            self.assertTrue(spans)
+            self.assertTrue(all(a < b for a, b in spans))
+            self.assertTrue(all(spans[i][0] <= spans[i + 1][0] for i in range(len(spans) - 1)))
+            pass1 = [w for ws, sp in song_sp["rows"]["lead"] for w, (a, _) in zip(ws, sp) if a < bar_ms * 4]
+            pass1_counts.append(len(pass1))
+        # Faster speeds fit progressively more chant words into the same 4 backing bars.
+        self.assertLess(pass1_counts[0], pass1_counts[2])
+        self.assertLess(pass1_counts[2], pass1_counts[4])
+        # Changing to another chant resets Bars and Speed back to default and selects the picked buttons.
+        other = next(e for e in entries if e["id"] != milkshake["id"])
+        by_name0["chain.mic.1.chant.bars.8"].clicked()
+        by_name0["chain.mic.1.chant.speed.4"].clicked()
+        pump(0.04)
+        self.assertTrue(by_name0["chain.mic.1.chant.bars.8"].get_active())
+        self.assertTrue(by_name0["chain.mic.1.chant.speed.4"].get_active())
+        desk.chant_choice.select(0, "library", other["id"])
+        pump(0.05)
+        self.assertIsNone(desk.chant_choice.lanes[0].bars)
+        self.assertIsNone(desk.chant_choice.lanes[0].speed)
+        self.assertTrue(by_name0["chain.mic.1.chant.bars.4"].get_active())
+        self.assertTrue(by_name0["chain.mic.1.chant.speed.1"].get_active())
+        # Auto-selected speed on a very fast backing selects the concrete 1/2x button directly.
+        desk.songs["blue"]["bpm"] = round(float(other.get("sourceBpm") or 120.0) * 1.75)
+        desk.chant_choice.on_song_loaded()
+        pump(0.05)
+        self.assertTrue(by_name0["chain.mic.1.chant.speed.0.5"].get_active())
+        self.assertEqual(desk.chant_choice.speed_label(0), "1/2×")
+        desk.songs["blue"]["bpm"] = 130
+        desk.chant_choice.on_song_loaded()
+        pump(0.05)
+        self.assertTrue(by_name0["chain.mic.1.chant.speed.1"].get_active())
+        self.assertEqual(desk.chant_choice.speed_label(0), "1×")
+        # Restore Milkshake on Mic 1 and select a different chant on Mic 2 independently.
+        desk.chant_choice.select(0, "library", milkshake["id"])
+        desk.chant_choice.select(1, "library", other["id"], bars=2)
+        pump(0.05)
+        self.assertTrue(desk.chant_choice.is_enabled(1))
+        self.assertNotEqual(
+            desk.stage.panes[0].song_for(desk.songs["blue"], None)["rows"],
+            desk.stage.panes[1].song_for(desk.songs["blue"], None)["rows"],
+        )
+
+        # Switching to another song automatically re-projects active mic chants onto the new song's tempo.
+        desk.load_playlist_item({"id": "p2", "song": "doin", "label": "Doin’ It Right"}, False)
+        pump(0.08)
+        self.assertTrue(desk.chant_choice.is_enabled(0))
+        self.assertIn("milkshake", " ".join(
+            w for ws, _ in desk.stage.panes[0].song_for(desk.songs["doin"], None)["rows"]["lead"] for w in ws
+        ).casefold())
+
+        # Power dot OFF restores original song lyrics on Mic 1 while keeping Mic 2 untouched.
+        pwr0 = next(w for w in walk(desk.chains_view.mic_chains[0].strip)
+                    if w.get_name() == "chain.mic.1.chant.enabled")
+        pwr0.set_active(False)
+        pump(0.05)
+        self.assertFalse(desk.chant_choice.is_enabled(0))
+        self.assertIs(desk.stage.panes[0].song_for(desk.songs["doin"], None), desk.songs["doin"])
+        self.assertTrue(desk.chant_choice.is_enabled(1))
+
+        # Per-mic chant selections are live-only and never saved into session strips or song files.
+        desk.flush()
+        self.assertNotIn("chant", desk.strips[0])
+
+    def test_two_singer_chant_defaults_second_mic_to_response_and_exposes_part_selector(self):
+        import chant_library
+        desk, _ = self._make_desk()
+        entries = desk.chant_choice.library_entries()
+        duet = next((e for e in entries if "get low" in e["label"].casefold() and chant_library.entry_parts(e)), None)
+        if duet is None:
+            synth = [
+                dict(
+                    id="solo-chant", label="Milkshake", songTitle="Milkshake", artist="Kelis",
+                    recording="milkshake-e60cc3", opening="My milkshake", firstBar=3,
+                    maxBars=8, defaultBars=4, naturalBars=4, continuous=True, sourceBpm=113.0,
+                    offset=0.0, hasPickup=False, preview="My milkshake",
+                    start=4.0, end=20.0, cutStart=0.0,
+                    fillLines=[4.0 + i * 2.0 for i in range(9)],
+                    words=[[w, 4.0 + i * 0.5, 4.45 + i * 0.5] for i, w in enumerate(["My", "milkshake"] * 16)],
+                    lineStarts=[0, 8, 16, 24],
+                ),
+                dict(
+                    id="get-low-duet", label="Get Low", songTitle="Get Low", artist="Lil Jon",
+                    recording="get-low-970afa", opening="To the window", firstBar=14,
+                    maxBars=8, defaultBars=4, naturalBars=4, continuous=True, hasFullParts=True,
+                    sourceBpm=101.0, offset=-0.14, hasPickup=True,
+                    preview="To the window · To the wall",
+                    start=29.18, end=36.43, cutStart=0.0,
+                    fillLines=[29.489 + i * 2.376 for i in range(9)],
+                    words=[
+                        ["To", 29.18, 29.37], ["the", 29.38, 29.50], ["window", 29.51, 31.56],
+                        ["To", 31.56, 31.75], ["the", 31.78, 31.91], ["wall", 31.94, 32.55],
+                        ["Till", 33.91, 34.13], ["the", 34.13, 34.21], ["sweat", 34.21, 34.57],
+                        ["drop", 34.57, 34.87], ["down", 34.87, 35.15], ["my", 35.15, 35.35], ["balls", 35.45, 35.99],
+                    ],
+                    lineStarts=[0, 3, 6],
+                    parts=[
+                        dict(
+                            id="call", label="Call", start=29.18, end=35.99, lineStarts=[0, 3, 6],
+                            words=[
+                                ["To", 29.18, 29.37], ["the", 29.38, 29.50], ["window", 29.51, 31.56],
+                                ["To", 31.56, 31.75], ["the", 31.78, 31.91], ["wall", 31.94, 32.55],
+                                ["Till", 33.91, 34.13], ["the", 34.13, 34.21], ["sweat", 34.21, 34.57],
+                                ["drop", 34.57, 34.87], ["down", 34.87, 35.15], ["my", 35.15, 35.35], ["balls", 35.45, 35.99],
+                            ],
+                        ),
+                        dict(
+                            id="response", label="Response", start=30.38, end=36.43, lineStarts=[0, 3, 6],
+                            words=[
+                                ["To", 30.38, 30.56], ["the", 30.59, 30.72], ["window", 30.75, 31.55],
+                                ["To", 32.76, 32.90], ["the", 32.91, 33.03], ["wall", 33.05, 33.82],
+                                ["My", 35.45, 35.89], ["balls", 36.05, 36.43],
+                            ],
+                        ),
+                    ],
+                ),
+            ]
+            self.enterContext(patch.object(chant_library, "_bundled_entries", return_value=tuple(synth)))
+            for ch in desk.chains_view.mic_chains:
+                ch.rebuild()
+            entries = desk.chant_choice.library_entries()
+            duet = synth[1]
+        solo = next(e for e in entries if not chant_library.entry_parts(e))
+
+        desk.load_playlist_item({"id": "p1", "song": "blue", "label": "Blue Monday"}, False)
+        pump(0.06)
+
+        # Solo chant keeps the Part selector hidden.
+        desk.chant_choice.select(0, "library", solo["id"])
+        pump(0.05)
+        self.assertFalse(desk.chains_view.mic_chains[0]._chant_ui["part_col"].get_visible())
+
+        # First mic picking Get Low defaults to Call, exposes Part buttons, and has non-overlapping rows.
+        desk.chant_choice.select(0, "library", duet["id"])
+        pump(0.05)
+        ui0 = desk.chains_view.mic_chains[0]._chant_ui
+        self.assertTrue(ui0["part_col"].get_visible())
+        self.assertEqual(desk.chant_choice.effective_part(0), "call")
+        self.assertTrue(ui0["part_btns"]["call"].get_active())
+        self.assertFalse(ui0["part_btns"]["response"].get_active())
+        self.assertIn("Call", desk.chant_choice.active_label(0))
+
+        # Customize Mic 1 to 8 bars and 1/2x speed before Mic 2 joins the same chant.
+        ui0["bar_btns"][8].clicked()
+        ui0["spd_btns"][0.5].clicked()
+        pump(0.05)
+
+        # Second mic picking the SAME chant defaults to Response and inherits Mic 1's 8 bars & 1/2x speed.
+        desk.chant_choice.select(1, "library", duet["id"])
+        pump(0.05)
+        ui1 = desk.chains_view.mic_chains[1]._chant_ui
+        self.assertTrue(ui1["part_col"].get_visible())
+        self.assertEqual(desk.chant_choice.effective_part(1), "response")
+        self.assertTrue(ui1["part_btns"]["response"].get_active())
+        self.assertFalse(ui1["part_btns"]["call"].get_active())
+        self.assertTrue(ui1["bar_btns"][8].get_active())
+        self.assertTrue(ui1["spd_btns"][0.5].get_active())
+
+        # Mic 1 (Call) and Mic 2 (Response) alternate cleanly without overlapping words inside either pane.
+        song0 = desk.stage.panes[0].song_for(desk.songs["blue"], None)
+        song1 = desk.stage.panes[1].song_for(desk.songs["blue"], None)
+        for s in (song0, song1):
+            spans = [sp for _, sps in s["rows"]["lead"] for sp in sps]
+            self.assertTrue(spans)
+            self.assertTrue(all(spans[i][1] <= spans[i + 1][0] + 60 for i in range(len(spans) - 1)))
+        # Response enters AFTER Call's opening phrase.
+        first_call_ms = song0["rows"]["lead"][0][1][0][0]
+        first_resp_ms = song1["rows"]["lead"][0][1][0][0]
+        self.assertGreater(first_resp_ms, first_call_ms + 400)
+        call_text = " ".join(w for ws, _ in song0["rows"]["lead"] for w in ws).casefold()
+        resp_text = " ".join(w for ws, _ in song1["rows"]["lead"] for w in ws).casefold()
+        self.assertIn("sweat", call_text)
+        self.assertNotIn("sweat", resp_text)
+
+        # Clicking the Call pill on Mic 2 switches parts while keeping its Bars & Speed.
+        ui1["part_btns"]["call"].clicked()
+        pump(0.05)
+        self.assertEqual(desk.chant_choice.effective_part(1), "call")
+        self.assertTrue(ui1["bar_btns"][8].get_active())
+        self.assertTrue(ui1["spd_btns"][0.5].get_active())
+
+        # Switching Mic 2 to a solo chant hides its Part selector and resets Bars & Speed to default.
+        desk.chant_choice.select(1, "library", solo["id"])
+        pump(0.05)
+        self.assertFalse(ui1["part_col"].get_visible())
+        self.assertTrue(ui1["bar_btns"][4].get_active())
+        self.assertTrue(ui1["spd_btns"][1.0].get_active())
+
+    def test_chant_library_steady_bars_fractional_multiples_and_full_extension(self):
+        import json
+        from statistics import median
+        import tempfile
+        import chant_library
+
+        # Every bundled chant (when provisioned) must have a steady bar grid
+        # (no mid-chant double/half-time jumps).
+        gg = None
+        if chant_library.CATALOG_PATH.is_file():
+            bundled = json.loads(chant_library.CATALOG_PATH.read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(bundled), 80)
+            for item in bundled:
+                fl = item.get("fillLines") or ()
+                if len(fl) >= 3:
+                    durs = [b - a for a, b in zip(fl, fl[1:])]
+                    med = median(durs)
+                    dev = max(abs(d / med - 1.0) for d in durs)
+                    self.assertLessEqual(dev, 0.06, f"{item['id']} has uneven bars: {durs}")
+
+            # Gucci Gucci ends cleanly at "bother" in 2 steady bars.
+            gg = next(e for e in bundled if e["id"] == "kreayshawn-gucci-gucci")
+            self.assertEqual(gg["maxBars"], 2)
+            self.assertEqual(gg["defaultBars"], 2)
+            self.assertEqual(gg["words"][-1][0].lower(), "bother")
+
+            # Fergalicious starts with the "to the" pickup into D from the full recording
+            # and loops cleanly without duplicating "to the" across pass boundaries.
+            ferg = next(e for e in bundled if e["id"] == "fergie-fergalicious")
+            self.assertTrue(ferg["hasPickup"])
+            self.assertLess(ferg["start"], ferg["fillLines"][0])
+            self.assertEqual([w[0].lower() for w in ferg["words"][:3]], ["to", "the", "d"])
+            ferg_2b = chant_library.project_chant(
+                ferg, dict(id="t", title="T", seconds=20.0, bpm=120.0, downbeats=[1.0 + i * 2.0 for i in range(10)]),
+                requested_bars=2,
+            )
+            ferg_words = [w.lower() for ws, _ in ferg_2b["rows"]["lead"] for w in ws]
+            self.assertEqual(ferg_words[:18], [
+                "to", "the", "d", "to", "the", "e", "to", "the", "l", "i", "c", "i", "o", "u", "s",
+                "to", "the", "d",
+            ])
+
+        if gg is None:
+            gg = dict(
+                id="synth-2bar", label="Two Bar", songTitle="Two Bar", artist="Test",
+                recording="synth-2bar", opening="one two", firstBar=1,
+                maxBars=2, defaultBars=2, naturalBars=2, continuous=False, sourceBpm=120.0,
+                start=0.0, end=3.9, cutStart=0.0,
+                fillLines=[0.0, 2.0, 4.0],
+                words=[["one", 0.0, 0.4], ["two", 0.5, 0.9], ["three", 1.0, 1.4], ["four", 2.0, 2.4]],
+                lineStarts=[0, 3],
+            )
+
+        target = dict(id="t", title="T", seconds=120.0, bpm=120.0,
+                      downbeats=[i * 2.0 for i in range(61)])
+        # Fractional 1/4 bar and 1/2 bar multiples repeat cleanly without overlap.
+        for req, expected_label in ((0.25, "1/4"), (0.5, "1/2")):
+            self.assertEqual(chant_library.format_bars(req), expected_label)
+            take = chant_library.project_chant(gg, target, requested_bars=req)
+            self.assertAlmostEqual(take["period"], req)
+            clips = take["splicePhrases"]
+            self.assertGreater(len(clips), 20)
+            self.assertTrue(all(a[6] <= b[5] + 1e-6 for a, b in zip(clips, clips[1:])))
+            self.assertAlmostEqual(clips[1][5] - clips[0][5], req * 2.0, places=3)
+
+        # Continuous chants extend past 16 bars to 32 / Full from the installed song on disk.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            song_dir = root / "Songs" / "Artist — Long Song"
+            song_dir.mkdir(parents=True)
+            beats = [i * 0.5 for i in range(256)]
+            downbeats = [i * 2.0 for i in range(64)]
+            rows = [[["bar", str(i)], [[i * 2000, i * 2000 + 400], [i * 2000 + 400, i * 2000 + 900]]]
+                    for i in range(60)]
+            (song_dir / "analysis.json").write_text(json.dumps(dict(
+                rows=rows, downbeats=downbeats,
+                extraction=dict(detectedGrid=dict(beats=beats, downbeats=downbeats)),
+            )))
+            (song_dir / "song.json").write_text(json.dumps(dict(
+                id="playlist-long-song", title="Long Song", artist="Artist",
+                seconds=120.0, analysis="analysis.json",
+                backing="b.wv", drums="d.wv", guide="g.wv", midi="m.mid",
+            )))
+            for fn in ("b.wv", "d.wv", "g.wv", "m.mid"):
+                (song_dir / fn).write_bytes(b"x")
+            entry = dict(
+                id="long-song", label="Long Song", songTitle="Long Song", artist="Artist",
+                recording="playlist-long-song", opening="bar 4", firstBar=4,
+                maxBars=16, defaultBars=4, naturalBars=4, continuous=True, sourceBpm=120.0,
+                start=8.0, end=40.0, cutStart=0.0,
+                fillLines=[8.0 + i * 2.0 for i in range(17)],
+                words=[["bar", 8.0 + i * 2.0, 8.4 + i * 2.0] for i in range(16)],
+                lineStarts=list(range(16)),
+            )
+            with patch("karaoke_files.root", return_value=root):
+                chant_library._cached_song_folders.cache_clear()
+                chant_library._load_full_recording_chant.cache_clear()
+                take32 = chant_library.project_chant(entry, target, requested_bars=32)
+                self.assertEqual(take32["period"], 32.0)
+                self.assertEqual(take32["sourceBars"], 32.0)
+                take_full = chant_library.project_chant(entry, target, requested_bars="full")
+                self.assertGreaterEqual(take_full["period"], 50.0)
+                self.assertGreaterEqual(take_full["sourceBars"], 50.0)
 
     def test_mutually_exclusive_voice_plugins_flat_tal_pad_and_drag_only_knobs(self):
         desk, _ = self._make_desk()
@@ -400,8 +875,10 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertTrue(desk.library.scroll.get_overlay_scrolling())
         self.assertEqual(desk.library.scroll.get_policy()[1], Gtk.PolicyType.AUTOMATIC)
 
-        # Filtering narrows Column 1 visible rows cleanly.
-        comp.search.set_text("New Order")
+        # "It" occurs in both lyric sheets but only one title.
+        comp.search.set_text("it")
+        self.assertEqual([r.key for r in comp.song_list.get_children() if r.get_child_visible()], ["doin"])
+        comp.search.set_text("mOn blu")
         pump(0.04)
         visible = [r.key for r in comp.song_list.get_children() if hasattr(r, "key") and r.get_child_visible()]
         self.assertEqual(visible, ["blue"])
@@ -533,22 +1010,25 @@ class DeskChainsAndCompose(unittest.TestCase):
             self.assertEqual(button.get_tooltip_text(), label)
             self.assertEqual(button.get_accessible().get_name(), label)
         self.assertEqual(visible(), {"blue", "doin"})
-        comp.search.set_text("new order")
+        comp.search.set_text("monday")
         desk.library.rows.select_row(desk.library.items["blue"])
         self.assertEqual(comp.related.get_label(), "2 ↗")
         comp.related.clicked()
         self.assertEqual(visible(), {"arr:" + w["id"] for w in works.values()})
-        comp.search.set_text("midnight mix")
+        # A typed search matches only the lead title, even for multi-source arrangements.
+        for query in ("midnight", "mix", "how does it feel", "all night", "New Order", "it right"):
+            comp.search.set_text(query)
+            self.assertEqual(visible(), set(), query)
+        comp.search.set_text("blue monday")
         chosen = "arr:" + works["Midnight"]["id"]
-        self.assertEqual(visible(), {chosen})
+        self.assertEqual(visible(), {"arr:" + w["id"] for w in works.values()})
         desk.library.rows.select_row(desk.library.items[chosen])
         expected = works["Midnight"]["oke"]
         self.assertEqual(comp.catalog.text(chosen), expected)
         self.assertNotIn("Midnight mix", comp.editor_text())
         # Switching between Originals and Arrangements preserves the search query.
         comp.originals_btn.clicked()
-        self.assertEqual(comp.search.get_text(), "midnight mix")
-        comp.search.set_text("new order")
+        self.assertEqual(comp.search.get_text(), "blue monday")
         self.assertEqual(visible(), {"blue"})
         desk.library.rows.select_row(desk.library.items["blue"])
         self.assertEqual(desk.library.selected_key(), "blue")
@@ -560,10 +1040,8 @@ class DeskChainsAndCompose(unittest.TestCase):
         comp.arrangements_btn.clicked()
         self.assertEqual([c.get_title() for c in desk.library.header.get_columns() if c.get_visible()],
                          ["★", "Source", "Arrangement", "Tags", "BPM"])
-        self.assertEqual(comp.search.get_text(), "new order")
+        self.assertEqual(comp.search.get_text(), "blue monday")
         self.assertEqual(visible(), {"arr:" + w["id"] for w in works.values()})
-        comp.search.set_text("midnight mix")
-        self.assertEqual(visible(), {chosen})
         desk.library.rows.select_row(desk.library.items[chosen])
         self.assertEqual(desk.library.selected_key(), chosen)
         self.assertEqual(comp.editor_text(), "A leads BlueMonday.full\n")
@@ -580,7 +1058,12 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(desk.playlist.current["version"], works["Midnight"]["id"])
         self.assertEqual(comp.editor_text(), expected, desk.info)
         self.assertEqual(comp.piece_name.get_text(), "Midnight")
-        comp.search.set_text("daft punk")
+        comp.search.set_text("it right")
+        self.assertEqual(visible(), set())
+        comp.originals_btn.clicked()
+        self.assertEqual(visible(), {"doin"})
+        # The related button still includes arrangements that use the song as a donor.
+        comp.related.clicked()
         self.assertEqual(visible(), {"arr:" + w["id"] for w in works.values()})
         comp.originals_btn.clicked()
         self.assertEqual(comp.editor_text(), expected)
@@ -656,6 +1139,13 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(run_row.title_label.get_text(), "Harlem Shake")
         self.assertNotIn("/mnt/storage", run_row.title_label.get_text())
         self.assertTrue(any(isinstance(w, _InlineProgress) for w in walk(run_row)))
+        desk.library.search.set_text("harlem")
+        self.assertTrue(run_row.get_child_visible())
+        self.assertFalse(fail_row.get_child_visible())
+        desk.library.search.set_text("album")
+        self.assertFalse(fail_row.get_child_visible())
+        desk.library.search.set_text("")
+        pump()
 
         # Right-click menu exposes Restart / Delete (and Cancel on active jobs).
         self.assertTrue(fail_row.open_context_menu(10, 10))
@@ -757,7 +1247,7 @@ class DeskChainsAndCompose(unittest.TestCase):
             "gate_db": -62,
             "limiter_db": -2,
             "compressor": {"enabled": True, "threshold": -12, "ratio": 6, "attack": 10,
-                           "release": 120, "max_lift": 30, "room_floor": -60},
+                           "release": 120, "makeup": 6, "room_floor": -60},
         }))
         imports_dir = directory / "imports"
         imports_dir.mkdir()
@@ -785,7 +1275,8 @@ class DeskChainsAndCompose(unittest.TestCase):
         desk.dynamics_controls[1]["gate_db"].set_value(-45)
         defaults_file.write_text(json.dumps({"gate_db": -55, "limiter_db": -4, "ceiling_db": -2}))
         chain0 = desk.chains_view.mic_chains[0]
-        chain0._toggle_fold(0)  # Expand Gate on mic 1
+        gate_idx = next(idx for idx, dev in enumerate(chain0.devices) if dev["kind"] == "gate")
+        chain0._toggle_fold(gate_idx)  # Expand Gate on mic 1
         pump(0.05)
         gate_reset = next(w for w in walk(chain0.strip) if w.get_name() == "chain.mic.1.gate.reset")
         gate_reset.clicked()
@@ -964,16 +1455,12 @@ class DeskChainsAndCompose(unittest.TestCase):
         pump(0.05)
         self.assertEqual(visible_order(), ["oke:alpha", "oke:beta", "oke:delta", "oke:gamma"])
 
-        # Search matches star, approved, status names, tag names, and #tag.
-        comp.search.set_text("approved")
-        pump(0.04)
-        self.assertEqual(set(visible_order()), {"oke:beta", "oke:delta"})
-        comp.search.set_text("#party")
-        pump(0.04)
-        self.assertEqual(visible_order(), ["oke:beta"])
-        comp.search.set_text("draft")
-        pump(0.04)
-        self.assertEqual(visible_order(), ["oke:gamma"])
+        # Star and tag columns remain sortable without adding search matches.
+        for query in ("approved", "#party", "party", "draft", "alpha"):
+            comp.search.set_text(query)
+            self.assertEqual(visible_order(), [], query)
+        comp.search.set_text("monday")
+        self.assertEqual(visible_order(), ["oke:alpha", "oke:beta"])
         comp.search.set_text("")
         pump(0.04)
 

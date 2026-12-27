@@ -582,6 +582,14 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual([row[0] for row in grouped],[["come","back","to","me"],["now"]])
         self.assertEqual([t for _,ts in grouped for t in ts],[ts[0] for _,ts in words])
         self.assertEqual(phrase_rows(grouped,120),grouped)
+        # Two words heard on one span share a row. The rest of the song still needs its lines.
+        joined=[(["to","the"],[words[0][1][0]]*2),*words[1:]]
+        lines=phrase_rows(joined,120)
+        self.assertEqual(len(lines),len(grouped))
+        self.assertEqual(lines[0][0][:2],["to","the"])
+        self.assertEqual([w for line,_ in lines for w in line],[w for line,_ in joined for w in line])
+        self.assertTrue(all(len(line)==len(times)<=8 for line,times in lines))
+        self.assertEqual(phrase_rows(lines,120),lines)
 
     def test_blank_favorites_search_and_validation(self):
         draft = {"song": self.song, "arrangement": "2", "parts": [], "name": "Start empty"}

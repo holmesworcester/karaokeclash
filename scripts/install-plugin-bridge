@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Windows VST3 plug-ins for the desk, without root. Needs 3 GB and Ubuntu 26.04 on x86-64.
+#   install-plugin-bridge FOLDER             Wine and yabridge in FOLDER. The desk remembers where.
+#   install-plugin-bridge --test-plugin      Also the free Windows TAL-Vocoder-2, for mise run test-plugin-bridge.
+#   install-plugin-bridge --run SETUP.exe    A plug-in's own Windows installer, on your screen.
+set -euo pipefail
+scripts=$(dirname "$(realpath "$0")")
+[[ $(uname -m) == x86_64 ]] || { echo "Windows plug-ins need an x86-64 computer" >&2; exit 1; }
+
+fetch() { # URL SHA256 FILE
+    curl -fSL --retry 3 "$1" -o "$3"
+    echo "$2  $3" | sha256sum --check --quiet >&2
+}
+
+case ${1:-} in
+--run)
+    source "$scripts/plugin-bridge-env"
+    file=$(realpath "${2:?Which installer?}")
+    if [[ $file == *.msi ]]; then wine msiexec /i "$file" "${@:3}"; else wine "$file" "${@:3}"; fi
+    wineserver -w
+    exit;;
+--test-plugin)
+    source "$scripts/plugin-bridge-env"
+    plugins="$WINEPREFIX/drive_c/Program Files/Common Files/VST3"
+    if [[ -e $plugins/TAL-Vocoder-2.vst3 ]]; then exit 0; fi
+    stage=$(mktemp -d "$KARAOKE_BRIDGE/.install-XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    fetch https://tal-software.com/downloads/plugins/install_TAL-Vocoder-2.zip \
+        27a280f13a9d92dda277d4b66748b9234849e85ef5df72e3c87bab315e3acdd5 "$stage/plugin.zip"
+    python3 -I -m zipfile -e "$stage/plugin.zip" "$stage/vendor"
+    mkdir -p "$plugins"
+    mv "$stage/vendor/TAL-Vocoder-2.vst3" "$plugins/"
+    exit;;
+""|-*) sed -n '2,5p' "$0" | cut -c3- >&2; exit 2;;
+esac
+
+folder=$(realpath -m "$1")
+mkdir -p "$folder"
+exec 9>"$folder/install.lock"
+flock 9
+stage=$(mktemp -d "$folder/.install-XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+if [[ ! -x $folder/wine/bin/wine ]]; then
+    # The checksum is the one in WineHQ's signed package list.
+    fetch 'https://dl.winehq.org/wine-builds/ubuntu/pool/main/w/wine/wine-stable_11.0.0.0~resolute-1_amd64.deb' \
+        3ea2463584eb0891f3e1230c3d1d71d09c9f3a03f696d46d98d79bce17808194 "$stage/wine.deb"
+    dpkg-deb -x "$stage/wine.deb" "$stage/root"
+    mv "$stage/root/opt/wine-stable" "$folder/wine"
+fi
+if [[ ! -f $folder/xdg/yabridge/libyabridge-chainloader-vst3.so ]]; then
+    # yabridge publishes no checksum. This is of the release first tested here.
+    fetch https://github.com/robbert-vdh/yabridge/releases/download/5.1.1/yabridge-5.1.1.tar.gz \
+        d11f0307412b5566b09a75ed4aa191266db56d22f4de4d20e4fbde6296cd1a47 "$stage/yabridge.tar.gz"
+    mkdir -p "$folder/xdg"
+    tar -xzf "$stage/yabridge.tar.gz" -C "$folder/xdg"
+fi
+missing=$(ldd "$folder/wine/bin/wine" "$folder"/wine/lib/wine/x86_64-unix/{ntdll,win32u,ws2_32}.so "$folder/xdg/yabridge/yabridge-host.exe.so" | grep 'not found' | grep -v 'ntdll\|win32u\|libwine' || true)
+if [[ -n $missing ]]; then
+    echo "Wine needs these libraries from Ubuntu:" "$missing" >&2
+    exit 1
+fi
+if [[ ! -f $folder/prefix/system.reg ]]; then
+    (
+        export KARAOKE_BRIDGE=$folder WINEPREFIX
+        source "$scripts/plugin-bridge-env"
+        unset DISPLAY WAYLAND_DISPLAY
+        WINEPREFIX=$stage/prefix
+        wineboot --init >&2
+        wine reg add 'HKCU\Software\Wine\Drivers' /v Audio /d '' /f >&2 # The desk owns the sound card.
+        wineserver -w
+        # Wine links its Documents, Downloads and so on to yours. Give plug-ins empty ones.
+        find "$WINEPREFIX/drive_c/users" -type l | while IFS= read -r link; do rm "$link"; mkdir "$link"; done
+        mv "$WINEPREFIX" "$folder/prefix"
+    )
+fi
+config=${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash
+mkdir -p "$config"
+echo "$folder" >"$config/bridge"
+echo "Windows plug-ins go in $folder/prefix/drive_c/Program Files/Common Files/VST3"

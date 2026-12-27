@@ -27,8 +27,10 @@ if [[ "$pitch" -nt "$engine" || "$harmony" -nt "$engine" || ! -f "$engine" || "$
     if [[ -d "$libdir" ]]; then flags+=("-L$libdir" "-Wl,-rpath,$libdir"); fi
     g++ -std=c++17 -O3 -fPIC -shared -Wl,-z,defs -Wl,-Bsymbolic-functions \
         "${flags[@]}" "-I$workers" "-I$repo/native" "-I$repo/build/live-pitch" -I"$sdk" "-DKARAOKE_TAL_PATH=\"$tal\"" \
-        "-DKARAOKE_CHORALE_PATH=\"$chorale\"" \
-        "$repo/native/engine.cpp" "$repo/native/DeskMidi.cpp" "$repo/native/ScoredVst.cpp" "$harmony" "$pitch" "$runtime/desk.so" -ldl -ljack -o "$output"
+        "-DKARAOKE_CHORALE_PATH=\"$chorale\"" "-DKARAOKE_PLUGIN_HOST=\"$repo/scripts/plugin-host\"" \
+        "$repo/native/engine.cpp" "$repo/native/DeskMidi.cpp" "$repo/native/ScoredVst.cpp" "$repo/native/PluginVoice.cpp" "$harmony" "$pitch" "$runtime/desk.so" -ldl -ljack -o "$output"
     mv "$output" "$engine"
+    g++ -std=c++17 -O2 -Wno-deprecated-declarations "-I$repo/native" -I"$sdk" "$repo/native/plugin_host.cpp" -ldl -lpthread -o "$output"
+    mv "$output" "$repo/build/plugin-host"
 fi
 realpath "$engine"

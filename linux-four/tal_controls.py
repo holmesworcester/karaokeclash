@@ -1,5 +1,7 @@
 """Headless canonical TAL-Vocoder-2 VST3 parameter controls by stable plug-in ID."""
 import math
+import os
+from pathlib import Path
 import re
 
 from dial import Dial
@@ -44,6 +46,8 @@ class TalControls:
     def __init__(self, audio, lane, saved, save, midi_map=None):
         self.audio, self.lane, self.saved, self.save = audio, lane, saved, save
         self.midi_map = midi_map
+        self.instrument = None
+        self.instrument_dials = []
         self.params = audio.tal_parameters(lane)
         # The host owns routing. Discard fixed host-owned parameters while keeping
         # every editable parameter on its original VST ID.
@@ -146,3 +150,41 @@ class TalControls:
     def reset(self, *_):
         self.restore({})
         self.save()
+
+    def reset_section(self, synth):
+        for i, dial in self.sliders.items():
+            if (self.params[i].name.decode() in OSCILLATORS) == synth:
+                dial.set_value(dial.default)
+
+    def select_instrument(self, path):
+        """A local user selection is the only way to load executable plug-in code."""
+        module = path
+        if path and path.is_dir():
+            folder = path / "Contents/x86_64-linux"
+            module = folder / (path.stem + ".so")
+            if not module.is_file():
+                candidates = list(folder.glob("*.so"))
+                if len(candidates) != 1:
+                    raise ValueError("Choose a Linux x86-64 VST3 instrument bundle.")
+                module = candidates[0]
+        if not self.audio.call("instrument", self.lane, os.fsencode(module) if module else None):
+            raise ValueError("Cannot load this instrument. Choose a MIDI VST3 synth with no audio inputs.")
+        self.instrument = path
+        self.instrument_dials = []
+        for i in range(self.audio.call("instrument_count", self.lane)):
+            p = self.audio.call("instrument_info", self.lane, i).contents
+            if p.flags & 2 or p.name.startswith(b"MIDI CC "):
+                continue
+            title = p.name.decode(errors="replace")
+            dial = Dial(title, 0, 1, p.initial, p.initial, "", step=1/p.steps if p.steps > 0 else .001,
+                        formatter=lambda v: f"{v*100:.1f}%")
+            dial.connect("value-changed", lambda w, idx=i: self.audio.call(
+                "instrument_set", self.lane, idx, w.get_value()))
+            self.instrument_dials.append((title, dial))
+
+
+def installed_instruments():
+    """List bundles without loading them or running a plug-in scanner."""
+    roots = (Path.home()/".vst3", Path("/usr/local/lib/vst3"), Path("/usr/lib/vst3"))
+    return sorted((path for root in roots for path in root.rglob("*.vst3")
+                   if (path/"Contents/x86_64-linux").is_dir()), key=lambda p: p.stem.casefold())

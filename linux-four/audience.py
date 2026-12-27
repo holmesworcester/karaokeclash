@@ -180,6 +180,10 @@ class Pane(Gtk.DrawingArea):
         self.connect("draw", self.draw_pane)
 
     def song_for(self, backing, pair, fallback=None):
+        if not pair and hasattr(self.desk, "chant_choice"):
+            override = self.desk.chant_choice.pane_song(self.index)
+            if override is not None:
+                return override
         key = pair["lyrics"] if pair else self.desk.strips[self.index]["lyrics"]
         song = self.desk.songs.get(key, self.desk.songs.get(fallback))
         if song is None:
@@ -298,6 +302,17 @@ class Pane(Gtk.DrawingArea):
             if cue:
                 visible.append((0, "", cue, [], row_ms))
         return visible, turn
+
+    def has_words(self):
+        """Whether this mic is in the middle of a line. An untimed cue doesn't count."""
+        desk = self.desk
+        pair = getattr(desk, "bar_pairs", {}).get(self.index)
+        backing, elapsed, _ = desk.pane_transport(self.index)
+        song = self.song_for(backing, pair)
+        if not song or not backing or "start" not in backing or "end" not in backing:
+            return False
+        lines, turn = self.lines_at(song, backing, elapsed, pair, lead_ms=0)
+        return turn != "Next bar" and any(kind for _, kind, *_ in lines)
 
     def entrance(self, song, backing, elapsed, pair, horizon):
         """Read the first reachable phrase from each lane's mapped word timings."""

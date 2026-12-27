@@ -1,0 +1,17 @@
+// Red Light Green Light — Duke Dumont feat. Shaun Ross
+list Arps
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+A leads playlist-duke-dumont-feat-shaun-ross-red-light-green-light--a56350010f59f1.full
+  meter = 4/4
+  drums = -10 dB
+  guide = -5 dB

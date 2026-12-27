@@ -12,7 +12,7 @@ done on this project, so it can be recovered after a crash**.
 
 ## What stays off GitHub
 
-- Audio: recordings, stems, rendered mixes.
+- Audio: recordings, stems, rendered mixes, and takes from the record button.
 - The chant library (`Chants/chant_library.json`). It holds song lyrics.
 - Workflow files (`.github/`).
 

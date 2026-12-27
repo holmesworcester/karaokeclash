@@ -32,7 +32,8 @@ def perform(zone, output):
         cleanup.enter_context(patch.object(DeskAudio, "resources"))
         desk = cleanup.enter_context(closing(Desk()))
         desk.show_stage()
-        desk.library.search.set_text("Chorus mic check")
+        desk.compose_view.arrangements_btn.clicked()
+        desk.library.search.set_text("Closing Time")
         assert source_id not in desk.library.items
         local = Path(__file__).resolve().parents[1] / "linux-four/song_builder.py"
         entrypoint = Path(os.environ.get("KARAOKE_BUILDER_ENTRYPOINT", local))
@@ -81,21 +82,24 @@ def perform(zone, output):
                 time.sleep(.01)
             assert predicate(), (desk.info, list(desk.library.items), desk.versions.by_song)
 
-        wait_for(lambda: source_id in desk.library.items and desk.library.items[source_id].get_child_visible(), 7)
+        key = "arr:" + saved["id"]
+        wait_for(lambda: key in desk.library.items and desk.library.items[key].get_child_visible(), 7)
         assert desk.playlist.current is None
-        desk.playlist.enqueue(source_id)
-        item = desk.playlist.entries[0]
-        assert item["song"] == source_id
         assert saved["id"] in {vid for vid, _, _ in desk.versions.options(source_id)}
-        item["version"] = saved["id"]
+        # Both takes share the title. Enter must start the selected version.
+        assert desk.library.items["arr:" + seed["id"]].get_child_visible()
+        desk.library.rows.select_row(desk.library.items[key])
         assert not desk.audio.call("playing")
         # Keep JACK hardware isolated; GTK and the actual native render callback run normally.
         with patch.object(desk, "open_audio", return_value=True):
-            desk.play.clicked()
+            desk.library.search.emit("activate")
+            assert desk.playlist.current["song"] == source_id
+            assert desk.playlist.current["version"] == saved["id"]
             wait_for(lambda: desk.ready and desk.audio.call("playing"), 40)
         song = VersionStore(db, read_only=True).sources(saved["id"])[source_id]
         if entrypoint == local or saved.get("performanceControls"):
-            assert desk.version_rack.get_mapped() and desk.dj.controls["dj.filter"].get_value() == -15
+            assert desk.version_rack.scope == saved["id"]
+            assert desk.dj.controls["dj.filter"].get_value() == -15
             assert desk.midi_map.maps.entries["dj.filter"]["source"] == ["*",1,"cc",21]
         assert desk.stage.get_mapped()
         assert all(pane.song_for(desk.backing, None)["builderMic"] == i

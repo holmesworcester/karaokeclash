@@ -660,10 +660,10 @@ def _elide_at(bars, default_elide, changes, time):
     return 1.0 if default_elide is None else default_elide
 
 
-def _chord_onsets(notes, cluster_s=0.030):
+def chord_onsets(notes, cluster_s=0.030):
     """Group simultaneous chord attacks so polyphonic notes share the next chord's onset."""
     onsets = []
-    for a, _, _, _ in sorted(notes, key=lambda n: n[0]):
+    for a in sorted(n[0] for n in notes):
         if not onsets or a - onsets[-1] >= cluster_s:
             onsets.append(a)
     return onsets
@@ -695,7 +695,7 @@ def _carrier_notes(track, lo, hi, hold, *, bars=None, elide=None, elide_by_bar=N
         return
 
     changes = sorted((int(bar), float(val)) for bar, val in (elide_by_bar or ()))
-    chords = _chord_onsets(notes)
+    chords = chord_onsets(notes)
     for a, b, key, velocity in notes:
         if a >= hi:
             break
@@ -821,12 +821,29 @@ def _arranged_parts(song, sources, draft, lo, hi, solo=None):
         yield part, source, section_voice(section, voice['id']), voice
 
 
+def _carried_events(song, part, voice, carriers, glides):
+    """A singer's words over other tracks of the backing. The tracks can change at a bar."""
+    rows = part['carriers']
+    for (bar, ids), end in zip(rows, [*(bar for bar, _ in rows[1:]), part['endBar']]):
+        first, end = max(bar, part['startBar']), min(end, part['endBar'])
+        if first >= end:
+            continue
+        window = [(max(0., song['bars'][first]), min(song['seconds'], song['bars'][end]))]
+        # A chord holds until the next one, as it does under a loop, so a short stab can carry a word.
+        span = dict(part, startBar=first, endBar=end, mode='hold' if ids else 'singer')
+        for track in [_find(carriers, i, 'carrier') for i in ids] or [voice]:
+            yield from _events(song, span, track, window, glides)
+
+
 def _note_events(song, draft, arranged, lo, hi):
     carriers = carrier_tracks(song)
     changes = {str(mic): sorted((int(b), float(ms)) for b, ms in edits.items())
                for mic, edits in draft.get('glideByBar', {}).items()}
     for part, source, section, voice in arranged:
         edge = min(song['seconds'], song['bars'][part['endBar']])
+        if part.get('carriers'):
+            yield from _carried_events(song, part, voice, carriers, changes.get(str(part['mic']), []))
+            continue
         if part.get('mode') == 'singer':
             projected = _project(source, song, part, section,
                                  ((a, b, (k, v)) for a, b, k, v in voice['notes'] if v > 0), notes=True)

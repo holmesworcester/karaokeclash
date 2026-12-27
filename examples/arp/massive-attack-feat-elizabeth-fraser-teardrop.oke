@@ -13,12 +13,55 @@ B loops $Chant
   carrier = harpsichord
   align downbeat
   overflow = fit_period
+  // The opening plucks rise under the beat. Later returns enter at full level.
+  fade_in = 6 bars
+  strike = +4 dB over 175 ms
+  elide = 48%
+  hold_notes = off
+  vocoder.glide = 0 ms
+  tal.portamento = 0%
+  tal.voices = poly
+  tal.release = 14%
+  tal.source = 6%
+  tal.saw = 60%
+  tal.pulse = 53%
+  tal.noise = 4%
+  tal.harmonics = 36%
+  tal.ess = 34%
+  tal.chorus = 72%
+  compressor.threshold = -19 dB
+  reverb = 25%
   wet = 100%
 
 C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
   carrier = chords
   during = bars 16..107
-  align "window" + "wall" every 2 beats
+  // The second wall answers one beat after the piano.
+  align "window" + "wall" on beats 1, 3, 5, 6
+  // Keep the low chord under the answer while the attack dies away.
+  elide = 100%
+  hold_notes = on
+  strike = +7 dB over 540 ms
+  decay = -13 dB over 2800 ms
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.source = 9%
+  tal.release = 66%
+  tal.saw = 71%
+  tal.pulse = 23%
+  // Weight the piano downbeat and leave room for the answer.
+  C.tal.sub = 46%
+  D.tal.sub = 18%
+  tal.noise = 3%
+  tal.ess = 22%
+  tal.harmonics = 18%
+  tal.chorus = 64%
+  tal.eq[1] = +0.88
+  tal.eq[2] = +0.68
+  tal.eq[3] = +0.36
+  compressor.threshold = -21 dB
+  reverb = 42%
   wet = 100%
 
 A leads playlist-massive-attack-feat-elizabeth-fraser-teardrop--e8193d34bf4473.full

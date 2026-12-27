@@ -41,9 +41,31 @@ struct BuilderSound {
         formant(p[4]), attack(p[5]), release(p[6]), consonants(p[7]), brightness(p[8]),
         unison(p[9]), through(p[10]), saw(p[11]), pulse(p[12]), chorus(p[13]), bassDb(p[14]), airDb(p[15]) {}
 };
-struct BuilderFx { double start, end, reset, beats, decay, sustain; BuilderSound sound; };
+// `rests` leaves the written rests of a part open, even for a sound that holds its chords through them.
+struct BuilderFx { double start, end, reset, beats, decay; bool rests; BuilderSound sound; };
 struct BuilderScore {
     struct Frame { double at; std::vector<unsigned> notes; bool shaped=false; unsigned profiles=0; };
+    struct GainPoint { double at; float gain; };
+    using Envelope = std::vector<GainPoint>;
+    Envelope envelope;
+
+    // Read the pane's recording clock on every block, including seeks and loop wraps.
+    static void shape(const Envelope &envelope, float *mid, float *side, unsigned n, double at, double step) {
+        if (envelope.empty() || at >= envelope.back().at) return;
+        auto next = std::upper_bound(envelope.begin(), envelope.end(), at,
+            [](double t, const GainPoint &p) { return t < p.at; });
+        for (unsigned i = 0; i < n; ++i, at += step) {
+            while (next != envelope.end() && at >= next->at) ++next;
+            if (next == envelope.end()) break;
+            float gain = next->gain;
+            if (next != envelope.begin()) {
+                const auto &prev = *std::prev(next);
+                gain = prev.gain + (gain - prev.gain) * float((at - prev.at) / (next->at - prev.at));
+            }
+            mid[i] *= gain;
+            side[i] *= gain;
+        }
+    }
     std::vector<BuilderNote> notes;
     std::vector<BuilderFx> effects;
     std::vector<Frame> frames;
@@ -287,6 +309,7 @@ class BuilderVoice {
     float bodyB=0, bodyA1=0, bodyA2=0;
     float hornB=0, hornA1=0, hornA2=0, mouthPole=0, mouthLow=0, mouthLow2=0;
     const BuilderScore::Frame *held=nullptr;
+    float breath=1; // Closed in an open rest.
 
     struct Tone {
         float low=0, mid=0;
@@ -348,7 +371,7 @@ class BuilderVoice {
 
     float bassGain=0, airGain=0, lowCoef=0, highCoef=0;
     void select(const BuilderFx *chunk,const BuilderSound *patch) {
-        fx=chunk; syllable.reset(); presence.reset(); ensemble.reset(); horn={}; harmonyBody={}; harmonySide={}; mouthLow=mouthLow2=0; written=0; held=nullptr; soloPitch=-1;
+        fx=chunk; breath=1; syllable.reset(); presence.reset(); ensemble.reset(); horn={}; harmonyBody={}; harmonySide={}; mouthLow=mouthLow2=0; written=0; held=nullptr; soloPitch=-1;
         if (!fx) return;
         const auto &sound=patch ? *patch : fx->sound;
         bassGain=std::pow(10.f,sound.bassDb/20)-1;
@@ -424,6 +447,7 @@ public:
         auto effect=std::upper_bound(score.effects.begin(),score.effects.end(),time,
                                      [](double t,const auto &f){return t<f.start;});
         std::array<float,ScoredVst::blockSize> carrier{}, wet{}, harmonics{}, mouth{}, ensembleSolo{};
+        std::array<float,ScoredVst::blockSize> open{};
         std::array<bool,ScoredVst::blockSize> sounding{}, shaped{};
         for (unsigned begin=0;begin<n;) {
             const double first=time+begin*step;
@@ -452,8 +476,11 @@ public:
                 const double at=time+i*step;
                 while (frame!=score.frames.end() && frame->at<=at) ++frame;
                 auto f=frame==score.frames.begin()?nullptr:&*std::prev(frame);
-                if (f && !f->notes.empty()) held=f;
-                if ((engine==BuilderEngine::Hold || engine==BuilderEngine::ArticulatedHold) && (!f || f->notes.empty())) {
+                const bool rest=!f || f->notes.empty();
+                if (!rest) held=f;
+                breath=std::clamp(breath+(rest && fx && fx->rests ? -1/(.01f*float(rate)) : 1/(.003f*float(rate))),0.f,1.f);
+                open[i]=breath;
+                if ((engine==BuilderEngine::Hold || engine==BuilderEngine::ArticulatedHold) && rest) {
                     if (!held && f) {
                         auto prior=frame;
                         while (prior!=score.frames.begin() && std::prev(prior)->at>=fx->start) {
@@ -576,6 +603,7 @@ public:
                     if (engine==BuilderEngine::Tal && sound.through>0)
                         wet[i]+=sound.through*presence.breath(signal[i]);
                     if (engine==BuilderEngine::Chorale) wet[i]+=sound.through*presence.harmonyAir(signal[i]);
+                    wet[i]*=open[i]; side[i]*=open[i];
                     if (!sounding[i]) { wet[i]=0; side[i]=0; }
                     if (fx && fx->beats>0 && fx->decay>0 && time+i*step<fx->reset && std::isfinite(fx->beats*beatSeconds*rate)) {
                         auto back=size_t(std::clamp(std::round(fx->beats*beatSeconds*rate),1.,double(capacity-1)));

@@ -266,6 +266,8 @@ class SongRequests(unittest.TestCase):
         self.assertEqual(song["fullStartMs"], 350)
         self.assertEqual(song["importRequest"]["source"], "miss new booty")
         replacement.library.search.set_text("without intro")
+        self.assertFalse(replacement.library.items[key].get_child_visible())
+        replacement.library.search.set_text("recovered edition")
         self.assertTrue(replacement.library.items[key].get_child_visible())
         self.assertIn(song["importRequest"]["notes"], replacement.library.items[key].get_tooltip_text())
         # Lose the final status write after the atomic catalog rename.
@@ -333,12 +335,17 @@ class SongRequests(unittest.TestCase):
             desk.jobs.refresh()
             self.assertFalse(desk.library.request_rows)
             key = slug + "/full"
-            desk.library.search.set_text(artist)
+            desk.library.search.set_text("recovered edition")
             row = desk.library.items[key]
             self.assertTrue(row.get_selectable() and row.get_child_visible())
+            self.assertEqual(row.artist_label.get_text(), artist)
             desk.library.rows.select_row(row)
-            desk.cells[0][0].clicked()
-            self.assertTrue(desk.loop_controls[1][0].set_active_id("section/0-8000"))
+            desk.library.search.emit("activate")
+            self.assertEqual(desk.playlist.current["song"], key)
+            desk.install()
+            desk.play.clicked()  # Pause before switching to the chorus.
+            self.assertIn("section/0-8000", dict(desk.section_menu(key)))
+            desk.choose_loop(1, "section/0-8000")
             desk.install()
             self.assertEqual(desk.selected_mix[:2], (key, "section/0-8000"))
             self.assertAlmostEqual(desk.backing["end"] - desk.backing["start"], 8, places=4)
@@ -349,6 +356,7 @@ class SongRequests(unittest.TestCase):
             visible, _ = desk.stage.panes[0].lines_at(desk.backing, desk.backing, .7, None)
             self.assertEqual(list(visible[0][2]), ["Found"])
             desk.play.clicked()
+            desk.playlist.clear()
         # A stale or damaged request must not shadow an already published song.
         (job / "request.json").write_text("{")
         desk.jobs.refresh()

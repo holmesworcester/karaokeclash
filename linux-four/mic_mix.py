@@ -7,7 +7,7 @@ from mic_fader import LevelFader, MicFader, MuteButton, SoloButton
 
 COMPRESSOR_FIELDS = (
     ("threshold", " dB"), ("ratio", ":1"), ("attack", " ms"),
-    ("release", " ms"), ("max_lift", " dB"), ("room_floor", " dB"),
+    ("release", " ms"), ("makeup", " dB"), ("room_floor", " dB"),
 )
 
 
@@ -193,10 +193,11 @@ class MicMix(Gtk.Box):
             muted = mute.get_active()
             soloed = solo.get_active()
             level = fader.get_value()
-            silent = muted or self.solo not in (None, i) or (any_solo and not soloed)
-            fader.show_muted(silent)
+            others = self.solo not in (None, i) or (any_solo and not soloed)
+            fader.show_muted(muted or others)
             desk.strips[i].update(volume=level, mic_muted=muted, mic_solo=soloed)
-            desk.audio.call("mic_volume", i, 0 if silent else level / 100)
+            desk.audio.call("mic_volume", i, 0 if others else level / 100)
+            desk.audio.call("mic_mute", i, muted)
 
         if save:
             desk.save()

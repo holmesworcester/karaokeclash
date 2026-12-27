@@ -2,6 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+if [[ ${1:-} == --plugin-bridge && -z ${KARAOKE_BRIDGE:-} && ! -f ${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/bridge ]]; then
+    echo "Skipped: no Wine for Windows plug-ins. Run scripts/install-plugin-bridge FOLDER, then scripts/install-plugin-bridge --test-plugin"
+    exit 0
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 config=${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime
@@ -28,11 +32,14 @@ export KARAOKE_STATE="$work/session.json"
 export KARAOKE_SONG_BUILDER_DB="$work/versions.sqlite3" KARAOKE_MIDI_ZONE="$work/zone"
 export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 case ${1:-} in
+    --plugin-bridge)
+        suite=(test_plugin_bridge)
+        evidence=build/evidence/plugin-bridge ;;
     --timing)
         suite=(test_recording_timing)
         evidence=build/evidence/recording-timing ;;
     --song-parts)
-        suite=(test_song_parts)
+        suite=(test_song_parts test_shared_parts test_word_effects test_voice_effects test_voice_plugins test_oke_bounce)
         evidence=build/evidence/song-parts ;;
     --vocal-leads)
         scripts/install-pitch-model
@@ -43,7 +50,7 @@ case ${1:-} in
         evidence=build/evidence/vocal-leads
         export KARAOKE_VOCAL_LEADS="$work/lead-charts" ;;
     *)
-        suite=(song_builder_desk_native_test test_song_parts song_voice_test test_audio_routing)
+        suite=(song_builder_desk_native_test test_song_parts test_shared_parts test_word_effects test_voice_effects test_voice_plugins test_oke_bounce song_voice_test test_audio_routing)
         evidence=build/evidence/song-builder ;;
 esac
 mkdir -p "$evidence"

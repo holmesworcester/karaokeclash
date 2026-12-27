@@ -1,0 +1,7 @@
+# source scripts/plugin-bridge-env   The private Wine that Windows voice plug-ins run in. No Mono, browser or menu entries.
+config=${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/bridge
+if [[ -z ${KARAOKE_BRIDGE:-} && -f $config ]]; then IFS= read -r KARAOKE_BRIDGE <"$config"; fi
+: "${KARAOKE_BRIDGE:?Run scripts/install-plugin-bridge FOLDER first}"
+export WINELOADER=$KARAOKE_BRIDGE/wine/bin/wine WINEPREFIX=$KARAOKE_BRIDGE/prefix PATH=$KARAOKE_BRIDGE/wine/bin:$PATH
+export WINEDLLOVERRIDES="mscoree=;mshtml=;winemenubuilder.exe=" WINEDEBUG=-all
+export XDG_DATA_HOME=$KARAOKE_BRIDGE/xdg DBUS_SESSION_BUS_ADDRESS=disabled:

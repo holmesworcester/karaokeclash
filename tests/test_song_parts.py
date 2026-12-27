@@ -52,7 +52,8 @@ def level(pcm, start, end):
     return np.std(pcm[round(start*RATE):round(end*RATE)].astype(float))
 
 
-class SongParts(unittest.TestCase):
+class DuetRecording(unittest.TestCase):
+    """One recording with two singers, a robot and a harmony, each on its own seconds."""
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.zone = self.root / "tracks/midi-zone"
@@ -125,6 +126,38 @@ class SongParts(unittest.TestCase):
         path.write_text(text)
         take = oke.save_performance(path, "Parts")
         return take, prepare_version(oke.database_path(), take["id"])
+
+
+class SongParts(DuetRecording):
+    def test_bass_sits_between_kicks_on_full_and_leaves_stripped_alone(self):
+        from playback import playback_files
+        # The bass lands between drum hits, well after the last word. The
+        # original instrumental has a continuous tone we must never hear.
+        stem(self.folder / "bass.wv", tone(35, 11.15, 11.4)[:12*RATE])
+        text = f"A leads {SONG}.full\n  drums = -10 dB\n"
+        _, plain = self.save(text)
+        take, mixed = self.save(text + "  bass = -13 dB\n")
+        full, stripped = [decode(p, 1) for p in playback_files(next(iter(mixed.values())))]
+        np.testing.assert_array_equal(stripped, decode(next(iter(plain.values()))["bed"], 1))
+        self.assertEqual(len(full), SECONDS * RATE)
+        self.assertGreater(level(full, 11.16, 11.39), 500)
+        self.assertLess(level(stripped, 11.16, 11.39), 2)
+        self.assertLess(level(full, 11.05, 11.12), 2)
+        self.assertLess(level(full, 11.42, 11.48), 2)
+        self.assertGreater(level(full, 15., 15.02), 50)
+        np.testing.assert_allclose(full[15*RATE:], stripped[15*RATE:], atol=2)
+        _, quieter = self.save(text + "  bass = -19 dB\n")
+        reduced = decode(next(iter(quieter.values()))["bed"], 1)
+        self.assertAlmostEqual(level(full, 11.16, 11.39)/level(reduced, 11.16, 11.39), 2., delta=.02)
+        self.assertNotIn("full", take["okeLevels"])
+
+    def test_bass_requires_its_own_stem_and_cannot_double_the_accompaniment(self):
+        text = f"A leads {SONG}.full\n  bass = -13 dB\n"
+        with self.assertRaisesRegex(ValueError, "no isolated bass stem"):
+            self.save(text)
+        for setting in ("backing = full -16 dB", "backing bars 1..2"):
+            with self.subTest(setting=setting), self.assertRaisesRegex(ValueError, "already includes bass"):
+                oke.parse(text + "  " + setting)
 
     def test_reviewed_parts_survive_extraction_and_keep_the_harmony_targets(self):
         before = self.finished.library()[0]["revision"]

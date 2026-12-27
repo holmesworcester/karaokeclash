@@ -47,6 +47,13 @@ def four_beat_bars(grid, seconds):
 
 def playlist_edition(song, folder, settings, editions):
     """Apply reviewed, recording-specific timing only to this version's snapshot."""
+    if "bass" in settings:
+        from karaoke_files import local
+        for filename in ("bass.wv", "bass.flac", "bass.wav"):
+            path = local(folder, filename)
+            if path.is_file():
+                song["_stems"]["bass"] = str(path)
+                break
     if settings.get("meter") == 4:
         manifest = folder / "song.json"
         info = json.loads(manifest.read_bytes()) if manifest.exists() else {}
@@ -211,6 +218,17 @@ def prepare(song, settings, data, output):
             subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", stems[role],
                             "-af", f"volume={settings[role]}dB", "-c:a", "flac", str(target)], check=True)
             stems[role] = str(target)
+    if "bass" in settings:
+        bass = stems.pop("bass", None)
+        if not bass:
+            raise ValueError("This recording has no isolated bass stem")
+        # Full follows the drum clock, including gaps in the bass. Stripped keeps drums alone.
+        target = output / "rhythm.flac"
+        gain = 10 ** (max(-120., min(24., settings["bass"])) / 20)
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", stems["drums"], "-i", bass,
+                        "-filter_complex", f"amix=inputs=2:weights='1 {gain}':normalize=0:duration=first",
+                        "-c:a", "flac", str(target)], check=True)
+        stems["performance"] = str(target)
     if "continuous" in settings:
         folder = data / "chants-lbd/sources" / song["title"].replace(" ", "_")
         continuous(song, Path(song.pop("_continuous", folder)), settings["continuous"], settings.get("guide", 0), output, settings.get("interpolate"))

@@ -2,10 +2,21 @@
 from bisect import bisect_right
 
 from oke_sounds import DIALS, SWITCHES, TAL, VOICES
+from performance_controls import MIC_EFFECTS
+from plugin_controls import PLUGIN_VOICE, wanted
+import word_effects
 
 
 DIAL_KEYS = {key for key, *_ in DIALS.values()} - {"lead"} | {"values.4"}
 SWITCH_KEYS = set(SWITCHES.values()) - {"midi_hold"}
+# The inline power buttons and discrete selectors mirror these.
+MIRRORED = SWITCH_KEYS | {"gate_db", "limiter_db", "reverb", "tal.polymode", "tal.oscsync", "tal.osctranspose"}
+MIRRORED |= {key for key, *_ in MIC_EFFECTS}
+
+
+def room_key(key):
+    """A plug-in's own controls are saved for the room together."""
+    return "tal_params" if key.startswith("tal.") else "plugin_params" if key.startswith("plugin.") else key
 
 
 class MicCues:
@@ -17,43 +28,63 @@ class MicCues:
         self.position = {}
         self.times = set()
         self.initial = {}
+        self.plugins = wanted(events)
+        words = {}
         for event in events:
+            lane = (event["mic"] or 4) - 1
+            if "until" in event:
+                words.setdefault(lane, []).append(dict(event, values=dict(self.settings(lane, event["values"]))))
+                continue
             sample = round(event["time"] * 48000)
             self.times.add(sample)
-            lane = (event["mic"] or 4) - 1
-            values = event["values"]
-            panel = desk.tal_panels[lane]
-            available = desk.audio.call("tal_ready", lane)
-            if values.get("tal.reset") and available:
-                defaults = {"tal." + p.name.decode(): p.initial for p in panel.params
-                            if p.name.decode() in TAL.values()}
-                values = {**defaults, **values}
-            for key, value in values.items():
-                if key == "tal.reset":
-                    continue
-                if not available:
-                    if key.startswith("tal.") or key == "tal_source_level":
-                        continue
-                    if key == "voice" and value == VOICES["tal"]:
-                        value = VOICES["vocoder"]
-                if key == "tal.wet":
-                    key = "vocoder.0"
-                if key.startswith("tal.") and key[4:].encode() not in panel.by_name:
-                    raise ValueError(f"Unavailable TAL parameter {key[4:]}")
+            for key, value in self.settings(lane, event["values"]):
                 track = self.tracks.setdefault((lane, key), [])
                 track.append((sample, value))
+        # The audio thread holds these itself. They never move a knob.
+        self.words = {lane: word_effects.flatten(rows) for lane, rows in words.items()}
         self.times = sorted(self.times)
         self.cursor = 0
+
+    def settings(self, lane, values):
+        """Name the desk's own controls for one mic, with or without its plug-ins."""
+        plugin = self.desk.plugin_panels[lane]
+        if plugin.dials:
+            yield from plugin.settings(values)
+        panel = self.desk.tal_panels[lane]
+        available = self.desk.audio.call("tal_ready", lane)
+        if values.get("tal.reset") and available:
+            defaults = {"tal." + p.name.decode(): p.initial for p in panel.params
+                        if p.name.decode() in TAL.values()}
+            values = {**defaults, **values}
+        for key, value in values.items():
+            if key in ("tal.reset", "compressor.max_lift"):
+                continue
+            if not available:
+                if key.startswith("tal.") or key == "tal_source_level":
+                    continue
+                if key == "voice" and value == VOICES["tal"]:
+                    value = VOICES["vocoder"]
+            if key == "tal.wet":
+                key = "vocoder.0"
+            if key == "voice" and value == PLUGIN_VOICE and not plugin.dials:
+                value = VOICES["dry"]
+            if key == "plugin" or key.startswith("plugin."):
+                continue
+            if key.startswith("tal.") and key[4:].encode() not in panel.by_name:
+                raise ValueError(f"Unavailable TAL parameter {key[4:]}")
+            yield key, value
 
     def start(self, rack, lanes, seconds):
         # The rack already restores its dials and the builder restores the
         # voice and robot patch. Extend its room snapshot for the other keys.
+        for lane, panel in enumerate(self.desk.plugin_panels):
+            panel.cue = self.plugins.get(lane, "")
         for lane, key in self.tracks:
-            room_key = "tal_params" if key.startswith("tal.") else key
-            ident = f"mic.{lane+1}.{room_key}"
+            saved = room_key(key)
+            ident = f"mic.{lane+1}.{saved}"
             rack.suspended.add(ident)
-            if ident not in rack.active and room_key not in lanes[lane]:
-                lanes[lane][room_key] = self.desk.get_lane_control(lane, room_key)
+            if ident not in rack.active and saved not in lanes[lane]:
+                lanes[lane][saved] = self.desk.get_lane_control(lane, saved)
             self.initial.setdefault((lane, key), self.desk.get_lane_control(lane, key))
         self.apply(seconds)
 
@@ -64,12 +95,12 @@ class MicCues:
         if previous:
             for target, value in previous.initial.items():
                 lane, key = target
-                room_key = "tal_params" if key.startswith("tal.") else key
-                rack.suspended.discard(f"mic.{lane+1}.{room_key}")
+                rack.suspended.discard(f"mic.{lane+1}.{room_key(key)}")
+                if key.startswith("plugin.") and self.plugins != previous.plugins:
+                    continue  # Its number means another control now. The room's values go back together.
                 if target not in self.tracks:
                     self.desk.set_lane_control(lane, key, value)
-                    if key in SWITCH_KEYS or key in ("gate_db", "limiter_db", "reverb", "tal.polymode",
-                                                     "tal.oscsync", "tal.osctranspose"):
+                    if key in MIRRORED:
                         changed.add(lane)
                 else:
                     self.initial[target] = value
@@ -77,7 +108,7 @@ class MicCues:
                         self.position[target] = previous.position.get(target, 0)
                     else:
                         self.position[target] = -1
-        rack.cues = self if self.tracks else None
+        rack.cues = self if self.tracks or self.words else None
         self.cursor = -1
         self.start(rack, lanes, seconds)
         if changed and hasattr(self.desk, "chains_view"):
@@ -98,11 +129,11 @@ class MicCues:
             self.position[target] = index
             value = steps[index-1][1] if index else self.initial[target]
             lane, key = target
+            if key.startswith("plugin.") and self.desk.plugin_panels[lane].name != self.plugins.get(lane):
+                continue  # The next take's plug-in is already loading.
             self.desk.set_lane_control(lane, key, value)
-            if key in SWITCH_KEYS or key in ("gate_db", "limiter_db", "reverb", "tal.polymode",
-                                              "tal.oscsync", "tal.osctranspose"):
+            if key in MIRRORED:
                 changed.add(lane)
-        # The inline power buttons and discrete selectors are mirrors.
         if hasattr(self.desk, "chains_view"):
             for lane in changed:
                 self.desk.chains_view.mic_chains[lane].rebuild()

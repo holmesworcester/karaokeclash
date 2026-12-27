@@ -4,7 +4,6 @@ import karaoke_files as files
 import sqlite3
 import zlib
 
-from song_builder_audio import saved_lead_words
 from song_builder_desk import version_bpm
 from song_builder_store import VersionStore, database_path
 
@@ -53,7 +52,6 @@ class VersionPane:
         extra = {
             song: dict(title=snap.get("title", song), artist=snap.get("artist", ""),
                        bpm=version_bpm(snap.get("bars", [])),
-                       words=" ".join(str(w.get("text", "")) for w in saved_lead_words(snap) if isinstance(w, dict)),
                        available=("guide" in snap.get("_media", {}), bool(snap.get("voices") or snap.get("parts")),
                                   bool(snap.get("sections"))))
             for song, snap in missing.items() if isinstance(snap, dict)

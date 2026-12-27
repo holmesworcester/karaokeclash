@@ -67,7 +67,8 @@ class Dial(Gtk.Scale):
         if self.formatter:
             return self.formatter(value)
         if self.unit == "beat":
-            return ["1/32", "1/16", "1/8", "1/8.", "1/4", "1/2"][round(value)]
+            from oke_sounds import DELAY_TIMES
+            return DELAY_TIMES[round(value)]
         return f"{value:.{self.get_digits()}f}{self.unit}"
 
 

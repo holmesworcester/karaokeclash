@@ -1,0 +1,29 @@
+// Summertime Sadness (Cedric Gervais Remix) — Lana Del Rey
+list Arps
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric guitar" + "piano" + "synth bass"
+  during = bars 1..22
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric guitar" + "piano" + "synth bass"
+  during = bars 54..73
+  align "window" + "wall" every 2 beats
+  wet = 100%
+
+A leads playlist-lana-del-rey-summertime-sadness-cedric-gervais-remix--6fb05ad1f77c1f.full
+  meter = 4/4
+  drums = -10 dB
+  guide = +4 dB

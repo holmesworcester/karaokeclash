@@ -13,7 +13,7 @@ import numpy as np
 
 from clip_clock import bar_grid_bpm as version_bpm, native_grid
 from recording_timing import attach
-from song_builder_audio import (carrier_tracks, lead_lanes, compile_draft, render_preview, singer_cues,
+from song_builder_audio import (carrier_tracks, chord_onsets, lead_lanes, compile_draft, render_preview, singer_cues,
                                 saved_lead_words, recorded_phrases, choose_chant, chant_passes, find_section)
 from song_voice_presets import DEFAULT, SOUNDS, VOICE_IDS, effective_sound
 from song_builder_store import VersionStore, database_path, vocal_mode
@@ -180,6 +180,75 @@ def performance_passages(lead, sources, draft, *, chant_windows=None):
     return spans(edges), spans(edges | passes), {mic: first_complete(opts) for mic, opts in checks.items()}
 
 
+def part_envelope(part, bars, notes, end, *, first, next_start=np.inf):
+    """Stereo mic gain on the recording clock. One strike per chord, including repeated keys."""
+    start = max(0., bars[part["startBar"]])
+    fade = part.get("fadeBars", 0)
+    strike = part.get("strikeDb", 0)
+    decay = part.get("decayDb", 0)
+    if not (fade or strike or decay) or start >= end:
+        return []
+    times, gains = [start], [1.]
+    if strike or decay:
+        length = part.get("strikeMs", 100) / 1000
+        peak = 10 ** (strike / 20)
+        attacks = chord_onsets(n for n in notes if start <= n[0] < end)
+        for at, following in zip(attacks, [*attacks[1:], end]):
+            # Retrigger from the current tail, even if the singer is still holding a vowel.
+            gap = following - at
+            span = min(length, gap)
+            if at > times[-1]:
+                times.append(at)
+                gains.append(gains[-1])
+            rise = min(.004, span * .1)
+            x = [rise, span * .15, span * .4, span]
+            y = [peak, 1 + .72*(peak-1), 1 + .28*(peak-1), 1.]
+            if decay:
+                # A linear fall in dB gives a ringing string's exponential amplitude
+                # decay. Sample it before playback and leave the room tail alone.
+                duration = part["decayMs"] / 1000
+                t = np.union1d(x, np.linspace(rise, min(gap, rise + duration), 25))
+                y = np.interp(t, x, y) * 10 ** (decay / 20 * np.minimum(1., (t - rise) / duration))
+                x = t
+            times.extend(min(following, at + dt) for dt in x)
+            gains.extend(y)
+        if decay and attacks:
+            # Let the synth release at its faded level before returning the mic to unity.
+            release = part.get("tailMs", 2) / 1000
+            reset = max(end, min(end + max(.3, release) + .3, next_start))
+            hold = max(start, min(max((end + reset) / 2, end + release), reset - .004))
+            # Adjacent parts can share a bar line. Reserve a few ms for the
+            # transition instead of switching gain in a single sample.
+            while times[-1] > hold:
+                times.pop()
+                gains.pop()
+            if hold > times[-1]:
+                times.append(hold)
+                gains.append(gains[-1])
+            times.append(reset)
+            gains.append(1.)
+    if fade:
+        stop = min(end, bars[part["startBar"] + fade])
+        # A cubic rise keeps the first few plucks well under the beat.
+        grid = np.linspace(start, stop, fade * 4 + 1)
+        points = np.union1d(times, grid)
+        gain = np.interp(points, times, gains)
+        gain *= np.minimum(1., (points - start) / (stop - start)) ** 3
+        # A later loop on this mic must leave the preceding part at unity.
+        before = [] if first else [(start, 1.)]
+        return before + list(zip(points, gain))
+    return list(zip(times, gains))
+
+
+def mic_envelope(song, overrides=None):
+    """Rebuild only gain points during a live edit, retaining the written fades and rests."""
+    points = []
+    for i, (part, end, following) in enumerate(song["builderEnvelopeParts"]):
+        points.extend(part_envelope({**part, **(overrides or {})}, song["downbeats"], song["builderNotes"],
+                                    end, first=i == 0, next_start=following))
+    return points
+
+
 def prepare_version(path, version):
     store = VersionStore(path, read_only=True)
     draft = store.read(version)
@@ -231,18 +300,21 @@ def prepare_version(path, version):
         notes = [[e['start'],e['end'],e['pitch'],e['previousPitch'],e['glideMs']/1000,e['velocity']/127]
                  for e in score['events'] if e['mic']==mic]
         effects = []
+        shape_parts = []
         presets = []
         blends = []
-        for p in draft['parts']:
-            if is_lead or p['mic']!=mic:
-                continue
+        parts = sorted((p for p in draft["parts"] if not is_lead and p["mic"] == mic),
+                       key=lambda p: p["startBar"])
+        for p, following in pairwise([*parts, None]):
             presets.append(effective_sound(draft, p))
             blends.append(p.get("robotVocal"))
             delay = p.get('delay') or {}
             end = min(lead['seconds'], bars[p['endBar']] + p.get("stopOffset", 0))
+            next_start = bars[following["startBar"]] + following.get("pickup", 0) if following else np.inf
+            shape_parts.append((p, end, next_start))
             reset = delay.get('resetBar')
             effects.append([max(0, bars[p['startBar']] + p.get("pickup", 0)), end, min(end,bars[reset]) if reset is not None else end,
-                            delay.get('beats',0),delay.get('decay',0),p.get('sustainMs',0)/1000])
+                            delay.get('beats',0),delay.get('decay',0),float("elide" in p or "elideByBar" in p)])
         songs[key] = dict(id=key,title=title,label=title,artist=lead['artist'],part='',
                           track=f'built-{version}', loopFamily=key, loopScheme='song-sections-v1',
                           # On a built version "Full" is its lead + drums and "Stripped" its drums.
@@ -269,10 +341,15 @@ def prepare_version(path, version):
                     str(mic) not in mic_voices and
                     not any(p.get("voicePreset") for p in draft["parts"] if p["mic"] == mic)):
                 songs[key]["builderRobotDefault"] = True
+        if shape_parts and notes:
+            songs[key]["builderEnvelopeParts"] = shape_parts
+            if envelope := mic_envelope(songs[key]):
+                songs[key]["builderEnvelope"] = envelope
         if draft.get("oke") and not is_lead and mic in assigned:
             # Keep the actual authored period. A duet may only enter every
             # other line, so its two singers must share the same bar range.
             songs[key]["checkBars"] = checks.get(mic)
+            songs[key]["chantSpans"] = [(p["startBar"], p["endBar"]) for p in draft["parts"] if p["mic"] == mic]
             songs[key]["builderDuetHold"] = any(
                 p["mic"] == mic and duet_clip(find_section(sources[p["sourceSong"]], p["section"]))
                 for p in draft["parts"])
@@ -286,10 +363,50 @@ def prepare_version(path, version):
             sheet = compile_draft(lead, sources, selected, words_only=True)
             windows = {}
             _, option_repeats, option_checks = performance_passages(lead, sources, selected, chant_windows=windows)
+            donor_src = sources[option["sourceSong"]]
+            sec = find_section(donor_src, option["section"])
+            fill_lines = sec.get("fillLines")
+            if not fill_lines:
+                first_b = max(0, round(sec.get("originPhase", sec.get("startBar", 0))))
+                n_b = max(1, int(sec.get("cycleBars") or 1))
+                donor_bars = donor_src["bars"]
+                if first_b + n_b < len(donor_bars):
+                    fill_lines = [float(donor_bars[first_b + i]) for i in range(n_b + 1)]
+                else:
+                    fill_lines = [float(sec["start"]), float(sec["end"])]
+            option_entry = dict(
+                id=f"arr-{option['label']}",
+                label=option["label"],
+                recording=option["sourceSong"],
+                naturalBars=max(1, len(fill_lines) - 1),
+                continuous=False,
+                start=float(sec["start"]),
+                end=float(sec["end"]),
+                cutStart=float(donor_src.get("cutStart", 0.0)),
+                fillLines=list(fill_lines),
+                words=sec.get("words", []),
+                lineStarts=sec.get("lineStarts", [0]),
+                guide=donor_src.get("_stems", {}).get("guide"),
+            )
             songs[key].setdefault("chants", {})[option["label"]] = dict(
                 okeRepeats=option_repeats, checkBars=option_checks.get(mic), chantWindows=windows,
                 rows={"lead": _rows(sheet["words"], mic, keep_lines=True)},
-                recordedPhrases=list(recorded_phrases(lead, sources, selected["parts"], mic)))
+                recordedPhrases=list(recorded_phrases(lead, sources, selected["parts"], mic)),
+                entry=option_entry)
+        if draft.get("oke") and (opening := draft.get("libraryChants", {}).get(str(mic))):
+            import chant_library
+            # Use the same projection as the live picker, backed by the archived guide.
+            entry = opening["entry"]
+            guide = sources[entry["recording"]]["_stems"]["guide"]
+            song = songs[key]
+            take = chant_library.project_chant(entry, song, requested_bars=opening["bars"],
+                                               speed_mult=opening["speed"], spans=song["chantSpans"],
+                                               guide_path=guide)
+            song.update(take)
+            options = {entry["label"]: dict(take, entry=dict(entry, guide=guide), okeRepeats=repeats)}
+            for name, other in song.get("chants", {}).items():
+                options.setdefault(name, other)
+            song["chants"] = options
     for item in songs.values():
         attach(item, lead.get("timing"), lead.get("tempoOriginal", False))
         if lead.get("tempoOriginal") and not lead.get("timing"):
@@ -371,9 +488,7 @@ def install_scores(audio, songs):
         args = (key.encode(), notes.ctypes.data_as(pointer), len(notes), effects.ctypes.data_as(pointer),
                 len(effects), patches.ctypes.data_as(pointer), song['bpm'], bars.ctypes.data_as(pointer), size)
         carrier = song.get('builderCarrier')
-        if carrier is None:
-            audio.call('builder_score_voiced', *args)
-        else:
+        if carrier is not None:
             partials = np.asarray(carrier, dtype=np.float64).reshape(-1, 5)
             indices = partials[:, :3]
             if (not np.isfinite(partials).all() or np.any(indices != np.floor(indices))
@@ -381,7 +496,17 @@ def install_scores(audio, songs):
                     or np.any(indices < [0, 1, 0]) or np.any(indices >= [len(notes), 65, 24])):
                 raise ValueError('Invalid note index, harmonic or speech band in carrier')
             partials = np.ascontiguousarray(partials[np.argsort(indices[:, 0], kind='stable')])
-            audio.call('builder_score_carrier', *args, partials.ctypes.data_as(pointer), len(partials))
+            args += (partials.ctypes.data_as(pointer), len(partials))
+        if song.get("builderEnvelope"):
+            points = np.ascontiguousarray(song["builderEnvelope"], dtype=np.float64).reshape(-1, 2)
+            if (not np.isfinite(points).all() or np.any(np.diff(points[:, 0]) < 0)
+                    or np.any(points[:, 1] < 0) or np.any(points[:, 1] > 4) or points[-1, 1] != 1):
+                raise ValueError("Invalid part gain envelope")
+            if carrier is None:
+                args += (None, 0)
+            audio.call('builder_score_shaped', *args, points.ctypes.data_as(pointer), len(points))
+        else:
+            audio.call('builder_score_voiced' if carrier is None else 'builder_score_carrier', *args)
         audio.backing_ids[key]=key
         audio.version_labels[key]={'all':'Built arrangement'}
 
