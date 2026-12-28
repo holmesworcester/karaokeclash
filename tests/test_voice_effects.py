@@ -2,6 +2,7 @@
 import unittest
 
 import numpy as np
+from scipy import signal
 
 from audio import FP
 from performance_controls import MIC_EFFECTS, octaves
@@ -442,6 +443,37 @@ class Space(EffectRecording):
         short, long = (np.sqrt(np.mean((self.hear("  reverb = 40%\n" + time, voice, 1, 14)-dry)**2))
                        for time in ("", "  reverb.time = 3s\n"))
         self.assertAlmostEqual(20*np.log10(long/short), 0, delta=2.5)
+
+    def test_either_room_can_keep_the_lows_out(self):
+        mic = noise(1, 2, .1)
+        dry = self.hear("", mic, 1, 4)
+        for room in ("", "  reverb.time = 2s\n"):
+            plain, thin = (self.hear("  reverb = 40%\n" + room + cut, mic, 1, 4)-dry for cut in ("", "  reverb.low_cut = 2kHz\n"))
+            drop = [float(decibels(power(thin[0], f)/power(plain[0], f))) for f in (500, 1000, 2000, 6000)]
+            np.testing.assert_allclose(drop, [-24, -12.3, -3, 0], atol=2, err_msg=room)
+            # The voice itself keeps its lows.
+            self.assertLess(np.abs(thin[:, :round(1.02*RATE)]).max(), 1e-6)
+
+    def test_the_robots_room_from_stronger_is_a_haze_on_the_s_sounds(self):
+        """On the record a line of haze follows each s for a fifth of a second, 30 to 36 dB under it at 8 to 13 kHz. It
+        rings about .9 seconds, as loud at the sides as in the middle, and leaves the gaps below 4 kHz clean."""
+        starts = range(1, 9)
+        mic = sum(noise(t, t+.08, .1) for t in starts)
+        out = self.hear('  reverb.preset = "Stronger robot"\n', mic, 1, 9)
+        middle, sides = (out[0]+out[1])/2, (out[1]-out[0])/2
+        def band(x, low, high, a, b):
+            """The average level between a and b seconds after each s begins."""
+            y = signal.sosfiltfilt(signal.butter(4, (low, high), "band", fs=RATE, output="sos"), x)
+            return 10*np.log10(np.mean([y[round((t+a)*RATE):round((t+b)*RATE)]**2 for t in starts]))
+        s = band(middle, 8000, 13000, .02, .06)
+        times = np.arange(.12, .30, .02)
+        haze = [band(sides, 8000, 13000, t, t+.02)-s for t in times]
+        rings = -60/np.polyfit(times, haze, 1)[0]
+        print(f"\nStronger robot room: haze {haze[0]:.0f} to {haze[-1]:.0f} dB, rings {rings:.2f} s")
+        self.assertTrue(-36 < haze[0] < -28, haze)
+        self.assertAlmostEqual(rings, .9, delta=.25)
+        self.assertAlmostEqual(haze[0], band(middle, 8000, 13000, .12, .14)-s, delta=4)
+        self.assertLess(band(sides, 250, 1000, .12, .16)-band(middle, 250, 1000, .02, .06), -45)
 
     def test_a_word_rings_in_the_hall_while_the_next_ones_stay_dry(self):
         dry = self.hear("", sung(), 1, 9)[0]

@@ -30,6 +30,7 @@ class RubberBandTuning {
     float rate;
     int held = -1;
     float correction = 0;
+    float octave = NAN; // Brings the recorded singer to the live one's octave.
     std::array<float,4> offsets{};
 
     static int nearest(float pitch, unsigned mask) {
@@ -59,12 +60,13 @@ public:
         for (auto &voice : backing) voice.stop();
         held = -1;
         correction = 0;
+        octave = NAN;
         offsets.fill(0);
     }
 
     // Read the uncorrected mic once for both the lead and all chart intervals.
     void render(float *mic, float *mix, unsigned count, const std::array<int,4> &intervals,
-                unsigned mask, float retuneMs, bool tuneLead, float gain) {
+                unsigned mask, float retuneMs, bool tuneLead, float gain, float sung = NAN) {
         tracker.observe(mic, count, true);
         const float pitch = tracker.pitch();
         const unsigned scale = tuneLead ? mask : 0xfff;
@@ -73,11 +75,17 @@ public:
         // Start on the target after a breath. Retune controls movement
         // within the phrase, with the same undelayed input on every voice.
         const bool onset = held < 0 && pitch >= 0;
+        const bool follows = std::isfinite(sung) && pitch >= 0;
+        // A singer near the tritone must not flip between octaves.
+        if (!follows) octave = NAN;
+        else if (!(std::abs(sung + octave - pitch) < 7.5f)) octave = -12 * std::round((sung - pitch) / 12);
+        // Written parts sit on what the lead sings, which can be the recorded line.
+        const float line = follows ? sung + octave : pitch;
         if (pitch >= 0) {
-            const int note = nearest(pitch, scale);
+            const int note = nearest(line, scale);
             // Match the live chart reader's hysteresis through shallow vibrato.
             if (held < 0 || !(scale & (1u << (held % 12))) ||
-                std::abs(pitch - held) >= std::abs(pitch - note) + .44f)
+                std::abs(line - held) >= std::abs(line - note) + .44f)
                 held = note;
         } else {
             held = -1;
@@ -93,7 +101,7 @@ public:
             }
             float target = 0;
             if (held >= 0) {
-                const float bend = tuneLead ? std::clamp(pitch - held, -.25f, .25f) : 0.f;
+                const float bend = tuneLead ? std::clamp(line - held, -.25f, .25f) : 0.f;
                 target = nearest(held + interval + bend, mask) - pitch - interval;
             }
             // A written interval changes immediately. Retune only its deviation.
@@ -102,8 +110,13 @@ public:
             for (unsigned j = 0; j < count; ++j) mix[j] += gain * wet[j];
         }
         if (tuneLead) {
-            const float target = held >= 0 ? held - pitch : 0;
-            correction += (onset ? 1.f : amount) * (target - correction);
+            if (follows) {
+                // The recorded line needs no retune time. It arrives with every slide and all of its vibrato.
+                correction = line - pitch;
+            } else {
+                const float target = held >= 0 ? held - pitch : 0;
+                correction += (onset ? 1.f : amount) * (target - correction);
+            }
             lead.render(mic, wet, count, correction);
             std::copy_n(wet, count, mic);
         } else {

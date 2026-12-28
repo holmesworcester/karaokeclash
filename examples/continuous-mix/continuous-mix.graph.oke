@@ -1,0 +1,494 @@
+status = review
+tags = continuous-mix, production, branching, party, holding-loops
+
+// ============================================================================
+// PRODUCTION CONTINUOUS MIX PERFORMANCE GRAPH
+// ============================================================================
+// Built for human singers in their 20s/30s/early 40s who love canonical songs,
+// thrive on repetition-on-the-fly, and warm up with loose holding patterns
+// early before locking into sharper, high-energy transitions later in the set.
+//
+// Every node below references a real, ear-audited, bounce-verified `.oke`
+// arrangement in this directory (examples/continuous-mix/), with real
+// `hold bars A..B` holding patterns baked into Acts I–III so Holmes can watch
+// singers get "dialed in" before tapping Release (Ctrl+Shift+L / MIDI button).
+//
+// Missing-track notes (not currently in /mnt/storage/holmes-karaoke/Karaoke/Songs/):
+//   - Rio funk / tamborzão stem (swap point annotated at ATC bar 13/14)
+//   - Song to the Siren (This Mortal Coil) & Temple of Dreams (Messiah)
+//     (bridge slot annotated entering We Found Love)
+//   - Oasis Wonderwall unplugged / DnB remix (studio drums+acoustic clean version used)
+//   - José González Teardrop, Smashing Pumpkins Today, Bush Glycerine, Cults Always Forever
+//   - Rihanna Umbrella (only instrumental exists; omitted to keep stage cast active)
+
+mix "Continuous Mix — Production Performance Graph"
+  start = sweet_dreams
+  description = "Full 5-act branching karaoke performance: Milkshake/Get Low warm-up into Sweet Dreams -> dark Blue Monday/Technologic -> bright ATC/Pesenka fork -> Kylie crowd chant -> 4-way Arp fork -> Stronger -> Doin' It Right x Beez / Country Grammar fork -> Bitter Sweet Symphony -> Wonderwall -> We Found Love <-> Gotye/Kimbra splice -> Teardrop -> All Of The Lights -> 4 epic closer forks."
+
+// ============================================================================
+// ACT I — LOOSE, FORGIVING WARM-UP & HOLDING PATTERNS
+// ============================================================================
+
+node sweet_dreams "Sweet Dreams (Milkshake + Window/Wall Warm-Up)"
+  use "01-sweet-dreams-milkshake-warmup.oke"
+  role = opener
+  difficulty = canonical
+  hold = bars 2..15
+  chants = milkshake, get-low, technologic
+  teaches = milkshake, get-low, technologic
+  stage = title-card
+  notes = "Two built-in holding patterns: bars 2..9 (Milkshake on Sweet Dreams arp) and bars 10..15 (Window/Wall chords). Release when singers are dialed in -> Blue enters bar 16. Custom per-word effects on Hold/Keep your head up & movin' on; bars 121..128 synth solo break."
+
+  -> blue_monday "Stay dark 80s synth: Blue Monday (+ Technologic)"
+      feel = ramp
+      over = 8 bars
+      hold = 8 bars
+      carry = milkshake, get-low, technologic
+      notes = "125 -> 130.4 BPM (+4.3%), C minor (5A) -> D minor (7A): same dark hard-synth era, 8-bar bass hold lets singers settle before bar-72 lead."
+
+node blue_monday "Blue Monday (Synth Bass + Technologic Switch)"
+  use "02-blue-monday-technologic.oke"
+  role = opener
+  difficulty = canonical
+  hold = bars 19..26
+  chants = milkshake, hbfs, get-low, technologic
+  teaches = milkshake, hbfs, get-low, technologic
+  stage = title-card
+  notes = "Holds on bars 19..26 (synth bass groove) and bars 145..152 where Gold + Green switch to alternating Technologic lines so two singers share the fast hook effortlessly."
+
+  // Fork 1: Bright 90s surprise — English ATC (default*) vs Cyrillic Russian Pesenka
+  * -> around_the_world "Bright surprise (English): Around the World"
+      feel = loose
+      over = 8 bars
+      hold = 8 bars
+      carry = milkshake, get-low
+      when = vibe:canonical
+      notes = "130.4 -> 125 BPM (-4.1%), D minor (7A) -> C major (8B, 1 Camelot step): sudden major-key Eurodance lift! Bar 13 'Oh, not another word, just' drops into bar-14 hold."
+
+  -> pesenka "Bright surprise (Cyrillic Russian): Pesenka"
+      feel = loose
+      over = 8 bars
+      hold = 8 bars
+      carry = milkshake, get-low
+      when = vibe:wildcard
+      notes = "130.4 -> 125 BPM (-4.1%), C major (8B): Cyrillic original of Around the World; check stage font glyph rendering before using on big screen."
+
+node around_the_world "Around the World (La La La — English)"
+  use "03a-around-the-world-bright.oke"
+  role = groove
+  difficulty = canonical
+  hold = bars 14..21
+  chants = milkshake, hbfs, get-low
+  teaches = milkshake, hbfs, get-low
+  stage = title-card
+  notes = "Bright mallet vibraphone + bar-14 chorus hold. Drop in tamborzão/Rio funk percussion at bar 14 once stem is imported."
+
+  -> kylie "Lock la-la-la into Kylie: Can't Get You Out of My Head"
+      feel = cut
+      hold = 8 bars
+      carry = milkshake, hbfs, get-low
+      notes = "Exact 125 -> 125 BPM lock AND C major (8B) -> A minor (8A) exact relative-minor lock! Both songs literally share a 'la la la' hook."
+
+node pesenka "Pesenka (Руки Вверх! — Cyrillic)"
+  use "03b-pesenka-cyrillic-fork.oke"
+  role = groove
+  difficulty = challenging
+  hold = bars 13..20
+  chants = milkshake, hbfs, get-low
+  teaches = milkshake, hbfs, get-low
+  stage = title-card, cyrillic-font-check
+  notes = "Identical 125 BPM / C major exit pocket to ATC so it remerges cleanly into Kylie."
+
+  -> kylie "Remerge from Cyrillic into Kylie"
+      feel = cut
+      hold = 8 bars
+      carry = milkshake, hbfs, get-low
+      notes = "Exact 125 -> 125 BPM lock and C major (8B) -> A minor (8A) relative-minor lock."
+
+node kylie "Can't Get You Out of My Head (Crowd Chant)"
+  use "04-cant-get-you-out-of-my-head.oke"
+  role = groove
+  difficulty = canonical
+  hold = bars 17..24
+  chants = milkshake, hbfs, get-low
+  teaches = milkshake, hbfs, get-low
+  stage = title-card
+  notes = "3:50 album cut opens with iconic 'la la la' hold at bar 17; soaring hall lift on high notes ('Boy, it's more than I dare'). Great spot for an optional live BPM slowdown before Act II."
+  expect
+    max_bpm_ratio = 1.05
+    max_camelot = 1
+    require_warmed = milkshake
+
+  // ==========================================================================
+  // ACT II — MID-SET ARP FORK (4 COHERENT BRANCHES -> REMERGE AT STRONGER)
+  // ==========================================================================
+
+  * -> just_dance "Mainline dance pivot: Just Dance (HBFS tease)"
+      feel = ramp
+      over = 8 bars
+      carry = hbfs, milkshake, get-low
+      key_shift = dramatic
+      when = vibe:hyped
+      notes = "125 -> 120 BPM (-4.0%), switches Red's default chant to Harder Better Faster Stronger to prime singers for Stronger!"
+
+  -> rakata "Modern club pivot: Rakata (HBFS)"
+      feel = ramp
+      over = 8 bars
+      hold = 4 bars
+      carry = hbfs, get-low
+      key_shift = dramatic
+      when = vibe:adventurous
+      notes = "Steps down into 93.8 BPM neoperreo/club pocket while carrying HBFS into Stronger."
+
+  -> bodak_yellow "Hip-hop swagger pivot: Bodak Yellow"
+      feel = cut
+      hold = 4 bars
+      carry = hbfs, milkshake, get-low
+      when = vibe:dialed-in
+      notes = "Exact 125 -> 125 BPM lock and A minor (8A) -> E minor (9A) 1-step Camelot move!"
+
+  -> nine_to_five "Playful tempo-bridge curveball: 9 to 5"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      carry = hbfs, milkshake, get-low
+      key_shift = dramatic
+      when = vibe:playful
+      notes = "107.1 BPM Gb major (2B) — sets up an exact 0-step relative-minor AND -3.4% BPM lock right into Stronger!"
+
+node just_dance "Just Dance (HBFS Bridge)"
+  use "05a-just-dance-hbfs-bridge.oke"
+  role = groove
+  difficulty = canonical
+  chants = hbfs, milkshake, get-low
+  teaches = hbfs
+  stage = title-card
+
+  -> stronger "Drop into Stronger (Harder Better Duo)"
+      feel = ramp
+      over = 8 bars
+      carry = hbfs, get-low
+      key_shift = dramatic
+      notes = "120 -> 103.5 BPM (-13.8%) over 8-bar ramp; Red's HBFS chant hands straight into Stronger's 2-robot duo."
+
+node rakata "Rakata (HBFS Club Pivot)"
+  use "05b-rakata-hbfs-bridge.oke"
+  role = groove
+  difficulty = accessible
+  chants = hbfs, milkshake, get-low
+  teaches = hbfs
+  stage = title-card
+
+  -> stronger "Lift into Stronger (Harder Better Duo)"
+      feel = ramp
+      over = 8 bars
+      carry = hbfs, get-low
+      notes = "93.8 -> 103.5 BPM (+10.3%), F minor (4A) -> Eb minor (2A, 2 Camelot steps); carries HBFS right into Stronger."
+
+node bodak_yellow "Bodak Yellow (Rap Arp Fork)"
+  use "05c-bodak-yellow-arp-fork.oke"
+  role = groove
+  difficulty = accessible
+  chants = hbfs, milkshake, get-low
+  teaches = hbfs
+  stage = title-card
+
+  -> stronger "Step down into Stronger (Harder Better Duo)"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      carry = hbfs, get-low
+      key_shift = dramatic
+      notes = "125 -> 103.5 BPM (-17.2%) over loose 8-bar step-down + 4-bar hold; hip-hop swagger carries directly into Kanye."
+
+node nine_to_five "9 to 5 (Relative-Minor Bridge)"
+  use "05d-9-to-5-arp-fork.oke"
+  role = groove
+  difficulty = canonical
+  chants = hbfs, milkshake, get-low
+  teaches = hbfs
+  stage = title-card
+
+  -> stronger "Exact harmonic/tempo glide into Stronger"
+      feel = ramp
+      over = 4 bars
+      carry = hbfs, get-low
+      notes = "107.1 -> 103.5 BPM (-3.4%) and Gb major (2B) -> Eb minor (2A): exact 0-step relative-minor lock!"
+
+// ============================================================================
+// ACT III — DAFT PUNK / HIP-HOP / 90s SPIRITUAL PEAK (SHARPER TRANSITIONS)
+// ============================================================================
+
+node stronger "Stronger (Harder Better Duo — Production)"
+  use "06-stronger-harder-better.oke"
+  role = peak
+  difficulty = canonical
+  hold = bars 112..119
+  chants = hbfs, get-low
+  teaches = hbfs
+  stage = title-card
+  notes = "Holmes's approved 4-singer Stronger masterpiece + bars 112..119 HBFS 'Never over' outro hold bridging straight into Doin' It Right chords."
+  expect
+    max_bpm_ratio = 1.22
+    allow_dramatic_key = true
+    require_warmed = hbfs
+
+  -> doin_it_right "HBFS outro vamp -> Doin' It Right x Beez"
+      feel = ramp
+      over = 8 bars
+      carry = hbfs
+      notes = "103.5 -> 89.0 BPM (-13.9%), Eb minor (2A) -> Gb major (2B): exact 0-step relative-major lock! Two Daft Punk robots carry straight across."
+
+node doin_it_right "Doin' It Right x Beez In The Trap"
+  use "07a-doin-it-right-beez.oke"
+  role = peak
+  difficulty = accessible
+  hold = bars 3..6
+  chants = beez
+  teaches = beez
+  stage = title-card
+  notes = "Built-in 4-bar robot warm-up hold (bars 3..6) before Panda & Nicki enter! Two panned robots (-40%/+40%), cathedral Panda Bear (optional live Homer outro!), Nicki Minaj driving the beat. Teaches the Beez chant for Bitter Sweet Symphony & Wonderwall!"
+
+  // Fork 3: Straight to Bitter Sweet Symphony (default*) OR Nelly Country Grammar detour
+  * -> bitter_sweet "Instant 90s spiritual lock: Bitter Sweet Symphony"
+      feel = cut
+      hold = 7 bars
+      carry = beez
+      key_shift = dramatic
+      when = vibe:canonical
+      notes = "89.0 -> 85.7 BPM (-3.7%): singers instantly lock Beez in the Trap onto The Verve's iconic strings! Bars 18..24 hold sets up bar-25 Verse 1."
+
+  -> country_grammar "Hip-hop crowd detour: Country Grammar"
+      feel = ramp
+      over = 4 bars
+      carry = beez
+      key_shift = dramatic
+      when = vibe:party
+      notes = "89.0 -> 81.4 BPM (-8.6%): canonical early-00s bounce before remerging into Bitter Sweet Symphony."
+
+node country_grammar "Country Grammar (Hot Shit — Fork)"
+  use "07b-country-grammar-fork.oke"
+  role = groove
+  difficulty = canonical
+  chants = beez, hbfs, get-low
+  teaches = beez
+  stage = title-card
+
+  -> bitter_sweet "Remerge into Bitter Sweet Symphony"
+      feel = ramp
+      over = 4 bars
+      carry = beez, get-low
+      key_shift = dramatic
+      notes = "81.4 -> 85.7 BPM (+5.3%): smooth 4-bar lift into The Verve's orchestral string intro."
+
+node bitter_sweet "Bitter Sweet Symphony (Beez Strings)"
+  use "08-bitter-sweet-symphony.oke"
+  role = peak
+  difficulty = canonical
+  hold = bars 18..24
+  chants = beez, hbfs, get-low
+  teaches = beez
+  stage = title-card
+  notes = "Warm orchestral VerveStrings TAL vocoder carrying Beez in the Trap from bar 2, bar 18..24 hold before Verse 1, cathedral double+delay bloom on 'I can change I can change I can change'."
+  expect
+    max_bpm_ratio = 1.08
+    allow_dramatic_key = true
+    require_warmed = beez
+
+  -> wonderwall "Exact key & tempo lock: Wonderwall"
+      feel = cut
+      carry = beez, get-low
+      notes = "85.7 -> 88.2 BPM (+2.9%) AND E Mixolydian (11B) -> A major (11B): exact 0-step harmonic lock! Super clean, spacious singalong."
+
+node wonderwall "Wonderwall (Clean Spacious Singalong)"
+  use "09-wonderwall-clean.oke"
+  role = peak
+  difficulty = canonical
+  chants = beez, get-busy, get-low
+  teaches = get-busy
+  stage = title-card
+  notes = "Clean drums + acoustic guitar vocoder keeping verses spacious; introduces Sean Paul Get Busy chant option before We Found Love! (Add DnB drum stem later for frantic build.)"
+
+  -> we_found_love "Big dance lift (bridge slot for Song to the Siren): We Found Love"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      tempo_relation = reset
+      carry = get-busy, get-low
+      key_shift = dramatic
+      notes = "88.2 -> 130.4 BPM intentional club reset (future Song to the Siren -> Temple of Dreams speedup bridge slot!). Introduces Miss Annabella via Get Busy."
+
+// ============================================================================
+// ACT IV — 130.4 BPM DANCE CLIMAX & GOTYE/KIMBRA SPLICE
+// ============================================================================
+
+node we_found_love "We Found Love (Get Busy · Miss Annabella)"
+  use "10a-we-found-love-gotye-splice.oke"
+  role = peak
+  difficulty = canonical
+  chants = get-busy, get-low
+  teaches = get-busy
+  stage = title-card
+  notes = "Holmes's starred We Found Love arrangement (130.43 BPM). At Verse 2 ('Shine a light through an open door', bar 53) optionally splice to Gotye/Kimbra at the EXACT same 130.43 BPM, then return for the final drop!"
+
+  // Bounded mid-song splice: exact 130.43 BPM lock into Gotye/Kimbra and back!
+  -> gotye_splice "Splice at Verse 2 bass drop: Kimbra / Somebody That I Used To Know"
+      feel = splice
+      return = we_found_love
+      carry = get-busy, get-low
+      key_shift = dramatic
+      when = vibe:dramatic
+      notes = "EXACT 0.0% BPM lock (130.43 -> 130.43)! Enter on Kimbra's verse (bar 84) through beat-dropout 'Somebody... that I used to know', then slam back into We Found Love's final drop!"
+
+  // Fork 4 (Post-climax / after splice return): Comedown vs Party Encore
+  * -> teardrop "Half-time hypnotic comedown: Teardrop (Soulja Boy duet)"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      carry = get-low
+      key_shift = dramatic
+      when = vibe:epic
+      notes = "Dramatic breath-catching drop from 130.4 -> 76.9 BPM into Massive Attack's harpsichord & piano decay."
+
+  -> baby_encore "Wildcard party encore: Baby (exact 130.4 BPM lock)"
+      feel = sharp
+      carry = milkshake, get-low
+      key_shift = dramatic
+      when = vibe:party
+      notes = "EXACT 0.0% BPM lock (130.43 -> 130.43) straight into a joyful crowd-screaming encore!"
+
+node gotye_splice "Somebody That I Used To Know (Kimbra Splice)"
+  use "10b-somebody-that-i-used-to-know.oke"
+  role = peak
+  difficulty = canonical
+  chants = get-busy, hbfs, get-low
+  stage = title-card
+  notes = "Exact 130.43 BPM splice partner for We Found Love; Kimbra verse (bar 84) into massive beat-dropout 'Somebody that I used to know' chorus (bars 100..128) before returning."
+
+// ============================================================================
+// ACT V — COMEDOWN, ARENA SEGUE & 4 EPIC CLOSERS
+// ============================================================================
+
+node teardrop "Teardrop (Crank That + Piano Decay)"
+  use "11-teardrop-soulja-duet.oke"
+  role = closer
+  difficulty = accessible
+  chants = crank-that, get-low, hbfs
+  teaches = crank-that
+  stage = title-card
+  notes = "Holmes's approved Teardrop (drums + -13 dB sub-bass, harpsichord fade-in, +7 dB piano strike + 2.8s decay) with Soulja Boy Crank That + Get Low duet going hard."
+
+  // Fork 5: Direct to Two Weeks (default*) vs Arena All Of The Lights vs Double-Time Midnight Sun
+  * -> two_weeks "Spiritual cathedral finale: Two Weeks"
+      feel = loose
+      over = 8 bars
+      carry = hbfs, get-low
+      notes = "76.9 -> 111.1 BPM atmospheric lift, A minor (8A) -> C major (8B): exact 0-step relative-major lock!"
+
+  -> all_of_the_lights "Arena brass segue: All Of The Lights"
+      feel = ramp
+      over = 4 bars
+      carry = crank-that
+      key_shift = dramatic
+      when = vibe:arena
+      notes = "76.9 -> 71.0 BPM (-7.7%): Crank That carries directly from Teardrop's harpsichord into All Of The Lights' HornRobot!"
+
+  -> midnight_sun "Double-time euphoric blast: Midnight Sun"
+      feel = sharp
+      carry = get-low
+      notes = "76.9 x 2 = 153.8 vs 150.0 BPM (-2.5% double-time lock!) AND A minor (8A) -> A major (11B) parallel-major lift! Carries Two Weeks' hook + Window/Wall."
+
+node all_of_the_lights "All Of The Lights (Crank That Horns — 4 Singers)"
+  use "12-all-of-the-lights.oke"
+  role = peak
+  difficulty = challenging
+  chants = crank-that
+  teaches = crank-that
+  stage = title-card
+  notes = "Holmes's full 4-singer arena masterpiece (Rihanna/Fergie, Crank That HornRobot, Kanye/Cudi, Shouts/Choir)."
+
+  -> two_weeks "Cool down into cathedral finale: Two Weeks"
+      feel = loose
+      over = 8 bars
+      tempo_relation = reset
+      key_shift = dramatic
+      notes = "Post-peak spiritual exhale into FKA twigs."
+
+node two_weeks "Two Weeks (Cathedral Spiritual Finale)"
+  use "13a-two-weeks-finale.oke"
+  role = closer
+  difficulty = accessible
+  chants = hbfs, milkshake, get-low
+  teaches = two-weeks
+  stage = title-card
+  notes = "Lush 3.8s–4.5s cathedral hall finale. See if a singer steps up for this transcendent closer — or glide seamlessly into Dreams (same C major key!) or Midnight Sun!"
+  expect
+    max_bpm_ratio = 1.60
+    allow_dramatic_key = true
+
+  * -> dreams_closer "Optional glowing singalong encore: Dreams"
+      feel = ramp
+      over = 8 bars
+      carry = milkshake, get-low
+      when = vibe:encore
+      notes = "111.1 -> 120.0 BPM (+8.0%) AND C major (8B) -> C major (8B): exact 0-step key lock for a warm room singalong!"
+
+  -> midnight_sun "Optional euphoric lift: Midnight Sun (with Two Weeks chant)"
+      feel = loose
+      over = 8 bars
+      carry = two-weeks, get-low
+      key_shift = dramatic
+      when = vibe:euphoric
+      notes = "Carries Two Weeks' 'Higher than a motherfucker, dreaming of you as my lover' chant straight onto Zara Larsson's glittering synth lead!"
+
+node midnight_sun "Midnight Sun (Two Weeks + Window/Wall Closer)"
+  use "13b-midnight-sun-closer.oke"
+  role = closer
+  difficulty = accessible
+  chants = two-weeks, milkshake, get-low
+  stage = title-card
+  notes = "150 BPM A major glittering finale carrying Two Weeks' hook on synth lead + Window/Wall chords."
+
+node dreams_closer "Dreams (Warm Canonical Singalong Closer)"
+  use "13c-dreams-closer.oke"
+  role = closer
+  difficulty = canonical
+  chants = milkshake, hbfs, get-low
+  stage = title-card
+  notes = "120 BPM C major warm Stevie Nicks encore."
+
+node baby_encore "Baby (High-Energy Party Encore)"
+  use "13d-baby-closer.oke"
+  role = closer
+  difficulty = canonical
+  chants = milkshake, hbfs, get-low
+  stage = title-card
+  notes = "130.4 BPM Eb major silly euphoric crowd closer."
+
+// ============================================================================
+// CURATED PERFORMANCE VARIATIONS
+// ============================================================================
+
+variation mainline_classic
+  description = "Default canonical arc: Sweet Dreams (Milkshake) -> Blue Monday (Technologic) -> ATC -> Kylie -> Just Dance -> Stronger -> Doin' It Right x Beez -> Bitter Sweet Symphony -> Wonderwall -> We Found Love -> Teardrop -> Two Weeks -> Dreams."
+
+variation gotye_arena_epic
+  description = "Full dramatic arc with Dolly 9 to 5 relative-minor bridge, We Found Love <-> Gotye/Kimbra 130.4 BPM splice, Teardrop -> All Of The Lights arena peak -> Two Weeks -> Dreams."
+  pick kylie = nine_to_five
+  pick we_found_love = gotye_splice
+  pick we_found_love@return = teardrop
+  pick teardrop = all_of_the_lights
+
+variation club_doubletime_fire
+  description = "Modern club & double-time euphoria: ATC -> Kylie -> Rakata -> Stronger -> Doin' It Right x Beez -> Bitter Sweet -> Wonderwall -> We Found Love <-> Gotye splice -> Teardrop -> Midnight Sun (double-time parallel-major lift!)."
+  pick kylie = rakata
+  pick we_found_love = gotye_splice
+  pick we_found_love@return = teardrop
+  pick teardrop = midnight_sun
+
+variation wildcard_party_fork
+  description = "Maximum curveball party set: Russian Cyrillic Pesenka -> Kylie -> Bodak Yellow -> Stronger -> Country Grammar -> Bitter Sweet -> Wonderwall -> We Found Love -> Baby 130.4 BPM encore!"
+  pick blue_monday = pesenka
+  pick kylie = bodak_yellow
+  pick doin_it_right = country_grammar
+  pick we_found_love = baby_encore

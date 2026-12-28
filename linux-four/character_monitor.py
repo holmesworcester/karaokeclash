@@ -167,4 +167,8 @@ def character_worker(audio, lane, voice, epoch, notify, command=None, packets=2)
             command = [LAB / "run-lab", LAB / "gpu/bin/python", Path(__file__).with_name("homer_live.py"),
                        ROOT / "tools/voice_transform", LAB / "framework-rvc", str(packets)]
         return LiveHomer(audio, lane, epoch, notify, command, packets, model_delay)
+    if command is None:
+        rvc = LAB / "framework-rvc"
+        command = [LAB / "run-lab", LAB / "gpu/bin/python", Path(__file__).with_name("live_voice.py"), ROOT / "tools/voice_transform",
+                   rvc / "rvc", rvc / "alternate", "--voice", voice, "--profile", "fast", "--hop-ms", str(20 * packets)]
     return LiveCharacterWorker(audio, lane, voice, epoch, notify, command=command, packets=packets)

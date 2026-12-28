@@ -37,7 +37,7 @@ def score(parsed):
     """Only stand-alone mic automation can bypass the recording renderer."""
     lead, charts, loops, levels = parsed
     return lead, charts, [replace(loop, mic_settings=[]) for loop in loops], {
-        k: v for k, v in levels.items() if k != "micSettings"}
+        k: v for k, v in levels.items() if k not in ("micSettings", "crowd")}
 
 
 def recalculate_cues(parsed, version):
@@ -289,12 +289,21 @@ class Replacement:
         old = next(iter(d.builder_songs.values()), {})
         span = take.get("repeatForever")
         stops = take.get("okeSections", ())
+        holds = take.get("okeHolds", ())
+        old_holds = old.get("okeHolds", ())
+        self.released_holds = set(d.sections.released_holds) if holds == old_holds else set()
+        self.active_hold = None
         if span == old.get("repeatForever"):
             # Keep the operator's loop choice if its musical boundaries survive.
             span = d.sections.window_span
             if span and span != take.get("repeatForever"):
-                span = next((s for s in stops if (s.start, s.end) == (span.start, span.end)), None)
-        self.window = PassageClocks(self.version, stops, span)
+                matched_hold = next((i for i, h in enumerate(holds) if (h.start, h.end) == (span.start, span.end)), None)
+                if matched_hold is not None:
+                    span = holds[matched_hold]
+                    self.active_hold = matched_hold
+                else:
+                    span = next((s for s in stops if (s.start, s.end) == (span.start, span.end)), None)
+        self.window = PassageClocks(self.version, stops, span, holds)
         for key, song in edit.songs.items():
             region = self.loops[key]["full"].region(song, self.seconds)
             region["loop"] = False
@@ -393,10 +402,13 @@ class Replacement:
         d.seek.set_range(0, d.duration)
         d.updating = False
         builder.assign_singers(d, edit.songs, live=True, keep_mix=same_roles)
+        d.sections.released_holds = set(self.released_holds)
+        d.sections.active_hold = self.active_hold
         d.sections.window_span = self.window.window_span
         d.sections.syncing = True
         d.sections.loop.set_active(bool(d.sections.window_span))
         d.sections.syncing = False
+        d.sections._sync_hold_ui()
         d.chant_choice.reset(edit.songs, selected=edit.chant)
         d.test.dry_sources.update(edit.pcm)
         d.configure()

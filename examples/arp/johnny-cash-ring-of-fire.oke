@@ -1,0 +1,22 @@
+// Ring of Fire — Johnny Cash
+// The record's bass plays one note a beat. The arp plays the same notes in 16ths.
+bassline = chart "ring-of-fire-bass-16ths"
+
+list Arps
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+
+? Chant = Arps
+
+B loops $Chant
+  carrier = bassline
+  align downbeat
+  overflow = fit_period
+  // Keep the 16ths apart.
+  elide = 50%
+  wet = 100%
+
+A leads playlist-johnny-cash-ring-of-fire--2183cad625c9db.full
+  meter = 4/4
+  drums = -10 dB
+  guide = -1 dB

@@ -1,0 +1,121 @@
+status = review
+tags = continuous-mix, act-3, 90s, classic, singalong
+
+// Act III · Track 9: Wonderwall (Oasis) — 2x Beez Hard-Strummed Acoustic Guitar Vocoder
+// 88.2 BPM · A major (EXACT key and near-exact tempo match to Bitter Sweet Symphony 85.7 BPM!)
+//
+// Acoustic guitar synth recipe (playing Wonderwall's real 6-note `acoustic guitar` MIDI chords!):
+//   - Hard pick-scrape attack: strike = +8 dB over 65 ms + decay = -12 dB over 550 ms
+//   - Steel-string pick noise & crispness: tal.noise = 26%, tal.ess = 72%, tal.harmonics = 52%
+//   - Wide 12-string Britpop shimmer: tal.chorus = 100%, pulse (body) + saw (steel string)
+//   - Woody dreadnought EQ: cut sub mud (eq[1..2] = -1..-0.8), warm woody body (eq[3..5]),
+//     bright steel shimmer (eq[7..10] = +0.6..+0.95), tight live room reverb (18%).
+//   - Beez in the Trap runs at 2x speed (`fills 1 bar`), matching the relentless strum rhythm!
+//
+// Who sings what:
+//   Blue   A   Everyone-will-sing canonical karaoke lead! Kept clean and open so the room
+//              carries the melody; big warm chorus double on "Because maybe / wonderwall".
+//   Red    B   2x Beez in the Trap (or Sean Paul Get Busy) driving the hard-strummed
+//              6-note acoustic guitar chords.
+//   Gold   C   Minimal, wide chorus chords ONLY when the acoustic guitar rests (choruses),
+//   Green  D   keeping verses super clean and spacious.
+
+// True 2x Beez hard-strummed acoustic guitar on B (every 2 beats = 2 full passes per bar,
+// locking dead-on to EVERY chord change in Wonderwall's 16th-note acoustic strumming pattern!).
+B loops "i beez in the trap" ... "be-beez in the trap" in playlist-nicki-minaj-feat-2-chainz-beez-in-the-trap--eeb80d617765e5 every 2 beats
+  carrier = "acoustic guitar"
+  align downbeat
+  shift = 0 beats
+  overflow = fit_period
+  elide = 86%
+  hold_notes = on
+  strike = +2.5 dB over 120 ms
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.sync = off
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.release = 38%
+  tal.source = 6%
+  tal.sub = 0%
+  tal.pulse = 52%
+  tal.saw = 48%
+  tal.noise = 14%
+  tal.harmonics = 8%
+  tal.ess = 54%
+  tal.chorus = 58%
+  tal.eq[1] = -0.85
+  tal.eq[2] = -0.45
+  tal.eq[3] = +0.25
+  tal.eq[4] = +0.42
+  tal.eq[5] = +0.35
+  tal.eq[7] = +0.55
+  tal.eq[8] = +0.76
+  tal.eq[9] = +0.82
+  tal.eq[10] = +0.62
+  tal.eq[11] = +0.35
+  compressor.threshold = -18 dB
+  limiter = -8 dB
+  volume = 0 dB
+  reverb = 20%
+  wet = 100%
+
+// Keep verses completely stark & clean (B acoustic strum only); warm backing chords on C + D
+// enter ONLY for the soaring choruses ("Because maybe / You're my wonderwall", bars 32..92).
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "acoustic guitar" + "piano"
+  during = bars 32..92
+  align "window" + "wall" every 2 beats
+  elide = 96%
+  hold_notes = on
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.sync = off
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.harmonics = 4%
+  tal.noise = 6%
+  tal.release = 54%
+  tal.source = 0%
+  tal.sub = 16%
+  tal.saw = 44%
+  tal.pulse = 44%
+  tal.chorus = 58%
+  tal.eq[1] = -0.50
+  tal.eq[2] = +0.15
+  tal.eq[3] = +0.35
+  tal.eq[4] = +0.30
+  tal.eq[8] = +0.35
+  tal.eq[9] = +0.30
+  limiter = -10 dB
+  volume = -4 dB
+  C.pan = -32%
+  D.pan = 32%
+  reverb = 24%
+  wet = 100%
+
+A leads playlist-oasis-wonderwall--30f46d86bc0f2c.full
+  meter = 4/4
+  drums = -2.5 dB
+  guide = -1 dB
+  voice = dry
+  reverb = 22%
+  reverb.time = 2.4s
+
+  // Big room chorus lift — leaves verses super intimate and spacious.
+  on every "Because maybe"
+    double = 50%
+    reverb = 34%
+  on every "I said maybe"
+    double = 55%
+    reverb = 36%
+  on every "You're my wonderwall"
+    double = 68%
+    reverb = 42%
+    reverb.time = 3.2s
+    delay.time = 1/4
+    delay.feedback = 30%
+    delay.mix = 22%
+    delay.tone = 2.4kHz

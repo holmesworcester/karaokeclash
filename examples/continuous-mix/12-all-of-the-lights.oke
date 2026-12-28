@@ -1,0 +1,159 @@
+status = star
+tags = continuous-mix, act-5, anthem, hiphop, 4-singer
+
+// Act V · Track 12 (Arena Segue Fork): All Of The Lights (Kanye West) — Crank That Horns
+// 71.0 BPM · Bb minor · Seamless half-time arena segue out of Teardrop (76.9 BPM)!
+// Built directly on Holmes's production 4-singer "All Of The Lights — Crank That horns.oke".
+//
+// Who sings what (zero collisions across all 4 mics):
+//   Blue   A   Rihanna's hooks, group, Fergie's rap (with held "time" loop!), final whoa-ohs
+//   Red    B   HornRobot carrying the brass riff with Soulja Boy Crank That
+//   Gold   C   Kanye's verses, Kid Cudi (panned throws), Elton John's answers
+//   Green  D   Rough driven title shouts & wide choir
+
+B sings AllOfTheLights.robot
+  volume = -13.5dB
+  at "soulja boy" #7
+    volume = -15.5dB
+  at "yuuu" #11
+    volume = -14dB
+  on "watch me crank it" #1, "watch me crank dat soulja boy" #1, "watch me crank dat soulja boy" #3
+    volume = -8.5dB
+  at "yuuu" #55
+    volume = -10.5dB
+  on "yuuu" #55 ... "boy"
+    volume = -21.5dB
+  sound = HornRobot
+
+A leads AllOfTheLights.rihanna + AllOfTheLights.group + AllOfTheLights.fergie + AllOfTheLights.whoa
+  drums = -8 dB
+  backing = full -8 dB
+  volume = -9.5dB
+  voice = dry
+  on every "turn up the lights" ... "all of the lights"
+    voice = autotune
+    double = 45%
+    delay.time = 1/8
+    delay.mix = 14%
+    delay.feedback = 20%
+  on "turn up the lights" ... "see this"
+    delay.mix = 20%
+  on "turn up the lights" #2 ... "baby"
+    delay.mix = 9%
+  on every "fast cars" ... "we are"
+    voice = autotune
+    double = 48%
+  on every "if you want it" ... "of your life"
+    voice = autotune
+    double = 48%
+  on "my mind"
+    delay.time = 1/8
+    delay.mix = 60%
+    delay.feedback = 50%
+  on "way this", "way this" #2
+    delay.time = 1/8
+    delay.mix = 42%
+    delay.feedback = 30%
+  on "time"
+    delay.time = 1/8
+    delay.mix = 45%
+    delay.hold = until "going"
+  on "time" #2
+    delay.time = 1/8
+    delay.mix = 45%
+    delay.hold = until "all"
+  on "the way" #3
+    delay.time = 1/8
+    delay.mix = 30%
+    delay.feedback = 0%
+  on every "whoa-oh" ... "oh"
+    double = 35%
+
+C sings AllOfTheLights.kanye + AllOfTheLights.cudi + AllOfTheLights.answer
+  volume = -10.5dB
+  voice = dry
+  reverb = 15%
+  on "n_____"
+    delay.time = 1/8
+    delay.mix = 7%
+    delay.feedback = 45%
+  on every "getting mine" ... "get your own"
+    volume = -8.5dB
+    double = 48%
+  on every "getting mine" ... "know"
+    delay.time = 1/4
+    delay.mix = 10%
+    delay.feedback = 25%
+    delay.tone = 3kHz
+  on every "getting right" ... "get your own"
+    delay.time = 1/4
+    delay.mix = 8%
+    delay.feedback = 25%
+    delay.tone = 3kHz
+  on every "gotta"
+    delay.mix = 24%
+    delay.pan = 80%
+  on "should", "should" #2
+    delay.mix = 60%
+    delay.pan = -45%
+  on "should" #2
+    delay.mix = 95%
+  on every "I tried to tell you" ... "I could say"
+    double = 45%
+
+D sings AllOfTheLights.shouts + AllOfTheLights.choir
+  volume = -6.5dB
+  voice = dry
+  double = 40%
+  reverb = 15%
+  on "all of the lights", "all of the lights" #2, "all of the lights" #10, "all of the lights" #14
+    filter.high = 8kHz
+    drive = 6dB
+    delay.time = 1/4
+    delay.mix = 46%
+    delay.feedback = 40%
+    delay.low_cut = 1.2kHz
+  on "all of the lights" #6
+    filter.high = 8kHz
+    drive = 6dB
+    delay.time = 1/4
+    delay.mix = 18%
+    delay.feedback = 35%
+    delay.low_cut = 1kHz
+  on "all of the lights" #3, "all of the lights" #5, "all of the lights" #7, "all of the lights" #9, "all of the lights" #11, "all of the lights" #13
+    reverb = 60%
+    reverb.time = 2.5s
+  at "we going"
+    volume = -9.5dB
+    double = 65%
+  on every "we going all the way this time"
+    delay.time = 1/8
+    delay.mix = 24%
+    delay.feedback = 33%
+
+sound HornRobot
+  voice = tal
+  tal.carrier = 74.3%
+  tal.release = 0%
+  tal.ess = 85.9%
+  tal.harmonics = 21.1%
+  tal.mod = 48.6%
+  tal.noise = 22.9%
+  tal.sync = on
+  tal.pulse = 36.1%
+  tal.saw_fine = +1.000
+  tal.saw_tune = 45.7%
+  tal.saw = 57.8%
+  tal.eq[1] = +0.186
+  tal.eq[2] = -0.386
+  tal.eq[3] = +0.100
+  tal.eq[6] = +0.272
+  tal.eq[8] = +1.000
+  tal.eq[9] = +1.000
+  tal.eq[10] = +1.000
+  tal.eq[11] = +1.000
+  tal.output = 47.1%
+  tal.wet = 50%
+  tal.source = 55%
+  hold_notes = off
+  vocoder.glide = 0ms

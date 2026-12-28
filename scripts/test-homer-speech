@@ -23,6 +23,11 @@ if [[ ${1:-} == identity ]]; then
     fi
     exec xvfb-run -a /usr/bin/python3 -m unittest discover -v -s tests -p 'homer_identity_hardware.py'
 fi
+if [[ ${1:-} == stage ]]; then
+    scripts/install-godot
+    export PYTHONPATH="$PWD/tests:$PYTHONPATH"
+    exec xvfb-run -a -s "-screen 0 1920x1080x24" /usr/bin/python3 tests/stage_load_hardware.py -v
+fi
 : "${KARAOKE_WHISPER_MODEL:?Set the path to whisper.cpp ggml-small.bin}"
 scripts/install-speech-model "$KARAOKE_TTS_MODEL_DIR"
 export PYTHONPATH="$PWD/tests:$PYTHONPATH"

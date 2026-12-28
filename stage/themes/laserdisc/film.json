@@ -1,0 +1,13 @@
+{
+  "rate": "30000/1001",
+  "join": 1.0,
+  "sources": {
+    "disc": {"url": "https://www.youtube.com/watch?v=_7WY3jPbVm8", "what": "Cherry Blossoms, a DENON MUSE Hi-Vision laserdisc"}
+  },
+  "scenes": [
+    ["disc", 58.0, 304.5], ["disc", 318.8, 344.0], ["disc", 371.0, 528.4], ["disc", 562.6, 694.4],
+    ["disc", 712.8, 755.5], ["disc", 782.3, 801.4], ["disc", 826.0, 1146.4], ["disc", 1170.7, 1410.8],
+    ["disc", 1444.8, 1495.0], ["disc", 1514.7, 1599.4], ["disc", 1619.6, 1683.8], ["disc", 1710.0, 1920.4],
+    ["disc", 1934.6, 1983.0], ["disc", 1995.8, 2010.4]
+  ]
+}

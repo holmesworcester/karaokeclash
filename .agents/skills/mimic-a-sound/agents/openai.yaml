@@ -1,0 +1,4 @@
+interface:
+  display_name: "Mimic a Sound"
+  short_description: "Make a voice or part sound like the one on a record"
+  default_prompt: "Use $mimic-a-sound to make my vocal sound like the one on this record."

@@ -34,6 +34,7 @@ class HallReverb {
     std::array<Blur, blurs> blur[2];
     double hz = 48000;
     float rumble[2]{}, seconds = 0, level = 0;
+    mic_effects::LowCut cut[2];
     bool active = false;
     unsigned still = 0;
 
@@ -79,13 +80,14 @@ public:
         for (auto &side : blur)
             for (auto &b : side) std::fill(b.ring.begin(), b.ring.end(), 0.f);
         rumble[0] = rumble[1] = 0;
+        for (auto &c : cut) c.clear();
         active = false;
         still = 0;
     }
     bool ringing() const { return active; }
     // Add the reflections of one pair to another. A silent feed rings out and then costs nothing. Without
-    // a time the tail keeps the one it has.
-    void add(const float *mid, const float *side, float *outMid, float *outSide, unsigned n, float time) {
+    // a time the tail keeps the one it has. `lowCut` keeps the lows out of the hall, 0 is off.
+    void add(const float *mid, const float *side, float *outMid, float *outSide, unsigned n, float time, float lowCut = 0) {
         if (time > 0) time = std::clamp(time, .3f, 5.f);
         if (time > 0 && time != seconds) decay(time);
         const float rumbling = 1 - std::exp(-2 * float(M_PI) * 120 / float(hz)), sway = .00012f * float(hz);
@@ -102,12 +104,13 @@ public:
             }
         else return;
         active = true;
+        for (auto &c : cut) c.set(lowCut, hz);
         for (unsigned i = 0; i < n; ++i) {
             const float m = std::isfinite(mid[i]) ? mid[i] : 0.f, s = std::isfinite(side[i]) ? side[i] : 0.f;
             float in[2] = {m - s, m + s};
             for (unsigned c = 0; c < 2; ++c) {
                 rumble[c] += rumbling * (in[c] - rumble[c]);
-                in[c] -= rumble[c];
+                in[c] = cut[c].next(in[c] - rumble[c]);
                 for (auto &b : blur[c]) in[c] = b.next(in[c]);
             }
             std::array<float, lines> x;

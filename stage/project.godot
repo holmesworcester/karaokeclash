@@ -1,0 +1,29 @@
+config_version=5
+
+[application]
+config/name="Karaoke Stage"
+run/main_scene="res://core/main.tscn"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="karaoke-stage"
+boot_splash/show_image=false
+boot_splash/bg_color=Color(0, 0, 0, 1)
+
+[debug]
+file_logging/enable_file_logging=false
+file_logging/enable_file_logging.pc=false
+
+[display]
+window/size/viewport_width=1920
+window/size/viewport_height=1080
+window/size/borderless=true
+window/size/no_focus=true
+window/vsync/vsync_mode=0
+window/energy_saving/keep_screen_on=false
+
+[rendering]
+renderer/rendering_method="mobile"
+textures/default_filters/anisotropic_filtering_level=1
+anti_aliasing/quality/msaa_3d=1
+lights_and_shadows/directional_shadow/size=2048
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=1
+environment/defaults/default_clear_color=Color(0, 0, 0, 1)

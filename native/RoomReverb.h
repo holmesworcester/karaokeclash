@@ -1,4 +1,5 @@
 #pragma once
+#include "MicEffects.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -30,8 +31,11 @@ class RoomReverb {
     bool active = false;
     float send = 1;
     unsigned still = 0;
+    double hz = 48000;
+    mic_effects::LowCut cut;
 
     float next(float in) {
+        in = cut.next(in);
         float wet = 0;
         for (auto &t : comb) {
             const float tail = t.delayed();
@@ -56,19 +60,22 @@ class RoomReverb {
             t.clear();
         for (auto &t : diffuser)
             t.clear();
+        cut.clear();
         active = false;
         still = 0;
     }
     bool ringing() const { return active; }
     void prepare(double rate) {
+        hz = rate;
         constexpr double times[] = {.0297, .0371, .0411, .0437, .0051, .0017};
         for (unsigned i = 0; i < comb.size(); ++i)
             comb[i].prepare(rate, times[i]);
         for (unsigned i = 0; i < diffuser.size(); ++i)
             diffuser[i].prepare(rate, times[4 + i]);
     }
-    // Close the send to let the room ring out under a voice that no longer feeds it.
-    void process(float *x, unsigned n, float mix, bool open = true) {
+    // Close the send to let the room ring out under a voice that no longer feeds it. `lowCut` keeps the
+    // lows out of the room, 0 is off.
+    void process(float *x, unsigned n, float mix, bool open = true, float lowCut = 0) {
         if (!std::isfinite(mix) || mix <= 0) {
             if (active) clear();
             send = 1;
@@ -76,6 +83,7 @@ class RoomReverb {
         }
         mix = std::min(mix, 1.f);
         active = true;
+        cut.set(lowCut, hz);
         for (unsigned i = 0; i < n; ++i) {
             const float in = std::isfinite(x[i]) ? x[i] : 0.f;
             send += std::clamp(float(open) - send, -1.f / 240, 1.f / 240);
@@ -83,8 +91,9 @@ class RoomReverb {
         }
     }
     // Add only the reflections of `feed`. A silent feed rings out and then costs nothing.
-    void add(const float *feed, float *out, unsigned n) {
+    void add(const float *feed, float *out, unsigned n, float lowCut = 0) {
         constexpr unsigned longest = 4800;
+        cut.set(lowCut, hz);
         for (unsigned i = 0; i < n; ++i) {
             const float in = std::isfinite(feed[i]) ? feed[i] : 0.f;
             if (!active && in == 0) continue;

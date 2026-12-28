@@ -141,6 +141,7 @@ class RoomTempo(unittest.TestCase):
                  patch("desk.playback_files", side_effect=lambda s: paths[s["id"]]), \
                  patch.object(DeskAudio, "resources"):
                 d = Desk()
+                d.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
                 self.addCleanup(d.window.destroy)
                 d.open_audio = lambda: True
                 d.tempo.set_value(120)

@@ -233,6 +233,8 @@ def cast(finished, song, lead_parts, singers, track):
 
     if lead_parts:
         part = take(0, lead_parts, "guide")
+        if not part["primary"]:
+            song.pop("leadPitch", None)  # It was measured on the lead singer.
         song.update(leadWords=part["words"], leadSingers=part["singers"], backingHarmonyMs=part["backingHarmonyMs"])
     for singer in singers:
         names, stem = singer["parts"], "part-" + "-".join(singer["parts"])

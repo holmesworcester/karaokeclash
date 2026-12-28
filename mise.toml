@@ -23,6 +23,10 @@ run = "bash scripts/test-desk.sh --import-scope"
 description = "Test pane routing, voice effects and the room tempo with short native renders"
 run = "bash scripts/test-desk.sh --routing"
 
+[tasks.test-talk-box]
+description = "Build the desk and measure the live talk box: no look-ahead, level, notes, dips, consonants and processor time"
+run = "bash scripts/test-desk.sh --talk-box"
+
 [tasks.test-homer-speech]
 description = "Build the desk and check Homer speech, live pitch and monitor deadlines on the Framework"
 run = "bash scripts/test-homer-speech"
@@ -91,6 +95,14 @@ scripts/install-key-model
 /usr/bin/python3 tests/scripted_import_smoke.py
 """
 
+[tasks.test-stage]
+description = "Install the pinned Godot, build the desk, then sing to the game screen and compare what every theme draws"
+run = "bash scripts/test-desk.sh --stage"
+
+[tasks.test-stage-load]
+description = "Measure Homer's deadlines and the audio callback on the Framework with the game screen off and on"
+run = "bash scripts/test-homer-speech stage"
+
 [tasks.test-desk-playlist]
 description = "Build the desk and drive playlist gestures, the audience window and stereo playback under Xvfb"
 run = "bash scripts/test-desk.sh --playlist"
@@ -98,6 +110,15 @@ run = "bash scripts/test-desk.sh --playlist"
 [tasks.test-desk-chains]
 description = "Build the desk and exercise the two-screen device chains and raw .oke compose workspace under Xvfb"
 run = "bash scripts/test-desk.sh --chains"
+
+[tasks.test-studio-drums]
+description = "Build the native transport engine and verify Studio Merge real-time drum DSP and Backing controls"
+run = """
+set -eu
+export KARAOKE_RUNTIME="${KARAOKE_RUNTIME:-$(cat ~/.config/karaokeclash/runtime)}"
+export KARAOKE_DESK_ENGINE="${KARAOKE_DESK_ENGINE:-$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")}"
+xvfb-run -a env PYTHONPATH="linux-four:$KARAOKE_RUNTIME/linux-four" /usr/bin/python3 -Wignore::DeprecationWarning -m unittest tests/test_studio_drums.py -v
+"""
 
 [tasks.test-installed-playlist]
 description = "Exercise the playlist on the provisioned recording library and compare rendered stereo to its backings"
@@ -189,3 +210,7 @@ run = "bash scripts/test-song-builder-desk --installed-vocal-leads"
 [tasks.prepare-vocal-leads]
 description = "Prepare recording-matched lead charts for installed duets and call-and-response cuts"
 run = "/usr/bin/python3 linux-four/prepare_vocal_leads.py"
+
+[tasks.test-listening]
+description = "Check that the listening tools notice injected faults, ignore harmless changes and find a hidden double"
+run = "PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 tests/test_listening.py"

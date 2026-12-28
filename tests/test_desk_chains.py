@@ -1,5 +1,6 @@
 """End-to-end Xvfb tests for the two-screen Ableton-style device chains and .oke compose desk."""
 import ctypes as C
+import json
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -15,8 +16,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import FP
+import stage_effects
 from audience import BACKING_BACKGROUND, BackingPane, MIC_NAMES
-from desk import Desk, Gdk, Gtk, PITCH_SHIFT, RUBBER_CHORD, TAL_VOCODER
+from desk import Desk, Gdk, Gtk, PITCH_SHIFT, RUBBER_CHORD, TALK_BOX, TAL_VOCODER, settings
 from desk_audio import DeskAudio
 from device_chain import _active_voice_spec, _select_voice_plugin
 from dial import Dial
@@ -106,6 +108,100 @@ class DeskChainsAndCompose(unittest.TestCase):
         desk.window.present()
         pump(0.15)
         return desk, state
+
+    def test_everything_about_the_picture_is_on_the_row_of_the_singers_screen(self):
+        desk, state = self._make_desk()
+        show, block = desk.stage_show, desk.chains_view.main_screen
+
+        def place(widget):
+            x, y = widget.translate_coordinates(desk.window, 0, 0)
+            return x, y, x + widget.get_allocated_width(), y + widget.get_allocated_height()
+
+        def click(widget):
+            # As a hand does it: the pointer arrives first, which takes away the tooltip of the button before.
+            x, y = point(widget, widget.get_allocated_width() // 2, widget.get_allocated_height() // 2)
+            pointer("mousemove", x, y - 2)
+            pointer("mousemove", x, y)
+            pointer("mousedown", 1)
+            pointer("mouseup", 1)
+            pump(.3)
+
+        # It stands beside the picture of the whole screen, under the music and the mics.
+        left, top, right, bottom = place(block)
+        rows = desk.mic_mix.get_children()
+        self.assertGreaterEqual(top, place(rows[-1])[1])
+        self.assertLessEqual(bottom, place(rows[-1])[3])
+        self.assertLessEqual(right, place(desk.chains_view.crowd_chain)[0])
+        for button in (w for w in walk(block) if isinstance(w, Gtk.Button)):
+            self.assertTrue(button.get_mapped() and top <= place(button)[1] and place(button)[3] <= bottom, button.get_name())
+        # It needs no more room than a row has on the smallest window, and that one is 1024 wide.
+        self.assertLessEqual(block.get_preferred_height()[0], rows[0].get_preferred_height()[0])
+        self.assertLessEqual(desk.window.get_preferred_width()[0], 1024)
+        # The rows of the music and of the mics have none of it.
+        elsewhere = [w.get_name() or "" for chain in desk.chains_view.chains for w in walk(chain)]
+        self.assertTrue(elsewhere)
+        self.assertFalse([name for name in elsewhere if name.startswith(("stage.", "screen.", "crowd.")) or ".fx." in name or name.endswith(".screen")])
+
+        titles = {theme["name"]: theme["title"] for theme in show.themes}
+        self.assertEqual(block.label.get_text(), titles[show.theme])
+        with patch.object(show, "start") as start:
+            click(block.theme)
+            self.assertTrue(desk.screen_menu.get_visible())
+            self.assertEqual(desk.screen_menu.get_relative_to(), block.theme)
+            click(desk.screen_menu.themes["fighter"])
+            self.assertEqual((show.theme, block.label.get_text()), ("fighter", titles["fighter"]))
+            start.assert_called_once()
+            desk.screen_menu.popdown()
+            pump(.3)
+            # The spark opens the same menu from its own place.
+            click(desk.look_button)
+            self.assertEqual(desk.screen_menu.get_relative_to(), desk.look_button)
+            click(desk.screen_menu.themes["robots"])
+            desk.screen_menu.popdown()
+            pump(.3)
+        self.assertEqual(block.label.get_text(), titles["robots"])
+
+        # Windows, callouts and pointer are the menu's own switches, seen from here.
+        faces = {w.get_name(): w for w in walk(block) if isinstance(w, Gtk.ToggleButton)}
+        self.assertEqual({n for n in faces if n.startswith("screen.")}, {f"screen.fx.{k}" for k in ("hits", *stage_effects.NAMES)})
+        click(faces["screen.fx.glitch"])
+        self.assertEqual([strip["fx.glitch"] for strip in desk.strips], [100] * 4)
+        click(faces["screen.fx.glitch"])
+        self.assertEqual([strip["fx.glitch"] for strip in desk.strips], [0] * 4)
+        for name, key, value in (("stage.panes.2", "panes", "2"), ("stage.callouts.off", "callouts", "off"), ("stage.pointer.on", "pointer", "on")):
+            for _ in range(2):  # A second click on the choice that is on leaves it on.
+                click(faces[name])
+                self.assertEqual(getattr(show, key), value)
+                lit = [n for n, w in faces.items() if n.startswith(f"stage.{key}.") and w.get_active()]
+                self.assertEqual(lit, [name])
+            self.assertTrue(desk.screen_menu.choices[key, value].get_active())
+        desk.screen_menu.choices["panes", "4"].clicked()
+        self.assertTrue(faces["stage.panes.4"].get_active())
+        self.assertFalse(faces["stage.panes.2"].get_active())
+
+        # A theme written in a song is the one named, for as long as songs may choose.
+        show.write_choice("theme", "casino")
+        self.assertEqual(block.label.get_text(), titles["casino"])
+        self.assertIn("The song chose it", block.theme.get_tooltip_text())
+        show.set_follow(False)
+        self.assertEqual(block.label.get_text(), titles["robots"])
+        # Another theme is one click away in both views, in a strip no wider than a mic's.
+        strips = [row.get_children()[1].get_allocated_width() for row in rows]
+        self.assertLessEqual(strips[-1], min(strips[:-1]))
+        with patch.object(show, "start"):
+            for tab in (desk.tab_compose, desk.tab_audio):
+                click(tab)
+                after, other = (next(w for w in walk(rows[-1]) if w.get_name() == f"stage.{key}") for key in ("next", "random"))
+                before = show.scene()
+                click(after)
+                self.assertNotEqual(show.scene(), before)
+                before = show.scene()
+                click(other)
+                self.assertNotEqual(show.scene(), before)
+            show.choose("robots")
+        desk.flush()
+        saved = json.loads(state.read_text())
+        self.assertEqual([saved[k] for k in ("stage_theme", "stage_panes", "stage_callouts", "stage_pointer")], ["robots", "4", "off", "on"])
 
     def test_top_bar_icons_tooltips_no_hamburger_no_bpm_and_tab_switching(self):
         desk, _ = self._make_desk()
@@ -207,10 +303,10 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertTrue(desk.tab_audio.get_active())
         self.assertFalse(desk.tab_compose.get_active())
 
-    def test_five_equal_height_dock_rows_with_monochrome_backing_and_live_meters(self):
+    def test_equal_height_dock_rows_with_monochrome_backing_and_live_meters(self):
         desk, _ = self._make_desk()
         rows = desk.mic_mix.get_children()
-        self.assertEqual([r.get_accessible().get_name() for r in rows], ["Backing", *MIC_NAMES])
+        self.assertEqual([r.get_accessible().get_name() for r in rows], ["Backing", *MIC_NAMES, "Screen"])
         heights = [r.get_allocated_height() for r in rows]
         self.assertLessEqual(max(heights) - min(heights), 2, heights)
 
@@ -777,6 +873,50 @@ class DeskChainsAndCompose(unittest.TestCase):
                 self.assertGreaterEqual(take_full["period"], 50.0)
                 self.assertGreaterEqual(take_full["sourceBars"], 50.0)
 
+    def test_shared_chants_start_at_their_songs_first_marked_chorus(self):
+        import json
+        import re
+        from karaoke_files import root
+        import chant_library
+        from library_songs import SongFolders
+
+        library = root()
+        if library is None or not chant_library.CATALOG_PATH.is_file() or not (library / "Songs").is_dir():
+            self.skipTest("Needs KARAOKE_LIBRARY: shared chants and their songs are private files")
+        # Chosen by hand: a spelled hook, the window/wall duet, a run picked by ear,
+        # a hook whose title line comes before the marked chorus, the build-up to Royals, and
+        # three whose marked chorus opens on a gap or leaves the title out of the first four bars.
+        chosen = {"Fergalicious", "Get Low", "Stronger · Daft Punk", "Hotel Room Service", "Royals",
+                  "Black and Yellow", "Go", "Jook Gal (Wine Wine)"}
+        plain = lambda text: re.sub(r"\W", "", text.casefold())
+        songs = SongFolders(library)
+        songs.refresh()
+        entries = json.loads(chant_library.CATALOG_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(len({e["id"] for e in entries}), len(entries))
+        royals = next(e for e in entries if e["label"] == "Royals")
+        self.assertEqual(" ".join(w[0] for w in royals["words"][:6]), "But every song's like gold teeth,")
+        checked = 0
+        for entry in entries:
+            with self.subTest(chant=entry["label"]):
+                # The first words shown are the ones the chant is listed by.
+                shown = " ".join(w[0] for w in entry["words"][:3])
+                self.assertTrue(plain(shown).startswith(plain(entry["opening"])[:4]), shown)
+                try:
+                    folder, info = songs.get(entry["recording"])
+                except (KeyError, ValueError):
+                    continue
+                if entry["label"] in chosen or entry.get("section") or "editions" in info:
+                    continue
+                analysis = json.loads((folder / info.get("analysis", "analysis.json")).read_text(encoding="utf-8"))
+                chorus = [r["startMs"] / 1000 for r in analysis.get("lyricRegions") or () if r["kind"] == "chorus"]
+                if not chorus:
+                    continue
+                checked += 1
+                bar = 240 / entry["sourceBpm"]
+                self.assertLess(abs(entry["start"] - chorus[0]), max(1.0, 1.25 * bar),
+                                f"starts at {entry['start']:.1f} s; the first chorus is marked at {chorus[0]:.1f} s")
+        self.assertGreater(checked, 40)
+
     def test_mutually_exclusive_voice_plugins_flat_tal_pad_and_drag_only_knobs(self):
         desk, _ = self._make_desk()
         chain = desk.chains_view.mic_chains[1]
@@ -806,6 +946,8 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(desk.strips[1]["voice"], 1)
 
         # Switching to Autoharmony resets voice to 0 and enables autoharmony.
+        desk.songs["blue"]["backingHarmonyMs"] = [[0, 1400, [4]]]
+        desk.strips[1]["lyrics"] = "blue"
         _select_voice_plugin(desk, 1, "autoharmony")
         pump(0.05)
         self.assertEqual(_active_voice_spec(desk, 1)[0], "autoharmony")
@@ -826,6 +968,38 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertIn("mic.2.semitones", chain.dials)
         chain.dials["mic.2.semitones"].set_value(7)
         self.assertEqual(desk.strips[1]["semitones"], 7)
+
+        # The talk box shows its six dials, and starts where it sounds like the record.
+        _select_voice_plugin(desk, 1, "talkbox")
+        pump(0.05)
+        self.assertEqual(desk.strips[1]["voice"], TALK_BOX)
+        self.assertEqual({name.removeprefix("mic.2.talkbox_"): dial.get_value()
+                          for name, dial in chain.dials.items() if "talkbox" in name},
+                         dict(consonants=0, treble=0, smooth=100, double=100, dips=100, scoop=0))
+        chain.dials["mic.2.talkbox_double"].set_value(40)
+        self.assertEqual(desk.strips[1]["talkbox_double"], 40)
+
+        # The Reverb panel names the room the mic is in. Choosing one turns its three dials.
+        reverb = next(k for k, device in enumerate(chain.devices) if device["kind"] == "reverb")
+        chain._toggle_fold(reverb)
+        pump(0.05)
+        room = next(w for w in walk(chain.strip) if w.get_name() == "chain.mic.2.reverb_preset")
+        self.assertEqual(room.get_label(), "Short room ▾")
+        with patch("device_chain._popover_menu") as menu:
+            room.clicked()
+        _, sections, current, choose = menu.call_args.args
+        self.assertEqual(([name for name, *_ in sections[0]], current), (["Short room", "Stronger robot"], "Short room"))
+        choose("Stronger robot")
+        self.assertEqual(room.get_label(), "Stronger robot ▾")
+        self.assertEqual([round(desk.strips[1][key], 1) for key in ("reverb", "reverb_time", "reverb_low_cut")], [15, 2.5, 91.7])
+        # Turning the amount keeps the room. Turning the time makes it your own.
+        chain.dials["mic.2.reverb"].set_value(30)
+        self.assertEqual(room.get_label(), "Stronger robot ▾")
+        chain.dials["mic.2.reverb_time"].set_value(3)
+        self.assertEqual(room.get_label(), "Custom ▾")
+        chain._toggle_fold(reverb)
+        pump(0.05)
+        desk.mic_effects[1].dials["reverb_time"].set_value(0)  # The panel is gone, so nothing listens any more.
 
         # TAL Vocoder renders the compact flat TalPad & 11-band EQ at full body height when TAL VST3 is installed.
         _select_voice_plugin(desk, 1, "tal")
@@ -859,6 +1033,111 @@ class DeskChainsAndCompose(unittest.TestCase):
         flt.set_value(-40)
         self.assertEqual(desk.dj.controls["dj.filter"].get_value(), -40)
         self.assertIs(desk.midi_map.maps.controls["dj.filter"].face, flt)
+
+        # Studio Drums lives on the Backing chain with power dot, 707/909/808 kit pills, mood selector, and 15 dials.
+        self.assertIn("drums.kick", backing_chain.dials)
+        self.assertIn("drums.snare", backing_chain.dials)
+        self.assertIn("drums.orig", backing_chain.dials)
+        self.assertIn("drums.gate", backing_chain.dials)
+        self.assertIn("drums.glue", backing_chain.dials)
+        drums_dot = next(w for w in walk(backing_chain.strip) if w.get_name() == "chain.backing.drums.enabled")
+        self.assertFalse(drums_dot.get_active())
+        drums_dot.set_active(True)
+        pump(0.04)
+        self.assertTrue(desk.drums.enabled)
+        kit_909 = next(w for w in walk(backing_chain.strip) if w.get_name() == "drums.kit.909")
+        kit_909.set_active(True)
+        pump(0.04)
+        self.assertEqual(desk.drums.kit, 1)
+        backing_chain.dials["drums.kick"].set_value(115)
+        self.assertAlmostEqual(desk.drums.controls["drums.kick"].get_value(), 115)
+        self.assertIs(desk.midi_map.maps.controls["drums.kick"].face, backing_chain.dials["drums.kick"])
+
+    def test_one_autotune_box_forces_the_tune_and_adds_harmonies_when_the_song_has_them(self):
+        def song(ident, **extra):
+            return dict(id=ident, title=ident, label=ident, track=ident, artist="Test", bpm=120, start=0, end=20,
+                        loop=False, key="C major", rows={"lead": [(["la"], [(0, 9000)])]}, **extra)
+        desk, state = self._make_desk({
+            "plain": song("plain"),
+            "measured": song("measured", leadPitch=dict(stepMs=10, cents=[6000] * 2000)),
+            "charted": song("charted", backingHarmonyMs=[[0, 20000, [4]]]),
+        })
+        lane, chain = 1, desk.chains_view.mic_chains[1]
+        sent = []
+        call = desk.audio.call
+        self.enterContext(patch.object(desk.audio, "call", side_effect=lambda name, *a: (
+            sent.append((name, *a)) if name in ("mic_tone", "live_vocals") else None, call(name, *a))[1]))
+
+        def load(key):
+            for i in range(4):
+                desk.strips[i].update(lyrics=key, anchor=key)
+            desk.configure()
+            pump(.05)
+
+        def button(label):
+            return next(w for w in walk(chain.strip) if isinstance(w, Gtk.ToggleButton) and w.get_label() == label)
+
+        def shown():
+            return {label: (button(label).get_active(), button(label).get_sensitive())
+                    for label in ("Force to tune", "Harmony")}
+
+        # There is one Autotune in the menu. Picking it leaves the lead alone in tune.
+        from device_chain import _plugin_menu_groups
+        labels = [label for group in _plugin_menu_groups(desk) for _, label, _ in group]
+        self.assertEqual((labels.count("Autotune"), labels.count("Autoharmony")), (1, 0))
+        _select_voice_plugin(desk, lane, "autotune")
+        load("plain")
+        self.assertEqual(shown(), {"Force to tune": (False, False), "Harmony": (False, False)})
+
+        # One click forces the mic to the measured recording. Its Retune knob has nothing left to do.
+        load("measured")
+        self.assertEqual(shown(), {"Force to tune": (False, True), "Harmony": (False, False)})
+        sent.clear()
+        button("Force to tune").clicked()
+        pump(.05)
+        self.assertEqual(shown()["Force to tune"], (True, True))
+        self.assertEqual([(s[1], s[-1]) for s in sent if s[0] == "mic_tone"], [(lane, 1)])
+        self.assertFalse(chain.dials["mic.2.retune_ms"].is_sensitive())
+        self.assertEqual([s["force_tune"] for s in desk.strips], [False, True, False, False])
+
+        # The choice waits through a song that has no measurement and survives a restart.
+        load("charted")
+        self.assertEqual(shown(), {"Force to tune": (False, False), "Harmony": (False, True)})
+        self.assertTrue(chain.dials["mic.2.retune_ms"].is_sensitive())
+        desk.flush()
+        self.assertIs(json.loads(state.read_text())["strips"][lane]["force_tune"], True)
+        self.assertIs(settings()["strips"][lane]["force_tune"], True)
+
+        # Harmonies are a button too, with their knobs only while they sound.
+        self.assertNotIn("mic.2.harmony_level_db", chain.dials)
+        sent.clear()
+        button("Harmony").clicked()
+        pump(.05)
+        self.assertEqual(shown()["Harmony"], (True, True))
+        self.assertEqual(desk.strips[lane]["vocal_mode"], "autoharmony")
+        self.assertIn(1, [s[3] for s in sent if s[:2] == ("live_vocals", lane)])
+        self.assertIn("mic.2.harmony_level_db", chain.dials)
+        self.assertEqual(_active_voice_spec(desk, lane)[1], "Autotune")
+
+        # The power dot puts the same tuning back.
+        chain._set_device_enabled("voice", False)
+        self.assertEqual(desk.strips[lane]["vocal_mode"], "off")
+        chain._set_device_enabled("voice", True)
+        self.assertEqual(desk.strips[lane]["vocal_mode"], "autoharmony")
+        button("Harmony").clicked()
+        pump(.05)
+        self.assertEqual(desk.strips[lane]["vocal_mode"], "autotune")
+
+        # A MIDI button and an arrangement move the same switch.
+        load("measured")
+        control = desk.midi_map.maps.controls["mic.2.force_tune"]
+        self.assertIs(control.face, button("Force to tune"))
+        desk.set_lane_control(lane, "tone.tune.follow", 0)
+        pump(.05)
+        self.assertEqual((shown()["Force to tune"], desk.get_lane_control(lane, "tone.tune.follow")), ((False, True), 0))
+        control.write(1)
+        pump(.05)
+        self.assertEqual((shown()["Force to tune"], desk.get_lane_control(lane, "tone.tune.follow")), ((True, True), 1))
 
     def test_compose_search_sort_preview_drag_and_save(self):
         desk, state = self._make_desk()
@@ -1171,7 +1450,7 @@ class DeskChainsAndCompose(unittest.TestCase):
         desk.set_screen("compose")
         pump(0.08)
 
-        # Loop controls are consolidated into the lower top bar (editor_transport), never a global top bar.
+        # Section controls are consolidated into the lower top bar (editor_transport), never a global top bar.
         # No "Sec" unit dropdown, no "All loops" button, and no redundant bottom mic-check bar.
         self.assertIs(desk.sections.get_parent(), desk.compose_view.transport_bar)
         self.assertEqual(desk.mic_mix.translate_coordinates(desk.window, 0, 0)[1], 0)
@@ -1180,6 +1459,15 @@ class DeskChainsAndCompose(unittest.TestCase):
         # Loop toggle is icon-only (no "Loop" text label).
         self.assertIsNone(desk.sections.loop.get_label())
         self.assertEqual(desk.sections.loop.get_accessible().get_name(), "Loop passage")
+        # It sits with the corner icons, next to record, in both views. It is dim until a song has passages.
+        tools = desk.corner_tools.get_children()
+        self.assertEqual(tools.index(desk.sections.loop), tools.index(desk.record_button) + 1)
+        for view in ("audio", "compose"):
+            desk.set_screen(view)
+            pump(0.05)
+            self.assertTrue(desk.sections.loop.get_mapped())
+        self.assertFalse(desk.sections.loop.get_sensitive())
+        self.assertIs(desk.midi_map.maps.controls["transport.loop_section"].w, desk.sections.loop)
 
         sample_oke = (
             "// Stronger — Kanye West\n"

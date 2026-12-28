@@ -48,6 +48,7 @@ class AudioRouting(unittest.TestCase):
             self.addCleanup(ctx.stop)
         d = self.desk = Desk()
         self.addCleanup(d.window.destroy)
+        d.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
         d.tempo.set_value(240)
         d.open_audio = lambda: True
         for strip in d.strips:
@@ -590,6 +591,47 @@ class AudioRouting(unittest.TestCase):
         self.assertEqual(restored.backing_volume.get_value(), 150)
         mute.clicked()
         self.assert_output(self.render(512)[-64:], (765, 945), singer)
+
+    def test_voices_stand_out_until_studio_mics_are_on_across_songs_and_restarts(self):
+        d = self.desk
+        studio = d.mic_mix.studio
+        self.assertTrue(studio.get_mapped())
+        self.assertEqual(studio.get_tooltip_text(), "Emulate studio mics")
+        self.assertIs(d.midi_map.maps.controls["desk.studio_mics"].w, studio)
+        d.test.buttons[1].clicked()
+        deadline = time.monotonic() + 3
+        while d.test.pending[1] and time.monotonic() < deadline:
+            d.test.refresh()
+            time.sleep(.002)
+        music, singer = 10**(-4/20), self.SUNG * 10**(2/20)
+
+        def heard(full, voice):
+            np.testing.assert_allclose(self.render(2048)[-64:], np.broadcast_to(np.array(full) + voice, (64, 2)), atol=1)
+
+        heard((100, 220), self.SUNG)
+        studio.clicked()
+        heard((100*music, 220*music), singer)
+        self.assertEqual((d.backing_volume.get_value(), d.mic_mix.volumes[1].get_value()), (100, 100), "No fader moves")
+        self._set_source(2)
+        d.install()
+        self.render(12000)
+        d.tick()
+        self.assertEqual(d.playing_slot, 2)
+        heard(np.array(self.STEMS["blue"][0])*music, singer)
+        d.flush()
+        restored = Desk()
+        self.addCleanup(restored.window.destroy)
+        self.assertFalse(restored.mic_mix.studio.get_active())
+        studio.clicked()
+        heard(self.STEMS["blue"][0], self.SUNG)
+        d.flush()
+        restored = Desk()
+        self.addCleanup(restored.window.destroy)
+        self.assertTrue(restored.mic_mix.studio.get_active())
+        with patch("desk.STATE", self.root / "new session"):
+            new = Desk()
+        self.addCleanup(new.window.destroy)
+        self.assertFalse(new.mic_mix.studio.get_active(), "A new desk starts with the voices in front")
 
     def test_backing_fader_mutes_drums_and_midi_without_stopping_the_clock(self):
         d = self.desk

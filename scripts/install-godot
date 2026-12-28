@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The pinned game engine that draws the singers' screen. It is one file and needs nothing else.
+set -euo pipefail
+root=$(dirname "$(dirname "$(realpath "$0")")")
+dest="$root/build/godot"
+version=4.7.2-stable
+sha=cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4
+name="Godot_v${version}_linux.x86_64"
+[[ -x "$dest/$name" && $(readlink "$dest/godot") == "$name" ]] && exit 0
+mkdir -p "$dest"
+exec 9>"$dest/install.lock"
+flock 9
+work=$(mktemp -d "$dest/.install.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+curl -fsSL --retry 3 "https://github.com/godotengine/godot/releases/download/$version/$name.zip" -o "$work/godot.zip"
+echo "$sha  $work/godot.zip" | sha256sum -c -
+(cd "$work" && /usr/bin/python3 -I -m zipfile -e godot.zip .)
+chmod +x "$work/$name"
+mv "$work/$name" "$dest/$name"
+ln -sfn "$name" "$dest/godot"

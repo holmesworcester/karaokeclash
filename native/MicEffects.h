@@ -44,6 +44,18 @@ struct TwoPole {
     void check() { if (!std::isfinite(a + b)) a = b = 0; }
 };
 
+// Takes the lows out of what goes into an echo or a room, 12 dB an octave. Off, and exactly nothing, at 0.
+struct LowCut {
+    TwoPole filter;
+    float edge = 0;
+    void clear() { filter = {}; edge = 0; }
+    void set(float cutoff, double rate) {
+        if (cutoff > 0 || edge > 0) edge = pole(cutoff, rate);
+        filter.check();
+    }
+    float next(float x) { return edge > 0 ? filter.next(x, edge, float(M_SQRT2)).high : x; }
+};
+
 // Read between samples of a ring, `delay` samples before the one written last.
 inline float tap(const std::vector<float> &ring, size_t write, float delay) {
     const size_t whole = size_t(delay), size = ring.size();

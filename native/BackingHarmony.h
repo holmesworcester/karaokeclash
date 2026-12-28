@@ -6,8 +6,9 @@ struct LeadTuner;
 extern "C" {
 LeadTuner *lead_tuner_new(unsigned rate);
 void lead_tuner_free(LeadTuner *);
-void score_backing_intervals(ScoreHarmony *, const int intervals[4], unsigned mask, float retuneMs, bool tuneLead);
+void score_backing_intervals(ScoreHarmony *, const int intervals[4], unsigned mask, float retuneMs, bool tuneLead, float sung);
 void lead_tuner_reset(LeadTuner *);
+void lead_tuner_follow(LeadTuner *, float note);
 void lead_tuner_render(LeadTuner *, unsigned mask, float ms, float *input, size_t frames);
 }
 
@@ -45,7 +46,8 @@ public:
     }
 
     void render(float *input, float *out, unsigned n, const BackingLine &line,
-                double at, double step, unsigned mask, float retuneMs, bool tuneLead, bool useRubber) {
+                double at, double step, unsigned mask, float retuneMs, bool tuneLead, bool useRubber,
+                float sung = NAN) {
         if (usingRubber != useRubber) stop();
         usingRubber = useRubber;
         if (!useRubber && !dsp) return;
@@ -66,9 +68,9 @@ public:
             const float gain=.52f/std::sqrt(float(std::max(1u,voices)));
             float mid[64];
             if (useRubber) {
-                rubber->render(input+i,mid,count,intervals,mask,retuneMs,tuneLead,gain);
+                rubber->render(input+i,mid,count,intervals,mask,retuneMs,tuneLead,gain,sung);
             } else {
-                score_backing_intervals(dsp.get(), intervals.data(), mask, retuneMs, tuneLead);
+                score_backing_intervals(dsp.get(), intervals.data(), mask, retuneMs, tuneLead, sung);
                 const int keys[4]={-1,-1,-1,-1};
                 float levels[4][2]{};
                 for (unsigned k=0;k<voices;++k) levels[k][0]=levels[k][1]=gain;

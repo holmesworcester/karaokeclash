@@ -1,0 +1,176 @@
+status = star
+tags = continuous-mix, act-3, hiphop, daft-punk, duet
+
+// Act III · Track 6 (Remerge): Stronger (Kanye West) — Harder Better Duo
+// 103.5 BPM · Eb minor · All Act II Arp forks remerge here!
+// Built on Holmes's production-approved "Stronger — Harder Better duo.oke".
+//
+// Who sings what:
+//   Blue   A   Kanye lead rap with hook doubles, -7st deep vocal layers, and echo throws.
+//   Red    B   Robot 1 (mono TAL, trading lines with Gold in verses & unison in hooks).
+//   Gold   C   Robot 2 (poly TAL on synth chords chart "stronger-gold").
+//   Green  D   Kanye's second voice ("I need you right now" telephone + resonant "told ya"
+//              sweep), then rides the ending synth lead ("stronger-lead") with Get Low.
+//
+// Transition out: Bars 112..119 ("Never over" HBFS loop) set up a clean holding-pattern
+// exit straight into Doin' It Right x Beez In The Trap (Gb major — relative major!).
+
+sound stronger-robot
+  compressor.makeup = 2dB
+  limiter = -13dB
+  voice = tal
+  tal.source = 0%
+  tal.sub = 0%
+  tal.ess = 78%
+  tal.tune = +0.06
+  tal.eq[1] = -1
+  tal.eq[2] = -0.3
+  tal.eq[3] = -0.29
+  tal.eq[4] = +0.22
+  tal.eq[5] = +0.3
+  tal.eq[6] = +0.18
+  tal.eq[7] = +0.32
+  tal.eq[8] = +0.61
+  tal.eq[9] = +0.78
+  tal.eq[10] = -0.26
+  tal.eq[11] = +0.58
+
+sound throw
+  delay.time = 1/4
+  delay.feedback = 30%
+  delay.mix = 55%
+  delay.tone = 1.6kHz
+
+highs = chart "stronger-gold"
+rise = chart "stronger-lead"
+
+A leads playlist-kanye-west-stronger--b95371cb8cd812.kanye
+  tempo = original
+  hold bars 112..119 "HBFS outro vamp into Doin' It Right"
+  backing = full -6 dB
+  drums = -6 dB
+  autotune = off
+  volume = -8.5dB
+  on every "N-now" ... "long I been on ya"
+    double = 45%
+  on "Cause I can't get much wronger" #1
+    pitch.shift = -7st
+    pitch.wet = 24%
+  on "Man, I been waiting all night now" #1
+    pitch.shift = -7st
+    pitch.wet = 28%
+  on "That's how long I been on ya" #1
+    pitch.shift = -7st
+    pitch.wet = 42%
+  on "Cause I can't get much wronger" #2, "Cause I can't get much wronger" #4
+    pitch.shift = -7st
+    pitch.wet = 17%
+  on "Cause I can't get much wronger" #3
+    pitch.shift = -7st
+    pitch.wet = 22%
+  on "Man, I been waiting all night now" #2, "Man, I been waiting all night now" #3, "Man, I been waiting all night now" #4
+    pitch.shift = -7st
+    pitch.wet = 16%
+  on "That's how long I been on ya" #2, "That's how long I been on ya" #3, "That's how long I been on ya" #4
+    pitch.shift = -7st
+    pitch.wet = 33%
+  on "anymore" #1, "haters", "right" #5
+    sound = throw
+
+B + C sing playlist-kanye-west-stronger--b95371cb8cd812.robot
+  sound = stronger-robot
+  tal.voices = mono
+  C.tal.voices = poly
+  C.carrier = highs
+  volume = -3dB
+  at bar 4
+    volume = -5.5dB
+  at bar 16
+    split = lines
+    volume = -3dB
+  at bar 24
+    split = unison
+    B.volume = -6dB
+    C.volume = +1dB
+  at bar 32
+    volume = -8dB
+  at bar 40
+    volume = -4.5dB
+  at bar 44
+    split = lines
+    volume = -3dB
+  at bar 52
+    split = unison
+    B.volume = -6dB
+    C.volume = +1dB
+  at bar 60
+    volume = -6dB
+  at bar 76
+    B.volume = -6dB
+    C.volume = +1dB
+  at bar 84
+    volume = -5.5dB
+  at bar 112
+    volume = -8dB
+  at bar 119
+    B.volume = -4.5dB
+    C.volume = -3.5dB
+  on every "work is never over"
+    volume = -6dB
+  on "better faster stronger" #2, "better faster stronger" #3, "better faster stronger" #4
+    volume = -6dB
+  on "never over" #1, "never over" #11, "never over" #21, "never over" #22, "never over" #30, "never over" #31, "never over" #32, "never over" #33, "never over" #34, "never over" #42, "never over" #43, "never over" #44, "never over" #45
+    volume = -11dB
+  on "never over" #40, "never over" #41, "harder better faster stronger" #5
+    flange = 20%
+
+D sings playlist-kanye-west-stronger--b95371cb8cd812.green-get-low
+  voice = autotune
+  autotune = off
+  volume = -11.5dB
+  at bar 112
+    voice = tal
+    carrier = rise
+    volume = -17dB
+    tal.voices = poly
+    tal.portamento = 0%
+  on every "I need you right now"
+    filter.low = 270Hz
+    filter.high = 4kHz
+    filter.presence = 12dB
+    drive = 6dB
+  on every "right now"
+    sound = throw
+  on "I need you right now" #5, "I need you right now" #6
+    flange = -40%
+    flange.time = 1ms
+  on every "oh"
+    volume = -10dB
+  on "told" #1, "told" #4, "told" #7, "told" #10
+    filter.high = 3.4kHz -> 700Hz
+    filter.resonance = 24dB
+    volume = -12.5dB
+  on "ya" #1, "ya" #4, "ya" #7, "ya" #10
+    filter.high = 900Hz -> 3kHz
+    filter.resonance = 24dB
+    volume = -12.5dB
+  on "told" #2, "told" #5, "told" #8, "told" #11
+    filter.high = 4kHz -> 7kHz
+    filter.resonance = 24dB
+    volume = -19dB
+  on "ya" #2, "ya" #5, "ya" #8, "ya" #11
+    filter.high = 8.4kHz -> 7.2kHz
+    filter.resonance = 24dB
+    volume = -19dB
+  on every "never"
+    filter.high = 6.2kHz -> 3.3kHz
+    filter.resonance = 24dB
+    volume = -21dB
+  on "told" #3, "told" #6, "told" #9, "told" #12
+    filter.high = 2.4kHz -> 1.8kHz
+    filter.resonance = 24dB
+    volume = -16dB
+  on "ya" #3, "ya" #6, "ya" #9, "ya" #12
+    filter.high = 2.3kHz -> 3.2kHz
+    filter.resonance = 24dB
+    volume = -16dB

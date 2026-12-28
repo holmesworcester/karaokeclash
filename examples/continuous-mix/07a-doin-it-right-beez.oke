@@ -1,0 +1,50 @@
+status = review
+tags = continuous-mix, act-3, mashup, daft-punk, party
+
+// Act III · Track 7A (Mainline): Doin' It Right x Beez In The Trap
+// 89.0 BPM · Gb major (exact relative major of Stronger's Eb minor!)
+// Built on Holmes's approved mashup: two panned robots, lush Panda Bear, punchy Nicki.
+//
+// Who sings what:
+//   Blue   A   Panda Bear (3.5s hall reverb) + 2 Chainz guest verse (dry rap).
+//              Live option: toggle Homer voice on Panda Bear's final outro lines!
+//   Red    B   Robot 1 (panned -40%), calls "Doing it right".
+//   Gold   C   Robot 2 (panned +40%), answers "Everybody will be dancing"; joins unison at bar 75.
+//   Green  D   Nicki Minaj — keeps the beat with pure vocal bounce! Have a second singer
+//              jump on the mic with Green for the big doubled hooks ("Damn, damn...").
+
+A leads DoinItRightXBeezInTheTrap.panda + DoinItRightXBeezInTheTrap.two-chainz
+  hold bars 3..6 "Doin' It Right robots warm-up"
+  backing = full 0 dB
+  volume = -3dB
+  reverb = 20%
+  reverb.time = 3.5s
+  on "Okay now Nicki" ... "5000"
+    autotune = off
+    reverb = off
+
+B + C sing DoinItRightXBeezInTheTrap.robot
+  sound = "doin-it-right"
+  split = lines
+  volume = -3dB
+  B.pan = -40%
+  C.pan = 40%
+  at bar 15
+    volume = -5dB
+  at bar 23
+    volume = -3dB
+  at bar 63
+    volume = -5dB
+  at bar 75
+    split = unison
+
+D sings DoinItRightXBeezInTheTrap.nicki
+  autotune = off
+  volume = -3.5dB
+  on "Man, I been did that" ... "with that bat"
+    volume = -0.5dB
+  on "Man, I'm out in Texas" ... "Staten Island"
+    volume = -0.5dB
+  on every "Damn, damn" ... "life"
+    double = 100%
+    volume = -2.5dB

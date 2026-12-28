@@ -73,11 +73,14 @@ def main():
         return
 
     from desk import Desk, GLib, Gtk
+    from homer_ready import remind
     from session_log import SessionLog
 
     app = Desk()
     present_desk(app)
+    app.stage_show.start()
     app.keep_mics_connected()
+    remind(app)
     log = SessionLog(app)
     GLib.timeout_add_seconds(1, log.poll)
     GLib.timeout_add_seconds(2, app.keep_mics_connected)

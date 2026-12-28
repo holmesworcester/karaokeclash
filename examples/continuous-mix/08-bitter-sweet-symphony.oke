@@ -1,0 +1,125 @@
+status = review
+tags = continuous-mix, act-3, 90s, anthem, spiritual
+
+// Act III · Track 8: Bitter Sweet Symphony (The Verve) — 2x Beez Violin Strings
+// 85.7 BPM · A major / E Mixolydian · Huge 90s spiritual release after Doin' It Right x Beez!
+//
+// Who sings what:
+//   Blue   A   Solid, emotional lead singer (enters bar 25 after the iconic 24-bar string intro).
+//   Red    B   Carries the soaring Verve violin/string ensemble with "I beez in the trap,
+//              be-beez in the trap" at 2x pace (1-bar fill instead of 2-bar drag!) so it
+//              locks right into the violin rhythm. Lows are cut hard (-1.0..-0.7) and upper
+//              bands lifted (+0.6..+1.0) with short reverb so the strings sparkle cleanly.
+//   Gold   C   Light, clean acoustic guitar chord answers entering ONLY once the vocals arrive
+//   Green  D   (bars 25..124), leaving the iconic bars 2..24 string intro completely open and
+//              mud-free (no low-end double-bass/synth-lead drone swallowing the violins!).
+
+list StringChants
+  "i beez in the trap" ... "be-beez in the trap" in playlist-nicki-minaj-feat-2-chainz-beez-in-the-trap--eeb80d617765e5 fills 1 bar
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+
+? Chant = StringChants
+
+// Musical, bright, lush Verve strings on B (2x Beez): turn off hard osc-sync & detuned saw,
+// keep chorus subtle (30%) to eliminate LFO pitch quaver, give strings singing legato release
+// (42%), warm cello/bass-string body in bands 2–4, and bright sparkling violins in bands 7–11.
+B loops $Chant
+  carrier = "string ensemble"
+  during = bars 18..124
+  align downbeat
+  overflow = fit_period
+  elide = 86%
+  hold_notes = on
+  strike = +3 dB over 220 ms
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.sync = off
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.harmonics = 16%
+  tal.noise = 10%
+  tal.release = 42%
+  tal.source = 6%
+  tal.sub = 22%
+  tal.saw = 66%
+  tal.pulse = 34%
+  tal.ess = 54%
+  tal.chorus = 30%
+  tal.eq[1] = -0.35
+  tal.eq[2] = +0.25
+  tal.eq[3] = +0.42
+  tal.eq[4] = +0.35
+  tal.eq[7] = +0.68
+  tal.eq[8] = +0.92
+  tal.eq[9] = +1
+  tal.eq[10] = +0.90
+  tal.eq[11] = +0.78
+  gate = -28 dB
+  compressor.threshold = -17 dB
+  limiter = -8 dB
+  volume = 0 dB
+  reverb = 26%
+  wet = 100%
+
+// Warm bass strings (double bass + cello register) grounding the main string riff right from bar 18!
+C loops "i beez in the trap" ... "be-beez in the trap" in playlist-nicki-minaj-feat-2-chainz-beez-in-the-trap--eeb80d617765e5 every 1 bar
+  carrier = "double bass"
+  during = bars 18..124
+  align downbeat
+  elide = 90%
+  hold_notes = on
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.sync = off
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.harmonics = 4%
+  tal.noise = 4%
+  tal.release = 46%
+  tal.source = 0%
+  tal.sub = 28%
+  tal.saw = 48%
+  tal.pulse = 40%
+  tal.chorus = 20%
+  tal.eq[1] = +0.15
+  tal.eq[2] = +0.55
+  tal.eq[3] = +0.42
+  tal.eq[4] = +0.15
+  tal.eq[7] = -0.55
+  tal.eq[8] = -0.75
+  tal.eq[9] = -0.85
+  tal.eq[10] = -0.90
+  tal.eq[11] = -0.95
+  pan = 0%
+  limiter = -10 dB
+  volume = -3 dB
+  reverb = 22%
+  wet = 100%
+
+A leads BitterSweetSymphony.full
+  hold bars 18..24 "Beez on main Verve string riff"
+  drums = -1 dB
+  guide = +2.5 dB
+  voice = dry
+  reverb = 24%
+  reverb.time = 2.6s
+
+  // Big spiritual lift on the iconic "I can change" refrain and final mantra.
+  on every "I can change"
+    double = 58%
+    reverb = 40%
+    reverb.time = 3.4s
+    delay.time = 1/4
+    delay.feedback = 34%
+    delay.mix = 24%
+    delay.tone = 2.4kHz
+  on every "bitter sweet symphony"
+    double = 44%
+    reverb = 32%
+  on every "no no no no no"
+    delay.time = 1/8
+    delay.feedback = 36%
+    delay.mix = 26%
+    delay.tone = 2.2kHz

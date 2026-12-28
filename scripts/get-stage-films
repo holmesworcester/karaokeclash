@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Fetch the videos behind the video themes and cut them into clean films. They never go into git.
+set -euo pipefail
+repo=$(dirname "$(dirname "$(realpath "$0")")")
+if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+exec /usr/bin/python3 "$repo/linux-four/stage_films.py" "$@"

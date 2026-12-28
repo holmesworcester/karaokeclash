@@ -116,7 +116,7 @@ class DeskCatalog:
         instrumental = data.get("lyricTiming", {}).get("method") == "Instrumental edition"
         sections = [dict(label=s["label"], start=s["lyricStart"]/1000, end=s["lyricEnd"]/1000)
                     for s in cut["lyricSections"]]
-        fields = (*KEY_FIELDS, "keyChanges", "backingHarmonyMs", "backingHarmonyByLead")
+        fields = (*KEY_FIELDS, "keyChanges", "backingHarmonyMs", "backingHarmonyByLead", "leadPitch")
         return attach(dict(entry, track=key, label=entry["title"], loopFamily=key, loopScheme="song-sections-v1",
                     start=0, end=cut["seconds"], loop=False, bpm=cut["bpm"], downbeats=cut["bars"],
                     beat_zero=cut["bars"][0], rows=rows, cue=["Instrumental"] if instrumental else [],

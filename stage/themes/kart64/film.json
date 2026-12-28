@@ -1,0 +1,16 @@
+{
+  "rate": "60",
+  "join": 0,
+  "sources": {
+    "race": {"url": "https://www.youtube.com/watch?v=Kz-lI04yJ2c", "what": "Mario Kart 64, four players on every track", "shape": "scale=1920:-2:flags=lanczos,crop=1920:1080"}
+  },
+  "then": "Rainbow Road",
+  "scenes": [
+    ["race", 22.3, 120.0, "Luigi Raceway"], ["race", 165.4, 262.4, "Moo Moo Farm"], ["race", 273.4, 371.0, "Koopa Troopa Beach"],
+    ["race", 403.6, 503.0, "Kalimari Desert"], ["race", 543.6, 643.0, "Toad's Turnpike"], ["race", 744.4, 844.0, "Frappe Snowland"],
+    ["race", 901.1, 1000.0, "Choco Mountain"], ["race", 1052.4, 1152.0, "Mario Raceway"], ["race", 1167.4, 1267.0, "Wario Stadium"],
+    ["race", 1449.7, 1549.0, "Sherbet Land"], ["race", 1610.4, 1710.0, "Royal Raceway"], ["race", 1807.7, 1907.0, "Bowser's Castle"],
+    ["race", 1983.4, 2083.0, "D.K.'s Jungle Parkway"], ["race", 2171.4, 2271.0, "Yoshi Valley"], ["race", 2333.7, 2433.0, "Banshee Boardwalk"],
+    ["race", 2495.7, 2862.0, "Rainbow Road"]
+  ]
+}

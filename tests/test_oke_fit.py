@@ -605,6 +605,40 @@ A leads target.full
                     # Nobody waits more than ten bars for the first robot line.
                     self.assertLessEqual(min(sung({1, 2, 3})), 10)
 
+    def test_ring_of_fire_sings_its_bassline_in_sixteenths(self):
+        """The record's bass plays on the beat; the robot repeats each note four times."""
+        from song_builder_playlist import FinishedRecordings
+        data = Path("/mnt/storage/holmes-karaoke")
+        zone = data / "tracks/midi-zone"
+        if not zone.is_dir():
+            self.skipTest("The song library is not on this computer")
+        environment = mock.patch.dict(os.environ, KARAOKE_DATA=str(data),
+                                      KARAOKE_IMPORTS=str(data / "private/linux-four/songs"))
+        environment.start()
+        self.addCleanup(environment.stop)
+        path = Path(__file__).resolve().parents[1] / "examples/arp/johnny-cash-ring-of-fire.oke"
+        text = path.read_text()
+        try:
+            FinishedRecordings.for_zone(zone).analysis(oke.parse(text)[0])
+        except (KeyError, OSError):
+            self.skipTest("Ring of Fire is not installed")
+        draft, sources = oke.arrange(text, "Arp", zone)
+        lead = sources[draft["song"]]
+        for option in draft["chantOptions"]:
+            with self.subTest(option["label"]):
+                score = audio.compile_draft(lead, sources, audio.choose_chant(draft, option))
+                notes = [e for e in score["events"] if e["mic"] == 1]
+                step = [audio.bar_phase(lead["bars"], e["start"]) * 16 for e in notes]
+                # The bar before the first measured downbeat is only an estimate.
+                self.assertLess(max(abs(x - round(x)) for x in step if x > 15), .1)
+                # No sixteenth is skipped or doubled between the band's entry and the fade.
+                self.assertEqual({round(b - a) for a, b in zip(step, step[1:])}, {1})
+                self.assertGreater(notes[-1]["end"], 150)
+                # The gaps keep repeated notes apart.
+                self.assertTrue(all(a["end"] < b["start"] for a, b in zip(notes, notes[1:])))
+                # G, D, C and A: the roots and fifths of the song's three chords.
+                self.assertEqual({e["pitch"] for e in notes}, {36, 38, 43, 45})
+
 
 if __name__ == "__main__":
     unittest.main()

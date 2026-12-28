@@ -11,6 +11,7 @@ from desk_catalog import DeskCatalog
 from backing_loops import backing_loops, calibrated_catalog
 from dial import Dial
 from library import catalog
+from oke_sounds import TONE
 from routing import SongLibrary, SongTarget
 
 
@@ -170,11 +171,14 @@ class MicControls(unittest.TestCase):
         desk.midi_map = Mock()
         desk.vocoder_panels = []
         desk.tal_panels = []
+        desk.note_panels = []
+        desk.plugin_panels = []
         desk.session = {}
         desk.vocal_controls = []
         desk.compressor_controls = []
         desk.lane_controls = []
         desk.dynamics_controls = []
+        desk.mic_tones = [dict.fromkeys(TONE, 0) for _ in range(4)]
         desk.audio = Mock()
         desk.audio.tal_parameters.return_value = []
         desk.audio.call.return_value = 0
@@ -234,7 +238,7 @@ class MicControls(unittest.TestCase):
                         }[name])
                 self.assertEqual(
                     [child.get_accessible().get_name() for child in desk.mic_mix.get_children()],
-                    ["Backing", "Red", "Gold", "Green", "Blue"],
+                    ["Backing", "Red", "Gold", "Green", "Blue", "Screen"],
                 )
                 desk.lane_controls[2]["reverb"].set_value(40)
                 audio.return_value.call.assert_any_call("reverb", 2, .4)
@@ -257,6 +261,7 @@ class MicControls(unittest.TestCase):
             desk.audio = Mock()
             desk.audio.ports.side_effect = lambda capture: [] if capture else ports
             desk.audio.call.return_value = 0
+            desk.versions = Mock(library=None)
             desk.save = desk.flush
             desk.autoroute()
             return desk
@@ -275,6 +280,7 @@ class MicControls(unittest.TestCase):
             desk = launch()
             self.assertEqual(desk.routes[4:], ["Speakers:playback_FL", ""])
             self.assertEqual(desk.session["routes"][4:], [disconnected, None])
+            # An output set to nothing takes nothing else with it.
             self.assertEqual(desk.session["ceiling"], -12)
             self.assertFalse(desk.session["muted"])
             ports.append(disconnected)

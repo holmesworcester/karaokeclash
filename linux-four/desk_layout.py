@@ -6,6 +6,8 @@ from device_chain import AudioChainsView
 from mic_mix import MicMix
 from number_field import with_arrows
 from oke_compose import OkeComposeView
+from stage_effects import StageEffects
+from stage_panel import ScreenMenu
 
 VERTICAL = Gtk.Orientation.VERTICAL
 
@@ -49,8 +51,13 @@ def skin(window):
       #performance-desk #desk-transport button:hover {background-color:#4b5152;color:#ffffff;}
       #performance-desk #desk-transport button:checked {background-color:#475153;color:#ffffff;}
       #performance-desk #desk-transport button.midi-map-btn:checked {background-color:#f4b46d;color:#242627;}
+      #performance-desk #desk-transport button.loop-toggle:checked {background-color:#f4b46d;color:#242627;}
+      #performance-desk #desk-transport button.loop-toggle:checked:hover {background-color:#f8c78d;color:#242627;}
+      #performance-desk #desk-transport button.loop-toggle:disabled {color:#6b7271;}
       #performance-desk #desk-transport button.record-btn:checked {background-color:transparent;color:#f0383e;}
       #performance-desk #desk-transport button.record-btn:checked:hover {background-color:#4b5152;color:#ff5a5f;}
+      #performance-desk #desk-transport button.studio-btn:checked {background-color:transparent;color:#f2c14e;}
+      #performance-desk #desk-transport button.studio-btn:checked:hover {background-color:#4b5152;color:#ffd56b;}
 
       /* Segmented Playlist / Audio chains toggle */
       #performance-desk #desk-transport .view-switch,
@@ -146,9 +153,28 @@ def skin(window):
         background-color:#292c2d;color:#f0eeea;border:0;}
       #performance-desk button.mini-btn:hover {background-color:#464b4c;}
       #performance-desk button.mini-btn:checked {background-color:#475153;color:#ffffff;}
+      #performance-desk button.tune-pill {background-image:none;min-height:19px;padding:0 5px;font-size:10px;
+        background-color:#292c2d;color:#f0eeea;border:1px solid #424748;border-radius:0;box-shadow:none;}
+      #performance-desk button.tune-pill:hover {background-color:#464b4c;}
+      #performance-desk button.tune-pill:checked {background-color:#f4b46d;color:#17191a;border-color:#815926;}
+      #performance-desk button.tune-pill:disabled {background-color:transparent;color:#757c7a;border-color:#3a3e3f;}
       #performance-desk button.chain-add {min-width:24px;padding:0;background-color:#26292a;
         border:1px dashed #45494a;color:#b4bab8;font-size:14px;}
       #performance-desk button.chain-add:hover {background-color:#3a3f40;color:#ffffff;border-color:#686e70;}
+
+      /* The picture has its own chain, in its own color. */
+      #performance-desk .screen-chain {background-color:#22282d;border:1px solid #39454e;padding:3px 6px 3px 2px;}
+      .screen-title {color:#7fb4d6;font-size:9.5px;font-weight:700;letter-spacing:1px;}
+      #performance-desk button.screen-pill, popover button.screen-pill {background-image:none;background-color:#2c343a;border:1px solid #3c4852;border-radius:3px;
+        color:#a9b6bf;font-size:10.5px;padding:0 7px;min-height:19px;min-width:22px;box-shadow:none;text-shadow:none;}
+      #performance-desk button.screen-pill:hover, popover button.screen-pill:hover {background-color:#394650;color:#ffffff;}
+      #performance-desk button.screen-pill:checked, popover button.screen-pill:checked {background-color:#7fc4ee;border-color:#a9dcf8;color:#10202b;font-weight:600;}
+      #performance-desk .screen-main box {background-color:transparent;}
+      #performance-desk .screen-label {color:#a9b6bf;font-size:10.5px;}
+      #performance-desk .screen-main {padding-top:0;padding-bottom:0;}
+      #performance-desk .screen-main button.screen-pill {padding:0 4px;min-height:17px;}
+      #performance-desk popover.chain-pop button.chain-menu-item:checked {background-image:none;background-color:#7fc4ee;color:#10202b;}
+      popover.chain-pop button.chain-menu-item:checked label {color:#10202b;}
 
       /* Chain & Audio I/O flat dark popovers */
       popover.chain-pop, popover.chain-pop box, popover.chain-pop viewport {background-color:#242728;color:#f2f2eb;}
@@ -209,12 +235,15 @@ def skin(window):
         background-color:#323637;color:#c2c7c5;border:0;border-bottom:1px solid #1f2223;}
       #performance-desk .compose-library treeview header button:hover {background-color:#3e4344;color:#ffffff;}
 
-      /* Editor transport, compact loop controls & playhead gutter */
+      /* Editor transport, section controls & playhead gutter */
       #performance-desk .editor-transport {background-color:#242627;border-bottom:1px solid #181a1b;padding:2px 5px;}
       #performance-desk .editor-transport button {background-color:transparent;border:0;min-height:22px;min-width:20px;padding:0 3px;color:#b4bab8;}
       #performance-desk .editor-transport button:hover {background-color:#44494a;color:#ffffff;}
-      #performance-desk .editor-transport button.loop-toggle:checked {background-color:#f4b46d;color:#1d1f20;}
-      #performance-desk .editor-transport button.loop-toggle:checked:hover {background-color:#f8c78d;color:#1d1f20;}
+      #performance-desk .editor-transport button.hold-btn,
+      #performance-desk .editor-transport button.release-btn {font-size:10.5px;padding:0 5px;color:#9da5a3;}
+      #performance-desk .editor-transport button.hold-btn.loop-active {color:#f4b46d;}
+      #performance-desk .editor-transport button.release-btn.hold-active {background-color:#f4b46d;color:#1d1f20;font-weight:600;}
+      #performance-desk .editor-transport button.release-btn.hold-active:hover {background-color:#f8c78d;color:#1d1f20;}
       #performance-desk .editor-transport .section-controls {background-color:transparent;}
       #performance-desk .editor-transport combobox button.combo {min-height:20px;min-width:16px;padding:0 3px;font-size:11px;
         background-color:#2d3031;color:#d6dad8;border:0;}
@@ -338,6 +367,20 @@ def _draw_record_icon(ctx, w, h):
     ctx.fill()
 
 
+def _draw_plaque_icon(ctx, w, h):
+    """A gold record in its frame, with the name plate under it."""
+    ctx.set_line_width(1.2)
+    ctx.rectangle(.6, .6, w - 1.2, h - 1.2)
+    ctx.stroke()
+    x, y, r = w / 2, h * .41, h * .27
+    ctx.arc(x, y, r, 0, 6.2832)
+    ctx.new_sub_path()
+    ctx.arc_negative(x, y, r * .3, 6.2832, 0)
+    ctx.fill()
+    ctx.rectangle(x - w * .2, h * .78, w * .4, 1.3)
+    ctx.fill()
+
+
 def _draw_audience_icon(ctx, w, h):
     ctx.set_line_width(1.4)
     ctx.rectangle(1.2, 1.4, w - 2.4, h - 5.2)
@@ -350,12 +393,24 @@ def _draw_audience_icon(ctx, w, h):
     ctx.stroke()
 
 
+def _draw_look_icon(ctx, w, h):
+    """A four-pointed spark, for the screen's theme."""
+    x, y, r = w / 2, h / 2, h / 2 - .4
+    ctx.move_to(x, y - r)
+    for dx, dy in ((r, 0), (0, r), (-r, 0), (0, -r)):
+        ctx.curve_to(x + .12*r*(dx == 0) + .12*dx, y + .12*dy, x + .12*dx, y + .12*dy, x + dx, y + dy)
+    ctx.close_path()
+    ctx.fill()
+
+
 def init_channels(desk):
     for i in range(4):
         desk.init_mic_controls(i)
+    desk.stage_effects = StageEffects(desk)
     desk.mic_mix = MicMix(desk)
     desk.midi_map.register(desk.ceiling)
     desk.midi_map.discover(desk.dj)
+    desk.midi_map.discover(desk.drums)
 
 
 def arrange(desk, outer, header):
@@ -385,6 +440,13 @@ def arrange(desk, outer, header):
     record.set_tooltip_text("Record every play as its own take")
     record.add(_cairo_icon(15, 13, _draw_record_icon, record))
     record.connect("toggled", lambda button: desk.takes.set_active(button.get_active()))
+
+    studio = desk.mic_mix.studio
+    studio.get_accessible().set_name("Emulate studio mics")
+    studio.get_style_context().add_class("studio-btn")
+    studio.set_tooltip_text("Emulate studio mics")
+    studio.add(_cairo_icon(15, 17, _draw_plaque_icon, studio))
+    desk.midi_map.register(studio)
 
     audio_io = desk.audio_io_button = Gtk.Button()
     audio_io.set_name("desk.audio_io")
@@ -420,12 +482,20 @@ def arrange(desk, outer, header):
     desk.stage.connect("show", sync_audience)
     desk.stage.connect("hide", sync_audience)
 
+    look = desk.look_button = Gtk.Button()
+    look.set_name("desk.look")
+    look.get_accessible().set_name("Theme and windows")
+    look.set_tooltip_text("Theme and windows")
+    look.add(_cairo_icon(15, 13, _draw_look_icon, look))
+    look.connect("clicked", lambda w: desk.screen_menu.open(w))
+    desk.screen_menu = ScreenMenu(desk, look)
+
     header.set_name("desk-transport")
     header.set_border_width(0)
     desk.now = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=28)
     desk.chant_choice = ChantChoice(desk)
 
-    # Playback transport buttons (Prev / Play / Next), time, scrubber, and loop bar above the .oke editor.
+    # Playback transport buttons (Prev / Play / Next), time, scrubber, and section controls above the .oke editor.
     editor_transport = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
     editor_transport.set_name("editor-transport")
     editor_transport.get_style_context().add_class("editor-transport")
@@ -438,16 +508,19 @@ def arrange(desk, outer, header):
     editor_transport.pack_start(desk.seek, True, True, 2)
     editor_transport.pack_end(desk.sections, False, False, 0)
 
-    # Pinned top-right corner tools (BPM + desk icons + Playlist/Chains toggle) — zero global top bar!
+    # Pinned top-right corner tools (record, loop, BPM + desk icons + Playlist/Chains toggle) — zero global top bar!
     header.set_spacing(3)
     header.set_halign(Gtk.Align.END)
     header.set_valign(Gtk.Align.START)
     for widget in (
         record,
+        desk.sections.loop,
         with_arrows(desk.tempo, ""),
         desk.midi_map.toggle,
+        studio,
         audio_io,
         audience_btn,
+        look,
         view_switch,
     ):
         header.pack_start(widget, False, False, 1)

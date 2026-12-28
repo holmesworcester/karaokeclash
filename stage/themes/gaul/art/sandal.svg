@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-25 -20 65 35" width="65" height="35">
+<path d="M -18 -6 C -20 6 -16 9 -4 9 L 24 9 C 34 8 34 0 26 -3 C 16 -6 10 -8 6 -10 Z" fill="#17100d" stroke="#17100d" stroke-width="5.2" stroke-linejoin="round" transform="translate(1.30 2.10)"/>
+<clipPath id="c1"><path d="M -18 -6 C -20 6 -16 9 -4 9 L 24 9 C 34 8 34 0 26 -3 C 16 -6 10 -8 6 -10 Z"/></clipPath><g clip-path="url(#c1)"><path d="M -18 -6 C -20 6 -16 9 -4 9 L 24 9 C 34 8 34 0 26 -3 C 16 -6 10 -8 6 -10 Z" fill="#f2a777"/><path d="M -18 -6 C -20 6 -16 9 -4 9 L 24 9 C 34 8 34 0 26 -3 C 16 -6 10 -8 6 -10 Z" fill="#ffd3a4" transform="translate(-2.4 -4.0)"/></g>
+<path d="M -20 5 L 32 5 C 34 11 32 12 26 12 L -16 12 C -20 12 -21 9 -20 5 Z" fill="#17100d" stroke="#17100d" stroke-width="4.4" stroke-linejoin="round" transform="translate(1.10 1.78)"/>
+<clipPath id="c2"><path d="M -20 5 L 32 5 C 34 11 32 12 26 12 L -16 12 C -20 12 -21 9 -20 5 Z"/></clipPath><g clip-path="url(#c2)"><path d="M -20 5 L 32 5 C 34 11 32 12 26 12 L -16 12 C -20 12 -21 9 -20 5 Z" fill="#7d4f26"/><path d="M -20 5 L 32 5 C 34 11 32 12 26 12 L -16 12 C -20 12 -21 9 -20 5 Z" fill="#a8703a" transform="translate(-1.2 -2.0)"/></g>
+<path d="M-14.2 -7.7 L3.8 6.3 L4.2 5.7 L-13.8 -8.3 Z" fill="#a8703a"/>
+<path d="M3.7 -9.8 L13.7 6.2 L14.3 5.8 L4.3 -10.2 Z" fill="#a8703a"/>
+<path d="M-15.9 0.3 L12.1 -7.7 L11.9 -8.3 L-16.1 -0.3 Z" fill="#a8703a"/>
+</svg>

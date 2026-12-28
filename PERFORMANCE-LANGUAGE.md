@@ -31,14 +31,16 @@ tags = party, duet, 80s
 
 ### Skip and loop sections on the desk
 
-Open a saved `.oke` arrangement. The section controls appear beside the seek bar above the editor. Use the arrows around the section number to move within the song. The arrows around Play still change songs.
+Open a saved `.oke` arrangement. The section controls appear beside the seek bar above the editor. **Loop** is at the top right, beside the record button, in both the playlist and the audio chains. Use the arrows around the section number to move within the song. The arrows around Play still change songs.
 
 | Control | Action |
 | --- | --- |
 | **Sections** | Move by changes in the active parts. A chant repeating over one continuous carrier counts as one section. The two sides of a duet share one stop. |
 | **◀** and **▶** | Jump backward or forward, wrapping at either end. **Ctrl+Left** and **Ctrl+Right** do the same. Playback stays paused if you were paused. |
 | **Section menu** | Jump directly by mic color, MIDI instrument and bar numbers. |
-| **Loop** or **Ctrl+L** | Repeat the current passage. Skipping moves the loop. Turn it off to continue through the song from the current beat. |
+| **Loop** or **Ctrl+L** | Toggle looping on the current passage or holding pattern. Turning it off releases smoothly past the loop end without jumping. |
+| **Hold** or **Ctrl+H** | Idempotent loop-on (`transport.loop_on`). Engages looping on the current hold or section; tapping it again never exits the loop. |
+| **Release** or **Ctrl+Shift+L** / **Ctrl+Enter** | Idempotent loop-off (`transport.loop_off`). Highlights amber while holding a pattern; tapping it releases smoothly past the loop end, and tapping again never re-engages the loop. |
 
 The desk uses the saved carrier runs, `during` ranges, rests and explicit backing breaks. Joins and departures split overlapping parts at their shared bar boundaries. No headings or reimport are required. A chant change during a rehearsal loop replaces the take immediately, so you can hear the new chant without waiting for a later section.
 
@@ -52,6 +54,21 @@ A leads SweetDreams.full
 ```
 
 The loop uses the recorded downbeats. Every mic, the backing and the lyric panes share the same boundaries. With neither instruction, a playlist version plays through once. The desk controls work in either case.
+
+### Holding-pattern loops
+
+Under `A leads`, add one or more non-overlapping `hold bars A..B` lines (one-based, inclusive, with an optional label) to pause progression in a musical vamp until you deliberately release it:
+
+```oke
+A leads SweetDreams.full
+  hold bars 1..4 "Intro chant warm-up"
+  hold bars 17..20 "Bridge vamp"
+```
+
+- **Auto-latch**: A hold starting at bar 1 latches immediately on load; later holds latch automatically as playback enters their measured bar range (preserving pickups into the opening bar).
+- **Ableton-style seamless release**: Pressing **Release** (**Ctrl+Shift+L** or **Ctrl+Enter**), toggling **Loop** off (**Ctrl+L**), or triggering the MIDI-mappable `transport.loop_off` control disarms that hold without jumping — playback finishes the current pass and flows straight past the hold’s end bar into the lead singer or next section.
+- **Stage-safe idempotent controls**: Unlike a single toggle, `transport.loop_off` (**Release**) never re-engages a loop if tapped twice, and `transport.loop_on` (**Hold**, **Ctrl+H**) never releases a loop if tapped twice (if pressed inside a previously released hold, it re-catches that hold).
+- **Re-arming & offline bounce**: Seeking back before a hold (or restarting at bar 1) automatically re-arms it. `bounce-oke` plays straight through holds once by default (`--hold-passes 1`); pass `--hold-passes N` to hear `N` passes of each hold before releasing.
 
 ### Sing through each arp break
 
@@ -196,7 +213,7 @@ Some sounds, such as `"doin-it-right"`, hold a chord until the next one even whe
 
 Every part comes from the recording A leads. To borrow words from a different song, write a loop. A mic that sings a natural part is reserved for the whole song. `lead` is the main singer and `harmony` is the harmony that follows them, unless the recording has a part with that exact name. Use a unique playlist title or the full `playlist-…` ID.
 
-A take with named parts opens with **Autoharmony** on. Each singer is tuned to the song's key and gets the harmony that follows their own part. Giving the harmony to another singer leaves those targets in place, so turn **Autoharmony** down to **Autotune** on the lead's mic if you want only the live voice. See [three examples](examples/parts).
+A take with named parts opens with **Autoharmony** on. Each singer is tuned to the song's key and gets the harmony that follows their own part. Giving the harmony to another singer leaves those targets in place, so turn **Harmony** off in the lead mic's **Autotune** box if you want only the live voice. See [three examples](examples/parts).
 
 ### Recording timing
 
@@ -382,7 +399,7 @@ A leads Title.full
 - **Flange** sweeps through the voice once a bar and is widest on the recording's bar lines, also with `tempo = original`. The percentage is its depth. `flange.time = 1ms` makes it stand still at that delay. Below zero, as in `flange = -40%`, the copy is upside down, which moves the dips.
 - **Echo:** `delay.tone` takes the highs out of what you hear of an echo and `delay.low_cut` the lows, both at 12 dB an octave. Every repeat has the same tone. `delay.pan` puts the echo to one side while the voice stays where it is.
 
-- **Reverb:** `reverb.time = 3.5s` moves the voice from the short room to a wide hall that rings that long. `reverb` stays the amount. From 1.5 seconds up it is as loud as in the short room, and a shorter hall is quieter. The highs die away first.
+- **Reverb:** `reverb.time = 3.5s` moves the voice from the short room to a wide hall that rings that long. `reverb` stays the amount. From 1.5 seconds up it is as loud as in the short room, and a shorter hall is quieter. The highs die away first. `reverb.low_cut = 4kHz` keeps everything below that out of the reverb, at 12 dB an octave, and leaves the voice whole. `reverb.preset = "Stronger robot"` sets all three, after the robot that opens the record. Write `reverb = 30%` under it for more of the same room. `"Short room"` is the other preset, and both are in the mic's **Reverb** box.
 - **Pan:** `pan = -40%` moves a mic to the left, with its echo and reverb.
 
 The voice goes through the filter, drive and double, then the compressor and limiter, the flange, the echo, the reverb and the pan. An echo repeats the word with everything that was on it.
@@ -393,8 +410,8 @@ Use the same names under a sound, a part or a cue. A space before a unit is opti
 
 | Control | Settings and examples |
 | --- | --- |
-| Output | `volume = -3dB` or `volume = 80%` (0–200%), `mute = on`, `pan = -40%` (-100% is left), `reverb = 20%` (0–65% or `off`), `reverb.time = 3.5s` (up to 5s, or `off` for the short room), `width = 90%`, `lead = 70%`, `hold_notes = on` |
-| Voice | `voice = dry`, `autotune`, `autoharmony`, `vocoder`, `hold`, `tal`, `pitch`, `chord` (Rubber Band), `chord.tunelet` or `chord.chorale`. Also accepts a desk preset ID or a quoted Voice Changer name. |
+| Output | `volume = -3dB` or `volume = 80%` (0–200%), `mute = on`, `pan = -40%` (-100% is left), `reverb = 20%` (0–65% or `off`), `reverb.time = 3.5s` (up to 5s, or `off` for the short room), `reverb.low_cut = 4kHz` (or `off`), `reverb.preset = "Stronger robot"`, `width = 90%`, `lead = 70%`, `hold_notes = on` |
+| Voice | `voice = dry`, `autotune`, `autoharmony`, `vocoder`, `hold`, `tal`, `talkbox`, `pitch`, `chord` (Rubber Band), `chord.tunelet` or `chord.chorale`. Also accepts a desk preset ID or a quoted Voice Changer name. |
 | Tuning | `engine = tunelet` or `rubberband`, `retune = 40ms`, `harmony_level = -4dB`, `harmony_pan = -30%`, `harmony_width = 60%`. `autoharmony = off` keeps tuning. `autotune = off` selects dry. |
 | Pitch shift | `pitch.shift = -3st`, `pitch.wet = 70%`, `pitch.formants = on`. The shifted voice comes out about 12 ms after the singer, or 22 ms when it is more than four semitones down. With `pitch.wet` below 100% the dry voice waits for it, so the two sound together. |
 | Chord Tune | `chord.sound = "Warm choir"`, `chord.wet = 90%`, `chord.voices = 3`, `chord.tone = +2dB`, `chord.detune = 5ct`, `chord.drive = 4dB`, `chord.formants = on` |
@@ -402,6 +419,7 @@ Use the same names under a sound, a part or a cue. A space before a unit is opti
 | TAL levels | `tal.wet`, `tal.source`, `tal.output`, `tal.mod`, `tal.carrier`, `tal.ess`, `tal.release`, `tal.harmonics`, `tal.chorus`, `tal.compand`, `tal.pulse`, `tal.saw`, `tal.noise`, `tal.sub`, `tal.sub_octave`, `tal.portamento` and `tal.unknown` take percentages. |
 | TAL tone | `tal.eq[1]` through `tal.eq[11]`, `tal.pulse_fine`, `tal.saw_fine` and `tal.tune` take −1 to +1. `tal.pulse_tune` and `tal.saw_tune` take −12st to +12st or a raw percentage. |
 | TAL switches | `tal.voices = mono` or `poly`, `tal.sync = on`, `tal.bypass = off`, `tal.transpose = -1`, `0`, `+1` or `+2` octaves |
+| Talk box | `talkbox.consonants = -3dB`, `talkbox.treble = +2dB` (both -12 to 12dB), `talkbox.smooth = 60%`, `talkbox.double = 50%`, `talkbox.dips = 120%`, `talkbox.scoop = -2st`. See [Sing through the talk box](#sing-through-the-talk-box). |
 | Plug-in | `plugin = "Test Voice"` with `voice = plugin`, then the plug-in's own controls, such as `plugin.lpc_order = 60%`. `plugin.source = 20%` adds the dry mic. See [Sing through a plug-in](#sing-through-a-plug-in). |
 | Filter | `filter.low = 300Hz`, `filter.high = 4kHz` (20Hz–20kHz or `off`), `filter.resonance = 24dB` (0–24dB), `filter.presence = 8dB` (0–12dB) |
 | Drive, double, flange | `drive = 6dB` (0–24dB), `double = 45%`, `flange = 50%` (-100–100%), `flange.time = 1ms` (0–5ms). All accept `off`. |
@@ -413,10 +431,120 @@ Use the same names under a sound, a part or a cue. A space before a unit is opti
 | Echo tone | `delay.pingpong = on` bounces repeats left and right. `delay.highpass = 300Hz` and `delay.lowpass = 2200Hz` thin and darken them. |
 | Voice filter | `highpass = 180Hz`, `lowpass = 600Hz`, 24 dB per octave, `off` to clear. Cutoffs glide, so steps written at successive bars sound like a sweep. |
 | Fixed notes | `tune.notes = G` or `tune.notes = G D`. With `voice = autotune`, the voice lands only on these notes instead of the song's key. |
+| Follow the record | `tune.follow = on`. With `voice = autotune`, the voice takes the recorded singer's exact pitch instead of the song's key: slides, runs and vibrato. Needs a [measured recording](#follow-the-recorded-singer). |
 
-The voice filter, echo tone and fixed notes have no dial on the desk. They last while the arrangement is loaded. They can't change on one word: under `on "word"`, use `filter.low`, `filter.high`, `delay.low_cut`, `delay.tone` and `delay.pan` instead. Fade a voice by writing `volume` at successive bars. See [Baby again..](examples/originals/fred-again-baby-again.oke).
+The voice filter, echo tone and fixed notes have no dial on the desk. Follow is the **Force to tune** button in the mic's **Autotune** box. All of them last while the arrangement is loaded. They can't change on one word: under `on "word"`, use `filter.low`, `filter.high`, `delay.low_cut`, `delay.tone` and `delay.pan` instead. Fade a voice by writing `volume` at successive bars. See [Baby again..](examples/originals/fred-again-baby-again.oke).
+
+#### Follow the recorded singer
+
+Autotune lands on the nearest note of the key. That flattens a singer who slides and wavers between the notes. `tune.follow = on` tunes the mic to what the singer on the record does at that moment. See [Song to the Siren](examples/originals/this-mortal-coil-song-to-the-siren.oke).
+
+- The singer keeps their own octave.
+- The pitch is exact at any `retune`. In long rests, when the key takes over, `retune` applies again.
+- With `voice = autoharmony` the written harmonies sit on the recorded note, even if the live singer is on a wrong one.
+- `engine = tunelet` follows most closely, about 33 ms after the mic. `rubberband` answers in about 12 ms and is a little less exact. Both read ahead, so the pitch stays with the recording.
+- A phrase holds its last note for up to 1.5 seconds for a late singer, and offers its first note half a second early. In longer rests the key takes over.
+
+**Add song** and the playlist importer measure each new recording. This needs the [analysis environment](linux-four/extraction.md#scripted-song-analysis-environment) and adds about 15 seconds. Without the environment, or where nobody sings, the import finishes and **Force to tune** stays gray. To measure one recording again, name it and its song folder in the library:
+
+```sh
+PYTHONPATH="$PWD/linux-four:$KARAOKE_RUNTIME/linux-four" /usr/bin/python3 linux-four/lead_pitch.py \
+  "$KARAOKE_DATA/private/playlist-extraction/recordings/RECORDING" "$KARAOKE_DATA/Karaoke/Songs/SONG"
+```
+
+To measure every vocal in the library that has no pitch yet, run it with `--library`. An interrupted run carries on where it stopped, and the library changes only at the end:
+
+```sh
+PYTHONPATH="$PWD/linux-four:$KARAOKE_RUNTIME/linux-four" nice -n 19 /usr/bin/python3 linux-four/lead_pitch.py --library --workers 3
+```
+
+It saves the pitch as `leadPitch` in each `analysis.json`, or beside each edition in an older `song.json`. A saved arrangement keeps the vocal it was saved with, so that one is measured too, into `Karaoke/History/Pitch`. Where two people sing together, the pitch is the louder one's. A mic that sings another [named part](#sing-the-parts-of-a-recording) stays on the key.
 
 Solo, test inputs, hardware routing, calibration and each mic’s automatic level remain local to the desk. Ramps between cues, custom live sliders and recording knob movements remain outside the current importer.
+
+### Sing through the talk box
+
+`voice = talkbox` is a robot after the one that opens “Stronger”. The part's notes set the pitch, up to four at once. The singer gives the words. It comes out 10 to 20 ms after them. The note drops under each s, t and k, more for a louder one, so the words stay clear.
+
+```oke
+sound Robot
+  voice = talkbox
+  // The robot's level is already even, so don't compress it. Makeup sets how loud it is.
+  compressor.ratio = 1:1
+  compressor.makeup = 6dB
+
+B sings Title.robot
+  sound = Robot
+  // These words start two semitones low and slide up to the note.
+  on every "harder, better, faster, stronger"
+    talkbox.scoop = -2st
+```
+
+Every setting starts where it sounds like the record.
+
+| Setting | What it does |
+| --- | --- |
+| `talkbox.consonants` | How loud the s, t and k are, against the note. |
+| `talkbox.treble` | The robot's own top end, above 2 kHz. |
+| `talkbox.smooth` | At 0% the robot buzzes and crackles. |
+| `talkbox.double` | The two copies beside the robot, one a little sharp and one a little flat. 0% is a single voice. |
+| `talkbox.dips` | The short drop before each word that starts with a consonant. The desk knows those words from the part, so the singer can run them together. At 0% the robot never lets go. |
+| `talkbox.scoop` | How far off its note such a word starts. Best on chosen words. |
+
+It is as loud for a quiet singer as for a loud one. A clear voice opens it and a quieter one keeps it open, so sing the first word out. A sound no louder than the room comes out much softer, so music in an empty mic stays far under a singer. In a rest longer than about a third of a second it is silent, whatever the singer says. Leave `compressor` on, since it also holds the automatic level that brings a quiet singer up to where the robot can hear them.
+
+To hear a recorded take through it, play the raw file into the mic itself. `--input` skips the gate and the automatic level, so use `--live`:
+
+```bash
+scripts/bounce-oke "Stronger — One robot.oke" out --mic B --live B=Red.wav
+```
+
+A render sounds like the desk with **Emulate studio mics** off, so the singers stand out from the music. Add `--studio-mics` to set a song's volumes or compare its mix with the record.
+
+### Dress the singers' screen
+
+The [singers' screen](README.md#the-singers-screen) takes its theme and effects from the same file. Settings above the first singer are for the whole screen, or for every mic. Under a singer they are for that mic.
+
+```text
+theme = robots
+panes = auto
+callouts = off
+pointer = on
+
+A leads Stronger.lead
+  fx = shake 40%
+  at bar 17
+    theme = fighter
+    fx = echo + pixel 30%
+  on "harder", "stronger" #2
+    fx.big = on
+  on every "over"
+    fx.glitch = 0% -> 100%
+
+B sings Stronger.robot
+  look = theme
+  hits = off
+
+crowd "Hey! . Hey! ." every 2 bars
+  during = bars 17..24, 49..56
+crowd chants "Get Low" #2 every 4 bars
+```
+
+| Setting | What it does |
+| --- | --- |
+| `theme` | `classic`, `fighter`, `casino`, `dance`, `gameshow`, `flight`, `robots`, `conquest`, `moonwar`, `comet`, `azure`, `gaul`, `oldmagic`, `clarke`, `yeats`, `klimt`, `impossible`, `schiele`, `mosaic`, `rio`, `hellmouth`, `grotesque`, `cathedral`, `vegas`, `hifi`, `oldtech`, `wireframe`, `ducks` or `warroom`. `plain` is the desk's own lyrics and `auto` picks one for each song. It can change `at bar`, not on one word. |
+| `panes` | `auto`, `1`, `2`, `3` or `4` windows. Auto closes the window of a singer who has a long rest. A singer who is due within four bars always has a window, even above the number. |
+| `callouts` | `on` or `off` for the theme's praise and cue words, such as "PERFECT!!" and "READY?". `auto` leaves it to the theme. |
+| `pointer` | `on` for an old white mouse hand that follows the lead singer's words and clicks them, or `off`. `auto` leaves it to the theme. |
+| `fx` | `off`, or any of `big`, `burst`, `shake`, `glitch`, `echo`, `pixel` and `mirror`, joined with `+`. A percentage after a name sets how much. `fx` replaces every effect; `fx.shake = 40%` changes one. |
+| `look` | `homer` plays the Homer commercial above this mic's words. `auto` plays it whenever the mic has Homer's voice. `theme` never does. |
+| `hits` | `off` stops marking this singer's words. |
+| `window` | `off` hides this singer's window. |
+| `crowd "…"` | Words for the whole room, very large and in the look of the theme, over the middle of the screen. Each word takes a beat and a dot is a beat of rest. `every` takes bars or beats. |
+| `crowd chants "…"` | A chant from the library with its own timing. `#2` is the second one with that name. |
+| `during` | The bars in which the crowd shouts. Leave it out for the whole song. |
+
+A choice made on the desk replaces the one in the file until the file's next cue. Turn off **Songs may choose their theme** to ignore `theme`, `panes`, `callouts` and `pointer` in every file. The words of an effect are found the way they are for [an effect on the voice](#put-an-effect-on-a-word), and both can stand under the same `on`.
 
 ### Sing through a plug-in
 

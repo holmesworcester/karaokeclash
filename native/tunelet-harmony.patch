@@ -1,12 +1,17 @@
 --- a/src/processor.rs
 +++ b/src/processor.rs
-@@ -82,6 +82,16 @@
+@@ -82,6 +82,21 @@
  }
-
+ 
  impl Processor {
 +    /// Follow signed backing intervals against the delayed live vocal period.
 +    pub fn set_backing_intervals(&mut self, intervals: [i32; 4], mask: u32, retune_ms: f32, tune_lead: bool) {
 +        self.resynthesis.set_backing_intervals(intervals, mask, retune_ms, tune_lead);
++    }
++
++    /// Follow a recorded singer. See `Resynthesis::set_follow`.
++    pub fn set_follow(&mut self, note: Option<f32>) {
++        self.resynthesis.set_follow(note);
 +    }
 +
 +    /// Set per-channel gains for the four scored MIDI harmony voices.
@@ -19,13 +24,16 @@
      /// Each processor is independent. `preparation` fixes the rate and the
 --- a/src/resynthesis.rs
 +++ b/src/resynthesis.rs
-@@ -442,7 +442,17 @@
+@@ -442,7 +442,20 @@
      correction: Q14,
      /// The Q14 half-life coefficient for correction updates. These updates
      /// usually occur every five frames.
 -    correction_decay: Q14,
 +    correction_decay: f64,
 +    correction_accumulator: f64,
++    follow: Option<f32>,
++    // Brings the recorded singer to the live one's octave. NaN until somebody sings.
++    follow_octave: f64,
 +    backing_intervals: Option<([i32; 4], u32, bool)>,
 +    backing_lead_note: Option<i32>,
 +    backing_retune_ms: f32,
@@ -38,7 +46,7 @@
      /// If `true`, the current correction target and octave are selected.
      scale_initialized: bool,
      /// The index of the active target. It is valid only if the correction
-@@ -503,17 +513,7 @@
+@@ -503,17 +516,7 @@
              },
              formant: Formant::new(rate, config.formant),
              harmony: HarmonyState::new(rate, config.harmony),
@@ -57,13 +65,15 @@
              filtered: prepare_history(Q14::ZERO),
              lead: prepare_history(Q14::ZERO),
              periods: prepare_history(Q6::ZERO),
-@@ -533,7 +533,15 @@
+@@ -533,7 +536,17 @@
              formant_position: 0,
              post: [Biquad::new(), Biquad::new()],
              correction: Q14::ONE,
 -            correction_decay: Q14::ZERO,
 +            correction_decay: 0.,
 +            correction_accumulator: 1.,
++            follow: None,
++            follow_octave: f64::NAN,
 +            backing_intervals: None,
 +            backing_old: [Q14::ZERO; 4],
 +            backing_fade: [Q14::ONE; 4],
@@ -74,10 +84,10 @@
              scale_initialized: false,
              scale_index: 0,
              octave: 0,
-@@ -555,6 +563,39 @@
+@@ -555,6 +568,68 @@
          result
      }
-
+ 
 +    pub(crate) fn set_backing_intervals(&mut self, intervals: [i32; 4], mask: u32, retune_ms: f32, tune_lead: bool) {
 +        if self.backing_retune_ms != retune_ms {
 +            self.backing_retune_ms = retune_ms;
@@ -106,6 +116,35 @@
 +        }
 +    }
 +
++    /// Tune to a recorded singer's pitch, a fractional MIDI note, instead of the scale. The live
++    /// singer keeps their own octave.
++    pub(crate) fn set_follow(&mut self, note: Option<f32>) {
++        if note.is_none() {
++            self.follow_octave = f64::NAN;
++        }
++        self.follow = note;
++    }
++
++    /// The recorded note in the live singer's octave.
++    fn followed(&mut self, note: f64, live: f64) -> f64 {
++        // A singer near the tritone must not flip between octaves.
++        if !((note + self.follow_octave - live).abs() < 7.5) {
++            self.follow_octave = -12. * ((note - live) / 12.).round();
++        }
++        note + self.follow_octave
++    }
++
++    /// The recorded line needs no retune time. It arrives with every slide and all of its vibrato.
++    fn follow_line(&mut self, period: Q6, note: f64) {
++        if period <= Q6::ZERO || !self.config.correction.enabled {
++            return;
++        }
++        let hz = self.rate.hz() as f64 * 64. / period.to_bits() as f64;
++        let live = 69. + 12. * (hz / 440.).log2();
++        self.correction_accumulator = 2_f64.powf((self.followed(note, live) - live) / 12.).clamp(0.25, 4.);
++        self.correction = Q14::from_f64(self.correction_accumulator);
++    }
++
 +    // The desk supplies the recorded pan and level of each scored part.
 +    pub(crate) fn set_score_mix(&mut self, levels: [[f32; 2]; 4]) {
 +        self.harmony_pan = levels.map(|pair| pair.map(|gain| Q14::from_f64(gain as f64)));
@@ -114,7 +153,7 @@
      /// Quantizes the controls and calculates the decay coefficients and the
      /// voice pan gains again.
      ///
-@@ -567,10 +608,10 @@
+@@ -567,10 +642,10 @@
          self.modulation = (self.config.harmonic_modulation as f64 / 8.0 * 16.0) as i32;
          self.dry_mix = Q8::from_f64((self.config.dry_mix * 100.0) as f64 / 100.0);
          self.correction_decay = if self.config.correction.retune_ms == 0.0 {
@@ -127,7 +166,7 @@
          };
          let base = (self.rate.hz() / 100.0) as f64 * 0.2;
          let decay = (-std::f64::consts::LN_2 / base).exp();
-@@ -696,6 +737,9 @@
+@@ -696,6 +771,9 @@
          self.write = 0;
          self.formant.reset();
          self.harmony.reset();
@@ -137,16 +176,17 @@
          self.filtered.fill(Q14::ZERO);
          self.lead.fill(Q14::ZERO);
          self.periods.fill(Q6::ZERO);
-@@ -715,6 +759,8 @@
+@@ -715,6 +793,9 @@
          self.voice_ratios.fill(Q14::ONE);
          self.formant_position = 0;
          self.current_output_period = Q6::ZERO;
 +        self.backing_lead_note = None;
++        self.follow_octave = f64::NAN;
 +        self.correction_accumulator = 1.;
          self.correction = Q14::ONE;
          self.scale_initialized = false;
      }
-@@ -878,6 +924,7 @@
+@@ -878,6 +959,7 @@
                  self.octave = 0;
                  target = self.shift.mul(period);
                  if target <= Q6::ZERO {
@@ -154,7 +194,7 @@
                      self.correction = Q14::ONE;
                      return;
                  }
-@@ -917,7 +964,11 @@
+@@ -917,7 +999,11 @@
                  target_ratio = target.div(denominator);
              }
          }
@@ -165,9 +205,9 @@
 +        self.correction_accumulator = target + self.correction_decay * (self.correction_accumulator - target);
 +        self.correction = Q14::from_f64(self.correction_accumulator);
      }
-
+ 
      /// Selects the period and the correction.
-@@ -1062,8 +1113,13 @@
+@@ -1062,8 +1148,14 @@
                  self.positions[voice] = self.positions[voice] - position_of(HISTORY as i32);
              }
              self.old_position = self.old_position - position_of(HISTORY as i32);
@@ -177,11 +217,24 @@
          }
          if step.restarted {
 +            self.backing_lead_note = None;
++            self.follow_octave = f64::NAN;
 +            self.correction_accumulator = 1.;
              self.correction = Q14::ONE;
              self.scale_initialized = false;
          }
-@@ -1209,22 +1265,83 @@
+@@ -1071,7 +1163,10 @@
+             self.formant.detection_mode_off();
+         }
+         if step.tracking_update {
+-            self.update_correction(step.period);
++            match self.follow {
++                Some(note) => self.follow_line(step.period, note as f64),
++                None => self.update_correction(step.period),
++            }
+         }
+         // Use the state from before this sample. If acquisition occurs on
+         // this frame, the choir drift counter starts on the next frame. Read
+@@ -1209,22 +1304,88 @@
              self.control_counter += 1;
              if counter == CONTROL_DUE {
                  self.control_counter = 0;
@@ -205,10 +258,15 @@
 +                                .min_by(|a,b| ((*a as f32-wanted).abs()).total_cmp(&(*b as f32-wanted).abs()))
 +                        };
 +                        let lead_scale = if tune_lead { mask } else { 0xfff };
-+                        let candidate = nearest(pitch, lead_scale).unwrap_or(pitch.round() as i32);
++                        // Written parts sit on what the lead sings, which can be the recorded line.
++                        let sung = match self.follow {
++                            Some(note) => self.followed(note as f64, pitch as f64) as f32,
++                            None => pitch,
++                        };
++                        let candidate = nearest(sung, lead_scale).unwrap_or(sung.round() as i32);
 +                        let lead = match self.backing_lead_note {
 +                            Some(note) if lead_scale & (1 << note.rem_euclid(12)) != 0
-+                                && (pitch-note as f32).abs() < (pitch-candidate as f32).abs()+0.44 => note,
++                                && (sung-note as f32).abs() < (sung-candidate as f32).abs()+0.44 => note,
 +                            _ => candidate,
 +                        };
 +                        self.backing_lead_note = Some(lead);
@@ -221,7 +279,7 @@
 +                                // When the written interval falls exactly between two scale
 +                                // notes, prefer the one approached by the singer. This keeps
 +                                // a held backing pitch through a moving lead's vibrato.
-+                                wanted += (pitch - lead as f32).clamp(-0.25, 0.25);
++                                wanted += (sung - lead as f32).clamp(-0.25, 0.25);
 +                            }
 +                            if let Some(target) = nearest(wanted, mask) {
 +                                // A fresh part enters at its written interval. Only the
@@ -274,7 +332,7 @@
                  };
                  current = self.shift.mul(current);
                  if period == Q6::ZERO {
-@@ -1232,8 +1349,27 @@
+@@ -1232,8 +1393,27 @@
                  }
                  final_ratio = current;
                  self.voice_ratios[slot] = current;

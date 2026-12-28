@@ -1,0 +1,13 @@
+{
+  "rate": "60",
+  "join": 0.4,
+  "opens": ["Reef"],
+  "sources": {
+    "match": {"url": "https://www.youtube.com/watch?v=thcWtkuNf1A", "what": "Rocket League, four players"},
+    "reef": {"url": "https://www.youtube.com/watch?v=5TeOnGEzQ28", "what": "Rocket League, four players under the sea", "lines": 2160, "window": [1596, 896], "windows": [[244, 176], [2152, 176], [244, 1260], [2152, 1260]]}
+  },
+  "scenes": [
+    ["match", 0.4, 94.9, "Stadium"], ["match", 94.5, 189.4, "Stadium"], ["match", 189.0, 283.9, "Stadium"], ["match", 283.5, 378.4, "Stadium"],
+    ["reef", 26.0, 121.7, "Reef"], ["reef", 121.3, 217.3, "Reef"], ["reef", 216.9, 313.0, "Reef"]
+  ]
+}

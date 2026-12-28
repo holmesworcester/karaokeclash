@@ -97,10 +97,10 @@ class NativeEngineStability(unittest.TestCase):
         self.assertGreater(a.call("prepare", bed.ctypes.data_as(desk_audio.SP), 48000, None, 0, 0, 48000, 1, 120.0, 0, 48000), 0)
         spec = (desk_audio.D * 11)(0.0, 1.0, 120.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0)
         bad_grid = (desk_audio.D * 4)(0.0, 0.0, 0.5, 0.5)
-        a.call("stage_clock", spec, bad_grid, 4, b"", None, 0, None, 0)
+        a.call("stage_clock", spec, bad_grid, 4, b"", None, 0, None, 0, None, 0)
         # Finite boundary with q=None previously caused an RT infinite loop.
-        a.call("pane_clock", 0, 0.01, spec, bad_grid, 4, b"", None, 0, None, 0,
-               None, None, 0, None, None, 0, None, 0)
+        a.call("pane_clock", 0, 0.01, spec, bad_grid, 4, b"", None, 0, None, 0, None, 0,
+               None, None, 0, None, None, 0, None, 0, None, 0)
         a.call("launch_at", -1, 0)
         a.call("transport", 0, 1)
         for _ in range(25):
@@ -176,8 +176,8 @@ class NativeEngineStability(unittest.TestCase):
                 a.call("sample", 0, sample.ctypes.data_as(desk_audio.FP), 2048 - (i % 64))
                 a.call("hear", i % 4, 0)
                 a.call("config", i % 4, (i % 3) - 1, b"s1", 0xFFF, 1 | 2 | 4, knobs)
-                a.call("pane_clock", i % 4, float("inf"), spec, None, 0, b"s1", None, 0, None, 0,
-                       None, None, 0, None, None, 0, None, 0)
+                a.call("pane_clock", i % 4, float("inf"), spec, None, 0, b"s1", None, 0, None, 0, None, 0,
+                       None, None, 0, None, None, 0, None, 0, None, 0)
                 if i % 10 == 0:
                     a.call("collect")
         finally:

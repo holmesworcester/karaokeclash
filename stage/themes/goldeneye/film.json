@@ -1,0 +1,14 @@
+{
+  "rate": "60",
+  "join": 0.6,
+  "opens": ["Stack"],
+  "sources": {
+    "slaps": {"url": "https://www.youtube.com/watch?v=Q-GJp6GtISg", "what": "GoldenEye 007 on a real Nintendo 64, four players, License to Kill, slappers only, in the Stack and the Facility", "lines": 2160, "window": [1740, 976], "windows": [[109, 80], [1999, 80], [109, 1078], [1999, 1078]], "shape": "eq=gamma=1.30:contrast=1.10:saturation=1.30"}
+  },
+  "scenes": [
+    ["slaps", 2361.5, 2442.0, "Stack"], ["slaps", 2441.4, 2522.5, "Stack"], ["slaps", 2521.9, 2603.0, "Stack"], ["slaps", 2602.4, 2683.5, "Stack"],
+    ["slaps", 2682.9, 2764.0, "Stack"], ["slaps", 2763.4, 2844.5, "Stack"], ["slaps", 2843.9, 2925.0, "Stack"], ["slaps", 2924.4, 3005.5, "Stack"],
+    ["slaps", 1736.5, 1819.4, "Facility"], ["slaps", 1818.8, 1902.2, "Facility"], ["slaps", 1901.6, 1985.1, "Facility"], ["slaps", 1984.5, 2067.9, "Facility"],
+    ["slaps", 2067.3, 2150.8, "Facility"], ["slaps", 2150.2, 2233.6, "Facility"], ["slaps", 2233.0, 2316.5, "Facility"]
+  ]
+}

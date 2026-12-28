@@ -28,6 +28,7 @@ from published_lyrics import playlist_check
 from performance_midi import write_parts
 from playlist_harmonies import current as harmony_current, recover as recover_harmonies
 from labeled_lyrics import artist_key, get, title_key
+import lead_pitch
 from published_clock import align_candidate
 from scripted_song import HERE, KIT, PLAN, lyrics, model_command, split_dettato, voice_edition
 from song_key import METHOD, KeyDetector, apply_detection, cached_measurement, migrate_midi_key
@@ -313,6 +314,11 @@ def prepare(job, row, item):
     playlist_check(job)
     recover_harmonies(job, locked=True)
     aligned = read(job / "analysis.json")
+    aligned.pop("leadPitch", None)
+    if timing["method"] != "Instrumental edition":
+        stage(job, "Measuring the singer's pitch")
+        aligned.update(lead_pitch.measured(dict(leadPitch=job / "guide.wv")))
+    save(job / "analysis.json", aligned)
     summary = dict(
         lyrics=timing["method"],
         wordCount=sum(len(words) for words, _ in aligned["rows"]),

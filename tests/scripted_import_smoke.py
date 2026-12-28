@@ -49,8 +49,13 @@ def main():
         assert audit["publishedLyrics"]["matchedWords"] > 10
         assert any(r["kind"] == "verse" for r in full["lyricRegions"])
         assert full["rows"]["lead"] and full["lyricRegions"] and "lyricPatterns" in full
+        # The recorded singer is heard under most of the sung words.
+        cents = full["leadPitch"]["cents"]
+        sung = [c is not None for _, spans in full["rows"]["lead"] for a, b in spans for c in cents[a // 10:b // 10]]
+        assert abs(len(cents) / 100 - full["end"]) < .1 and sum(sung) > .6 * len(sung), sum(sung) / len(sung)
         output = dict(plan=extraction["plan"], bars=len(full["downbeats"])-1,
-                      partCount=len(extraction["parts"]), matchedWords=audit["sources"][0]["matched"])
+                      partCount=len(extraction["parts"]), matchedWords=audit["sources"][0]["matched"],
+                      sungWordsWithPitch=round(sum(sung) / len(sung), 2))
         (evidence/"summary.json").write_text(json.dumps(output, indent=2))
         print(output)
 

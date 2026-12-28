@@ -1,0 +1,15 @@
+// Song to the Siren — This Mortal Coil
+// One singer on the recording's own backing, tuned to Elizabeth Fraser instead of to a scale.
+// Every slide, run and wave of her vibrato comes out of the mic, in the singer's own octave.
+status = review
+tags = original sound, ballad
+
+A leads playlist-this-mortal-coil-song-to-the-siren--9ef77380b30e2e.full
+  tempo = original
+  backing = full 0 dB
+
+  voice = autotune
+  engine = tunelet
+  tune.follow = on
+  compressor = on
+  reverb = 35%

@@ -1,0 +1,50 @@
+status = review
+tags = continuous-mix, act-5, fork, closer, pop, party
+
+// Act V · Track 13D (Pure Party Closer Fork): Baby (Justin Bieber feat. Ludacris)
+// 130.4 BPM · Eb major · Exact tempo match to We Found Love & Blue Monday!
+// Joyful, high-energy crowd encore where literally every single person screams the chorus.
+//
+// Who sings what:
+//   Blue   A   Pop lead + Ludacris verse (crowd singalong on "Baby, baby, baby oh!").
+//   Red    B   Milkshake / HBFS plucky acoustic guitar bounce.
+//   Gold   C   Window/Wall punches over synth lead & electric bass during the big hooks.
+//   Green  D   Window/Wall answer.
+
+list EncoreChants
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+
+? Chant = EncoreChants
+
+B loops $Chant
+  carrier = "acoustic guitar"
+  align downbeat
+  overflow = fit_period
+  strike = +4 dB over 140 ms
+  elide = 48%
+  reverb = 20%
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "synth lead" + "electric bass"
+  during = bars 26..110
+  align "window" + "wall" every 2 beats
+  elide = 84%
+  C.pan = -32%
+  D.pan = 32%
+  reverb = 26%
+  wet = 100%
+
+A leads playlist-justin-bieber-feat-ludacris-baby--a2735b86f86c98.full
+  meter = 4/4
+  drums = -10 dB
+  guide = +1 dB
+  voice = autotune
+  retune = 35ms
+  reverb = 22%
+  reverb.time = 2.2s
+
+  on every "baby, baby, baby"
+    double = 58%
+    reverb = 32%

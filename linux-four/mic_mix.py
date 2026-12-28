@@ -1,8 +1,9 @@
-"""Five-channel performance dock: Backing + 4 mics with previews, faders, mutes, solos and test vocals."""
-from gi.repository import Gdk, GObject, Gtk
+"""The performance dock: Backing and 4 mics with previews, faders, mutes, solos, test vocals and record arms, and the singers' screen."""
+from gi.repository import GObject, Gtk
 
 from audience import BACKING_BACKGROUND, BackingPane, MIC_COLORS, MIC_NAMES, PANE_BACKGROUNDS, Pane
-from mic_fader import LevelFader, MicFader, MuteButton, SoloButton
+from mic_fader import LevelFader, MicFader, MuteButton, SoloButton, adding_to_group
+from stage_panel import ScreenPreview, crowd_strip
 
 
 COMPRESSOR_FIELDS = (
@@ -59,7 +60,7 @@ def test_vocal_button(lane, control):
     return button
 
 
-def fader_strip(name, color, volume, mute, solo, bg=None, test=None):
+def fader_strip(name, color, volume, mute, solo, bg=None, test=None, takes=()):
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
     box.set_size_request(67, -1)
     bg_hex = color if bg is None else bg
@@ -72,7 +73,22 @@ def fader_strip(name, color, volume, mute, solo, bg=None, test=None):
     btns.pack_start(mute, False, False, 0)
     btns.pack_start(solo, False, False, 0)
     box.pack_start(btns, False, False, 0)
+    # Backing has nothing to record. An empty row keeps its fader level with the mics'.
+    row = Gtk.Box(spacing=3, halign=Gtk.Align.CENTER, height_request=19)
+    for button in takes:
+        row.pack_start(button, False, False, 0)
+    box.pack_start(row, False, False, 0)
     return box
+
+
+class StagePreview(Pane):
+    """This mic's own part of the singers' screen, exactly as the room sees it."""
+
+    def draw_pane(self, widget, ctx):
+        show = getattr(self.desk, "stage_show", None)
+        if show and show.draw(ctx, self.get_allocated_width(), self.get_allocated_height(), self.index):
+            return False
+        return super().draw_pane(widget, ctx)
 
 
 def dock_row(name, preview, strip):
@@ -129,20 +145,29 @@ class MicMix(Gtk.Box):
             solo = SoloButton(MIC_COLORS[lane], f"mic.{lane + 1}.solo", name + " mic solo")
             solo.set_tooltip_text(f"Solo {name} mic. Hold Ctrl or Shift to solo more than one.")
             solo.set_active(strip.get("mic_solo") is True)
-            preview = Pane(desk, lane)
+            preview = StagePreview(desk, lane)
             self.previews.append(preview)
             test = test_vocal_button(lane, desk.test.buttons[lane])
             self.test_buttons.append(test)
             panel = dock_row(
-                name, preview, fader_strip(name, MIC_COLORS[lane], fader, mute, solo, bg=PANE_BACKGROUNDS[lane], test=test)
+                name, preview, fader_strip(name, MIC_COLORS[lane], fader, mute, solo, bg=PANE_BACKGROUNDS[lane], test=test,
+                                           takes=(desk.overdub.arms[lane], desk.overdub.plays[lane]))
             )
             panel.get_accessible().set_description(name + " microphone volume")
             self.pack_start(panel, True, True, 0)
             self.volumes.append(fader)
             self.mutes.append(mute)
             self.solos.append(solo)
+        screen = ScreenPreview(desk)
+        self.previews.append(screen)
+        self.pack_start(dock_row("Screen", screen, crowd_strip(desk)), True, True, 0)
 
+        # Off, whoever sings or raps stands out from the music. On, every song keeps its own balance.
+        self.studio = Gtk.ToggleButton()
+        self.studio.set_name("desk.studio_mics")
+        self.studio.set_active(desk.session.get("studio_mics") is True)
         self.apply_mix(save=False)
+        self.studio.connect("toggled", lambda _: self.apply_mix(save=True))
         for fader in (desk.backing_volume, *self.volumes):
             fader.connect("value-changed", lambda _: self.apply_mix(save=True))
         for mute in (desk.backing_mute, *self.mutes):
@@ -159,9 +184,7 @@ class MicMix(Gtk.Box):
         if self._updating_solo:
             return
         if button.get_active():
-            ok, state = Gtk.get_current_event_state()
-            additive = bool(ok and (state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)))
-            if not additive:
+            if not adding_to_group():
                 self._updating_solo = True
                 try:
                     for other in (self.desk.backing_solo, *self.solos):
@@ -182,8 +205,11 @@ class MicMix(Gtk.Box):
         backing_silent = backing_muted or (any_solo and not backing_solo)
         desk.backing_volume.show_muted(backing_silent)
         desk.audio.call("backing_volume", 0 if backing_silent else backing_level / 100)
+        studio = self.studio.get_active()
+        desk.audio.call("studio_mics", studio)
         if save:
             desk.session.update(
+                studio_mics=studio,
                 backing_volume=backing_level,
                 backing_muted=backing_muted,
                 backing_solo=backing_solo,
@@ -194,7 +220,7 @@ class MicMix(Gtk.Box):
             soloed = solo.get_active()
             level = fader.get_value()
             others = self.solo not in (None, i) or (any_solo and not soloed)
-            fader.show_muted(muted or others)
+            fader.show_muted(muted or others or desk.overdub.left_out(i))
             desk.strips[i].update(volume=level, mic_muted=muted, mic_solo=soloed)
             desk.audio.call("mic_volume", i, 0 if others else level / 100)
             desk.audio.call("mic_mute", i, muted)

@@ -62,7 +62,7 @@ def private_library(source):
     return cache, library
 
 
-def load(desk, version):
+def load(desk, version, *, hold_passes=1):
     desk.offline = True
     from gi.repository import GLib
     context = GLib.MainContext.default()
@@ -79,7 +79,10 @@ def load(desk, version):
     wait(lambda: desk.preparing_version is None and (desk.ready or "unavailable" in desk.info), 300, "Opening the take")
     if not desk.ready:
         raise SystemExit(desk.info)
-    if desk.sections.loop.get_active():
+    if hold_passes <= 1:
+        # `hold bars` pauses progression until released; default bounces play straight through once.
+        desk.sections.disable_holds()
+    if desk.sections.loop.get_active() and desk.sections.active_hold is None:
         # `repeat` limits the transport to its range. A bounce chooses its own.
         desk.sections.loop.set_active(False)
         desk.tick()
@@ -98,8 +101,8 @@ def readable(values):
     return {key: hz(key, value) if key in rest else value for key, value in values.items()}
 
 
-def bounce(source, output, bars=None, only="", inputs=None):
-    inputs = inputs or {}
+def bounce(source, output, bars=None, only="", inputs=None, live=None, tap=None, studio=False, hold_passes=1):
+    inputs, live = inputs or {}, live or {}
     from audio import FP, decode
     import karaoke_files
     library = karaoke_files.root()
@@ -124,11 +127,13 @@ def bounce(source, output, bars=None, only="", inputs=None):
         with patch.object(DeskAudio, "resources"), patch.object(SongFolders, "editions", return_value={}), \
                 patch.object(DeskCatalog, "scan_library", return_value=({}, {})), \
                 patch.object(Desk, "open_audio", return_value=True), closing(Desk()) as desk:
-            return play(desk, saved, source, output, bars, only, {k: decode(v, 1) for k, v in inputs.items()}, FP)
+            desk.mic_mix.studio.set_active(studio)
+            return play(desk, saved, source, output, bars, only, {k: decode(v, 1) for k, v in inputs.items()},
+                        {MICS.index(k): decode(v, 1) for k, v in live.items()}, FP, tap, hold_passes=hold_passes)
 
 
-def play(desk, saved, source, output, bars, only, inputs, FP):
-    wait = load(desk, saved["id"])
+def play(desk, saved, source, output, bars, only, inputs, live, FP, tap=None, *, hold_passes=1):
+    wait = load(desk, saved["id"], hold_passes=hold_passes)
     call = desk.audio.call
     take = next(iter(desk.builder_songs.values()))
     grid = take["downbeats"]
@@ -140,35 +145,48 @@ def play(desk, saved, source, output, bars, only, inputs, FP):
 
     desk.test.refresh()
     wanted = set(only or "ABCD")
-    lanes = [i for i in desk.test.assigned if MICS[i] in wanted]
+    lanes = [i for i in desk.test.assigned if MICS[i] in wanted and i not in live]
     for name, pcm in inputs.items():
         lane = MICS.index(name)
         key = desk.test.song_key(lane)
         desk.test.dry_sources[key] = pcm
         lanes = sorted({*lanes, lane})
     desk.test.set_inputs([i in lanes for i in range(4)], start=False)
-    wait(lambda: (desk.tick(), not any(desk.test.pending))[1], 600, "Preparing the test vocals")
+    wait(lambda: (desk.tick(), not any(desk.test.pending) and not getattr(desk, "_drum_triggers_pending", False))[1],
+         600, "Preparing the test vocals and drum triggers")
     failed = [m for m in desk.test.messages if "unavailable" in m]
     if failed:
         raise SystemExit("; ".join(failed))
     warnings = [f"{MICS[i]} uses a character voice, which needs the live GPU worker. Its return is dry here."
                 for i in lanes if desk.strips[i]["voice"] >= 3]
 
+    for lane in live:
+        call("live", lane, 1)
+    live = {lane: np.pad(pcm.astype("f4") / (32768 if pcm.dtype.kind == "i" else 1), (0, BLOCK)) for lane, pcm in live.items()}
+    lanes = sorted({*lanes, *live})
+    if tap:
+        tap.open(desk, wait)
     clips = desk.backing["start"]
     settle = max(0., grid[max(0, first-1-SETTLE)]) if bars else 0.
-    call("transport", 1, round((settle - clips) * RATE))
+    if hold_passes > 1 and desk.sections.active_hold is not None:
+        # Start from the requested settle/start position; holds within the range will latch as reached.
+        if settle < desk.backing["start"] or settle >= desk.backing["end"]:
+            desk.sections.loop_off()
+            desk.sections.rearm_holds(settle)
+    call("transport", 1, round(max(0., settle - desk.backing["start"]) * RATE))
     desk.tick()
     call("transport", 0, 1)
 
     def now():
-        return clips + desk.elapsed()
+        return desk.backing["start"] + desk.playhead_position()
 
     names = ["full", "backing", *(f"mic-{MICS[i]}" for i in lanes)]
     channels = {"backing": 8, **{f"mic-{MICS[i]}": 2 * i for i in lanes}}
     files = {name: Wave(output / f"{name}.wav") for name in names}
     cues = sorted((e for e in take.get("micCues", []) if "until" not in e), key=lambda e: e["time"])
     applied, marks, clock = [], [], []
-    nothing = (FP * 4)()
+    hold_wraps = {}
+    microphones, quiet = (FP * 4)(), np.zeros(BLOCK, "f4")
     mix, stems = np.zeros((2, BLOCK), "f4"), np.zeros((10, BLOCK), "f4")
     frames = written = 0
     position = settle
@@ -186,24 +204,43 @@ def play(desk, saved, source, output, bars, only, inputs, FP):
                                         values=readable(event["values"])))
                     cursor += 1
             stems[:] = 0
-            call("render_stems", nothing, *(x.ctypes.data_as(FP) for x in (*mix, stems)), BLOCK)
+            for lane, pcm in live.items():
+                at = max(0, round(position * RATE))
+                heard = pcm[at:at+BLOCK] if at + BLOCK <= len(pcm) else quiet
+                microphones[lane] = heard.ctypes.data_as(FP)
+            call("render_stems", microphones, *(x.ctypes.data_as(FP) for x in (*mix, stems)), BLOCK)
             frames += BLOCK
             after = now()
-            if after < position:
-                break  # The end of the recording.
+            wrapped = after < position
+            loop_dur = desk.duration
+            if wrapped:
+                if hold_passes > 1 and desk.backing.get("loop") and desk.sections.active_hold is not None:
+                    idx = desk.sections.active_hold
+                    hold_wraps[idx] = hold_wraps.get(idx, 0) + 1
+                    if hold_wraps[idx] >= hold_passes - 1:
+                        desk.sections.loop_off()
+                else:
+                    break  # The end of the recording.
             # Place the first and last sample to the frame on the recording clock.
-            speed = (after - position) / BLOCK
+            speed = ((after + loop_dur - position) if wrapped else (after - position)) / BLOCK
             clock.append((position, written))
-            lo = min(BLOCK, max(0, round((start - position) / speed))) if speed else 0
-            hi = max(lo, min(BLOCK, round((stop - position) / speed))) if speed else BLOCK
-            while upcoming and speed and upcoming[0] < after and lo < hi:
+            if wrapped:
+                lo, hi = (0, BLOCK) if start - 1e-6 <= position < stop else (BLOCK, BLOCK)
+            else:
+                lo = min(BLOCK, max(0, round((start - position) / speed))) if speed else 0
+                hi = max(lo, min(BLOCK, round((stop - position) / speed))) if speed else BLOCK
+            while upcoming and speed and not wrapped and upcoming[0] < after and lo < hi:
                 at = written + max(0, round((upcoming[0] - position) / speed) - lo)
                 marks.append([grid.index(upcoming.pop(0)) + 1, at / RATE])
             if lo < hi:
                 files["full"].write(mix[0, lo:hi], mix[1, lo:hi])
                 for name, c in channels.items():
                     files[name].write(stems[c, lo:hi], stems[c+1, lo:hi])
+                if tap:
+                    tap.heard(written, lo, hi)
                 written += hi - lo
+            elif tap:
+                tap.heard(None, 0, 0)
             position = after
     finally:
         call("transport", 0, 0)
@@ -216,11 +253,11 @@ def play(desk, saved, source, output, bars, only, inputs, FP):
     # The engine itself opens and closes a word, on the exact sample.
     words = [dict(mic="ABCD"[e["mic"]], recording=[round(e["time"], 4), round(e["until"], 4)],
                   wav=[place(e["time"]), place(e["until"])], values=readable(e["values"]))
-             for e in take.get("micCues", []) if "until" in e and e["until"] > start and e["time"] < stop]
+             for e in take.get("micCues", []) if "until" in e and "mic" in e and e["until"] > start and e["time"] < stop]
     report = dict(source=str(source.resolve()), song=saved["song"], bars=[first, last],
                   recording=[round(start, 4), round(stop, 4)], seconds=round(written / RATE, 4),
                   bpm=round(take["bpm"], 3), files={name: str(file.path) for name, file in files.items()},
-                  sung={MICS[i]: desk.test.messages[i] for i in lanes},
+                  sung={MICS[i]: "A recording, as a live mic" if i in live else desk.test.messages[i] for i in lanes},
                   # The room keeps one tempo, so a bar's place in the WAV can differ from the recording.
                   barTimes=[dict(bar=bar, recording=round(grid[bar-1], 4), wav=round(at, 4)) for bar, at in marks],
                   opening=[dict(mic="ABCD"[e["mic"]], written=round(e["time"], 4), values=readable(e["values"])) for e in opening],
@@ -238,7 +275,15 @@ def main():
                         help="sing only this mic; repeat it for more")
     parser.add_argument("--input", action="append", default=[], metavar="B=dry.wav",
                         help="sing this file instead of the extracted vocal, from the start of the recording")
+    parser.add_argument("--hold-passes", type=int, default=1, metavar="N",
+                        help="how many passes to play of each `hold bars` pattern before releasing (default: 1)")
+    parser.add_argument("--studio-mics", action="store_true",
+                        help="keep the song's own balance, like the desk's Emulate studio mics button")
+    parser.add_argument("--live", action="append", default=[], metavar="B=mic.wav",
+                        help="play this file into the mic itself, through its gate and automatic level")
     args = parser.parse_args()
+    if args.hold_passes < 1:
+        parser.error("--hold-passes must be at least 1")
     bars = None
     if args.bars:
         try:
@@ -246,11 +291,12 @@ def main():
             bars = bars if len(bars) == 2 else bars * 2
         except ValueError:
             parser.error("--bars takes a range such as 17..24")
-    inputs = dict(item.split("=", 1) for item in args.input)
-    if inputs.keys() - set("ABCD"):
-        parser.error("--input takes a mic letter and a file, such as B=dry.wav")
+    inputs, live = (dict(item.split("=", 1) for item in given) for given in (args.input, args.live))
+    if (inputs.keys() | live.keys()) - set("ABCD") or inputs.keys() & live.keys():
+        parser.error("--input and --live take a mic letter and a file, such as B=dry.wav, and one of them for each mic")
     began = time.monotonic()
-    report = bounce(args.source, args.output, bars, "".join(args.mic), inputs)
+    report = bounce(args.source, args.output, bars, "".join(args.mic), inputs, live, studio=args.studio_mics,
+                    hold_passes=args.hold_passes)
     for warning in report["warnings"]:
         print("Warning: " + warning, file=sys.stderr)
     print(f"{report['seconds']:.1f} s in {time.monotonic() - began:.0f} s: " + ", ".join(report["files"].values()))

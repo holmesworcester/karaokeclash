@@ -7,11 +7,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 
 import numpy as np
 
 from clip_clock import bar_grid_bpm as version_bpm, native_grid
+import lead_pitch
 from recording_timing import attach
 from song_builder_audio import (carrier_tracks, chord_onsets, lead_lanes, compile_draft, render_preview, singer_cues,
                                 saved_lead_words, recorded_phrases, choose_chant, chant_passes, find_section)
@@ -180,6 +182,53 @@ def performance_passages(lead, sources, draft, *, chant_windows=None):
     return spans(edges), spans(edges | passes), {mic: first_complete(opts) for mic, opts in checks.items()}
 
 
+def holding_passages(lead, sources, draft):
+    """Build holding-pattern passages from `hold bars A..B` directives."""
+    holds = draft.get("okeLevels", {}).get("holds") or ()
+    if not holds:
+        return ()
+    bars, seconds = lead["bars"], lead["seconds"]
+    parts = draft.get("parts", ())
+    result = []
+    for item in holds:
+        a, b = item["startBar"], item["endBar"]
+        if not (0 <= a < b < len(bars)):
+            continue
+        start, end = max(0., bars[a]), min(seconds, bars[b])
+        if start >= end:
+            continue
+        active = [p for p in parts if p["startBar"] < b and p["endBar"] > a]
+        mics = tuple(sorted({p["mic"] for p in active}))
+        pickups = []
+        duet_entries = {}
+        for p in active:
+            if not (p["startBar"] <= a < p["endBar"]):
+                continue
+            section = find_section(sources[p["sourceSong"]], p["section"])
+            period = cycle(section) if p.get("repeat") else p["endBar"] - p["startBar"]
+            if not period or period <= 0:
+                period = max(1, p["endBar"] - p["startBar"])
+            if p.get("chantChoice"):
+                for first, pass_start, _, _ in chant_passes(lead, p, section):
+                    if first == a:
+                        pickups.append(min(0., pass_start - bars[a]))
+                        break
+            elif (a - p["startBar"]) % period == 0:
+                pickup = p.get("pickup", 0.)
+                clip = duet_clip(section)
+                if clip and clip.get("wordOffsets"):
+                    pickup = min(0., pickup + clip["wordOffsets"][0][0])
+                    duet_entries[p["mic"]] = pickup
+                pickups.append(pickup)
+        pickup = min(pickups, default=0.)
+        if start + pickup < 0.:
+            pickup = -start
+        replies = tuple(mic for mic, offset in duet_entries.items() if not offset)
+        title = item.get("label") or "Hold"
+        result.append(Passage(start, end, title, mics, a + 1, b, pickup, replies))
+    return tuple(result)
+
+
 def part_envelope(part, bars, notes, end, *, first, next_start=np.inf):
     """Stereo mic gain on the recording clock. One strike per chord, including repeated keys."""
     start = max(0., bars[part["startBar"]])
@@ -272,7 +321,7 @@ def prepare_version(path, version):
     songs = {}
     lead_slots = lead_lanes(draft)
     primary = dict(words=saved_lead_words(lead), backingHarmonyMs=lead.get("backingHarmonyMs", []),
-                   singers=lead.get("leadSingers", []))
+                   singers=lead.get("leadSingers", []), leadPitch=lead.get("leadPitch") or lead_pitch.archived(lead["_stems"].get("guide")))
     sheets = [primary, *lead.get("otherLeads", [])]
     assigned = {part["mic"] for part in draft["parts"]}
     timeline = draft.get("keyTimeline") or lead.get("detectedKeys", [])
@@ -280,17 +329,22 @@ def prepare_version(path, version):
     mic_voices = draft.get("micVoices", {})
     if draft.get("oke"):
         sections, repeats, checks = performance_passages(lead, sources, draft)
+        holds = holding_passages(lead, sources, draft)
+    else:
+        holds = ()
     for mic in (1, 2, 3, 0):
         is_lead = mic in lead_slots
         words, together = cues["words"], []
         # A spare mic switched to dry voice can double the primary singer. An
         # authored accompaniment keeps its own score and a distinct lead its own chart.
         chart = primary["backingHarmonyMs"] if mic not in assigned else []
+        sung = primary["leadPitch"] if mic not in assigned else None
         if is_lead:
             index = lead_slots.index(mic)
             sheet = sheets[index] if index < len(sheets) else primary
             words = [dict(w, mic=mic) for w in sheet["words"]]
             chart = sheet.get("backingHarmonyMs", [])
+            sung = sheet.get("leadPitch")
             if len(sheet.get("singers", ())) > 1:
                 together = sheet["singers"]
         key = f'built-{version}-mic-{mic}'
@@ -319,11 +373,13 @@ def prepare_version(path, version):
                           track=f'built-{version}', loopFamily=key, loopScheme='song-sections-v1',
                           # On a built version "Full" is its lead + drums and "Stripped" its drums.
                           cuts=True, bed=bed, guide=None, start=0.,end=lead['seconds'],loop=False,
+                          percussion=lead.get("percussion", ()),
                           bpm=bpm, beat_zero=bars[0],downbeats=bars,rows={'lead':_rows(words, mic, keep_lines=bool(draft.get('oke')))},
                           cue=[],key=timeline[0]['key'] if timeline else '',keyTimeline=timeline,scoreId=key,backingScoreId=key, builderVersion=version,
-                          backingHarmonyMs=chart,
+                          backingHarmonyMs=chart, leadPitch=sung,
                           builderNotes=notes, builderEffects=effects, builderPresets=presets, builderMic=mic or 4, builderLead=is_lead,
                           builderGlobalVoice=override, builderMicVoice=mic_voices.get(str(mic or 4)))
+        songs[key]["builderDips"] = dips(w for w in words if w["mic"] == mic)
         if together:
             # One window keeps a line and a color for each singer.
             roles = ["lead", *("part:" + s["id"] for s in together[1:])]
@@ -416,6 +472,8 @@ def prepare_version(path, version):
     if draft.get("oke"):
         first.update(okeSections=sections, okeRepeats=repeats, okeText=draft["oke"],
                      micCues=draft.get("micCues", []))
+        if holds:
+            first["okeHolds"] = holds
         if repeat:
             first["repeatForever"] = (Passage(0., lead["seconds"], "Whole song") if repeat == "full"
                                       else Passage(bars[repeat[0]], bars[repeat[1]],
@@ -459,6 +517,14 @@ def prepare_plugins(audio, mic, names):
     for engine, label in [('TAL', 'TAL-Vocoder-2'), ('Chorale', 'Chorale')]:
         if engine in engines and not audio.call('builder_plugin', mic-1, int(engine=='Chorale')):
             raise ValueError(f'{label} is required for this version on Mic {mic}')
+
+
+def dips(words):
+    """When a robot drops for a moment: as each word that starts with a consonant begins. The sound of the
+    record comes from its singer closing their mouth there. W, y and a silent h don't."""
+    return sorted({w["start"] for w in words
+                   if re.match(r"[^\W\d_aeiouwy]", text := re.sub(r"^\W+", "", w["text"].lower()))
+                   and not re.match("hour|honest|heir|honou?r", text)})
 
 
 def install_scores(audio, songs):
@@ -507,6 +573,9 @@ def install_scores(audio, songs):
             audio.call('builder_score_shaped', *args, points.ctypes.data_as(pointer), len(points))
         else:
             audio.call('builder_score_voiced' if carrier is None else 'builder_score_carrier', *args)
+        if song.get("builderDips"):
+            times = np.array(song["builderDips"], dtype=np.float64)
+            audio.call('score_dips', key.encode(), times.ctypes.data_as(pointer), len(times))
         audio.backing_ids[key]=key
         audio.version_labels[key]={'all':'Built arrangement'}
 

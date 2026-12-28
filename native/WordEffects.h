@@ -129,6 +129,7 @@ private:
     RoomReverb room[2];
     HallReverb hall;
     float seconds = 0; // How long the last word's reverb rings in the hall, or 0 for the short room.
+    float lowCut = 0;  // And what stays out of it.
     float send = 0, step = 0, reflected[2]{};
     Seam seam[2];
     Block repeats[2], feed[2];
@@ -249,7 +250,7 @@ public:
         for (unsigned c = 0; c < 2; ++c)
             for (unsigned i = 0; i < n && seam[c].gap; ++i) repeats[c][i] += seam[c].next();
     }
-    void reverb(float time) { seconds = time; }
+    void reverb(float time, float cut) { seconds = time; lowCut = cut; }
     // `level` is the reverb written for the word being sung, or 0.
     void join(float *mid, float *side, unsigned n, float level) {
         for (unsigned i = 0; i < n; ++i) {
@@ -264,8 +265,8 @@ public:
         const Block none{};
         Block wet[2]{};
         const bool wide = seconds > 0;
-        for (unsigned c = 0; c < 2; ++c) room[c].add((wide ? none : feed[c]).data(), wet[c].data(), n);
-        hall.add((wide ? feed[0] : none).data(), (wide ? feed[1] : none).data(), wet[0].data(), wet[1].data(), n, seconds);
+        for (unsigned c = 0; c < 2; ++c) room[c].add((wide ? none : feed[c]).data(), wet[c].data(), n, lowCut);
+        hall.add((wide ? feed[0] : none).data(), (wide ? feed[1] : none).data(), wet[0].data(), wet[1].data(), n, seconds, lowCut);
         for (unsigned c = 0; c < 2; ++c) {
             for (unsigned i = 0; i < n; ++i) (c ? side : mid)[i] += wet[c][i];
             reflected[c] = wet[c][n - 1];

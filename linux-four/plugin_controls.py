@@ -214,7 +214,7 @@ def wanted(events):
     """The plug-in each mic needs for a list of cues."""
     names = {}
     for event in events:
-        if name := event["values"].get("plugin"):
+        if name := event.get("values", {}).get("plugin"):  # A crowd's chant has no values.
             names[(event["mic"] or 4) - 1] = name
     return names
 

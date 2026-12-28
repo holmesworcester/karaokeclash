@@ -101,6 +101,7 @@ class TestMode:
             return
         self.active[lane] = enabled
         if enabled:
+            d.overdub.test_started(lane)
             self.start_when_ready = not d.audio.call("playing")
         elif not any(self.active):
             self.start_when_ready = False
@@ -132,7 +133,7 @@ class TestMode:
             wanted.append(name if name else None)
             # Both inputs use this strip's live converter. Invalidate outstanding
             # packets when the operator switches between a test source and a mic.
-            enabled = bool(name) and d.ready if self.active[lane] else d.mic_connected(lane)
+            enabled = bool(name) and d.ready if self.active[lane] else d.mic_connected(lane) or d.overdub.playing(lane)
             worker_requests.append((voice, d.session.get("gpu_hops", 4), self.active[lane])
                                    if enabled and voice >= 3 else None)
         self.updating = True

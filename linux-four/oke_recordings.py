@@ -45,6 +45,26 @@ def four_beat_bars(grid, seconds):
     return bars
 
 
+def apply_lyric_edition(song, editions):
+    """Apply a reviewed lyric clock from editions/<id>.json when present."""
+    if not editions:
+        return False
+    correction = Path(editions) / (song["id"] + ".json")
+    if not correction.is_file():
+        return False
+    from song_builder_audio import lead_words
+    from extraction import check_rows
+    data = json.loads(correction.read_bytes())
+    if data["song"] != song["id"] or data["revision"] not in (song["revision"], song.get("mediaRevision")):
+        raise ValueError("The reviewed lyric clock belongs to another recording revision")
+    check_rows(data["rows"], song["seconds"])
+    sheet = [[[w, a, b] for w, (a, b) in zip(words, times, strict=True)]
+             for words, times in data["rows"]]
+    song["leadWords"] = lead_words(sheet, song["seconds"])
+    song["okeLyricSource"] = data["reference"]
+    return True
+
+
 def playlist_edition(song, folder, settings, editions):
     """Apply reviewed, recording-specific timing only to this version's snapshot."""
     if "bass" in settings:
@@ -76,20 +96,10 @@ def playlist_edition(song, folder, settings, editions):
         for sec in song["sections"]:
             sec["startBar"] = max(0, math.floor(bar_phase(song["bars"], sec["start"])))
             sec["endBar"] = min(len(song["bars"])-1, math.ceil(bar_phase(song["bars"], sec["end"])))
-    correction = editions / (song["id"] + ".json")
     if settings.get("instrumental"):
         song["leadWords"] = []
-    elif correction.is_file():
-        from song_builder_audio import lead_words
-        from extraction import check_rows
-        data = json.loads(correction.read_bytes())
-        if data["song"] != song["id"] or data["revision"] not in (song["revision"], song.get("mediaRevision")):
-            raise ValueError("The reviewed lyric clock belongs to another recording revision")
-        check_rows(data["rows"], song["seconds"])
-        sheet = [[[w, a, b] for w, (a,b) in zip(words, times, strict=True)]
-                 for words, times in data["rows"]]
-        song["leadWords"] = lead_words(sheet, song["seconds"])
-        song["okeLyricSource"] = data["reference"]
+    else:
+        apply_lyric_edition(song, editions)
 
 
 def read(path, channels, *filters):

@@ -51,6 +51,7 @@ class MicChain(unittest.TestCase):
         self.enterContext(patch("desk.catalog", return_value=songs))
         self.enterContext(patch.object(DeskAudio, "resources"))
         desk = Desk()
+        desk.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
         self.addCleanup(lambda: desk.closed or desk.window.destroy())
         for lane in range(4):
             desk.vocal_modes[lane].set_active_id("off")

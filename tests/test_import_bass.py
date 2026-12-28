@@ -1,6 +1,7 @@
 """Import an offbeat performance, stretch its practice cuts, and hear the bass on a live mic."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import FP, PARAMS, F
 from clip_clock import ClipClock
 from desk_audio import DeskAudio
+import fake_tracker
 from import_bass import cut_bass, recording_bass
 from import_job import BAR, publish
 from playback import catalog
@@ -157,6 +159,52 @@ class ImportBass(unittest.TestCase):
                 [7700, 8000, 31],
             ],
         )
+
+    def test_add_song_measures_the_singer_of_every_cut_and_the_library_keeps_it(self):
+        from library_songs import SongFolders
+        from migrate_library import receive_new
+        from song_builder_audio import _find_stems
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            meta, _ = fixture(folder)
+            (folder / "analysis.json").write_text(json.dumps(meta))
+            imports = folder / "songs"
+            with patch.dict(os.environ, fake_tracker.install(folder)):
+                target = publish(folder, folder / "backing.wav", imports, 4, sections=True)
+            cuts = {cut["id"]: cut for cut in json.loads((target / "song.json").read_text())["cuts"]}
+            for name, cut in cuts.items():
+                with self.subTest(cut=name):
+                    with wave.open(str(target / cut["audio"] / "guide.wav")) as guide:
+                        steps = guide.getnframes() / guide.getframerate() * 100
+                    self.assertAlmostEqual(len(cut["leadPitch"]["cents"]), steps, delta=1)
+                    self.assertEqual(cut["leadPitch"]["cents"][0], 6000 + len(cut["leadPitch"]["cents"]))
+            self.assertGreater(len({len(cut["leadPitch"]["cents"]) for cut in cuts.values()}), 1)
+            # The desk brings a finished import into the library by itself.
+            library, zone = folder / "Karaoke", folder / "tracks/midi-zone"
+            (library / "History").mkdir(parents=True)
+            (library / "History/Prepared.json").write_text("[]")
+            (zone / "songs").mkdir(parents=True)
+            (zone / "library.json").write_text("[]")
+            with patch("library.IMPORTS", imports):
+                receive_new(library, zone)
+            editions = SongFolders(library).editions()
+            self.assertEqual({key.split("/")[1]: e["leadPitch"] for key, e in editions.items()},
+                             {name: cut["leadPitch"] for name, cut in cuts.items()})
+            # An arrangement that this song leads can be forced to it as well.
+            with patch.dict(os.environ, KARAOKE_IMPORTS=str(imports)):
+                _, score = _find_stems(folder, target.name + "/full", dict(start=0, seconds=cuts["full"]["end"]))
+            self.assertEqual(score["leadPitch"]["cents"][:100], cuts["full"]["leadPitch"]["cents"][:100])
+
+    def test_add_song_finishes_without_the_pitch_trackers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            meta, _ = fixture(folder)
+            (folder / "analysis.json").write_text(json.dumps(meta))
+            for name, python in (("missing", folder / "no such python"), ("broken", "/bin/false")):
+                with self.subTest(name), patch.dict(os.environ, KARAOKE_ANALYSIS_PYTHON=str(python)):
+                    target = publish(folder, folder / "backing.wav", folder / name, 4)
+                    cuts = json.loads((target / "song.json").read_text())["cuts"]
+                    self.assertFalse(any("leadPitch" in cut for cut in cuts))
 
     def test_add_song_publishes_bass_and_native_wet_voice_plays_the_repeated_hook(self):
         with tempfile.TemporaryDirectory() as tmp:

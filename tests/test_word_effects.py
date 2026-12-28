@@ -17,6 +17,7 @@ import oke_sounds
 from oke_sounds import DELAY_TIMES
 from oke_playback import MicCues
 from song_parts import write_reviewed
+import stage_effects
 from test_singing import at_singing_level
 import word_effects
 
@@ -27,7 +28,7 @@ WORDS = [("say", 2., 2.4, 60), ("my", 2.5, 2.9, 62), ("name", 3., 3.4, 64), ("sa
          ("never", 6., 6.4, 67), ("again", 6.5, 6.9, 69), ("say", 10., 10.4, 71), ("it", 10.5, 10.9, 72)]
 # One of these fits every setting.
 SAMPLES = ("on", "50%", "5%", "3st", "5ct", "1", "100ms", "2ms", "2s", "20ms", "-20dB", "3dB", "2:1", "120Hz", "-60dB", "-100dB", "1/8", "dry", "tunelet",
-           '"Warm choir"', '"Balanced"', "0")
+           '"Warm choir"', '"Balanced"', '"Short room"', "0")
 DRY = """sound Quiet
   volume = 40%
 A leads DuetFixture.pink
@@ -101,6 +102,7 @@ class WordRecording(fixture.DuetRecording):
             self.enterContext(patch("desk.STATE", self.root / "state.json"))
             with patch("desk.catalog", return_value={}), patch.object(DeskAudio, "resources"):
                 self.desk = Desk()
+                self.desk.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
             self.addCleanup(self.desk.close)
         self.desk.load_built_version(take["id"], playlist=True)
         native.BuiltDesk.wait_for(self, lambda: self.desk.ready and self.desk.preparing_version is None)
@@ -212,7 +214,7 @@ class Placed(WordRecording):
     def test_the_engine_holds_every_setting_the_language_has(self):
         self.open(DRY)
         sounds = {}
-        for key in sorted((oke_sounds.MIC_KEYS | {"tal." + k for k in oke_sounds.TAL}) - set(oke_sounds.TONE)):
+        for key in sorted((oke_sounds.MIC_KEYS | {"tal." + k for k in oke_sounds.TAL}) - set(oke_sounds.TONE) - stage_effects.KEYS):
             for value in SAMPLES:
                 try:
                     sounds[key] = value, oke_sounds.assignment(key, value)
@@ -220,7 +222,7 @@ class Placed(WordRecording):
                 except ValueError:
                     continue
         # delay.hold names a word instead of a value.
-        self.assertEqual(set(oke_sounds.MIC_KEYS) - set(sounds), {"sound", "delay.hold", *oke_sounds.TONE})
+        self.assertEqual(set(oke_sounds.MIC_KEYS) - set(sounds), {"sound", "delay.hold", *oke_sounds.TONE, *stage_effects.KEYS})
         sounds["delay.hold"] = "until", {"delay_hold": 4.5}
         for name, values in oke_sounds.VOICES.items():
             if values <= 2:

@@ -7,9 +7,9 @@ if [[ ${1:-} != --playlist-installed ]]; then export KARAOKE_SONG_BUILDER_DB="$w
 cases=(discover -v -s tests -p 'test*.py')
 if [[ ${1:-} == --source ]]; then
     export KARAOKE_DESK_ASSETS="$work/empty-desk-assets"
-    cases=(-v test_first_build test_midi_catalog test_repeating_parts test_local_midi_model test_starred_arrangements.StarredArrangements.test_full_performance_uses_the_recording_clock_and_separate_practice_words
-           test_playlist_harmonies test_backing_harmonies test_voice_state test_midi_versions test_held_effects test_audio_routing
-           test_polyphonic_carrier test_screens test_audience test_lyric_censor test_backup_handmade test_desk_stability test_routing test_takes test_mic_chain test_mic_effects test_dj_effects test_mic_tone test_vocal_toggle test_character_monitor test_desk_chains
+    cases=(-v test_side_by_side test_first_build test_midi_catalog test_repeating_parts test_local_midi_model test_starred_arrangements.StarredArrangements.test_full_performance_uses_the_recording_clock_and_separate_practice_words
+           test_playlist_harmonies test_backing_harmonies test_voice_state test_midi_versions test_held_effects test_talk_box test_audio_routing
+           test_polyphonic_carrier test_screens test_audience test_lyric_censor test_backup_handmade test_desk_stability test_routing test_takes test_mic_chain test_mic_effects test_dj_effects test_mic_tone test_lead_pitch test_vocal_toggle test_character_monitor test_homer_ready test_desk_chains
            test_homer_timbre.HomerSound.test_character_voices_stay_silent_over_room_noise_and_keep_word_onsets
            test_performance_midi test_catalog_rhythm test_midi_reference test_stem_phrasing test_scored_phrases test_stem_score_review test_import_bass test_song_import
            test_song_loops.SongLoops.test_import_preserves_pickup_and_gate_on_every_repeat
@@ -30,14 +30,19 @@ elif [[ ${1:-} == --playlist || ${1:-} == --playlist-installed ]]; then
 elif [[ ${1:-} == --chains ]]; then
     cases=(-v test_desk_chains)
 elif [[ ${1:-} == --performance-mix ]]; then
-    cases=(-v test_dj_effects test_mic_tone test_audio_routing.AudioRouting.test_dj_eq_kills_drums_and_midi_monitor_together
+    cases=(-v test_dj_effects test_mic_tone test_lead_pitch test_audio_routing.AudioRouting.test_dj_eq_kills_drums_and_midi_monitor_together
            test_mic_effects.MicEffects.test_four_faders_and_shared_compression_in_the_rendered_mix
            test_mic_effects.MicEffects.test_version_backing_knob_changes_three_rendered_mics_and_recalls_mixed_room)
 elif [[ ${1:-} == --recorded-harmonies ]]; then
     cases=()
+elif [[ ${1:-} == --stage ]]; then
+    scripts/install-godot
+    cases=(-v test_reading test_stage test_stage_agents test_stage_dashboard test_stage_ducks test_stage_films test_stage_heckler test_stage_letters test_stage_office test_stage_picture test_stage_pinterest test_stage_status)
 elif [[ ${1:-} == --routing ]]; then
-    cases=(-v test_first_build test_playlist_harmonies test_backing_harmonies test_audio_routing test_dj_effects test_tempo test_held_effects test_atc_carrier test_vocoder_bass test_voice_state
+    cases=(-v test_side_by_side test_first_build test_playlist_harmonies test_backing_harmonies test_audio_routing test_dj_effects test_tempo test_held_effects test_talk_box test_atc_carrier test_vocoder_bass test_voice_state
            test_mic_effects.MicEffects.test_gate_closes_on_room_and_limiter_caps_only_its_mic_before_its_fader test_mic_chain)
+elif [[ ${1:-} == --talk-box ]]; then
+    cases=(-v test_talk_box)
 elif [[ ${1:-} == --import-scope ]]; then
     cases=(-v test_song_import.SongRequests.test_desk_service_stop_leaves_codex_in_its_own_scope)
     export KARAOKE_TEST_IMPORT_SCOPE=1
@@ -86,7 +91,7 @@ if [[ $# == 0 ]]; then
     export KARAOKE_TTS_MODEL_DIR="${KARAOKE_TTS_MODEL_DIR:-$work/kokoro-v1}"
     scripts/install-speech-model "$KARAOKE_TTS_MODEL_DIR"
 fi
-if [[ ${1:-} != --performance-mix ]]; then
+if [[ ${1:-} != --performance-mix && ${1:-} != --stage ]]; then
     if [[ ${1:-} != --source && ${1:-} != --playlist ]]; then scripts/desk-data link; fi
     if [[ ${1:-} != --playlist* ]]; then
         scripts/install-backing-vocal-model
@@ -117,12 +122,18 @@ for manifest in "$installed_songs"/*/song.json; do
     fi
 done
 export KARAOKE_DESK_ENGINE
-export PYTHONPATH="$PWD/tests:$KARAOKE_RUNTIME/linux-four"
+export PYTHONPATH="$PWD/tests:$PWD/linux-four:$KARAOKE_RUNTIME/linux-four"
 export PYTHONDONTWRITEBYTECODE=1
 export OPENBLAS_NUM_THREADS=1
 if [[ ${1:-} == --recorded-harmonies ]]; then
     /usr/bin/python3 tests/check_recorded_harmonies.py
     /usr/bin/python3 tests/check_pop_harmonies.py
 else
-    xvfb-run -a /usr/bin/python3 -m unittest "${cases[@]}"
+    if [[ ${cases[0]} == discover ]]; then
+        xvfb-run -a /usr/bin/python3 -m unittest "${cases[@]}"
+    else
+        # Each process draws two films at a time. This leaves half of the desk's GPU to a show.
+        if [[ $1 == --stage ]]; then export KARAOKE_TESTS_AT_ONCE=${KARAOKE_TESTS_AT_ONCE:-$(( ($(nproc) + 7) / 8 ))}; fi
+        /usr/bin/python3 tests/side_by_side.py "${cases[@]:1}"
+    fi
 fi

@@ -9,12 +9,14 @@ from chant_library import BAR_MULTIPLES, SPEED_MULTIPLES, format_bars
 from chord_controls import SOUNDS as CHORD_SOUNDS
 from dial import Dial
 from dj_controls import DJ_CONTROLS
+from drum_controls import DRUM_GROUPS, DRUM_KITS, DRUM_KNOBS, DRUM_MOODS, DRUM_MOOD_BY_SLUG
 from mic_mix import COMPRESSOR_FIELDS
-from performance_controls import MIC_EFFECTS, octaves
+from performance_controls import MIC_EFFECTS, REVERB_PRESETS, TALK_BOX as TALK_BOX_DIALS, octaves, reverb_preset
 from song_voice_presets import LIVE_VOICES, SOUNDS as SONG_VOICE_SOUNDS
 from tal_controls import TITLES as TAL_TITLES, installed_instruments
 from note_controls import SETTINGS as NOTE_SETTINGS
 from plugin_controls import PLUGIN_VOICE, installed, is_windows
+from stage_panel import CrowdChain, MainScreen
 from tal_pad import TalPad
 from vocoder_controls import VOCODER_PRESETS
 
@@ -25,6 +27,7 @@ CHAIN_TARGET = Gtk.TargetEntry.new(
 VOCODER_HOLD = -1
 TUNELET = -2
 TAL_VOCODER = -3
+TALK_BOX = -8
 CHORD_TUNE = -4
 PITCH_SHIFT = -5
 RUBBER_CHORD = -6
@@ -38,6 +41,7 @@ CHORD_ENGINE_CHOICES = (
 DEFAULT_BACKING_CHAIN = [
     {"kind": "filter", "folded": False},
     {"kind": "eq3", "folded": False},
+    {"kind": "drums", "folded": False},
     {"kind": "ceiling", "folded": False},
 ]
 
@@ -53,6 +57,7 @@ DEFAULT_MIC_CHAIN = [
 DEVICE_LABELS = {
     "filter": "Filter",
     "eq3": "EQ Three",
+    "drums": "Studio Drums",
     "ceiling": "Ceiling",
     "chant": "Chant",
     "gate": "Gate",
@@ -300,7 +305,7 @@ def _active_voice_spec(desk, lane):
     if v == 0:
         mode = s.get("vocal_mode", "off")
         if mode == "autoharmony":
-            return "autoharmony", "Autoharmony"
+            return "autoharmony", "Autotune"
         if mode == "autotune":
             return "autotune", "Autotune"
         return "dry", "Dry"
@@ -308,6 +313,8 @@ def _active_voice_spec(desk, lane):
         return "clear", "Classic Vocoder"
     if v == TAL_VOCODER:
         return "tal", "TAL Vocoder"
+    if v == TALK_BOX:
+        return "talkbox", "Talk Box"
     if v == PLUGIN_VOICE:
         name = desk.plugin_panels[lane].name or s["plugin"]
         return f"plugin:{name}", name or "Plug-in"
@@ -342,6 +349,10 @@ def _select_voice_plugin(desk, lane, choice_key, *, last_character=3):
     elif choice_key == "tal":
         desk.voice(lane, TAL_VOCODER)
         if desk.strips[lane]["voice"] == TAL_VOCODER:
+            desk.vocal_modes[lane].set_active_id("off")
+    elif choice_key == "talkbox":
+        desk.voice(lane, TALK_BOX)
+        if desk.strips[lane]["voice"] == TALK_BOX:
             desk.vocal_modes[lane].set_active_id("off")
     elif choice_key == "chord":
         cur = desk.strips[lane]["voice"]
@@ -382,10 +393,10 @@ def _select_voice_plugin(desk, lane, choice_key, *, last_character=3):
 
 def _plugin_menu_groups(desk):
     primary = [
-        ("autoharmony", "Autoharmony", "Tunelet / Rubber Band"),
         ("autotune", "Autotune", "Tunelet / Rubber Band"),
         ("clear", "Classic Vocoder", "ClearVoice"),
         ("tal", "TAL Vocoder", "VST3"),
+        ("talkbox", "Talk Box", "Native"),
         ("chord", "Chord Tune", "Rubber Band / Chorale / Tunelet"),
         ("pitch", "Pitch Shift", "Rubber Band"),
     ]
@@ -522,6 +533,11 @@ class ChannelChain(Gtk.ScrolledWindow):
                 if isinstance(d, dict) and d.get("kind") in DEVICE_LABELS
             ]
             if valid:
+                if self.lane is None and not self.desk.session.get("drums_chain_seeded"):
+                    self.desk.session["drums_chain_seeded"] = True
+                    if not any(d["kind"] == "drums" for d in valid):
+                        ins = next((i for i, d in enumerate(valid) if d["kind"] == "ceiling"), len(valid))
+                        valid.insert(ins, {"kind": "drums", "folded": False})
                 if self.lane is not None and not any(d["kind"] == "voice" for d in valid):
                     valid.append({"kind": "voice", "folded": False})
                 if self.lane is not None and not any(d["kind"] == "chant" for d in valid):
@@ -542,6 +558,8 @@ class ChannelChain(Gtk.ScrolledWindow):
                 return self._saved_values.get("filter_on", True)
             if kind == "eq3":
                 return self._saved_values.get("eq3_on", True)
+            if kind == "drums":
+                return bool(getattr(d, "drums", None) and d.drums.enabled)
             if kind == "ceiling":
                 return self._saved_values.get("ceiling_on", True)
             return True
@@ -589,6 +607,9 @@ class ChannelChain(Gtk.ScrolledWindow):
                     self._saved_values["eq3"] = tuple(d.dj.controls[k].get_value() for k in keys)
                     for k in keys:
                         d.dj.controls[k].set_value(100)
+            elif kind == "drums":
+                if hasattr(d, "drums"):
+                    d.drums.set_enabled(on)
             elif kind == "ceiling":
                 self._saved_values["ceiling_on"] = on
                 if on:
@@ -815,6 +836,8 @@ class ChannelChain(Gtk.ScrolledWindow):
             elif kind == "eq3":
                 for key, label, *_ in DJ_CONTROLS[1:]:
                     add_knob(d.dj.controls[key], label)
+            elif kind == "drums" and hasattr(d, "drums"):
+                self._populate_drums_body(body, add_knob)
             elif kind == "ceiling":
                 add_knob(d.ceiling, "Ceiling", default=defs["ceiling_db"])
             return body
@@ -845,8 +868,10 @@ class ChannelChain(Gtk.ScrolledWindow):
             body.pack_start(cell, False, False, 0)
             self.sync_level()
         elif kind == "reverb":
+            self._add_reverb_preset(body)
             add_knob(lc["reverb"], "Dry/Wet")
             add_knob(d.mic_effects[i].dials["reverb_time"], "Time")
+            add_knob(d.mic_effects[i].dials["reverb_low_cut"], "Low cut")
         elif kind == "limiter":
             add_knob(
                 d.dynamics_controls[i]["limiter_db"], "Ceiling",
@@ -866,6 +891,116 @@ class ChannelChain(Gtk.ScrolledWindow):
         elif kind == "voice":
             self._populate_voice_body(body, add_knob)
         return body
+
+    def _populate_drums_body(self, body, add_knob):
+        drums = self.desk.drums
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, valign=Gtk.Align.CENTER)
+        kit_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        kit_row.get_style_context().add_class("linked")
+        kit_row.get_style_context().add_class("mode-seg")
+        kit_btns = {}
+        syncing = [False]
+        for kit_idx, slug, title in DRUM_KITS:
+            btn = Gtk.ToggleButton(label=slug)
+            btn.set_can_focus(False)
+            btn.set_name(f"drums.kit.{slug}")
+            btn.get_accessible().set_name(f"Backing Drums Kit {title}")
+            btn.set_tooltip_text(f"{title} Studio Merge kit")
+            btn.get_style_context().add_class("seg-btn")
+            btn.set_active(drums.kit == kit_idx)
+
+            def on_kit(b, idx=kit_idx):
+                if syncing[0]:
+                    return
+                if not b.get_active():
+                    if drums.kit == idx:
+                        syncing[0] = True
+                        b.set_active(True)
+                        syncing[0] = False
+                    return
+                drums.set_kit(idx)
+
+            btn.connect("toggled", on_kit)
+            kit_row.pack_start(btn, False, False, 0)
+            kit_btns[kit_idx] = btn
+        col.pack_start(kit_row, False, False, 0)
+
+        mood_combo = Gtk.ComboBoxText()
+        mood_combo.set_can_focus(False)
+        mood_combo.set_name("drums.mood")
+        mood_combo.get_accessible().set_name("Backing Drums Mood")
+        mood_combo.get_style_context().add_class("chain-select")
+        for slug, label, _desc, *_ in DRUM_MOODS:
+            mood_combo.append(slug, label)
+        mood_combo.append("custom", "Custom")
+        cur_mood = drums.active_mood() or "custom"
+        mood_combo.set_active_id(cur_mood)
+        if cur_mood in DRUM_MOOD_BY_SLUG:
+            mood_combo.set_tooltip_text(DRUM_MOOD_BY_SLUG[cur_mood][2])
+        else:
+            mood_combo.set_tooltip_text("Choose a Studio Merge drum mood (enables Studio Drums)")
+
+        def on_mood(widget):
+            if syncing[0]:
+                return
+            slug = widget.get_active_id()
+            if not slug or slug == "custom":
+                return
+            was_enabled = drums.enabled
+            drums.apply_mood(slug, enable=True)
+            if not was_enabled:
+                self.rebuild()
+
+        mood_combo.connect("changed", on_mood)
+        col.pack_start(mood_combo, False, False, 0)
+
+        status = Gtk.Label(label=drums.status_text(), xalign=0.5)
+        status.set_name("backing.drums.status")
+        status.get_style_context().add_class("knob-cap")
+        status.set_tooltip_text("Exact Hybrid Kick/Snare/Hat triggers loaded for current song")
+        col.pack_start(status, False, False, 0)
+        body.pack_start(col, False, False, 0)
+
+        by_group = {slug: [] for slug, _ in DRUM_GROUPS}
+        for row in DRUM_KNOBS:
+            by_group[row[2]].append(row)
+
+        for g_slug, g_title in DRUM_GROUPS:
+            sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
+            sep.set_margin_top(4)
+            sep.set_margin_bottom(4)
+            body.pack_start(sep, False, False, 2)
+
+            sec = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+            hdr = Gtk.Label(label=g_title, xalign=0.5)
+            hdr.get_style_context().add_class("knob-cap-mini")
+            sec.pack_start(hdr, False, False, 0)
+
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3, valign=Gtk.Align.CENTER)
+            for _, key, _grp, label, *_rest in by_group[g_slug]:
+                cell, _ = self._make_knob(drums.controls[key], label, mini=True)
+                row.pack_start(cell, False, False, 0)
+            sec.pack_start(row, False, False, 0)
+            body.pack_start(sec, False, False, 0)
+
+        def sync_ui():
+            syncing[0] = True
+            try:
+                for idx, b in kit_btns.items():
+                    b.set_active(drums.kit == idx)
+                m_slug = drums.active_mood() or "custom"
+                if mood_combo.get_active_id() != m_slug:
+                    mood_combo.set_active_id(m_slug)
+                if m_slug in DRUM_MOOD_BY_SLUG:
+                    mood_combo.set_tooltip_text(DRUM_MOOD_BY_SLUG[m_slug][2])
+                else:
+                    mood_combo.set_tooltip_text("Custom Studio Merge settings")
+                status.set_text(drums.status_text())
+            finally:
+                syncing[0] = False
+
+        drums.add_listener(sync_ui)
+        body.connect("destroy", lambda *_: drums.remove_listener(sync_ui))
 
     def _populate_chant_body(self, body):
         d = self.desk
@@ -1410,8 +1545,40 @@ class ChannelChain(Gtk.ScrolledWindow):
                 lambda k: (eng.set_active_id(k), self.rebuild()),
             ))
             col.pack_start(eng_btn, False, False, 0)
-            add_knob(lc["retune_ms"], "Retune")
-            if vkey == "autoharmony":
+            charted, measured = d.tuning_extras(i)
+            harmony = charted and vkey == "autoharmony"
+            forced = measured and d.strips[i]["force_tune"]
+
+            def switch(label, name, on, usable, tip, write):
+                btn = Gtk.ToggleButton(label=label)
+                btn.set_can_focus(False)
+                btn.set_name(name)
+                btn.get_style_context().add_class("tune-pill")
+                btn.set_active(on)
+                btn.set_sensitive(usable)
+                btn.set_tooltip_text(tip)
+                btn.connect("toggled", lambda b: write(b.get_active()))
+                col.pack_start(btn, False, False, 0)
+                return btn
+
+            force = switch(
+                "Force to tune", lc["force_tune"].get_name(), forced, measured,
+                "Sing the recorded singer's exact pitch, with every slide and all of the vibrato."
+                if measured else "This song's lead vocal has not been measured.",
+                lc["force_tune"].set_active)
+            force.midi_origin = lc["force_tune"]
+            d.midi_map.register(force)
+            switch(
+                "Harmony", f"chain.mic.{i + 1}.harmony", harmony, charted,
+                "Add this song's written harmonies above the singer."
+                if charted else "This song has no written harmonies for this singer.",
+                lambda on: d.vocal_modes[i].set_active_id("autoharmony" if on else "autotune"))
+            retune = add_knob(lc["retune_ms"], "Retune")
+            if forced and not harmony:
+                # The forced lead is exact. Only harmonies would still glide.
+                retune.get_parent().set_sensitive(False)
+                retune.get_parent().set_opacity(.38)
+            if harmony:
                 hm = d.harmony_mixes[i].dials
                 add_knob(hm["harmony_level_db"], "Harmony", formatter=_format_harmony_db, default=0)
                 add_knob(hm["harmony_pan"], "Pan", formatter=_format_pan, default=0)
@@ -1435,6 +1602,10 @@ class ChannelChain(Gtk.ScrolledWindow):
 
         elif vkey == "tal":
             self._populate_tal_body(body, vocoder, tal)
+
+        elif vkey == "talkbox":
+            for key, label, *_ in TALK_BOX_DIALS:
+                add_knob(d.mic_effects[i].dials[key], label)
 
         elif vkey.startswith("plugin:"):
             self._populate_plugin_body(body, d.plugin_panels[i])
@@ -1527,6 +1698,37 @@ class ChannelChain(Gtk.ScrolledWindow):
 
         else:
             add_knob(vocoder.width, "Width")
+
+    def _add_reverb_preset(self, body):
+        """Pick a room. It turns the three dials beside it, and "Custom" means they have been turned since."""
+        amount = self.desk.lane_controls[self.lane]["reverb"]
+        dials = self.desk.mic_effects[self.lane].dials
+        time, low_cut = dials["reverb_time"], dials["reverb_low_cut"]
+        button = Gtk.Button()
+        button.set_name(f"chain.mic.{self.lane + 1}.reverb_preset")
+        button.set_tooltip_text("The room this mic is in. Stronger robot is the haze on the s sounds of the robot that opens the record.")
+        button.get_style_context().add_class("mini-btn")
+
+        def chosen():
+            return reverb_preset(time.get_value(), low_cut.get_value()) or "Custom"
+
+        def choose(name):
+            values = REVERB_PRESETS[name]
+            time.set_value(values["reverb_time"])
+            low_cut.set_value(values["reverb_low_cut"])
+            amount.set_value(values["reverb"])
+
+        def show(*_):
+            button.set_label(f"{chosen()} ▾")
+
+        turned = [(dial, dial.connect("value-changed", show)) for dial in (time, low_cut)]
+        button.connect("destroy", lambda _: [dial.disconnect(handler) for dial, handler in turned])
+        button.connect("clicked", lambda b: _popover_menu(b, [[(name, name, "") for name in REVERB_PRESETS]], chosen(), choose))
+        show()
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        col.get_style_context().add_class("dev-opts")
+        col.pack_start(button, False, False, 0)
+        body.pack_start(col, False, False, 0)
 
     def sync_level(self):
         if self.auto_level is None:
@@ -1651,13 +1853,12 @@ class ChannelChain(Gtk.ScrolledWindow):
             pick.set_name(f"chain.mic.{self.lane + 1}.voice_picker")
             pick.get_style_context().add_class("dev-pick")
             def open_plugins(b):
-                _popover_menu(
-                    b, _plugin_menu_groups(self.desk), vkey,
-                    lambda chosen: (
-                        _select_voice_plugin(self.desk, self.lane, chosen, last_character=self._last_character),
-                        self.rebuild(),
-                    ),
-                )
+                current = "autotune" if vkey == "autoharmony" else vkey
+                def choose(chosen):
+                    if chosen != "autotune" or current != "autotune":  # Keep its harmonies.
+                        _select_voice_plugin(self.desk, self.lane, chosen, last_character=self._last_character)
+                    self.rebuild()
+                _popover_menu(b, _plugin_menu_groups(self.desk), current, choose)
             pick.connect("clicked", open_plugins)
             head.pack_start(pick, False, False, 0)
             head.pack_start(Gtk.Box(), True, True, 0)
@@ -1716,6 +1917,15 @@ class ChannelChain(Gtk.ScrolledWindow):
             rst.set_tooltip_text("Reset to calibrated defaults")
             rst.get_style_context().add_class("dev-icon-btn")
             rst.connect("clicked", lambda _, k=kind: (self.desk.reset_mic_dynamics(self.lane, k), self.rebuild()))
+            head.pack_end(rst, False, False, 0)
+        elif kind == "drums" and hasattr(self.desk, "drums"):
+            rst = Gtk.Button(label="↺")
+            rst.set_can_focus(False)
+            rst.set_name(f"chain.{prefix}.drums.reset")
+            rst.get_accessible().set_name("Reset Studio Drums")
+            rst.set_tooltip_text("Reset Studio Drums to calibrated defaults")
+            rst.get_style_context().add_class("dev-icon-btn")
+            rst.connect("clicked", lambda _: (self.desk.drums.reset(), self.rebuild()))
             head.pack_end(rst, False, False, 0)
         elif kind == "voice" and vkey == "tal":
             rst = Gtk.Button(label="↺")
@@ -1857,7 +2067,7 @@ class ChannelChain(Gtk.ScrolledWindow):
         add_btn.set_tooltip_text("Add device")
         add_btn.get_style_context().add_class("chain-add")
         pool = (
-            [("filter", "Filter", ""), ("eq3", "EQ Three", ""), ("ceiling", "Ceiling", "")]
+            [("filter", "Filter", ""), ("eq3", "EQ Three", ""), ("drums", "Studio Drums", ""), ("ceiling", "Ceiling", "")]
             if self.lane is None else
             [("gate", "Gate", ""), ("comp", "Comp", ""), ("pulse", "Pulse", ""),
              ("delay", "Delay", ""), ("reverb", "Reverb", ""), ("limiter", "Limiter", ""),
@@ -1871,7 +2081,7 @@ class ChannelChain(Gtk.ScrolledWindow):
 
 
 class AudioChainsView(Gtk.Box):
-    """Five equal-height horizontal device chains (Backing + 4 Mics)."""
+    """Equal rows: a device chain each for Backing and the four mics, and the singers' screen."""
 
     def __init__(self, desk):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=1, homogeneous=True)
@@ -1882,6 +2092,13 @@ class AudioChainsView(Gtk.Box):
         self.chains = [self.backing_chain, *self.mic_chains]
         for chain in self.chains:
             self.pack_start(chain, True, True, 0)
+        # The sound is above and the picture is here: what it looks like, and what the crowd shouts over it.
+        picture = Gtk.Box(spacing=6)
+        picture.get_style_context().add_class("chain-strip")
+        self.main_screen, self.crowd_chain = MainScreen(desk), CrowdChain(desk)
+        picture.pack_start(self.main_screen, False, False, 0)
+        picture.pack_start(self.crowd_chain, False, False, 0)
+        self.pack_start(picture, True, True, 0)
 
     def refresh(self):
         for chain in self.chains:

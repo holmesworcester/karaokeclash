@@ -20,7 +20,8 @@ from lyric_censor import match_token
 from oke_sounds import normalized
 import song_builder_audio as audio
 from recording_timing import phase_at, timing_stamp, unsafe
-from oke_recordings import playlist_edition, prepare, prepare_turns
+from oke_recordings import apply_lyric_edition, playlist_edition, prepare, prepare_turns
+import crowd
 import oke_fit
 from song_builder_playlist import FinishedRecordings, PREFIX
 from song_builder import validate
@@ -252,6 +253,7 @@ def strip_metadata(text):
 def parse(text, *, directory=None):
     charts, loops, levels, lead = {}, [], {}, None
     current = None
+    screen = {}  # Written once for the whole song, above the parts.
     lines = [line.rstrip() for line in text.splitlines()]
     extract_metadata(lines, consume=True)
     sounds = oke_sounds.definitions(lines, directory)
@@ -303,6 +305,15 @@ def parse(text, *, directory=None):
                 if names != ["full"]:
                     levels["leadParts"] = names
                 current = levels
+            elif m := re.fullmatch(r"(theme|panes|callouts|pointer|fx|hits) = (.+)", line):
+                if m[1] in screen:
+                    raise ValueError(error + f"Choose one {m[1]} for the song")
+                screen[m[1]] = oke_sounds.read_value(m[1], m[2], number)
+                continue
+            elif line.startswith("crowd "):
+                current = crowd.parse(line, number)
+                levels.setdefault("crowd", []).append(current)
+                continue
             elif m := re.fullmatch(rf'([BCD]) sings {PARTS}|([BCD](?: \+ [BCD])+) sing {PARTS}', line):
                 recording, names = named_parts(m[2] or m[4])
                 mic, *partners = ("ABCD".index(c) for c in (m[1] or m[3]).split(" + "))
@@ -339,6 +350,19 @@ def parse(text, *, directory=None):
                     raise ValueError(error + "Choose one repeat range for the backing")
                 levels["repeat"] = [int(m[1])-1, int(m[2])] if m[1] else "full"
                 continue
+            if line == "hold" or line.startswith("hold "):
+                m = re.fullmatch(r'hold (?:bars ([1-9]\d*)\.\.([1-9]\d*)|bar ([1-9]\d*))(?: "([^"]+)")?', line)
+                if not m or (m[4] is not None and not m[4].strip()):
+                    raise ValueError(error + 'Expected hold bars A..B (with optional "label"), e.g. hold bars 1..4')
+                first_bar = int(m[1] or m[3])
+                last_bar = int(m[2] or m[3])
+                if first_bar > last_bar:
+                    raise ValueError(error + "Hold start bar must not exceed end bar")
+                entry = dict(startBar=first_bar - 1, endBar=last_bar)
+                if m[4] is not None:
+                    entry["label"] = m[4].strip()
+                levels.setdefault("holds", []).append(entry)
+                continue
             if line in ("meter = 4/4", "meter = recorded"):
                 if "meter" in levels:
                     raise ValueError(error + "Choose one meter")
@@ -373,6 +397,8 @@ def parse(text, *, directory=None):
             if not m or m[1] in levels:
                 raise ValueError(error + "Expected one level per stem, e.g. drums -6 dB")
             levels[m[1]] = float(m[2])
+        elif raw.startswith("  ") and isinstance(current, dict) and "beats" in current:
+            current["during"] = [*current.get("during", ()), *crowd.ranges(line, number)]
         elif raw.startswith("  ") and isinstance(current, dict):
             if m := re.fullmatch(r"split = (unison|lines)", line):
                 if "partners" not in current or "split" in current:
@@ -468,6 +494,7 @@ def parse(text, *, directory=None):
         raise ValueError("Unused chant choice")
     if not lead or any(not p.carriers for p in loops):
         raise ValueError("Expected A leads <title>.full and a carrier for each loop")
+    everyone(screen, loops, levels)
     for p in loops:
         if p.joined and not p.place:
             raise ValueError("Say where joined quotes go, such as place = \"yuuu crank dat soul-ja boy\"")
@@ -478,9 +505,37 @@ def parse(text, *, directory=None):
             raise ValueError("place puts each word on an attack. Leave out fit, shift, warp, articulation and align")
     if "bass" in levels and ("full" in levels or "backing" in levels):
         raise ValueError("Choose the isolated bass or the original accompaniment, which already includes bass")
+    if "holds" in levels:
+        if "repeat" in levels:
+            raise ValueError("Cannot combine repeat forever with hold bars")
+        levels["holds"].sort(key=lambda h: (h["startBar"], h["endBar"]))
+        for prior, current_hold in pairwise(levels["holds"]):
+            if prior["endBar"] > current_hold["startBar"]:
+                raise ValueError("Holding patterns must not overlap")
     if any(p.fit_off and (p.fit_period or p.period is None or p.fit is not None) for p in loops):
         raise ValueError("fit off requires a loop without fit_period or fit percentage")
     return lead, charts, loops, levels
+
+
+def everyone(screen, loops, levels):
+    """Give settings from the top of the file to each mic. A part's own line wins."""
+    def start(settings, mics, values):
+        if not settings or settings[0]["cue"] != "start":
+            settings.insert(0, dict(cue="start", line=0, targets={}))
+        for mic in mics:
+            targets = settings[0]["targets"]
+            targets[str(mic)] = {**values, **targets.get(str(mic), {})}
+
+    if not screen:
+        return
+    own = {**screen.get("fx", {}), **screen.get("hits", {})}
+    start(levels.setdefault("micSettings", []), [0], {**screen.get("theme", {}), **screen.get("panes", {}), **screen.get("callouts", {}), **screen.get("pointer", {}), **own})
+    if own:
+        for singer in levels.get("singers", ()):
+            start(singer.setdefault("micSettings", []), song_parts.team(singer), own)
+        for loop in loops:
+            loop.mic_settings = list(loop.mic_settings)
+            start(loop.mic_settings, [loop.mic] + ([loop.partner] if loop.partner else []), own)
 
 
 def fill_bars(source, take):
@@ -844,6 +899,9 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
                 song = finished.load(label, arrangement)
                 if "guide" not in song["_stems"]:
                     raise ValueError(f"{label} needs a recorded vocal guide")
+                donor_editions = (finished.folder(label) / "editions" if finished.disk
+                                  else (editions or database_path().parent / "editions"))
+                apply_lyric_edition(song, donor_editions)
                 sources[label] = song
             return sources[label]
         ids = {label} if label in identifiers else set(entries[normalized(label)])
@@ -886,6 +944,11 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
         if (not 0 <= first < end < len(lead["bars"]) or lead["bars"][first] < 0
                 or lead["bars"][end] > lead["seconds"]):
             raise ValueError("Choose complete recorded bars for repeat")
+    for hold in levels.get("holds", ()):
+        first, end = hold["startBar"], hold["endBar"]
+        if (not 0 <= first < end < len(lead["bars"]) or lead["bars"][first] < 0
+                or lead["bars"][end] > lead["seconds"]):
+            raise ValueError("Choose complete recorded bars for hold")
     for role, chart in charts.items():
         if not normalized(chart).startswith(normalized(lead["title"])):
             raise ValueError(f"Use a chart for {lead['title']}")
@@ -1063,6 +1126,8 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
     score = audio.compile_draft(lead, sources, draft)
     if cues := oke_sounds.timeline(lead, draft, score, blocks):
         draft["micCues"] = cues
+        if not lead.get("leadPitch") and any(c.get("values", {}).get("tone.tune.follow") for c in cues):
+            raise ValueError(f"tune.follow needs the measured pitch of {lead['title']}. Run linux-four/lead_pitch.py on it")
     for part in parts:
         if not any(e["mic"] == part["mic"] and lead["bars"][part["startBar"]] <= e["start"]
                    < lead["bars"][part["endBar"]] for e in score["events"]):

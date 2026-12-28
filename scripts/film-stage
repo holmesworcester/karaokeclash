@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Film the game stage as it plays an .oke through the real desk, without a screen or sound card.
+set -euo pipefail
+repo=$(dirname "$(dirname "$(realpath "$0")")")
+if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+config=${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime
+if [[ -z ${KARAOKE_RUNTIME:-} && -f $config ]]; then IFS= read -r KARAOKE_RUNTIME < "$config"; fi
+if [[ ! -f "${KARAOKE_RUNTIME:-}/linux-four/audio.py" ]]; then
+    echo 'Set KARAOKE_RUNTIME to an extracted Linux runtime.' >&2
+    exit 1
+fi
+export KARAOKE_RUNTIME
+"$repo/scripts/install-godot"
+"$repo/scripts/install-tal-vst3"
+"$repo/scripts/install-chorale-vst3"
+KARAOKE_DESK_ENGINE=$("$repo/scripts/build-engine.sh" "$KARAOKE_RUNTIME/build/linux-four")
+export KARAOKE_DESK_ENGINE PYTHONPATH="$repo/linux-four:$KARAOKE_RUNTIME/linux-four"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}" PYTHONDONTWRITEBYTECODE=1
+exec nice -n 10 xvfb-run -a -s "-screen 0 1920x1080x24" /usr/bin/python3 -Wignore::DeprecationWarning "$repo/linux-four/stage_film.py" "$@"

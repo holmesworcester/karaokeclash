@@ -1,0 +1,62 @@
+status = review
+tags = continuous-mix, act-2, fork, club, arp
+
+// Act II · Arp Fork B (Modern Club Pivot): Rakata (Arca) — HBFS Club Pivot
+// 93.8 BPM · F minor · Cooler, newer neoperreo/club shift that steps tempo down into
+// Stronger (103.5 BPM) while locking singers into the Harder Better Faster Stronger chant.
+//
+// Who sings what:
+//   Blue   A   Lead vocal with atmospheric club hall & punchy presence.
+//   Red    B   Harder Better Faster Stronger (or Milkshake) on the piercing synth lead.
+//   Gold   C   Window/Wall duet on synth bass + electric guitar through the core groove.
+//   Green  D   Window/Wall response.
+
+list ClubChants
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+
+? Chant = ClubChants
+
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  hold_notes = off
+  vocoder.glide = 0 ms
+  strike = +4 dB over 120 ms
+  elide = 42%
+  gate = -25 dB
+  tal.release = 10%
+  tal.chorus = 62%
+  tal.ess = 52%
+  tal.eq[8] = +0.52
+  tal.eq[9] = +0.66
+  compressor.threshold = -16 dB
+  limiter = -11 dB
+  volume = -2 dB
+  reverb = 20%
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric guitar" + "synth bass"
+  during = bars 8..57
+  align "window" + "wall" every 2 beats
+  elide = 75%
+  C.pan = -34%
+  D.pan = 34%
+  reverb = 26%
+  wet = 100%
+
+A leads playlist-arca-rakata--d5f2d7fb5cec11.full
+  meter = 4/4
+  drums = -7.5 dB
+  guide = +2 dB
+  voice = autotune
+  retune = 25ms
+  reverb = 24%
+  reverb.time = 2.4s
+  delay = on
+  delay.time = 1/8
+  delay.feedback = 24%
+  delay.mix = 16%
+  delay.tone = 2.4kHz

@@ -13,6 +13,7 @@ public:
     std::atomic<float> highpass{0}, lowpass{0}, echoHighpass{0}, echoLowpass{0};
     std::atomic<bool> pingpong{false};
     std::atomic<unsigned> notes{0}; // Pitch classes, bit 0 is C.
+    std::atomic<bool> follow{false}; // Tune to the recorded singer, not to notes.
 
     bool shapesEcho() const {
         return pingpong.load() || echoHighpass.load() > 0 || echoLowpass.load() > 0;

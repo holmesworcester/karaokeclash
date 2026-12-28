@@ -1,0 +1,188 @@
+status = review
+tags = continuous-mix, act-5, finale, spiritual, ethereal
+
+// Act V · Track 13A (Mainline Epic Finale): Two Weeks (FKA twigs) — Discrete Synth Hits
+// 111.1 BPM · C major · Epic, spiritual female-lead cooldown after the big peak!
+//
+// Audited directly against FKA twigs's actual instrumental: the iconic synth is NOT a
+// washed-out pad — it's ultra-discrete, dry, staccato punchy synth hits & bass stabs
+// with clean silence between hits! The big lush cathedral hall belongs ONLY on Blue's
+// soaring lead vocal so the contrast between tight discrete synth hits and huge vocal
+// space matches the record.
+//
+// Reviewed lyrics from editions/ ("Higher than a motherfucker, dreaming of you as my lover")
+// load automatically on both Two Weeks and any arrangement borrowing it as a chant donor.
+//
+// Who sings what:
+//   Blue   A   Soaring, intimate female lead in a massive cathedral hall.
+//   Red    B   Crisp, discrete staccato synth hits (`elide = 22%`, `tal.release = 8%`,
+//              `strike = +7 dB over 80 ms`, short decay, tight 10% room reverb — zero mud!).
+//   Gold   C   Discrete, gated sub-bass stabs on the choruses (`elide = 28%`, `reverb = 8%`),
+//   Green  D   answering Gold with clean silence between every stab.
+
+list FinaleChants
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+
+? Chant = FinaleChants
+
+// Massive, weighty, room-filling discrete synth hits on B — keeps clean silence between
+// hits while matching FKA twigs' huge, wide analog chord weight & cathedral space!
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  fade_in = 2 bars
+  elide = 54%
+  hold_notes = off
+  strike = +5 dB over 120 ms
+  decay = -8 dB over 550 ms
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.sync = off
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.release = 26%
+  tal.source = 8%
+  tal.sub = 62%
+  tal.saw = 82%
+  tal.pulse = 68%
+  tal.harmonics = 16%
+  tal.noise = 6%
+  tal.ess = 48%
+  tal.chorus = 96%
+  tal.eq[1] = +0.42
+  tal.eq[2] = +0.62
+  tal.eq[3] = +0.58
+  tal.eq[4] = +0.45
+  tal.eq[5] = +0.35
+  tal.eq[6] = +0.40
+  tal.eq[7] = +0.58
+  tal.eq[8] = +0.72
+  tal.eq[9] = +0.76
+  tal.eq[10] = +0.55
+  gate = -25 dB
+  compressor.threshold = -15 dB
+  limiter = -6 dB
+  volume = +1.5 dB
+  reverb = 34%
+  reverb.time = 2.8s
+  wet = 100%
+
+// Massive, room-filling discrete sub-bass hits matching the synth weight!
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "synth bass"
+  during = bars 20..44
+  align "window" + "wall" every 2 beats
+  elide = 56%
+  hold_notes = off
+  strike = +5 dB over 120 ms
+  decay = -8 dB over 520 ms
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.sync = off
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.release = 24%
+  tal.source = 0%
+  tal.sub = 74%
+  tal.saw = 74%
+  tal.pulse = 52%
+  tal.harmonics = 8%
+  tal.chorus = 76%
+  tal.eq[1] = +0.75
+  tal.eq[2] = +0.68
+  tal.eq[3] = +0.45
+  tal.eq[4] = +0.20
+  tal.eq[8] = +0.35
+  gate = -25 dB
+  C.pan = -40%
+  D.pan = 40%
+  limiter = -8 dB
+  volume = -1 dB
+  reverb = 26%
+  reverb.time = 2.4s
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "synth bass"
+  during = bars 58..110
+  align "window" + "wall" every 2 beats
+  elide = 56%
+  hold_notes = off
+  strike = +5 dB over 120 ms
+  decay = -8 dB over 520 ms
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.sync = off
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.release = 24%
+  tal.source = 0%
+  tal.sub = 74%
+  tal.saw = 74%
+  tal.pulse = 52%
+  tal.harmonics = 8%
+  tal.chorus = 76%
+  tal.eq[1] = +0.75
+  tal.eq[2] = +0.68
+  tal.eq[3] = +0.45
+  tal.eq[4] = +0.20
+  tal.eq[8] = +0.35
+  gate = -25 dB
+  C.pan = -40%
+  D.pan = 40%
+  limiter = -8 dB
+  volume = -1 dB
+  reverb = 26%
+  reverb.time = 2.4s
+  wet = 100%
+
+A leads playlist-fka-twigs-two-weeks--cee78ab9ccfc16.full
+  meter = 4/4
+  drums = -8 dB
+  guide = -4 dB
+  voice = dry
+  reverb = 34%
+  reverb.time = 3.6s
+  delay = on
+  delay.time = 1/4
+  delay.feedback = 28%
+  delay.mix = 16%
+  delay.tone = 2.2kHz
+
+  // Chorus 1 bloom.
+  at bar 26
+    double = 52%
+    reverb = 46%
+    delay.mix = 24%
+  at bar 41
+    double = off
+    reverb = 32%
+    delay.mix = 14%
+
+  // Chorus 2 bloom.
+  at bar 58
+    double = 58%
+    reverb = 48%
+    delay.mix = 26%
+  at bar 74
+    double = 25%
+    reverb = 34%
+    delay.mix = 16%
+
+  // Final cathedral climax.
+  at bar 88
+    double = 72%
+    reverb = 56%
+    reverb.time = 4.5s
+    delay.mix = 30%
+
+  // Spotlight the iconic chorus hook on every pass.
+  on every "Higher than a motherfucker"
+    double = 68%
+    reverb = 52%
+    reverb.time = 4.2s

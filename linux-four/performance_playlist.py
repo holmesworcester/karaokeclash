@@ -11,6 +11,7 @@ class PerformancePlaylist:
         self.desk = desk
         self.state = desk.session.setdefault("playlist", {"entries": [], "current": None})
         self.ended = False
+        self.queued_advance = None  # (target_id, trigger_bar) for quantized barline advance
         self.controls = {}
         self.on_change = None
 
@@ -44,6 +45,63 @@ class PerformancePlaylist:
     def current(self):
         i = self.index(self.state["current"])
         return self.entries[i] if i is not None else None
+
+    @property
+    def next_item(self):
+        i = self.index(self.state["current"])
+        if i is None or i + 1 >= len(self.entries):
+            return None
+        return self.entries[i + 1]
+
+    @property
+    def auto_advance(self):
+        return bool(self.state.get("autoAdvance", False))
+
+    @auto_advance.setter
+    def auto_advance(self, enabled):
+        self.state["autoAdvance"] = bool(enabled)
+        self.desk.save()
+        if enabled:
+            self.prestage_next()
+        self._notify()
+
+    def prestage_next(self):
+        """Warm the next queued built version in the background so transitions never stall."""
+        nxt = self.next_item
+        if nxt and nxt.get("version") and hasattr(self.desk, "prestage_version"):
+            self.desk.prestage_version(nxt["version"])
+
+    def advance_quantized(self):
+        """Arm a downbeat-aligned advance to the next playlist entry (or jump immediately if paused)."""
+        nxt = self.next_item
+        if not nxt:
+            return False
+        d = self.desk
+        self.prestage_next()
+        playing = bool(d.ready and d.audio.call("playing"))
+        if not playing or not getattr(d, "master_clock", None):
+            self.queued_advance = None
+            self.activate(nxt["id"], playing)
+            return True
+        next_bar = int(d.conductor_bar()) + 1
+        self.queued_advance = (nxt["id"], float(next_bar))
+        d.info = f"Next at bar {next_bar} · {nxt['label']}"
+        return True
+
+    def check_queued_advance(self):
+        """Fire a quantized barline advance as soon as the conductor reaches its target downbeat."""
+        if not self.queued_advance:
+            return False
+        target_id, trigger_bar = self.queued_advance
+        d = self.desk
+        if not d.ready or not getattr(d, "master_clock", None) or not d.audio.call("playing"):
+            return False
+        if d.conductor_bar() + 1e-4 >= trigger_bar:
+            self.queued_advance = None
+            if self.index(target_id) is not None:
+                self.activate(target_id, True)
+                return True
+        return False
 
     def enqueue(self, key, position=None, *, version=None, piece=None, title=None,
                 text=None, source_title=None, bpm=None):
@@ -159,8 +217,10 @@ class PerformancePlaylist:
             return
         item = self.entries[i]
         self.ended = False
+        self.queued_advance = None
         self.state["current"] = ident
         self.desk.load_playlist_item(item, play)
+        self.prestage_next()
         self.desk.save()
         self._notify()
 
@@ -201,3 +261,5 @@ class PerformancePlaylist:
                 and not d.loading and not d.pending and not d.audio.call("playing")
                 and round(d.elapsed() * 48000) >= round(d.duration * 48000)):
             self.ended = True
+            if self.auto_advance and self.next_item is not None:
+                self.activate(self.next_item["id"], True)

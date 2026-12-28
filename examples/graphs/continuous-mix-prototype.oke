@@ -1,0 +1,520 @@
+status = draft
+tags = continuous-mix, branching, prototype, party
+
+// Branching continuous-mix prototype modeled on Holmes's draft playlist.
+// Every referenced `.oke` arrangement and `song` recording resolves directly
+// against the real Karaoke library (`/mnt/storage/holmes-karaoke/Karaoke`).
+//
+// Singer design profile (20s/30s/early 40s music lover):
+//   - Loose, forgiving canonical opening with holding-pattern warm-up bars
+//   - Chants (`milkshake`, `hbfs`, `get-low`, `get-busy`) learned via repetition
+//   - Mid-set forks remerging cleanly at shared musical landmarks (`expect` contracts)
+//   - Tight, sharp late-set cuts & splices once the room is dialed in
+
+mix "Continuous Mix Prototype — Branching Set"
+  start = sweet_dreams
+  description = "Real-library branching karaoke set: loose canonical opener, multi-branch arp engine, hip-hop pocket fork, We Found Love/Gotye splice, and 4 epic closers."
+
+// Multi-file arrangement imports (also works inline via `use "..."`)
+import SweetDreamsArr from "Sweet Dreams — Arp · Full hook.oke"
+import BlueMondayArr from "Blue Monday — Arp · Chant.oke"
+import KylieArr from "Can't Get You Out of My Head (Extended Mix) — Arp · Chant.oke"
+import StrongerDuoArr from "Stronger — Harder Better duo.oke"
+
+// ===========================================================================
+// ACT 1 — LOOSE CANONICAL OPENING & CHANT WARMUP
+// ===========================================================================
+
+node sweet_dreams "Sweet Dreams (Arp · Full hook)"
+  use SweetDreamsArr
+  role = opener
+  difficulty = canonical
+  hold = bars 1..16
+  teaches = technologic, get-low
+  stage = title-card
+  notes = "Loose 16-bar arp vamp lets Blue settle in and introduces Technologic + Get Low call-and-response."
+
+  -> milkshake "Warmup bridge: Milkshake"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      carry = technologic
+      notes = "Forgiving early ease from 126 -> 113 BPM; introduces the Milkshake chant everyone knows by heart."
+
+node milkshake "Milkshake (Chant Warmup)"
+  song = "milkshake-e60cc3"
+  cast = A
+  role = opener
+  difficulty = canonical
+  hold = bars 1..8
+  chants = milkshake
+  teaches = milkshake
+  stage = title-card
+  notes = "Canonical hook everyone can shout; establishes the Milkshake motif carried through the arp engine."
+
+  // Fork 1: Bright English canonical singalong vs Cyrillic Russian wildcard
+  * -> atc "Go bright (English): Around the World"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      carry = milkshake
+      when = vibe:canonical
+      notes = "Loose ease back to 126 BPM; word-level English la-la-la hook anyone can nail."
+
+  -> pesenka "Wildcard (Russian Cyrillic): Pesenka"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      carry = milkshake
+      when = vibe:wildcard
+      notes = "Same 126 BPM C-major/A-minor melody as ATC; whole-line Cyrillic lyrics — arm only when singers want the Russian flex!"
+
+node atc "Around the World (La La La)"
+  song = "around-the-world-9fed42"
+  cast = A
+  role = opener
+  difficulty = canonical
+  hold = bars 1..8
+  stage = title-card
+  notes = "Instant crowd buy-in; bright C major (8B) sets up a 1-step Camelot pivot into Blue Monday (7A)."
+
+  -> blue_monday "Lock into the groove: Blue Monday"
+      feel = ramp
+      over = 8 bars
+      hold = 4 bars
+      carry = milkshake
+      notes = "126 -> 130.4 BPM (+3.5%) and 8B -> 7A (1 Camelot step); 4-bar hold lets B/C/D pick up mics cleanly."
+
+node pesenka "Pesenka (Руки Вверх!)"
+  song = "pesenka-9d101c"
+  cast = A
+  role = opener
+  difficulty = challenging
+  hold = bars 1..8
+  stage = title-card, cyrillic-font-check
+  notes = "126 BPM C major / A minor; identical BPM & Camelot exit to ATC so it remerges seamlessly into Blue Monday."
+
+  -> blue_monday "Remerge from Cyrillic wildcard: Blue Monday"
+      feel = ramp
+      over = 8 bars
+      hold = 4 bars
+      carry = milkshake
+      notes = "126 -> 130.4 BPM (+3.5%) and 8B -> 7A; identical harmonic/tempo seam to ATC."
+
+// ===========================================================================
+// ACT 2 — GROOVE ENGINE & MID-SET ARP FORK (5 BRANCHES -> STRONGER)
+// ===========================================================================
+
+node blue_monday "Blue Monday (Arp · Chant)"
+  use BlueMondayArr
+  role = groove
+  difficulty = canonical
+  hold = bars 1..16
+  teaches = hbfs, milkshake, get-low
+  stage = title-card
+  notes = "Sparse 24 WPM lead gives singers a huge 7-minute groove playground to internalize Harder Better + Milkshake."
+  expect
+    max_bpm_ratio = 1.08
+    max_camelot = 2
+    require_warmed = milkshake
+
+  -> kylie "Glide into extended hypnosis: Can't Get You Out of My Head"
+      feel = ramp
+      over = 8 bars
+      carry = hbfs, milkshake, get-low
+      notes = "130.4 -> 125.0 BPM (-4.1%), D minor (7A) -> A minor (8A): 1 Camelot step, pure butter."
+
+node kylie "Can't Get You Out of My Head (Extended)"
+  use KylieArr
+  role = groove
+  difficulty = canonical
+  hold = bars 1..8
+  teaches = hbfs, milkshake, get-low
+  stage = title-card
+  notes = "La-la-la chorus locks in the whole room while cementing hbfs + milkshake + get-low on autopilot."
+
+  // Fork 2: 5 distinct mid-set arp branches — all remerge at Stronger!
+  * -> just_dance "Keep dance energy: Just Dance"
+      feel = ramp
+      over = 8 bars
+      carry = milkshake
+      key_shift = dramatic
+      when = vibe:hyped
+      notes = "125 -> 120 BPM (-4.0%), bright major lift into 2-mic versus split (AB)."
+
+  -> bodak_yellow "Pivot to rap swagger: Bodak Yellow"
+      feel = cut
+      hold = 4 bars
+      carry = hbfs, milkshake
+      when = vibe:dialed-in
+      notes = "Exact 125 -> 125 BPM lock and A minor (8A) -> E minor (9A) adjacent fifth! 4-bar hold tees up Cardi's flow."
+
+  -> rakata "Left-turn club heat: Rakata"
+      feel = ramp
+      over = 8 bars
+      hold = 4 bars
+      carry = hbfs
+      key_shift = dramatic
+      when = vibe:adventurous
+      notes = "Slows into hypnotic 93.7 BPM reggaeton pocket with hbfs carried across the ramp."
+
+  -> nine_to_five "Playful curveball: 9 to 5"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      carry = milkshake
+      key_shift = dramatic
+      when = vibe:playful
+      notes = "Loose crowd-pleaser pivot to 107.1 BPM Gb major (2B) — sets up an exact relative-minor lock into Stronger (2A)!"
+
+  -> summertime "Festival swell: Summertime Sadness"
+      feel = ramp
+      over = 4 bars
+      carry = hbfs, get-low
+      key_shift = dramatic
+      when = vibe:euphoric
+      notes = "Exact 125 -> 125 BPM festival EDM lock; keeps all 4 mics (ABCD) singing."
+
+node just_dance "Just Dance (Arp · Chant)"
+  use "Just Dance — Arp · Chant.oke"
+  role = groove
+  difficulty = canonical
+  notes = "2-mic versus split (AB); everybody knows the chorus."
+
+  -> stronger "Remerge into peak: Stronger"
+      feel = ramp
+      over = 8 bars
+      carry = milkshake
+      notes = "120 -> 103.4 BPM (-13.8%) over 8 bars; 12B -> 2A (2 Camelot steps)."
+
+node bodak_yellow "Bodak Yellow (Arp · Chant)"
+  use "Bodak Yellow — Arp · Chant.oke"
+  role = peak
+  difficulty = challenging
+  hold = 4 bars
+  notes = "Fast 184 WPM rap; warmed hbfs/milkshake plus 4-bar intro hold keep singers locked."
+
+  -> stronger "Remerge from rap swagger: Stronger"
+      feel = ramp
+      over = 8 bars
+      hold = 4 bars
+      carry = hbfs
+      key_shift = dramatic
+      notes = "125 -> 103.4 BPM (-17.3%) ramp with 4-bar hold into Kanye's opening robots."
+
+node rakata "Rakata (Arp · Chant)"
+  use "Rakata — Arp · Chant.oke"
+  role = groove
+  difficulty = accessible
+  notes = "Compact 2:31 club detour at 93.7 BPM; steady 82 WPM vocal."
+
+  -> stronger "Remerge from club heat: Stronger"
+      feel = ramp
+      over = 8 bars
+      carry = hbfs
+      notes = "93.7 -> 103.4 BPM (+10.3%), F minor (4A) -> Eb minor (2A) smooth +2 lift."
+
+node nine_to_five "9 to 5 (Arp · Chant)"
+  use "9 to 5 — Arp · Chant.oke"
+  role = groove
+  difficulty = canonical
+  notes = "Beloved singalong curveball; Gb major (2B) is the exact relative major of Stronger's Eb minor (2A)!"
+
+  -> stronger "Relative-minor lock into peak: Stronger"
+      feel = cut
+      carry = milkshake
+      notes = "107.1 -> 103.4 BPM (-3.5%) AND Gb major (2B) -> Eb minor (2A) exact 0-step relative-key lock!"
+
+node summertime "Summertime Sadness Remix (Arp · Chant)"
+  use "Summertime Sadness (Cedric Gervais Remix) — Arp · Chant.oke"
+  role = peak
+  difficulty = canonical
+  notes = "4-mic quad anthemic singalong; 87 WPM lets voices soar."
+
+  -> stronger "Remerge from festival swell: Stronger"
+      feel = ramp
+      over = 8 bars
+      carry = hbfs, get-low
+      notes = "125 -> 103.4 BPM (-17.3%) over 8 bars; Db minor (12A) -> Eb minor (2A) clean 2-step move."
+
+// ===========================================================================
+// ACT 3 — PEAK REMERGE & HIP-HOP POCKET FORK (-> BITTER SWEET SYMPHONY)
+// ===========================================================================
+
+node stronger "Stronger (Harder Better duo)"
+  use StrongerDuoArr
+  role = peak
+  difficulty = challenging
+  hold = bars 1..8
+  chants = hbfs, get-low
+  teaches = hbfs, get-low
+  notes = "Showpiece 4-mic peak; every incoming branch has already warmed up hbfs/milkshake."
+  expect
+    max_bpm_ratio = 1.25
+    max_camelot = 3
+    allow_dramatic_key = true
+    require_warmed = hbfs | milkshake
+    cast_min = 2
+
+  // Fork 3: 4-mic Daft Punk/Nicki mashup vs laid-back Country Grammar step-down
+  * -> doin_it_beez "Keep 4-mic robot momentum: Doin' It Right x Beez"
+      feel = ramp
+      over = 8 bars
+      carry = hbfs
+      when = vibe:dialed-in
+      notes = "103.4 -> 89.0 BPM (-13.9%) AND Eb minor (2A) -> Gb major (2B) exact relative-major lock!"
+
+  -> country_grammar "Step down for crowd hook: Country Grammar"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      when = vibe:singalong
+      notes = "Loose step-down 103.4 -> 81.4 BPM into Nelly's ultra-chantable hook."
+
+node doin_it_beez "Doin' It Right x Beez In The Trap"
+  use "Doin' It Right x Beez In The Trap — Two robots, Panda, Nicki.oke"
+  role = peak
+  difficulty = challenging
+  hold = bars 1..8
+  chants = beez, hbfs
+  notes = "Two robots + Panda Bear + Nicki; 8-bar robot intro lets everyone grab their part."
+
+  -> bitter_sweet "Remerge into anthem: Bitter Sweet Symphony"
+      feel = ramp
+      over = 8 bars
+      key_shift = dramatic
+      notes = "89.0 -> 85.7 BPM (-3.7%): virtually identical tempo straight into the iconic string riff!"
+
+node country_grammar "Country Grammar (Hot Shit)"
+  song = "song-19-268f-full-38373a"
+  cast = A
+  role = groove
+  difficulty = canonical
+  hold = bars 1..4
+  notes = "Everyone shouts the chorus; 81.4 BPM glides effortlessly up into Bitter Sweet Symphony."
+
+  -> bitter_sweet "Remerge from step-down: Bitter Sweet Symphony"
+      feel = ramp
+      over = 8 bars
+      key_shift = dramatic
+      notes = "81.4 -> 85.7 BPM (+5.3%): smooth pocket lift into the strings."
+
+// ===========================================================================
+// ACT 4 — CATHARTIC SINGALONG SPINE & WE FOUND LOVE <-> GOTYE SPLICE
+// ===========================================================================
+
+node bitter_sweet "Bitter Sweet Symphony"
+  song = "studio-bitter-sweet-symphony-full-aef497"
+  cast = A
+  role = bridge
+  difficulty = canonical
+  hold = bars 1..16
+  stage = title-card
+  notes = "67 WPM canonical breather after the rap peak; 16-bar string intro resets the room emotionally."
+  expect
+    max_bpm_ratio = 1.10
+    max_camelot = 4
+    allow_dramatic_key = true
+
+  -> wonderwall "Harmonic lock singalong: Wonderwall"
+      feel = ramp
+      over = 4 bars
+      notes = "85.7 -> 88.2 BPM (+2.9%) AND E Mixolydian (11B) -> A major (11B): exact 0-step diatonic pitch lock!"
+
+node wonderwall "Wonderwall (Get Busy · Full hook)"
+  use "Wonderwall — Get Busy · Full hook.oke"
+  role = bridge
+  difficulty = canonical
+  hold = bars 1..4
+  teaches = get-busy, get-low
+  notes = "Teaches Sean Paul 'shake dat ting' (get-busy) on the acoustic guitar before carrying it into We Found Love."
+
+  -> we_found_love "Lift into euphoria: We Found Love"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      carry = get-busy, get-low
+      tempo_relation = reset
+      notes = "8-bar euphoric build carrying get-busy from 88.2 -> 130.4 BPM into Calvin Harris's drop."
+
+node we_found_love "We Found Love (Get Busy · Full hook)"
+  use "We Found Love — Get Busy · Full hook.oke"
+  role = peak
+  difficulty = canonical
+  teaches = get-busy, get-low
+  notes = "130.4 BPM anthemic peak with optional sharp mid-song Gotye bridge splice and 4 closer exits."
+
+  // Optional mid-song splice: exact 130.4 <-> 130.4 BPM lock!
+  -> gotye_splice "Sharp mid-song bridge splice: Somebody That I Used To Know"
+      feel = splice
+      at = "bridge"
+      return = we_found_love
+      carry = get-low
+      key_shift = dramatic
+      when = vibe:dialed-in
+      notes = "Exact 130.4 -> 130.4 BPM (0.0% delta!) sharp cut into Kimbra/Gotye bridge, then returns to We Found Love's final drop."
+
+  // Fork 4: 4 Epic Closer Paths
+  * -> two_weeks "Intimate cathartic closer: Two Weeks"
+      feel = ramp
+      over = 8 bars
+      carry = hbfs
+      key_shift = dramatic
+      when = vibe:cathartic
+      notes = "130.4 -> 111.1 BPM (-14.8%) slow-down into FKA twigs' glowing duet closer."
+
+  -> teardrop "Arena finale arc: Teardrop -> All Of The Lights"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      carry = get-low
+      key_shift = dramatic
+      tempo_relation = reset
+      when = vibe:arena
+      notes = "Dramatic breakdown from 130.4 -> 76.9 BPM trip-hop tension before either All Of The Lights or a double-time Midnight Sun!"
+
+  -> midnight_sun "Euphoric late-night sprint: Midnight Sun"
+      feel = ramp
+      over = 8 bars
+      carry = technologic, get-low
+      key_shift = dramatic
+      when = vibe:euphoric
+      notes = "130.4 -> 150.0 BPM (+15.0%) high-BPM neon closer for a room that still wants to jump."
+
+  -> dreams "Warm retro cooldown: Dreams -> Baby"
+      feel = ramp
+      over = 8 bars
+      carry = milkshake
+      key_shift = dramatic
+      when = vibe:cooldown
+      notes = "130.4 -> 120.0 BPM (-8.0%) breezy Fleetwood Mac classic everyone sings arm-in-arm."
+
+node gotye_splice "Somebody That I Used To Know (Bridge Splice)"
+  use "Somebody That I Used To Know — Arp · Chant.oke"
+  role = splice
+  difficulty = canonical
+  notes = "Mid-song 130.4 BPM splice showcase; sings the dramatic bridge then drops right back into We Found Love."
+
+// ===========================================================================
+// ACT 5 — FOUR EPIC CLOSER ARCS (WITH DOUBLE-TIME & REMERGE SHOWCASE)
+// ===========================================================================
+
+node teardrop "Teardrop (Arp · Drums + bass)"
+  use "Teardrop — Arp · Drums + bass.oke"
+  role = bridge
+  difficulty = canonical
+  hold = bars 1..6
+  notes = "76.9 BPM A minor (8A) atmospheric breakdown; forks into either All Of The Lights arena climax or double-time Midnight Sun!"
+
+  * -> all_of_the_lights "Arena climax: All Of The Lights (Crank That horns)"
+      feel = ramp
+      over = 8 bars
+      key_shift = dramatic
+      when = vibe:arena
+      notes = "76.9 -> 71.0 BPM (-7.7%) straight into the 4-mic Crank That horns stadium finale."
+
+  -> midnight_sun "Double-time parallel-major twist: Midnight Sun"
+      feel = sharp
+      carry = technologic, get-low
+      tempo_relation = double_time
+      when = vibe:euphoric
+      notes = "76.9 x 2 = 153.8 -> 150.0 BPM (2.5% double-time lock!) AND A minor (8A) -> A major (11B) parallel-major explosion!"
+
+node all_of_the_lights "All Of The Lights (Crank That horns)"
+  use "All Of The Lights — Crank That horns.oke"
+  role = peak
+  difficulty = challenging
+  hold = bars 1..4
+  chants = crank-that
+  notes = "4-mic stadium finale (Rihanna, Kanye/Cudi/Elton, Crank That robot horns, choir); 4-bar brass intro tees up the room."
+
+  -> two_weeks "Afterglow coda remerge: Two Weeks"
+      feel = loose
+      over = 8 bars
+      hold = 4 bars
+      tempo_relation = reset
+      key_shift = dramatic
+      notes = "Loose breath after the arena climax, remerging into Two Weeks for the soft landing."
+
+node two_weeks "Two Weeks (Arp · Chant)"
+  use "Two Weeks — Arp · Chant.oke"
+  role = closer
+  difficulty = canonical
+  notes = "Glowing 111.1 BPM C major (8B) 2-mic duet closer; 72 WPM lets singers float home."
+  expect
+    max_bpm_ratio = 1.60
+    allow_dramatic_key = true
+    require_warmed = hbfs | milkshake
+
+node midnight_sun "Midnight Sun (Arp · Chant)"
+  use "Midnight Sun — Arp · Chant.oke"
+  role = closer
+  difficulty = accessible
+  notes = "150.0 BPM A major (11B) 4-mic euphoric sprint closer."
+  expect
+    max_bpm_ratio = 1.20
+    allow_dramatic_key = true
+    require_warmed = technologic
+
+node dreams "Dreams (Arp · Chant)"
+  use "Dreams — Arp · Chant.oke"
+  role = closer
+  difficulty = canonical
+  notes = "56 WPM pure Fleetwood Mac velvet; can end the night gracefully or launch a joyful Baby encore."
+
+  * -> baby "Joyful pop encore: Baby"
+      feel = ramp
+      over = 8 bars
+      key_shift = dramatic
+      when = vibe:encore
+      notes = "120.0 -> 130.4 BPM (+8.7%) sunny crowd-pleaser encore."
+
+node baby "Baby (Justin Bieber feat. Ludacris)"
+  song = "playlist-justin-bieber-feat-ludacris-baby--a2735b86f86c98"
+  cast = A
+  role = closer
+  difficulty = canonical
+  notes = "Unstoppable 2010s canonical closer everyone in their 20s/30s/early 40s knows word-for-word."
+
+// ===========================================================================
+// NAMED VARIATIONS (5 DISTINCT COHERENT SHOWS FROM ONE GRAPH)
+// ===========================================================================
+
+variation crowd_classic "1. Crowd Classic (English -> Just Dance -> Beez -> Two Weeks)"
+  description = "Default high-familiarity arc: loose canonical opening, bright dance lift, Stronger + Beez peak, intimate Two Weeks landing."
+  pick milkshake = atc
+  pick kylie = just_dance
+  pick stronger = doin_it_beez
+  pick we_found_love = two_weeks
+
+variation arena_splice "2. Arena Climax + Gotye Splice (9 to 5 Relative Lock -> Gotye Splice -> All Of The Lights)"
+  description = "Playful 9 to 5 relative-minor lock into Stronger, sharp 130.4 BPM Gotye mid-song splice, then Teardrop -> All Of The Lights arena finale."
+  pick milkshake = atc
+  pick kylie = nine_to_five
+  pick stronger = doin_it_beez
+  pick we_found_love = gotye_splice
+  pick we_found_love@return = teardrop
+  pick teardrop = all_of_the_lights
+
+variation wildcard_doubletime "3. Wildcard Cyrillic -> Bodak Swagger -> Double-Time Midnight Sun"
+  description = "Adventurous dialed-in room: Russian Pesenka opener, exact 125 BPM Bodak Yellow cut, Teardrop -> 150 BPM Midnight Sun double-time parallel-major explosion!"
+  pick milkshake = pesenka
+  pick kylie = bodak_yellow
+  pick stronger = doin_it_beez
+  pick we_found_love = teardrop
+  pick teardrop = midnight_sun
+
+variation warm_singalong "4. Warm Singalong Cooldown (Rakata -> Country Grammar -> Dreams -> Baby)"
+  description = "Relaxed vocal-friendly arc: mellow Rakata groove, Country Grammar crowd hook, Bitter Sweet + Wonderwall heart, Dreams -> Baby encore."
+  pick milkshake = atc
+  pick kylie = rakata
+  pick stronger = country_grammar
+  pick we_found_love = dreams
+
+variation festival_sprint "5. Festival Euphoria (Summertime Sadness -> Gotye Splice -> Midnight Sun)"
+  description = "Non-stop 4-mic dance euphoria: 125 BPM Summertime Sadness lock, Gotye bridge splice, straight into 150 BPM Midnight Sun."
+  pick milkshake = atc
+  pick kylie = summertime
+  pick stronger = doin_it_beez
+  pick we_found_love = gotye_splice
+  pick we_found_love@return = midnight_sun

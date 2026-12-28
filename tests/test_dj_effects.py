@@ -28,6 +28,7 @@ class DeskDJ(unittest.TestCase):
             self.addCleanup(ctx.stop)
         self.desk = Desk()
         self.addCleanup(self.desk.window.destroy)
+        self.desk.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
         self.audio = self.desk.audio
         self.knobs = self.desk.dj.controls
 
@@ -109,6 +110,31 @@ class DeskDJ(unittest.TestCase):
         np.testing.assert_allclose(instrumental()[:, 256:], 0, atol=1e-7)
         self.desk.backing_mute.clicked()
         np.testing.assert_allclose(instrumental()[:, 256:], .25 * original[:, 256:], atol=1e-7)
+
+    def test_a_live_singer_stands_six_db_further_in_front_without_studio_mics_and_switching_never_clicks(self):
+        t = np.arange(RATE)/RATE
+        self.play(np.stack(2*[.2*np.sin(2*np.pi*100*t)], axis=1))
+        values = (C.c_float * len(PARAMS))(*(p[3] for p in PARAMS))
+        self.audio.call("config", 0, 0, b"", 0, 0, values)
+        self.audio.call("mic_dynamics", 0, -80, 0)
+        self.audio.call("live", 0, 1)
+        mic = (.1*np.sin(2*np.pi*300*t)).astype("f4")
+        button = self.desk.mic_mix.studio
+
+        def levels(pcm):
+            spectrum = np.abs(np.fft.rfft(pcm[0, -RATE//2:]))
+            return 20*np.log10(spectrum[[50, 150]] / (RATE//4))   # The music, then the singer.
+
+        studio = levels(self.render(RATE, mic))
+        for on, change in ((False, (-4, 2)), (True, (0, 0))):
+            button.set_active(on)
+            switching = self.render(RATE, mic)
+            np.testing.assert_allclose(levels(switching) - studio, change, atol=.02)
+            self.assertLess(np.abs(np.diff(switching[0], 2)).max(), 1.5e-3, "The switch clicks")
+        button.set_active(False)
+        self.desk.mic_mix.mutes[0].clicked()
+        self.desk.backing_mute.clicked()
+        np.testing.assert_allclose(self.render(RATE, mic)[:, RATE//2:], 0, atol=1e-7)
 
     def test_all_band_kill_leaves_live_mic_and_recorded_guide(self):
         t = np.arange(RATE)/RATE

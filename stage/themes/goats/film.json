@@ -1,0 +1,11 @@
+{
+  "rate": "60000/1001",
+  "join": 0.4,
+  "sources": {
+    "goats": {"url": "https://www.youtube.com/watch?v=cxv7tts3FUg", "what": "Goat Simulator, four players"}
+  },
+  "scenes": [
+    ["goats", 92.0, 101.8], ["goats", 114.3, 189.5], ["goats", 245.6, 253.2], ["goats", 262.6, 305.5], ["goats", 308.7, 317.5],
+    ["goats", 333.1, 341.3], ["goats", 357.2, 373.1], ["goats", 380.5, 421.5], ["goats", 431.8, 482.9], ["goats", 502.8, 584.1]
+  ]
+}

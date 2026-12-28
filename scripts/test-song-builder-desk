@@ -39,7 +39,7 @@ case ${1:-} in
         suite=(test_recording_timing)
         evidence=build/evidence/recording-timing ;;
     --song-parts)
-        suite=(test_song_parts test_shared_parts test_word_effects test_voice_effects test_voice_plugins test_oke_bounce)
+        suite=(test_song_parts test_shared_parts test_word_effects test_voice_effects test_voice_plugins test_oke_bounce test_holding_loops test_oke_mix)
         evidence=build/evidence/song-parts ;;
     --vocal-leads)
         scripts/install-pitch-model
@@ -50,8 +50,8 @@ case ${1:-} in
         evidence=build/evidence/vocal-leads
         export KARAOKE_VOCAL_LEADS="$work/lead-charts" ;;
     *)
-        suite=(song_builder_desk_native_test test_song_parts test_shared_parts test_word_effects test_voice_effects test_voice_plugins test_oke_bounce song_voice_test test_audio_routing)
+        suite=(song_builder_desk_native_test test_song_parts test_shared_parts test_word_effects test_voice_effects test_voice_plugins test_oke_bounce test_holding_loops test_oke_mix song_voice_test test_audio_routing)
         evidence=build/evidence/song-builder ;;
 esac
 mkdir -p "$evidence"
-xvfb-run -a /usr/bin/python3 -Wignore::DeprecationWarning -m unittest -v "${suite[@]}" 2>&1 | tee "$evidence/desk-test.log"
+/usr/bin/python3 -Wignore::DeprecationWarning tests/side_by_side.py "${suite[@]}" 2>&1 | tee "$evidence/desk-test.log"

@@ -49,6 +49,7 @@ class ATCCarrier(unittest.TestCase):
             ctx.start()
             self.addCleanup(ctx.stop)
         d = self.desk = Desk()
+        d.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
         self.addCleanup(d.window.destroy)
         d.open_audio = lambda: True
         d.strips[0].update(voice=1, compressor=False)

@@ -143,6 +143,8 @@ class SessionLog:
             song=item.get("label"), playing=bool(d.audio.call("playing")), bpm=round(d.tempo.get_value(), 1),
             voices=[VOICE_OPTIONS.get(s["voice"], str(s["voice"])) for s in d.strips],
             muted=[MIC_NAMES[i] for i, s in enumerate(d.strips) if s["mic_muted"]],
+            armed=[MIC_NAMES[i] for i in d.overdub.armed],
+            recordings=[name for i, name in enumerate(MIC_NAMES) if d.overdub.playing(i)],
             soloed=[*(["Backing"] if d.session.get("backing_solo") else ()),
                     *(MIC_NAMES[i] for i, s in enumerate(d.strips) if s.get("mic_solo"))],
             gpu=["GPU behind · filtered mic" if isinstance(w, LiveHomer) and w.falling_back else status

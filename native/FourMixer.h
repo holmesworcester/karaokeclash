@@ -2,9 +2,11 @@
 #include "InputLevel.h"
 #include "MicTone.h"
 #include "LiveDynamics.h"
+#include "LeadPitch.h"
 #include "LivePitch.h"
 #include "ScoredVoiceEffect.h"
 #include "Singer.h"
+#include "StageEar.h"
 #include "BackingHarmony.h"
 #include "HarmonyMix.h"
 #include "PluginVoice.h"
@@ -85,7 +87,7 @@ struct Lane {
     Block signal{}, wet{};
     RoomReverb room, sideRoom;
     HallReverb hall;
-    Dial<float> roomMix{0}, reverbTime{0};
+    Dial<float> roomMix{0}, reverbTime{0}, reverbLowCut{0};
     float hallSend = 0;
     Dial<float> pan{0};
     float panned = 0;
@@ -146,14 +148,17 @@ struct Lane {
     Seam seam[2];
     double expected = NAN;
     std::atomic<unsigned> pluginLate{0};
+    static constexpr double tunerLag(bool rubber) { return rubber ? .0115 : .033; }
+    // A new pitch is heard this long after it is set. Rubber Band applies it to audio already inside.
+    static constexpr double tunerLead(bool rubber) { return rubber ? .0015 : .033; }
     // Seconds between the mic and each stage, measured through the desk.
     double lag(int stage) const {
         if (stage == Holdable::tuning) return 0;
         const auto t = tuning();
-        const double tuner = t.tune ? t.rubber ? .0115 : .033 : 0;
+        const double tuner = t.tune ? tunerLag(t.rubber) : 0;
         if (stage == Holdable::voice) return tuner;
         const int v = voice;
-        return tuner + (v == pitchShift ? LivePitch::late(semitones) / 48000. : v == talVocoder ? .012 : v == pluginVoice ? pluginLate / 48000. : v == rubberChord ? .0145 :
+        return tuner + (v == pitchShift ? LivePitch::late(semitones) / 48000. : v == talVocoder ? .012 : v == talkBox ? .009 : v == pluginVoice ? pluginLate / 48000. : v == rubberChord ? .0145 :
                         v == tunelet ? .0365 : v == chorale ? .0495 : 0);
     }
     void enter(int stage, const WordWindow *window, double rate);
@@ -234,6 +239,12 @@ inline void Lane::nameDials() {
     add("vocoder.4", effect.formant, plain, Holdable::voice);
     add("vocoder.5", effect.targetHarmonics, percent, Holdable::voice);
     add("vocoder.7", effect.glideMs, plain, Holdable::voice);
+    add("talkbox_consonants", effect.talkDials.hiss, plain, Holdable::voice);
+    add("talkbox_treble", effect.talkDials.treble, plain, Holdable::voice);
+    add("talkbox_smooth", effect.talkDials.smooth, percent, Holdable::voice);
+    add("talkbox_double", effect.talkDials.wide, percent, Holdable::voice);
+    add("talkbox_dips", effect.talkDials.dips, percent, Holdable::voice);
+    add("talkbox_scoop", effect.talkDials.scoop, plain, Holdable::voice);
     add("chord.wet", effect.chordSound.wet, percent, Holdable::voice);
     add("chord.voices", effect.chordSound.voices, plain, Holdable::voice);
     add("chord.tone", effect.chordSound.treble, decibels, Holdable::voice);
@@ -268,6 +279,7 @@ inline void Lane::nameDials() {
     add("limiter_db", dynamics.ceilingDB, plain);
     add("reverb", roomMix, percent);
     add("reverb_time", reverbTime, plain);
+    add("reverb_low_cut", reverbLowCut, plain);
     add("pan", pan, percent);
     add("volume", volume, percent);
     add("mute", muted, plain);
@@ -356,6 +368,7 @@ struct FourMixer {
     double albumBar[lanes] = {};
     const VocalKey *clipKey[lanes] = {};
     const BackingLine *clipHarmony[lanes] = {};
+    const LeadPitch *clipPitch[lanes] = {};
     const Score *clipScore[lanes] = {};
     double clipTime[lanes] = {}, clipSpeed[lanes] = {};
     double roomBar = NAN;
@@ -375,8 +388,15 @@ struct FourMixer {
     }
     LiveDynamics limiter;
     DynamicsControls master;
+    // Without studio mics, whoever sings or raps stands 6 dB further in front of the music and the robots.
+    // The rest gives way for most of it: a loud song has no room left under the output ceiling.
+    static constexpr float voicesUp = 1.2589254f, restDown = .6309573f; // +2 and -4 dB
+    std::atomic<bool> studioMics{true};
+    float restGain() const { return studioMics.load() ? 1.f : restDown; }
+    float voiceGain(int voice) const { return usesCarrier(voice) ? restGain() : studioMics.load() ? 1.f : voicesUp; }
     // An offline bounce also collects each mic's return, before the shared limiter.
     float *returns[lanes][2]{};
+    stage::EarRing *ears = nullptr; // Four, for the game stage.
     float captured[lanes][quantum]{};
     void prepare(double hz) {
         rate = hz;
@@ -475,7 +495,7 @@ struct FourMixer {
                 l.sourceGain = 0;
                 l.plugged = nullptr;
                 l.effect.chordSound.clear();
-                l.outputGain = l.muted ? 0.f : l.volume.load();
+                l.outputGain = l.muted ? 0.f : l.volume * voiceGain(voice);
                 l.throws.clear();
                 l.clearEffects();
                 l.settle();
@@ -526,6 +546,9 @@ struct FourMixer {
                 peak = std::max(peak, std::abs(meter));
             }
             l.peak = std::max(peak, l.peak.load() * .95f);
+            // The stage hears the singer before any tuning or effect.
+            if (ears && live && id < 0)
+                ears[j].add(l.signal.data(), nullptr, n, roomBar, safeBpm / (240 * rate), testInput ? 1.f : l.gainNow, voice);
             Block backingVoice{};
             const auto *line = version < 0 ? (vocal ? &vocal->harmonies : nullptr) : clipHarmony[source];
             bool tuning = false, charted = false, harmonized = false;
@@ -536,6 +559,9 @@ struct FourMixer {
                 const bool runChart=harmonize || (rubber && tune);
                 if (tuneletLead && !l.wasTuned) lead_tuner_reset(l.tuner.get());
                 const double step=clipSpeed[source]/rate;
+                // Aim for what the recording sings when this voice leaves the engine.
+                const auto *melody=l.tone.follow.load() && clipPitch[source] && !clipPitch[source]->empty() ? clipPitch[source] : nullptr;
+                const double ahead=clipSpeed[source]*Lane::tunerLead(rubber);
                 for (unsigned pos=0; (harmonize || tune) && pos<n;) {
                     double at=clipTime[source]+pos*step, end=INFINITY;
                     const auto *tonality=clipKey[source];
@@ -548,17 +574,24 @@ struct FourMixer {
                         if (std::isfinite(dist))
                             count=unsigned(std::clamp(dist,1.,double(count)));
                     }
+                    float sung=NAN;
+                    if (melody) {
+                        count=std::min(64u,count);
+                        sung=melody->at(at+ahead+.5*count*step);
+                    }
                     if (runChart) {
                         // With no backing chart the same Rubber Band reader tunes just the lead.
                         static const BackingLine empty;
                         unsigned mask = tune && rubber ? l.scale() : l.harmonyMask.load();
                         l.backingHarmony.render(signal.data()+pos,backingVoice.data()+pos,count,
                                                 harmonize ? *line : empty,at,step,key ? key : mask,
-                                                l.retuneMs,tune,rubber);
+                                                l.retuneMs,tune,rubber,sung);
                     }
-                    if (tuneletLead)
+                    if (tuneletLead) {
+                        lead_tuner_follow(l.tuner.get(),sung);
                         lead_tuner_render(l.tuner.get(),key ? key : l.scale(),l.retuneMs,
                                           signal.data()+pos,count);
+                    }
                     pos+=count;
                 }
                 tuning |= tuneletLead;
@@ -775,8 +808,8 @@ struct FourMixer {
             // While a word holds its own echo or reverb, the desk's one gets no input and rings on.
             const bool ownEcho = l.delayOn.held() || l.knobs[4].held() || l.knobs[5].held() || l.knobs[6].held() ||
                 l.delayLowCut.held() || l.delayTone.held() || l.delayPan.held() || l.delayHold.held();
-            const bool ownRoom = l.roomMix.held() || l.reverbTime.held();
-            if (ownRoom) l.throws.reverb(l.reverbTime);
+            const bool ownRoom = l.roomMix.held() || l.reverbTime.held() || l.reverbLowCut.held();
+            if (ownRoom) l.throws.reverb(l.reverbTime, l.reverbLowCut);
             if (ownEcho && l.delayOn && l.knobs[6] > 0)
                 l.throws.echo({noteLength(l.knobs[4]), l.knobs[5] * .01f, l.knobs[6] * .01f, ownRoom ? l.roomMix.load() : 0.f,
                                l.delayPan, {l.delayLowCut, l.delayTone, l.delayHold > 0}, l.delayHold}, beat,
@@ -807,7 +840,7 @@ struct FourMixer {
             }
             l.tone.echo(l.signal.data(), side.data(), n, shaped ? delayMix : 0, seconds, feedback, !ownEcho);
             if (throwing) l.throws.join(l.signal.data(), side.data(), n, ownRoom ? l.roomMix.load() : 0.f);
-            const float rings = l.reverbTime.written(), hallSend = rings > 0 && !ownRoom ? reverb : 0.f;
+            const float rings = l.reverbTime.written(), lowCut = l.reverbLowCut.written(), hallSend = rings > 0 && !ownRoom ? reverb : 0.f;
             Block feed[2]{};
             const bool wide = hallSend > 0 || l.hallSend > 0;
             for (unsigned i = 0; i < n && wide; ++i) {
@@ -817,12 +850,12 @@ struct FourMixer {
             }
             // A mic that changes rooms lets the old one ring out.
             if (!(rings > 0) || l.room.ringing()) {
-                l.room.process(l.signal.data(), n, reverb, !ownRoom && !(rings > 0));
-                l.sideRoom.process(side.data(), n, reverb, !ownRoom && !(rings > 0));
+                l.room.process(l.signal.data(), n, reverb, !ownRoom && !(rings > 0), lowCut);
+                l.sideRoom.process(side.data(), n, reverb, !ownRoom && !(rings > 0), lowCut);
             }
-            l.hall.add(feed[0].data(), feed[1].data(), l.signal.data(), side.data(), n, rings);
+            l.hall.add(feed[0].data(), feed[1].data(), l.signal.data(), side.data(), n, rings, lowCut);
             if (throwing) l.throws.reflect(l.signal.data(), side.data(), n);
-            const float target = l.muted ? 0.f : l.volume.load();
+            const float target = l.muted ? 0.f : l.volume * voiceGain(voice);
             if (l.outputGain < 0) l.outputGain = target;
             const float gainStep = 1.f / (.015 * rate);
             // A word's volume can be a ramp, which moves a little in every block.

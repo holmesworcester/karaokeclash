@@ -34,6 +34,7 @@ class MicEffects(unittest.TestCase):
         self.enterContext(patch("desk.catalog", return_value={}))
         self.enterContext(patch.object(DeskAudio, "resources"))
         desk = Desk()
+        desk.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
         self.addCleanup(desk.window.destroy)
         for lane in range(4):
             desk.vocal_modes[lane].set_active_id("off")
@@ -88,6 +89,7 @@ class MicEffects(unittest.TestCase):
         self.enterContext(patch("desk.catalog", return_value={}))
         self.enterContext(patch.object(DeskAudio, "resources"))
         desk = Desk()
+        desk.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
         self.addCleanup(desk.window.destroy)
         for lane in range(4):
             desk.compressor_controls[lane]["enabled"].set_active(False)

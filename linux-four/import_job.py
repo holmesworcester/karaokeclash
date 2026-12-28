@@ -22,6 +22,7 @@ import numpy as np
 from library import IMPORTS
 from lyric_sections import inferred_regions, labeled_regions, lyric_patterns
 from audio import DATA
+import lead_pitch
 from recording import local_path, fetch
 from carrier import carrier
 from bar_agreement import matching_runs
@@ -628,6 +629,11 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
                                               * BAR * 1000) for ms in gate]
             cut["keyDetection"] = detector.measure(out / cut["audio"] / "backing.wav")
             cuts.append(cut)
+        stage("Measuring the singer's pitch for Force to tune")
+        pitches = lead_pitch.measured({cut["id"]: out / cut["audio"] / "guide.wav" for cut in cuts})
+        for cut in cuts:
+            if cut["id"] in pitches:
+                cut["leadPitch"] = pitches[cut["id"]]
         record = {k: meta[k] for k in ("title", "artist", "review")}
         if section_loops:
             record["loopScheme"] = "song-sections-v1"

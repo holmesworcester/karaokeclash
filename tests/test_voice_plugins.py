@@ -18,6 +18,7 @@ from audio import FP
 from desk import Desk
 from desk_audio import DeskAudio
 from plugin_controls import slug
+from side_by_side import alone
 from test_word_effects import DRY, RATE, WordRecording, amplitude, hz, level, sung
 
 REPO = Path(__file__).parents[1]
@@ -61,6 +62,7 @@ class PluginDesk(WordRecording):
         self.enterContext(patch("desk.STATE", self.root / "state.json"))
         with patch("desk.catalog", return_value={}), patch.object(DeskAudio, "resources"):
             self.desk = Desk()
+        self.desk.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
         self.addCleanup(self.desk.close)
 
     def panel(self, lane=3):
@@ -144,14 +146,15 @@ class Scored(PluginDesk):
         self.assertAlmostEqual(amplitude(out, 55, 1, 2.5), .5*fixture.tone(55, 4, 8).max(), delta=.01)
 
     def test_a_mistake_names_what_the_plugin_has(self):
+        self.room()
         for lines, message in (
                 ("  plugin.amuont = 5%\n", "no amuont. It has amount, mode, level, level_2, fault, source_2, space, allow_c_sharp"),
                 ('  plugin.mode = "Choir"\n', 'no "Choir" for mode')):
             with self.subTest(lines):
-                take = self.save(SOUND + LEAD + lines)[0]
-                with self.assertRaises(AssertionError):
-                    self.load(take)
-                self.assertIn(message, self.desk.info)
+                self.desk.load_built_version(self.save(SOUND + LEAD + lines)[0]["id"], playlist=True)
+                self.wait(lambda: message in self.desk.info)
+                self.assertIsNone(self.desk.preparing_version)
+                self.assertFalse(self.desk.ready)
         for text, message in (
                 (DRY + "  voice = plugin\n", "needs plugin ="),
                 (SOUND + LEAD + '  at "my"\n    plugin = "Another"\n', "Use one plug-in for each mic"),
@@ -229,11 +232,12 @@ class Bounced(fixture.DuetRecording):
         self.library = test_oke_bounce.folder_library(self)
         build(self.root / "vst3")
         self.enterContext(patch.dict(os.environ, VST3_PATH=str(self.root / "vst3")))
-        plain, robot = (test_oke_bounce.run(self, text)[1]["mic-A"] for text in (
+        plain, robot = (test_oke_bounce.run(self, text, "--studio-mics")[1]["mic-A"] for text in (
             fixture.DUET + CHAIN_OFF, SOUND + fixture.DUET + CHAIN_OFF + "  sound = Robot\n"))
         self.assertAlmostEqual(level(robot[:, 0], 2.1, 3.8) / level(plain[:, 0], 2.1, 3.8), .5, delta=.03)
 
 
+@alone
 class Live(PluginDesk):
     """At the speed of the sound card, with nothing allowed to wait."""
     offline, text = False, SOUND + LEAD

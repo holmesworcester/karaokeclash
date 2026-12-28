@@ -133,7 +133,8 @@ class MicTone(unittest.TestCase):
         self.assertEqual(assignment("tune.notes", "G D"), {"tone.tune.notes": 1 << 7 | 1 << 2})
         self.assertEqual(assignment("highpass", "180Hz"), {"tone.highpass": 180})
         self.assertEqual(assignment("delay.pingpong", "on"), {"tone.delay.pingpong": 1})
-        for key, value in (("tune.notes", "H"), ("lowpass", "5Hz"), ("highpass", "180")):
+        self.assertEqual(assignment("tune.follow", "off"), {"tone.tune.follow": 0})
+        for key, value in (("tune.notes", "H"), ("tune.follow", "C"), ("lowpass", "5Hz"), ("highpass", "180")):
             with self.assertRaises(ValueError):
                 assignment(key, value)
 

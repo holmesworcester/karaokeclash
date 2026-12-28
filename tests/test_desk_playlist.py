@@ -321,7 +321,7 @@ class PlaylistDesk(unittest.TestCase):
         pump(.2)
 
         chain = desk.chains_view.mic_chains[0]
-        chain._toggle_fold(1)  # Expand Comp
+        chain._toggle_fold(next(i for i, dev in enumerate(chain.devices) if dev["kind"] == "comp"))
         pump(.08)
         dial = chain.dials["mic.1.compressor.ratio"]
         before = dial.get_value()
@@ -353,6 +353,7 @@ class PlaylistDesk(unittest.TestCase):
 
     def desk(self):
         desk = Desk()
+        desk.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
         self.windows.callback(desk.window.destroy)
         # Exercise the production mixer in-process, disconnected from JACK.
         desk.open_audio = lambda: True

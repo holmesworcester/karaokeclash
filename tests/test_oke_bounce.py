@@ -12,6 +12,7 @@ from scipy.io import wavfile
 
 import oke_bounce
 import test_song_parts as fixture
+from test_talk_box import hz, sing, tone
 
 RATE = 48000
 
@@ -88,6 +89,51 @@ class Bounce(fixture.DuetRecording):
         _, part = run(self, text, "--mic", "B", "--input", f"B={dry}")
         self.assertGreater(level(part["mic-B"], 5.2, 5.9), .01)
         self.assertLess(level(part["mic-B"], 6.3, 8), 1e-3)
+
+    def test_singers_stand_out_and_a_robot_stays_with_the_music_unless_studio_mics_are_on(self):
+        # C is a robot. In the second take it drops the effect and sings its line plainly.
+        plain = fixture.DUET.replace('  sound = "doin-it-right"', "  voice = autotune\n  autotune = off")
+        for text, robot in ((fixture.DUET, -4), (plain, 2)):
+            _, studio = run(self, text, "--studio-mics")
+            _, forward = run(self, text)
+            for name, start, end, change in (("mic-A", 2, 4, 2), ("mic-B", 4, 8, 2), ("mic-C", 8, 10, robot), ("backing", 0, 2, -4)):
+                moved = 20*np.log10(level(forward[name], start+.2, end-.2) / level(studio[name], start+.2, end-.2))
+                self.assertAlmostEqual(moved, change, delta=.1, msg=name)
+
+    def test_a_live_recording_goes_through_the_gate_and_the_talk_box_sings_its_part(self):
+        text = fixture.DUET.replace('  sound = "doin-it-right"', "  voice = talkbox\n  compressor.ratio = 1:1\n  compressor.makeup = 6dB")
+        mic = self.root / "mic.wav"
+        voice = np.zeros(fixture.SECONDS*RATE)
+        voice[6*RATE:12*RATE] = sing(6, level=.05)
+        voice[14*RATE:15*RATE] = sing(1, level=2e-4)  # Too quiet to open the gate.
+        fixture.stem(mic, voice)
+        report, audio = run(self, text, "--bars", "4..8", "--mic", "C", "--live", f"C={mic}")
+        self.assertIn("live mic", report["sung"]["C"])
+        robot = audio["mic-C"].mean(1)[-10*RATE:]  # From 6 seconds on.
+        self.assertGreater(level(robot, 2.2, 2.9), .01)
+        for a, b, notes, not_sung in ((2.2, 2.95, (50, 57), 53), (3.2, 3.95, (53,), 57)):
+            for note in notes:
+                self.assertGreater(tone(robot, a, b, 2*hz(note+.08)), tone(robot, a, b, 2*hz(not_sung+.08))+6)
+        self.assertLess(level(robot, 4.5, 6), 1e-3, "It has no notes there, whatever the singer does")
+        self.assertLess(level(robot, 8.1, 8.9), 1e-3)
+
+    def test_a_mic_that_follows_the_record_sings_its_measured_pitch(self):
+        text = f"A leads {fixture.SONG}.full\n  voice = autotune\n  retune = 0ms\n  tune.follow = on\n"
+        path = self.library / "Songs/Duet/analysis.json"
+        analysis = json.loads(path.read_text())
+        with self.assertRaisesRegex(AssertionError, "needs the measured pitch of Duet fixture"):
+            run(self, text)
+        # A quarter tone above C4, where no key has a note, and then a slide.
+        steps = np.arange(fixture.SECONDS * 100) / 100
+        line = np.interp(steps, (0, 5, 6, 16), (60.5, 60.5, 62.5, 62.5))
+        path.write_text(json.dumps(dict(analysis, leadPitch=dict(stepMs=10, cents=[round(100*n) for n in line]))))
+        dry = self.root / "dry.wav"
+        fixture.stem(dry, fixture.tone(59, 2, 8))
+        _, audio = run(self, text, "--mic", "A", "--input", f"A={dry}")
+        for at, wanted in ((3, 60.5), (5.5, 61.5), (7, 62.5)):
+            heard = audio["mic-A"][round((at-.05)*RATE):round((at+.05)*RATE)].mean(1)
+            spectrum = np.abs(np.fft.rfft(heard * np.hanning(len(heard)), 1 << 19))
+            self.assertAlmostEqual(69 + 12*np.log2(spectrum.argmax() * RATE / (1 << 19) / 440), wanted, delta=.1)
 
 
 if __name__ == "__main__":

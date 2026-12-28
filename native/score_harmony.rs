@@ -142,7 +142,8 @@ pub unsafe extern "C" fn score_harmony_reset(h: &mut Harmony) {
 }
 
 #[no_mangle]
-pub extern "C" fn score_backing_intervals(h: &mut Harmony, intervals: &[i32;4], mask: u32, retune_ms: f32, tune_lead: bool) {
+pub extern "C" fn score_backing_intervals(h: &mut Harmony, intervals: &[i32;4], mask: u32, retune_ms: f32, tune_lead: bool, sung: f32) {
+    h.dsp.set_follow(sung.is_finite().then_some(sung));
     h.backing_gate = Some(intervals.iter().any(|&n| n != 128));
     h.dsp.set_backing_intervals(*intervals, mask, retune_ms, tune_lead);
 }
@@ -306,6 +307,13 @@ pub unsafe extern "C" fn lead_tuner_free(ptr: *mut Processor) {
 #[no_mangle]
 pub extern "C" fn lead_tuner_reset(dsp: &mut Processor) {
     dsp.reset();
+}
+
+// Tune to a recorded singer's pitch, a fractional MIDI note, instead of a scale.
+// NaN puts the scale back in charge.
+#[no_mangle]
+pub extern "C" fn lead_tuner_follow(dsp: &mut Processor, note: f32) {
+    dsp.set_follow(note.is_finite().then_some(note));
 }
 
 #[no_mangle]

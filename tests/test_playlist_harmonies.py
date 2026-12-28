@@ -1,6 +1,8 @@
 """Recording-clock harmony recovery, archive retries and publication to Song Builder."""
 
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,6 +12,7 @@ import numpy as np
 from scipy.io import wavfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
+import fake_tracker
 import playlist_harmonies as harmony
 from harmony_word_alignment import word_pairs
 from import_queue import read, save
@@ -403,8 +406,12 @@ class PlaylistHarmonies(unittest.TestCase):
                         side_effect=AssertionError("Existing key"),
                     )
                 )
+                tracker = fake_tracker.install(root)
+                stack.enter_context(patch.dict(os.environ, tracker))
                 worker.attempt(row, item)
                 a = read(job / "analysis.json")
+                self.assertNotIn("leadPitch", a)
+                self.assertEqual(Path(tracker["TRACKED"]).read_text(), "")
                 self.assertEqual(a["harmonyExtraction"]["status"], "instrumental")
                 self.assertEqual((a["key"], a["keySource"]), ("Db minor", "detected"))
                 self.assertEqual(
@@ -417,6 +424,20 @@ class PlaylistHarmonies(unittest.TestCase):
                 self.assertTrue(worker.verified(row, item))
                 self.assertTrue((job / "vocals.mid").is_file())
                 self.assertTrue((job / "all-parts.mid").is_file())
+                # The same recording with a singer on it.
+                (job / "complete.json").unlink()
+                tone = (8000 * np.sin(np.arange(32000) / 12)).astype("i2")
+                wavfile.write(root / "sung.wav", 16000, tone)
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", root / "sung.wav", job / "guide.wv"],
+                               check=True)
+                save(job / "rows.json", [[["sing"], [[100, 900]]]])
+                save(job / "lyric-timing.json", {"method": "Edition sheet", "language": "en"})
+                stack.enter_context(patch.object(worker, "recover_harmonies"))
+                worker.attempt(row, item)
+                a = read(job / "analysis.json")
+                self.assertEqual(a["leadPitch"]["cents"], [6200] * 200)
+                self.assertEqual(a["publishedLyrics"], {"publishedAlignment": {"source": "timed sheet"}})
+                self.assertTrue((job / "complete.json").is_file())
 
     def test_archive_resume_preserves_key_and_lyrics_and_invalidates_changed_inputs(
         self,

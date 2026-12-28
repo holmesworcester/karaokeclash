@@ -20,6 +20,7 @@ from midi_catalog import current_song, exempt
 from carrier import prepare_score
 from midi_versions import VERSIONS, arrangements
 from vocoder_bass import PARTS
+import lead_pitch
 from song_key import key_timeline, vocal_key_source, vocal_scale_mask
 from audio import Audio, BUILD, DATA, MEDIA, ROOT, D, F, FP, Hop, I, IDS, L, P, S, SP, U, decode
 
@@ -31,6 +32,13 @@ def midi_digest(path, size, modified):
 
 class TalParameter(C.Structure):
     _fields_ = [("id", U), ("steps", I), ("flags", I), ("initial", F), ("name", C.c_char * 128)]
+
+
+def harmony_chart(song):
+    """The written harmonies above the singer of the main lyrics."""
+    if song.get("lyricPart") and "backingHarmonyByLead" in song:
+        return song["backingHarmonyByLead"].get(song["lyricPart"], ())
+    return song.get("backingHarmonyMs", ())
 
 
 class DeskAudio(Audio):
@@ -85,6 +93,7 @@ class DeskAudio(Audio):
             "glide": (None, (P, I, F)),
             "lead_level": (None, (P, I, F)),
             "score_gains": (None, (P, S, FP)),
+            "score_dips": (None, (P, S, C.POINTER(D), I)),
             "sample": (None, (P, I, FP, I)),
             "tal_count": (I, (P, I)),
             "tal_info": (C.POINTER(TalParameter), (P, I, I)),
@@ -114,7 +123,7 @@ class DeskAudio(Audio):
             "pitch_shift": (None, (P, I, I, I, I)),
             "harmony_mix": (None, (P, I, F, F, F)),
             "mic_setting": (I, (P, I, S, F)),
-            "mic_tone": (None, (P, I, F, F, F, F, I, U)),
+            "mic_tone": (None, (P, I, F, F, F, F, I, U, I)),
             "live_vocals": (None, (P, I, F, I, U)),
             "config": (None, (P, I, I, S, I, I, FP)),
             "live": (None, (P, I, I)),
@@ -126,6 +135,7 @@ class DeskAudio(Audio):
             "hearing": (I, (P, I)),
             "peak": (F, (P, I)),
             "backing_volume": (None, (P, F)),
+            "studio_mics": (None, (P, I)),
             "backing_peak": (F, (P,)),
             "mic_volume": (None, (P, I, F)),
             "mic_mute": (None, (P, I, I)),
@@ -134,6 +144,8 @@ class DeskAudio(Audio):
             "mic_follow": (None, (P, I, I)),
             "words": (I, (P, I, C.POINTER(D), C.POINTER(I), I, C.POINTER(S), FP, FP)),
             "dj": (None, (P, I, F)),
+            "drum_param": (None, (P, I, F)),
+            "drum_hits": (None, (P, C.POINTER(L), C.POINTER(C.c_uint8), FP, I)),
             "master": (None, (P, F, I)),
             "buffer": (None, (P, I)),
             "collect": (None, (P,)),
@@ -166,16 +178,26 @@ class DeskAudio(Audio):
             "record": (None, (P, I)),
             "recording": (U, (P,)),
             "record_lost": (U, (P,)),
+            "overdub": (None, (P, I, SP, I, D, F)),
+            "overdub_lanes": (None, (P, U, U, I)),
             "record_read": (U, (P, FP, U, C.POINTER(U), C.POINTER(D))),
             "playing": (I, (P,)),
             "prepare": (L, (P, SP, I, SP, I, I, I, I, D, I, I)),
-            "stage_clock": (None, (P, C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I)),
-            "pane_clock": (None, (P, I, D, C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I, C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I)),
+            "stage_clock": (None, (P, C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I, FP, I)),
+            "pane_clock": (None, (P, I, D, *2 * (C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I, FP, I))),
             "launch_at": (I, (P, L, L)),
             "launch": (I, (P, L)),
             "cancel": (None, (P,)),
             "active": (I, (P,)),
             "clock": (L, (P,)),
+            "stage_open": (I, (P, S)),
+            "stage_close": (None, (P,)),
+            "stage_pump": (None, (P,)),
+            "stage_frame": (None, (P, P)),
+            "stage_marks": (I, (P, P, I)),
+            "stage_restart": (None, (P, I)),
+            "stage_page": (None, (P, I, C.POINTER(D), I, C.POINTER(D), I)),
+            "stage_study": (I, (SP, L, C.POINTER(D), I, C.POINTER(D), C.POINTER(D), I)),
             "track": (L, (P, SP, I, SP, I, I, I, I, D)),
         }
         carrier = (*specs["builder_score_voiced"][1], C.POINTER(D), I)
@@ -639,10 +661,21 @@ class DeskAudio(Audio):
             max(-cap, min(cap, round(b * 48000))),
         )
 
+    def set_drum_hits(self, hits):
+        """Upload exact 48 kHz (frame, voice_0k_1s, velocity) triggers to native StudioDrums."""
+        if not hits:
+            self.call("drum_hits", None, None, None, 0)
+            return
+        n = len(hits)
+        frames = (L * n)(*(int(f) for f, _, _ in hits))
+        voices = (C.c_uint8 * n)(*(int(v) for _, v, _ in hits))
+        vels = (F * n)(*(float(vel) for _, _, vel in hits))
+        self.call("drum_hits", frames, voices, vels, n)
+
     @staticmethod
     def clock_args(clock, lyric_track=None):
         if clock is None:
-            return None, None, 0, None, None, 0, None, 0
+            return None, None, 0, None, None, 0, None, 0, None, 0
         r = clock.region
         a, b = r.get("vocal_window", (r["start"], r["end"]))
         tuning = vocal_key_source(r)
@@ -652,9 +685,8 @@ class DeskAudio(Audio):
         spec = (D * (11 + len(lines)))(r["start"], r["end"], r["bpm"], r.get("beat_zero", 0), clock.origin, a, b,
                                       lyric_track == r["track"], r.get("album_bar_offset", 0), root, len(lines), *lines)
         bars, grid_size = native_grid(r)
-        events = r.get("backingHarmonyMs", ())
-        if r.get("lyricPart") and "backingHarmonyByLead" in r:
-            events = r["backingHarmonyByLead"].get(r["lyricPart"], ())
+        events = harmony_chart(r)
+        sung = lead_pitch.curve(r.get("leadPitch"))
         rows = []
         for start, end, intervals in events:
             lo, hi = max(round(a*1000), start), min(round(b*1000), end)
@@ -665,4 +697,5 @@ class DeskAudio(Audio):
             for section in key_timeline(tuning, round(b * 1000)):
                 sections.extend((section["startMs"], section["endMs"], vocal_scale_mask(section["key"])))
         return (spec, (D * len(bars))(*bars), grid_size, r.get("backingScoreId", "").encode(),
-                (I * len(rows))(*rows), len(rows)//6, (I * len(sections))(*sections), len(sections)//3)
+                (I * len(rows))(*rows), len(rows)//6, (I * len(sections))(*sections), len(sections)//3,
+                sung.ctypes.data_as(FP), len(sung))

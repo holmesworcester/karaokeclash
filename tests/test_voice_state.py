@@ -44,6 +44,7 @@ class VoiceState(unittest.TestCase):
                     end=1, loop=True, bpm=120, rows={}, score=dict(events=[[0, [69]]], duration=1))
         songs = {"notes": song, "words": dict(song, id="words", track="words", score=None,
                                               title="Words", label="Words")}
+        self.songs = songs
         for context in (patch("desk.catalog", return_value=songs), patch("desk.STATE", root / "state"),
                         patch("desk.playback_files", return_value=(root / "bed.wav", root / "drums.wav")),
                         patch.object(DeskAudio, "resources")):
@@ -92,6 +93,14 @@ class VoiceState(unittest.TestCase):
         self.assertNotIn("desk.harmony_mix", controls)
         keys = ("harmony_level_db", "harmony_pan", "harmony_width")
         values_by_mic = {2: (4, -25, 65), 4: (-3, 50, 20)}
+        # The knobs are there when the song has written harmonies.
+        self.assertNotIn("mic.2.harmony_level_db", desk.chains_view.mic_chains[1].dials)
+        for song in self.songs.values():
+            song["backingHarmonyMs"] = [[0, 1000, [4]]]
+        desk = self.open_desk()
+        for mic in values_by_mic:
+            self.assign(desk, mic - 1, "lyrics", "words")
+        pump()
         for mic, values in values_by_mic.items():
             for key, value in zip(keys, values):
                 dial = desk.chains_view.mic_chains[mic - 1].dials[f"mic.{mic}.{key}"]

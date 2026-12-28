@@ -68,7 +68,33 @@ MIC_EFFECTS = (
     ("delay_tone", "Echo tone", "Hz", 0, 120, 120, "Take the highs out of the echo."),
     ("delay_pan", "Echo pan", "%", -100, 100, 0, "Put the echo to one side. The voice stays where it is."),
     ("reverb_time", "Reverb time", "s", 0, 5, 0, "Ring this long in a wide hall. Off is the short room."),
+    ("reverb_low_cut", "Reverb low cut", "Hz", 0, 120, 0, "Keep everything below this out of the reverb. The voice itself stays whole."),
     ("pan", "Pan", "%", -100, 100, 0, "Where this mic sits between the speakers, with everything on it."),
+)
+
+# Each sets the amount, the time and the low cut. The room keeps its name while you turn the amount.
+# "Stronger robot" was measured on the robot that opens the record: a haze that rings about a second on its
+# s sounds, as loud at the sides as in the middle, with nothing under it.
+REVERB_PRESETS = {
+    "Short room": dict(reverb=18, reverb_time=0, reverb_low_cut=0),
+    "Stronger robot": dict(reverb=15, reverb_time=2.5, reverb_low_cut=round(octaves(4000), 3)),
+}
+
+
+def reverb_preset(time, low_cut):
+    """The preset these two dials are on, or None."""
+    return next((name for name, p in REVERB_PRESETS.items()
+                 if abs(p["reverb_time"]-time) < .05 and abs(p["reverb_low_cut"]-low_cut) < .5), None)
+
+
+# Fields as in MIC_EFFECTS. These rest where the robot sounds like the one on "Stronger".
+TALK_BOX = (
+    ("talkbox_consonants", "Consonants", "dB", -12, 12, 0, "How loud the s, t and k are."),
+    ("talkbox_treble", "Treble", "dB", -12, 12, 0, "The robot's own top end, above 2 kHz."),
+    ("talkbox_smooth", "Smooth", "%", 0, 100, 100, "At 0% the robot buzzes and crackles."),
+    ("talkbox_double", "Second voice", "%", 0, 150, 100, "The two copies beside the robot, a little sharp and a little flat."),
+    ("talkbox_dips", "Dips", "%", 0, 150, 100, "How far the robot drops before a word that starts with a consonant."),
+    ("talkbox_scoop", "Scoop", "st", -12, 12, 0, "Each word starts this far off its note, then slides to it."),
 )
 
 

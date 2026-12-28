@@ -1,0 +1,4 @@
+interface:
+  display_name: "Listen and Judge"
+  short_description: "Compare how two recordings sound, and say what differs and when"
+  default_prompt: "Use $listen-and-judge to compare my version with the record."

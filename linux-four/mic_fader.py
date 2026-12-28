@@ -2,7 +2,7 @@
 import math
 import time
 
-from gi.repository import Gtk
+from gi.repository import Gdk, Gtk
 
 from audience import MIC_COLORS, MIC_NAMES, PANE_BACKGROUNDS
 
@@ -106,6 +106,22 @@ class MicFader(LevelFader):
             MIC_NAMES[lane] + " mic volume",
             bg=PANE_BACKGROUNDS[lane],
         )
+
+
+# A small dark square in the row under a fader.
+MIC_BUTTON = """
+    button {min-width: 17px; min-height: 17px; padding: 0; border-radius: 2px; box-shadow: none; transition: none;
+        background: #141617; color: #b5bcba; border: 1px solid #323738;}
+    button:hover {background: #262a2b; color: white;}
+    button:focus {outline: 1px dashed white; outline-offset: 1px;}
+    button:disabled {color: #4b5152;}
+"""
+
+
+def adding_to_group():
+    """Ctrl or Shift is held, so a click adds to what is on and doesn't replace it."""
+    ok, state = Gtk.get_current_event_state()
+    return bool(ok and state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK))
 
 
 class MuteButton(Gtk.ToggleButton):

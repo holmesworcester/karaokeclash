@@ -1,0 +1,135 @@
+status = review
+tags = continuous-mix, act-1, party, duet, 80s
+
+// Act I · Opener: Sweet Dreams (Eurythmics) — Milkshake Warm-Up & Window/Wall Chords
+// 125 BPM · C minor · Loose, forgiving warm-up opening for 20s-40s singers.
+//
+// Who sings what:
+//   Blue   A   Sweet Dreams lead (enters bar 16 after singers lock into the chants).
+//              Two singers can trade verses on A, or pass the mic between hooks.
+//   Red    B   Opens with Milkshake ("My milkshake brings...") on the dark Sweet Dreams
+//              arp using the desk's tuned ARP_PATCH with a tight gate and short release
+//              so every pause in Milkshake cuts the synth cleanly. Switchable live to
+//              Technologic in the Chant picker once the room is dialed in.
+//   Gold   C   "To the window" call over bass + pad + piano whenever the arp rests
+//   Green  D   "To the wall" answer, trading lines with Gold on bars 10..15, 50..63, 80..93.
+//
+// Live performance notes:
+//   - Bars 2..9 & 10..15: holding-pattern warm-up before Blue enters at bar 16.
+//   - Bars 56..63 & 86..93 ("Hold your head up / Keep your head up / movin' on"):
+//     layered with distinct per-phrase vocal treatments; swap to Homer or Cookie Monster
+//     live on Blue if you want comedy contrast on "movin' on".
+//   - Bars 121..128: original synth-solo break (backing bars 121..128). Mute or lower
+//     backing here to play the synth solo live on keyboard.
+
+arp = chart "sweet-dreams-arp"
+
+list OpeningChants
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+  "buy it" ... "quick erase it" in technologic-cd4715 fills 4 bars
+
+? Chant = OpeningChants
+
+// Keep the desk's tuned ARP_PATCH (no factory tal.reset!) and gate out the ~-27 dB
+// bleed in Milkshake's rests so the Sweet Dreams arp breathes strictly with the singer.
+B loops $Chant
+  carrier = arp
+  align downbeat
+  overflow = fit_period
+  strike = +4 dB over 150 ms
+  elide = 42%
+  hold_notes = off
+  vocoder.glide = 0 ms
+  tal.portamento = 0%
+  tal.voices = poly
+  tal.release = 6%
+  tal.source = 6%
+  tal.ess = 64%
+  tal.chorus = 50%
+  gate = -25 dB
+  compressor.threshold = -14 dB
+  limiter = -7 dB
+  volume = 0 dB
+  reverb = 16%
+  wet = 100%
+
+// Straight-up, warm, steady chords on C + D: LOOP "to the window ... to the wall"
+// every 2 bars (never drifting into Get Low's spoken rap verse!), with 0% dry vocal,
+// osc-sync off, centered saw, 0% harmonics, and smooth sustained piano/pad chords so
+// bars 10..15 and "Hold/Keep your head up / movin' on" (Cm -> F -> Cm -> F) ring cleanly.
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "synth bass" + "synth pad" + "piano"
+  when arp rests
+  align "window" + "wall" every 2 beats
+  elide = 85%
+  hold_notes = on
+  strike = +3 dB over 140 ms
+  decay = -6 dB over 1600 ms
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.sync = off
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.harmonics = 0%
+  tal.noise = 6%
+  tal.saw = 48%
+  tal.pulse = 44%
+  tal.chorus = 45%
+  tal.release = 30%
+  tal.source = 0%
+  tal.ess = 46%
+  tal.eq[1] = -0.20
+  tal.eq[2] = +0.10
+  C.pan = -28%
+  D.pan = 28%
+  C.tal.wet = 76%
+  D.tal.wet = 78%
+  limiter = -10 dB
+  volume = -3.5 dB
+  reverb = 20%
+  wet = 100%
+
+A leads SweetDreams.full
+  hold bars 2..9 "Milkshake chant dial-in"
+  hold bars 10..15 "Window/Wall chords dial-in"
+  drums = -8 dB
+  guide = +3 dB
+  backing bars 121..128
+  voice = dry
+  reverb = 20%
+  reverb.time = 2.4s
+  // Follow the album within each passage. The desk edition repeats the bridge.
+  continuous guide 7.860s at bar 15 to 40.453s at bar 32
+  continuous guide 50.030s at bar 41 to 67.285s at bar 50
+  continuous guide 74.960s at bar 54 to 124.783s at bar 80
+  continuous guide 74.960s at bar 84 to 94.123s at bar 94
+  continuous guide 149.690s at bar 121 to 195.670s at bar 145
+  interpolate cue "I travel" #3
+
+  // Emotional chorus fullness without obscuring the lead singer.
+  on every "Sweet dreams are made of this"
+    double = 38%
+  on every "Everybody's looking for something"
+    delay.time = 1/8
+    delay.feedback = 28%
+    delay.mix = 24%
+    delay.tone = 2.4kHz
+
+  // Distinct progressive effects across "Hold your head up / Keep your head up / movin' on".
+  on every "Hold your head up"
+    filter.low = 260Hz
+    filter.high = 3.8kHz
+    filter.presence = 8dB
+    drive = 5dB
+  on every "Keep your head up"
+    double = 70%
+    reverb = 38%
+  on every "movin' on"
+    pitch.shift = -5st
+    pitch.wet = 36%
+    flange = 35%
+    delay.time = 1/8.
+    delay.feedback = 34%
+    delay.mix = 32%
+    delay.tone = 2kHz

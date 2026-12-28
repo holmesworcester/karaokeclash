@@ -128,7 +128,11 @@ def vocal_score(record, start, seconds):
         from song_builder_keys import source_keys
         fallback = tuning.get("key") if tuning.get("keySource") != "detected" else None
         keys = source_keys(tuning.get("keyDetection", {}), fallback, start, seconds)
-    return dict(backingHarmonyMs=harmony, detectedKeys=keys)
+    result = dict(backingHarmonyMs=harmony, detectedKeys=keys)
+    if pitch := record.get("leadPitch"):
+        step = pitch["stepMs"]
+        result["leadPitch"] = dict(pitch, cents=pitch["cents"][round(lo / step):round(hi / step)])
+    return result
 
 
 @lru_cache(maxsize=512)
@@ -140,7 +144,7 @@ def _import_audio(path, mtime):
         score = {k: manifest[k] for k in ("key", "keySource") if k in manifest}
         if cut["id"] == "full" and "keyDetection" in manifest:
             score["keyDetection"] = manifest["keyDetection"]
-        score.update({k: cut[k] for k in ("key", "keySource", "keyDetection", "backingHarmonyMs") if k in cut})
+        score.update({k: cut[k] for k in ("key", "keySource", "keyDetection", "backingHarmonyMs", "leadPitch") if k in cut})
         if manifest.get("keySource") == "provided" and cut.get("keySource") != "provided":
             score.update(key=manifest["key"], keySource="provided")
         cuts[cut["id"]] = dict(id=path.parent.name + "/" + cut["id"], bed=folder / "backing.wav",

@@ -7,12 +7,13 @@
 #include <atomic>
 #include "Score.h"
 #include "VocalBass.h"
+#include "TalkBox.h"
 
-constexpr int vocoderHold = -1, talVocoder = -3, pluginVoice = -7;
+constexpr int vocoderHold = -1, talVocoder = -3, pluginVoice = -7, talkBox = -8;
 inline bool isVocoder(int voice) { return voice == 1 || voice == vocoderHold || voice == talVocoder; }
 constexpr int firstVoicePreset = -100, voicePresetSlots = 32;
 inline bool namedVoice(int voice) { return voice<=firstVoicePreset && voice>firstVoicePreset-voicePresetSlots; }
-inline bool fullyWet(int voice) { return tunesChord(voice) || voice == talVocoder || namedVoice(voice); }
+inline bool fullyWet(int voice) { return tunesChord(voice) || voice == talVocoder || voice == talkBox || namedVoice(voice); }
 inline bool usesCarrier(int voice) { return voice == 1 || voice == vocoderHold || voice == pluginVoice || fullyWet(voice); }
 
 class ScoredVoiceEffect {
@@ -27,6 +28,8 @@ class ScoredVoiceEffect {
     LiveDynamics modulator;
     DynamicsControls inputLevel;
     VocalBass bass;
+    TalkBox talk;
+    size_t dipIndex=0;
     ClearChord chord;
     const Pitches *previous=nullptr;
     const Score *lastScore=nullptr;
@@ -38,6 +41,9 @@ class ScoredVoiceEffect {
     float gate=0, mix=1.f, clarity=.5f, harmonics=.55f, lastAttack=5, lastRelease=40, lastFormant=0;
 public:
     std::atomic<ScoredVst *> instrument{nullptr};
+    struct {
+        Dial<float> hiss{0}, treble{0}, smooth{1}, wide{1}, dips{1}, scoop{0};
+    } talkDials;
     std::atomic<float> tailMs{2.f};
     Dial<bool> holdNotes{false};
     RubberChordSound chordSound;
@@ -79,7 +85,32 @@ public:
         inputLevel.maxLiftDB=22;
         rate=hz; quietHold=unsigned(.012*hz); lastScore=nullptr; previous=nullptr; gate=0;
         lastAttack=lastRelease=-1;
-        vocoder.prepare(hz); chord.prepare(hz); tal.prepare(hz); harmony.prepare(hz); talStereo.prepare(hz); bass.prepare(hz);
+        vocoder.prepare(hz); chord.prepare(hz); tal.prepare(hz); harmony.prepare(hz); talStereo.prepare(hz); bass.prepare(hz); talk.prepare(hz);
+    }
+
+    // The talk box plays the part's notes through the singer's mouth.
+    void speak(float *signal, float *side, unsigned n, double time, double step, const Score &score, float roomFloor) {
+        TalkBoxDials dials;
+        dials.hissDB=talkDials.hiss.load();
+        dials.brightDB=talkDials.treble.load();
+        dials.smooth=talkDials.smooth.load();
+        dials.wide=talkDials.wide.load();
+        dials.scoop=talkDials.scoop.load();
+        dials.dipDB*=talkDials.dips.load();
+        dials.gapDB*=talkDials.dips.load();
+        const int reg=synthRegister.load(), octave=reg==1 ? 0 : reg;
+        constexpr unsigned stride=16; // Notes move in steps of a third of a millisecond.
+        for (unsigned at=0; at<n; at+=stride) {
+            const double now=time+at*step;
+            TalkBox::Notes notes;
+            const auto *keys=score.dipping(now,dipIndex) ? nullptr : score.sung(now);
+            if (keys)
+                for (int k=127; k>=0 && notes.count<notes.key.size(); --k)
+                    if ((*keys)[k]) notes.key[notes.count++]=float(k+12*octave);
+            notes.silent=!notes.count && score.resting(now);
+            talk.process(signal+at,signal+at,side+at,std::min(stride,n-at),notes,dials,roomFloor);
+        }
+        for (unsigned i=0;i<n;++i) signal[i]=limitVoice(signal[i]);
     }
 
     void process(float *signal, unsigned n, double time, const Score &score, int mode, double speed,
@@ -172,6 +203,11 @@ public:
             }
             if (!carrierOut) return;
         }
+        if (mode==talkBox) {
+            if (changed) talk.reset(lane);
+            speak(signal,voiceSide,n,time,speed/rate,score,roomFloor);
+            if (!carrierOut) return;
+        }
         for (unsigned i=0;i<n;++i) {
             const float input=signal[i];
             mix+=std::clamp(blend-mix,-.005f,.005f);
@@ -208,7 +244,7 @@ public:
             side*=width;
             if (carrierSide) carrierSide[i]=side;
             if (carrierOut) carrierOut[i]=carrier;
-            if (tunesChord(mode) || !usesCarrier(mode)) continue;  // Audition the synth while leaving the mic in its own mode.
+            if (tunesChord(mode) || mode==talkBox || !usesCarrier(mode)) continue;  // Audition the synth while leaving the mic in its own mode.
             float lowVoice=0;
             if (!score.bass.empty()) {
                 const double local=score.localTime(at);

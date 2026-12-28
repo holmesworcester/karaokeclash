@@ -68,6 +68,8 @@ struct Score {
     bool playable() const { return builder || !chords.empty(); }
     std::vector<Frame> frames;
     std::vector<CarrierChord> chords;
+    std::vector<double> dips; // Where the words start with a consonant. A talk box drops there for a moment.
+    static constexpr double dipSeconds=.03;
     Pitches loopTies;  // keys sustained across the join of an extracted MIDI loop
     double previewStart=0;
     double cycle = 0;        // optional break fill, in seconds
@@ -350,6 +352,31 @@ struct Score {
             [](double time, const CarrierChord &c) { return time < c.start; });
         if (next != chords.begin()) return &*std::prev(next);
         return loop > 0 ? &chords.back() : &chords.front();
+    }
+
+    bool dipping(double t, size_t &index) const {
+        if (dips.empty()) return false;
+        t=localTime(t);
+        if (index>dips.size() || (index && dips[index-1]>t) || (index<dips.size() && dips[index]<=t))
+            index=size_t(std::upper_bound(dips.begin(),dips.end(),t)-dips.begin());
+        return index && t<dips[index-1]+dipSeconds;
+    }
+    // Further than this from any note, a singer isn't singing the part. An s may lead its note by this much.
+    static constexpr double leadIn=.3;
+    bool resting(double t) const {
+        const auto *now=at(t,true);
+        if (!now) return frames.empty() || frames.front().start-localTime(t)>leadIn || localTime(t)-frames.back().start>leadIn;
+        if (now->held.any()) return false;
+        const auto next=size_t(now-frames.data())+1;
+        return localTime(t)-now->start>leadIn && (next>=frames.size() || frames[next].start-localTime(t)>leadIn);
+    }
+    // The notes at this time, held over the short rests between syllables.
+    const Pitches *sung(double t) const {
+        const auto *now=at(t,true);
+        if (!now || now->held.any()) return now ? &now->held : nullptr;
+        const auto next=size_t(now-frames.data())+1;
+        if (next<2 || next>=frames.size() || frames[next].start-now->start>phraseGap) return nullptr;
+        return &frames[next-2].held;
     }
 
     const Frame *at(double t, bool fill, bool legato=false) const {

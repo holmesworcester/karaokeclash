@@ -2,16 +2,18 @@
 from bisect import bisect_right
 
 from oke_sounds import DIALS, SWITCHES, TAL, VOICES
-from performance_controls import MIC_EFFECTS
+from performance_controls import MIC_EFFECTS, TALK_BOX
 from plugin_controls import PLUGIN_VOICE, wanted
+import stage_effects
 import word_effects
 
 
 DIAL_KEYS = {key for key, *_ in DIALS.values()} - {"lead"} | {"values.4"}
 SWITCH_KEYS = set(SWITCHES.values()) - {"midi_hold"}
 # The inline power buttons and discrete selectors mirror these.
-MIRRORED = SWITCH_KEYS | {"gate_db", "limiter_db", "reverb", "tal.polymode", "tal.oscsync", "tal.osctranspose"}
-MIRRORED |= {key for key, *_ in MIC_EFFECTS}
+MIRRORED = SWITCH_KEYS | {"gate_db", "limiter_db", "reverb", "tal.polymode", "tal.oscsync", "tal.osctranspose",
+                          "drums.enabled", "drums.kit"}
+MIRRORED |= {key for key, *_ in (*MIC_EFFECTS, *TALK_BOX)}
 
 
 def room_key(key):
@@ -28,12 +30,20 @@ class MicCues:
         self.position = {}
         self.times = set()
         self.initial = {}
+        self.crowd = []
         self.plugins = wanted(events)
-        words = {}
+        words, looks = {}, {}
         for event in events:
+            if "crowd" in event:
+                self.crowd.append(event["crowd"])
+                continue
             lane = (event["mic"] or 4) - 1
             if "until" in event:
-                words.setdefault(lane, []).append(dict(event, values=dict(self.settings(lane, event["values"]))))
+                heard, seen = stage_effects.split(event["values"])
+                if heard:
+                    words.setdefault(lane, []).append(dict(event, values=dict(self.settings(lane, heard))))
+                if seen:
+                    looks.setdefault(lane, []).append(dict(event, values=seen))
                 continue
             sample = round(event["time"] * 48000)
             self.times.add(sample)
@@ -42,8 +52,12 @@ class MicCues:
                 track.append((sample, value))
         # The audio thread holds these itself. They never move a knob.
         self.words = {lane: word_effects.flatten(rows) for lane, rows in words.items()}
+        self.looks = {lane: word_effects.flatten(rows) for lane, rows in looks.items()}
         self.times = sorted(self.times)
         self.cursor = 0
+
+    def __bool__(self):
+        return bool(self.tracks or self.words or self.looks or self.crowd)
 
     def settings(self, lane, values):
         """Name the desk's own controls for one mic, with or without its plug-ins."""
@@ -92,6 +106,7 @@ class MicCues:
         """Release deleted automation and keep knobs untouched by this edit."""
         previous = rack.cues
         changed = set()
+        backing_changed = False
         if previous:
             for target, value in previous.initial.items():
                 lane, key = target
@@ -100,7 +115,9 @@ class MicCues:
                     continue  # Its number means another control now. The room's values go back together.
                 if target not in self.tracks:
                     self.desk.set_lane_control(lane, key, value)
-                    if key in MIRRORED:
+                    if key.startswith("drums.") and key in MIRRORED:
+                        backing_changed = True
+                    elif key in MIRRORED:
                         changed.add(lane)
                 else:
                     self.initial[target] = value
@@ -108,10 +125,12 @@ class MicCues:
                         self.position[target] = previous.position.get(target, 0)
                     else:
                         self.position[target] = -1
-        rack.cues = self if self.tracks or self.words else None
+        rack.cues = self if self else None
         self.cursor = -1
         self.start(rack, lanes, seconds)
-        if changed and hasattr(self.desk, "chains_view"):
+        if hasattr(self.desk, "chains_view"):
+            if backing_changed:
+                self.desk.chains_view.backing_chain.rebuild()
             for lane in changed:
                 self.desk.chains_view.mic_chains[lane].rebuild()
 
@@ -122,6 +141,7 @@ class MicCues:
             return
         self.cursor = cursor
         changed = set()
+        backing_changed = False
         for target, steps in self.tracks.items():
             index = bisect_right(steps, sample, key=lambda step: step[0])
             if index == self.position.get(target, 0):
@@ -132,8 +152,12 @@ class MicCues:
             if key.startswith("plugin.") and self.desk.plugin_panels[lane].name != self.plugins.get(lane):
                 continue  # The next take's plug-in is already loading.
             self.desk.set_lane_control(lane, key, value)
-            if key in MIRRORED:
+            if key.startswith("drums.") and key in MIRRORED:
+                backing_changed = True
+            elif key in MIRRORED:
                 changed.add(lane)
         if hasattr(self.desk, "chains_view"):
+            if backing_changed:
+                self.desk.chains_view.backing_chain.rebuild()
             for lane in changed:
                 self.desk.chains_view.mic_chains[lane].rebuild()

@@ -3,11 +3,13 @@ import math
 from pathlib import Path
 import re
 
-from performance_controls import (CHORD_DIALS, CHORD_SOUNDS, COMP, CONTROLS, DYNAMICS, MIC_EFFECTS,
+from performance_controls import (CHORD_DIALS, CHORD_SOUNDS, COMP, CONTROLS, DYNAMICS, MIC_EFFECTS, REVERB_PRESETS, TALK_BOX,
                                   VOCODER_PARAMS, VOCODER_PRESETS, octaves)
 from song_voice_presets import VOICE_IDS
 from song_builder_audio import saved_lead_words
 from song_parts import team
+import crowd
+import stage_effects
 import word_effects
 
 
@@ -51,13 +53,15 @@ for key, _, low, high, _, off in DYNAMICS:
 for key, _, unit, low, high, off, _ in MIC_EFFECTS:
     DIALS[key.replace("_", ".", 1)] = (key, unit, low, high)
     OFF[key.replace("_", ".", 1)] = off
+for key, _, unit, low, high, _, _ in TALK_BOX:
+    DIALS[key.replace("_", ".", 1)] = (key, unit, low, high)
 # These can move while a word is sung. The engine glides them from sample to sample.
 MOVES = ("volume", "filter.low", "filter.high", "filter.resonance", "filter.presence", "drive", "double", "flange", "pan")
 # The first six keep their places on the dial, which saved mixes refer to.
 DELAY_TIMES = ("1/32", "1/16", "1/8", "1/8.", "1/4", "1/2", "1/8t", "1/16.", "1/4t", "1/4.", "1/2.", "1/1")
 # Mic tone has no dial on the desk. The values go straight to the engine and
 # last as long as the arrangement. Zero is off. Order matches desk_mic_tone.
-TONE = ("highpass", "lowpass", "delay.highpass", "delay.lowpass", "delay.pingpong", "tune.notes")
+TONE = ("highpass", "lowpass", "delay.highpass", "delay.lowpass", "delay.pingpong", "tune.notes", "tune.follow")
 # None of these can hold a single word. These do the same job there.
 WORD_TONE = {"highpass": "filter.low", "lowpass": "filter.high", "delay.highpass": "delay.low_cut",
              "delay.lowpass": "delay.tone", "delay.pingpong": "delay.pan"}
@@ -77,14 +81,34 @@ TAL = {
     "harmonics": "harmonics", "tune": "tune",
     **{f"eq[{i+1}]": f"vocoderband{i:02}" for i in range(11)},
 }
-VOICES = {"plugin": -7, "dry": 0, "autotune": 0, "autoharmony": 0, "vocoder": 1, "hold": -1, "tal": -3,
+VOICES = {"plugin": -7, "dry": 0, "autotune": 0, "autoharmony": 0, "vocoder": 1, "hold": -1, "tal": -3, "talkbox": -8,
           "chord": -6, "chord.tunelet": -2, "chord.chorale": -4, "pitch": -5, **VOICE_IDS}
-CARRIERS = {VOICES[k] for k in ("vocoder", "hold", "tal", "plugin", "chord", "chord.tunelet", "chord.chorale")}
+CARRIERS = {VOICES[k] for k in ("vocoder", "hold", "tal", "talkbox", "plugin", "chord", "chord.tunelet", "chord.chorale")}
 TRACK = r'(?:"[^"]+"|\w+)'
-MIC_KEYS = set(DIALS) | set(SWITCHES) | {
+DRUM_KITS_OKE = {"707": 0, "tr-707": 0, "909": 1, "tr-909": 1, "808": 2, "tr-808": 2}
+DRUM_DIALS = {
+    "drums.kick": (0, 150, "%"),
+    "drums.kick.tune": (-7, 7, "st"),
+    "drums.kick.decay": (0, 100, "%"),
+    "drums.kick.attack": (0, 100, "%"),
+    "drums.snare": (0, 150, "%"),
+    "drums.snare.tune": (-7, 7, "st"),
+    "drums.snare.snappy": (0, 100, "%"),
+    "drums.snare.decay": (0, 100, "%"),
+    "drums.hat": (0, 150, "%"),
+    "drums.hat.tone": (0, 100, "%"),
+    "drums.hat.decay": (0, 100, "%"),
+    "drums.hat.metal": (0, 100, "%"),
+    "drums.orig": (0, 100, "%"),
+    "drums.gate": (0, 100, "%"),
+    "drums.glue": (0, 100, "%"),
+}
+DRUM_KEYS = {"drums.studio", "drums.kit", "drums.mood", *DRUM_DIALS}
+
+MIC_KEYS = set(DIALS) | set(SWITCHES) | DRUM_KEYS | {
     "compressor.max_lift",
-    "sound", "voice", "plugin", "autoharmony", "autotune", "engine", "chord.sound", "vocoder.preset", "delay.time", "delay.hold",
-    *TONE,
+    "sound", "voice", "plugin", "autoharmony", "autotune", "engine", "chord.sound", "vocoder.preset", "reverb.preset", "delay.time", "delay.hold",
+    *TONE, *stage_effects.KEYS,
 }
 
 
@@ -133,7 +157,7 @@ def plugin_value(value):
 
 
 def tone_value(key, value):
-    if key == "delay.pingpong":
+    if key in ("delay.pingpong", "tune.follow"):
         return int(choice(value, ("on", "off")) == "on")
     if value == "off":
         return 0
@@ -143,6 +167,30 @@ def tone_value(key, value):
 
 
 def assignment(key, value):
+    if key == "drums.studio":
+        return {"drums.enabled": choice(value, ("on", "off")) == "on"}
+    if key == "drums.mood":
+        from drum_moods import drum_mood_values
+        return drum_mood_values(value)
+    if key == "drums.kit":
+        kit_id = DRUM_KITS_OKE[choice(value.lower(), tuple(DRUM_KITS_OKE))]
+        return {"drums.kit": kit_id, "drums.enabled": True}
+    if key in DRUM_DIALS:
+        lo, hi, unit = DRUM_DIALS[key]
+        if unit == "st":
+            cleaned = value.strip()
+            if cleaned.endswith(" semitones"):
+                cleaned = cleaned[:-10].strip() + " st"
+            elif cleaned.endswith(" semitone"):
+                cleaned = cleaned[:-9].strip() + " st"
+            elif not cleaned.endswith("st"):
+                cleaned = cleaned + " st"
+            return {key: number(cleaned, "st", lo, hi)}
+        if value == "off":
+            return {key: 0.0}
+        return {key: number(value, "%", lo, hi)}
+    if key in stage_effects.KEYS:
+        return stage_effects.assignment(key, value)
     if key == "compressor.max_lift":
         # Old desk snapshots included this knob. Gain now belongs to the
         # physical mic. Reopening an arrangement must never set its calibration.
@@ -199,13 +247,15 @@ def assignment(key, value):
         presets = {"Balanced": [p[-1] for p in VOCODER_PARAMS], **VOCODER_PRESETS}
         values = presets[choice(value.strip('"'), presets)]
         return {f"vocoder.{i}": values[i] for i, name in enumerate(VOCODER) if name}
+    if key == "reverb.preset":
+        return dict(REVERB_PRESETS[choice(value.strip('"'), REVERB_PRESETS)])
     raise ValueError("unknown mic setting")
 
 
 def move(key, value, word):
     """`3.4kHz -> 700Hz` goes from one value to the other over the words it belongs to."""
-    if key not in MOVES:
-        raise ValueError("-> works with " + ", ".join(MOVES))
+    if key not in MOVES and not key.startswith("fx."):
+        raise ValueError("-> works with " + ", ".join(MOVES) + " and one effect such as fx.glitch")
     if not word:
         raise ValueError('-> needs words to move over. Put it under on "word"')
     ends = [assignment(key, end.strip()) for end in value.split("->")]
@@ -386,9 +436,13 @@ def part_settings(lines, start, sounds, mics, *, named=False, carriers=None, spl
         for mic in mics:
             values = {**group.get(None, {}), **group.get("ABCD"[mic], {})}
             if values and cue.startswith("on "):
+                if dkey := next((k for k in values if k.startswith("drums.")), None):
+                    raise ValueError(f'Line {line}: {dkey} can\'t change on one word. Use at bar N or at "words"')
                 if key := next((k for k in TONE if "tone." + k in values), None):
                     instead = f". Use {WORD_TONE[key]}" if key in WORD_TONE else ""
                     raise ValueError(f"Line {line}: {key} can't change on one word{instead}")
+                if key := next((k for k in stage_effects.SCREEN if k in values), None):
+                    raise ValueError(f"Line {line}: {key} can't change on one word. Put it under at bar N")
                 word_effects.with_switches(values, VOICES["pitch"])
                 if values.get("voice", 0) > 2:
                     raise ValueError(f"Line {line}: A Voice Changer character can't change on one word")
@@ -432,11 +486,12 @@ def timeline(lead, draft, score, blocks):
     for row in [levels, *levels.get("singers", [])]:
         if settings := row.pop("micSettings", None):
             blocks.append((settings, [0] if row is levels else team(row), full))
+    calls = crowd.events(levels.pop("crowd", ()), bars)
     if not blocks:
-        return []
+        return calls
     sheets = _sheets(lead, draft)
     choices = {option["mic"] for option in draft.get("chantOptions", [])}
-    events = []
+    events = calls
     first = {}
     for part in draft["parts"]:
         mic = part["mic"]
@@ -481,8 +536,8 @@ def timeline(lead, draft, score, blocks):
 
 def check_plugins(events):
     """A plug-in takes a moment to start, so a mic keeps the same one all the way through."""
-    for mic in {event["mic"] for event in events}:
-        own = [event["values"] for event in events if event["mic"] == mic]
+    for mic in {event["mic"] for event in events if "mic" in event}:  # A crowd's chant has none.
+        own = [event["values"] for event in events if event.get("mic") == mic]
         names = {values["plugin"] for values in own if "plugin" in values}
         if len(names) > 1:
             raise ValueError(f"{'ABCD'[mic]} uses {' and '.join(sorted(names))}. Use one plug-in for each mic")

@@ -1,5 +1,6 @@
 """Open a saved web version through the GTK desk and render three physical mic inputs offline."""
 import ctypes as C
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -1955,6 +1956,37 @@ A leads LibraryMaster.full
         nav.choice.set_active(0)
         self.assertAlmostEqual(d.playhead_position(), 0.)
 
+    def test_the_top_bar_loops_the_passage_from_both_views(self):
+        from gi.repository import Gdk
+        from types import SimpleNamespace
+        d = self.desk
+        nav = d.sections
+        self.assertFalse(nav.loop.get_sensitive())  # No song, nothing to loop.
+        self.open_oke()
+        d.open_audio = lambda: True
+        self.assertTrue(nav.loop.get_sensitive())
+        for tab in (d.tab_audio, d.tab_compose):
+            tab.clicked()
+            self.assertTrue(nav.loop.get_mapped())
+            d.seek_to(1.7)
+            d.audio.call("transport", 0, 1)
+            nav.loop.clicked()
+            self.assertEqual((d.backing["loop"], d.backing["start"], d.duration), (True, 1.5, 1.5))
+            # Once around the passage and .2 s in again. Without the loop this would be 3.4 s.
+            self.play_frames(1.7)
+            self.assertAlmostEqual(nav.position(), 1.9, places=4)
+            nav.loop.clicked()
+            self.assertEqual((d.backing["loop"], d.duration), (False, 4.))
+            self.play_frames(1.5)
+            self.assertAlmostEqual(nav.position(), 3.4, places=4)
+        d.tab_audio.clicked()
+        d.play.grab_focus()
+        key = SimpleNamespace(keyval=Gdk.KEY_l, state=Gdk.ModifierType.CONTROL_MASK)
+        self.assertTrue(d.transport_key(d.window, key))
+        self.assertTrue(nav.loop.get_active())
+        nav.reset()
+        self.assertEqual((nav.loop.get_active(), nav.loop.get_sensitive()), (False, False))
+
     def test_dock_solos_isolate_each_real_recording_while_stepping_loops(self):
         self.open_oke()
         d = self.desk
@@ -2600,6 +2632,29 @@ class FolderLibrary(unittest.TestCase):
             self.assertEqual(guide.read_bytes(),expected)
             reopened = song_builder_desk.prepare_version(database_path(),version["id"])
             self.assertEqual(len(reopened),4)
+
+    def test_an_old_version_can_be_forced_to_its_own_vocal_once_that_is_measured(self):
+        import lead_pitch
+        from song_builder_desk import prepare_version
+        store, version = database()
+        def pitches():
+            return [song["leadPitch"] for song in prepare_version(database_path(), version["id"]).values()]
+        self.assertEqual(pitches(), [None]*4)
+        guide, = lead_pitch.saved_vocals()
+        snapshot = store.sources(version["id"], audio=False)
+        archive = {p: p.read_bytes() for p in (self.root/"History").rglob("*") if p.is_file()}
+        def measure(todo, work, workers):
+            for name, path in todo.items():
+                self.assertEqual(str(path), guide)
+                (work/(name+".json")).write_text(json.dumps([None, *[6012]*50]))
+        with patch.object(lead_pitch, "measure", measure):
+            self.assertEqual(lead_pitch.measure_library(self.root, self.home/"none", [guide], self.home/"work", 1), {})
+        # The singer's own mic gets it. The three robots keep their written notes.
+        sung = [p["cents"] for p in pitches() if p]
+        self.assertEqual(sung, [[None, *[6012]*50]])
+        self.assertEqual(store.sources(version["id"], audio=False), snapshot)
+        for path, content in archive.items():
+            self.assertEqual(path.read_bytes(), content)
 
     def test_sound_and_chant_imports_are_live_and_do_not_add_library_rows(self):
         import oke, karaoke_files

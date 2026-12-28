@@ -129,6 +129,12 @@ class DuetRecording(unittest.TestCase):
 
 
 class SongParts(DuetRecording):
+    def test_a_robot_part_marks_the_words_that_start_with_a_consonant(self):
+        self.review()
+        _, songs = self.save(DUET)
+        robot = next(s for s in songs.values() if s["builderMic"] == 2)
+        self.assertEqual(robot["builderDips"], [8., 14.])  # "Doing" and "Right", not "it".
+
     def test_bass_sits_between_kicks_on_full_and_leaves_stripped_alone(self):
         from playback import playback_files
         # The bass lands between drum hits, well after the last word. The
@@ -171,7 +177,7 @@ class SongParts(DuetRecording):
         self.assertEqual(self.finished.load(SONG, None)["backingHarmonyMs"], [[2000, 4000, [4]]])
         song = DeskCatalog(self.zone).playlist_song(self.finished.library()[0])
         # The desk sends these rows and the key to the tuner, four intervals to a row.
-        spec, _, _, _, rows, count, _, _ = DeskAudio.clock_args(
+        spec, _, _, _, rows, count, *_ = DeskAudio.clock_args(
             SimpleNamespace(region=dict(song, backingScoreId=""), origin=0), SONG)
         self.assertEqual((list(rows), count), ([2000, 4000, 4, 128, 128, 128], 1))
         self.assertEqual(spec[9], vocal_scale_mask("C major"))

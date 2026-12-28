@@ -1,0 +1,77 @@
+status = review
+tags = continuous-mix, act-5, fork, closer, euphoric
+
+// Act V · Track 13B (Epic Closer Fork): Midnight Sun (Zara Larsson)
+// 150.0 BPM · A major · Euphoric, glittering late-night closer (matches Teardrop 76.9 BPM
+// at double-time!). Carries the Two Weeks hook + Window/Wall into a massive pop finale!
+//
+// Who sings what:
+//   Blue   A   Euphoric, bright female pop closer.
+//   Red    B   Carries the Two Weeks hook ("Higher than a motherfucker, dreaming of you
+//              as my lover") OR Milkshake on synth lead!
+//   Gold   C   Window/Wall call on electric bass + electric guitar through the big choruses.
+//   Green  D   Window/Wall answer.
+
+list CloserChants
+  "Higher than a motherfucker" #2 ... "lover" in playlist-fka-twigs-two-weeks--cee78ab9ccfc16 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+
+? Chant = CloserChants
+
+B loops $Chant
+  carrier = "synth lead"
+  align downbeat
+  overflow = fit_period
+  hold_notes = off
+  vocoder.glide = 0 ms
+  strike = +4 dB over 120 ms
+  elide = 48%
+  gate = -25 dB
+  tal.release = 14%
+  tal.chorus = 80%
+  tal.ess = 46%
+  tal.eq[8] = +0.50
+  tal.eq[9] = +0.62
+  compressor.threshold = -17 dB
+  limiter = -11 dB
+  volume = -2 dB
+  reverb = 24%
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric bass" + "electric guitar"
+  during = bars 33..60
+  align "window" + "wall" every 2 beats
+  elide = 86%
+  C.pan = -34%
+  D.pan = 34%
+  reverb = 30%
+  wet = 100%
+
+C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+  carrier = "electric bass" + "electric guitar"
+  during = bars 83..115
+  align "window" + "wall" every 2 beats
+  elide = 90%
+  C.pan = -34%
+  D.pan = 34%
+  reverb = 34%
+  wet = 100%
+
+A leads playlist-zara-larsson-midnight-sun--d13ec6c47d1b61.full
+  meter = 4/4
+  drums = -7.5 dB
+  guide = +1 dB
+  voice = autotune
+  retune = 30ms
+  reverb = 28%
+  reverb.time = 2.8s
+
+  on every "midnight sun"
+    double = 62%
+    reverb = 44%
+    reverb.time = 3.6s
+    delay.time = 1/8
+    delay.feedback = 32%
+    delay.mix = 24%
+    delay.tone = 3kHz

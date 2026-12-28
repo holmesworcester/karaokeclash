@@ -1,14 +1,14 @@
-"""Filter, drive, double, flange and echo tone for one microphone."""
+"""Filter, drive, double, flange, echo tone and talk box for one microphone."""
 import math
 
 from dial import Dial
-from performance_controls import MIC_EFFECTS
+from performance_controls import MIC_EFFECTS, TALK_BOX
 
 
 def effect_values(strip):
     """The saved settings of one mic, with everything else at rest."""
     values = {}
-    for key, _, _, low, high, rest, _ in MIC_EFFECTS:
+    for key, _, _, low, high, rest, _ in (*MIC_EFFECTS, *TALK_BOX):
         value = strip.get(key, rest)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             value = rest
@@ -16,9 +16,9 @@ def effect_values(strip):
     return values
 
 
-def _text(unit, rest):
+def _text(unit, off):
     def text(value):
-        if value == rest:
+        if value == off:
             return "Off"
         if unit != "Hz":
             return f"{value:.1f} {unit}" if unit in ("ms", "s") else f"{value:.0f}{unit if unit == '%' else ' ' + unit}"
@@ -39,10 +39,11 @@ class MicEffects:
             desk.save()
 
         self.dials = {}
-        for key, label, unit, low, high, rest, hint in MIC_EFFECTS:
-            dial = Dial(f"{name} {label.lower()}", low, high, strip[key], rest, "", formatter=_text(unit, rest))
+        for key, label, unit, low, high, rest, hint in (*MIC_EFFECTS, *TALK_BOX):
+            talk = key.startswith("talkbox")
+            dial = Dial(f"{name} {label.lower()}", low, high, strip[key], rest, "", formatter=_text(unit, None if talk else rest))
             dial.set_name(f"mic.{lane + 1}.{key}")
-            dial.set_tooltip_text(hint + " Double-click to turn it off.")
+            dial.set_tooltip_text(hint + (" Double-click for the record's sound." if talk else " Double-click to turn it off."))
             dial.connect("value-changed", change, key)
             desk.midi_map.register(dial)
             self.dials[key] = dial

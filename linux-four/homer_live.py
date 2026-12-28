@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+from homer_ready import SLOTS, gpu_free
+
 
 class PrimedInput:
     """Give the first converter window silent history and real right context."""
@@ -23,6 +25,8 @@ def main(tools, rvc, packets):
     sink = sys.stdout.buffer
     with redirect_stdout(sys.stderr):
         sys.path.insert(0, str(tools))
+        import bench
+        bench.slots_idle = gpu_free  # Before anything takes it from there.
         import live_character
         import torch
         from framework_rvc import Converter
@@ -47,7 +51,7 @@ def main(tools, rvc, packets):
         )
         args = SimpleNamespace(upstream=rvc / "rvc", models=rvc / "alternate",
                                voice="homer", profile="homer-monitor", hop_ms=20 * int(packets),
-                               idle_slots="http://127.0.0.1:8731/slots")
+                               idle_slots=SLOTS)
         live_character.run(args, PrimedInput(sys.stdin.buffer, 80 if fast else 160), sink)
 
 
