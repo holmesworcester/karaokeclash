@@ -7,7 +7,7 @@ if [[ ${1:-} != --playlist-installed ]]; then export KARAOKE_SONG_BUILDER_DB="$w
 cases=(discover -v -s tests -p 'test*.py')
 if [[ ${1:-} == --source ]]; then
     export KARAOKE_DESK_ASSETS="$work/empty-desk-assets"
-    cases=(-v test_midi_catalog test_repeating_parts test_local_midi_model test_starred_arrangements.StarredArrangements.test_full_performance_uses_the_recording_clock_and_separate_practice_words
+    cases=(-v test_first_build test_midi_catalog test_repeating_parts test_local_midi_model test_starred_arrangements.StarredArrangements.test_full_performance_uses_the_recording_clock_and_separate_practice_words
            test_playlist_harmonies test_backing_harmonies test_voice_state test_midi_versions test_held_effects test_audio_routing
            test_polyphonic_carrier test_screens test_audience test_lyric_censor test_backup_handmade test_desk_stability test_routing test_takes test_mic_chain test_mic_effects test_dj_effects test_mic_tone test_vocal_toggle test_character_monitor test_desk_chains
            test_homer_timbre.HomerSound.test_character_voices_stay_silent_over_room_noise_and_keep_word_onsets
@@ -36,7 +36,7 @@ elif [[ ${1:-} == --performance-mix ]]; then
 elif [[ ${1:-} == --recorded-harmonies ]]; then
     cases=()
 elif [[ ${1:-} == --routing ]]; then
-    cases=(-v test_playlist_harmonies test_backing_harmonies test_audio_routing test_dj_effects test_tempo test_held_effects test_atc_carrier test_vocoder_bass test_voice_state
+    cases=(-v test_first_build test_playlist_harmonies test_backing_harmonies test_audio_routing test_dj_effects test_tempo test_held_effects test_atc_carrier test_vocoder_bass test_voice_state
            test_mic_effects.MicEffects.test_gate_closes_on_room_and_limiter_caps_only_its_mic_before_its_fader test_mic_chain)
 elif [[ ${1:-} == --import-scope ]]; then
     cases=(-v test_song_import.SongRequests.test_desk_service_stop_leaves_codex_in_its_own_scope)

@@ -14,7 +14,7 @@ if [[ ! -f "$object" || ! -f "$build/rubberband/rubberband-c.h" || "$patch_file"
     release=rubberband-4.0.0
     digest=af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9
     archive="$build/$release.tar.bz2"
-    if ! echo "$digest  $archive" | sha256sum --check --status 2>/dev/null; then
+    if ! echo "$digest  $archive" | sha256sum --check --status &>/dev/null; then
         curl -fsSL --retry 3 "https://breakfastquay.com/files/releases/$release.tar.bz2" -o "$stage/source.tar.bz2"
         echo "$digest  $stage/source.tar.bz2" | sha256sum --check --status
         mv "$stage/source.tar.bz2" "$archive"
