@@ -17,7 +17,7 @@ using namespace Steinberg;
 using namespace Steinberg::Vst;
 
 namespace {
-enum { amount, mode, left, right, fault, meter, source, wheel, total };
+enum { amount, mode, left, right, fault, meter, source, wheel, space, note, total };
 struct Control { const char *name; int steps; double initial; int flags; const char *names[3]; };
 constexpr int automatic = ParameterInfo::kCanAutomate;
 const Control controls[total] = {
@@ -29,6 +29,9 @@ const Control controls[total] = {
     {"Meter", 0, 0, ParameterInfo::kIsReadOnly, {}},
     {"Source", 0, 0, automatic, {}},
     {"MIDI CC 1", 0, 0, automatic, {}},
+    // Lists that don't say they are, and only ever describe their present setting.
+    {"Space", 0, 0, automatic, {"Hall", "Great Plate", "Hydra"}},
+    {"Allow C#", 0, 1, automatic, {"Off", "On", "On"}},
 };
 constexpr ParamID firstId = 40;
 void copy(String128 out, const std::string &text) {
@@ -41,7 +44,7 @@ struct Voice final : IComponent, IAudioProcessor, IEditController {
     std::atomic<int> uses{1};
     std::atomic<double> value[total];
     double rate = 48000, phase[128]{};
-    bool keys[128]{};
+    bool keys[128]{}, sounding = false;
     Voice() { for (int i = 0; i < total; ++i) value[i] = controls[i].initial; }
 
     tresult PLUGIN_API queryInterface(const TUID id, void **out) override {
@@ -86,6 +89,7 @@ struct Voice final : IComponent, IAudioProcessor, IEditController {
     uint32 PLUGIN_API getTailSamples() override { return 0; }
     tresult PLUGIN_API process(ProcessData &d) override {
         if (d.numSamples != 256) std::abort(); // The desk promises every block is the same size.
+        sounding = true;
         const double before = value[fault];
         for (int32 i = 0; i < d.inputParameterChanges->getParameterCount(); ++i) {
             auto *queue = d.inputParameterChanges->getParameterData(i);
@@ -128,10 +132,12 @@ struct Voice final : IComponent, IAudioProcessor, IEditController {
     }
     tresult PLUGIN_API getParamStringByValue(ParamID id, ParamValue v, String128 out) override {
         const auto &control = controls[id - firstId];
+        if (id - firstId >= space) return copy(out, control.names[std::lround(value[id - firstId] * 2)]), kResultOk;
         copy(out, control.steps ? control.names[std::lround(v * control.steps)] : std::to_string(int(std::lround(v * 100))) + " %");
         return kResultOk;
     }
-    tresult PLUGIN_API getParamValueByString(ParamID, TChar *text, ParamValue &v) override {
+    tresult PLUGIN_API getParamValueByString(ParamID id, TChar *text, ParamValue &v) override {
+        if (id - firstId >= space) return kResultFalse;
         std::string plain;
         for (; *text; ++text) plain += char(*text);
         char *end;
@@ -141,7 +147,11 @@ struct Voice final : IComponent, IAudioProcessor, IEditController {
     ParamValue PLUGIN_API normalizedParamToPlain(ParamID, ParamValue v) override { return v; }
     ParamValue PLUGIN_API plainParamToNormalized(ParamID, ParamValue v) override { return v; }
     ParamValue PLUGIN_API getParamNormalized(ParamID id) override { return value[id - firstId]; }
-    tresult PLUGIN_API setParamNormalized(ParamID, ParamValue) override { return kResultOk; }
+    // As JUCE has it: once sound runs, settings only arrive with the sound.
+    tresult PLUGIN_API setParamNormalized(ParamID id, ParamValue v) override {
+        if (!sounding) value[id - firstId] = v;
+        return kResultOk;
+    }
     tresult PLUGIN_API setComponentHandler(IComponentHandler *) override { return kResultOk; }
     IPlugView *PLUGIN_API createView(FIDString) override { std::abort(); } // The desk never opens a window.
 };

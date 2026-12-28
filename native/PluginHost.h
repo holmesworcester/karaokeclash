@@ -15,6 +15,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <locale>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -145,6 +146,10 @@ class Effect {
     std::vector<float *> inPointers, outPointers;
     std::vector<float> silence, spill;
     [[noreturn]] void fail(const std::string &why) { throw std::runtime_error(name + ": " + why); }
+    std::string ask(ParamID id, double value) const {
+        String128 text{};
+        return controller->getParamStringByValue(id, value, text) == kResultOk ? utf8(text) : "";
+    }
 public:
     static constexpr int sideBus = 1;
     std::string name = "plug-in";
@@ -152,6 +157,7 @@ public:
     IAudioProcessor *audio = nullptr;
     IEditController *controller = nullptr;
     std::vector<Parameter> parameters;
+    std::map<ParamID, std::vector<std::string>> learned; // What some controls show, from one end to the other.
     Changes<512> changes, outputChanges;
     Events events;
     int block = 0, inputs = 0, outputs = 0;
@@ -270,9 +276,28 @@ public:
         for (size_t i = 0; i < parameters.size(); ++i) if (parameters[i].name == want) return int(i);
         return -1;
     }
+    // Some plug-ins only put their present setting into words, whatever value they are asked about, and take no
+    // other from here once sound runs. Turn those controls through their range first, and remember the words.
+    static constexpr int turns = 1000; // As fine as a dial moves.
+    void learn() {
+        for (size_t i = 0; i < parameters.size(); ++i) {
+            const auto id = parameters[i].id;
+            if (parameters[i].name.empty() || parameters[i].steps > 0 || ask(id, 0) != ask(id, 1)) continue;
+            const auto now = controller->getParamNormalized(id);
+            const auto words = [&](double value) { controller->setParamNormalized(id, value); return ask(id, value); };
+            if (words(0) != words(.5) || words(.5) != words(1)) {
+                auto &all = learned[id];
+                for (int turn = 0; turn <= turns; ++turn) all.push_back(words(double(turn) / turns));
+            }
+            // One control's words can hang on what another last said, or on what it said before that.
+            words(now);
+            words(now);
+        }
+    }
     std::string display(int i, double value) const {
-        String128 text{};
-        return controller->getParamStringByValue(parameters[i].id, value, text) == kResultOk ? utf8(text) : "";
+        const auto known = learned.find(parameters[i].id);
+        return known == learned.end() ? ask(parameters[i].id, value)
+            : known->second[size_t(std::lround(std::clamp(value, 0., 1.) * turns))];
     }
     // The value it shows as this text, such as TalkBox or 48.
     std::string value(int i, const std::string &text) const {
@@ -282,14 +307,19 @@ public:
             return s;
         };
         const auto &p = parameters[i];
+        const auto wanted = plain(text);
         ParamValue found = -1;
-        for (int step = 0; p.steps > 0 && step <= std::min(p.steps, 1000) && found < 0; ++step)
-            if (plain(display(i, double(step) / p.steps)) == plain(text)) found = double(step) / p.steps;
-        if (found < 0 && p.steps <= 0) {
+        if (p.steps <= 0 && !learned.count(p.id)) {
             auto wide = std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>().from_bytes(text);
-            if (controller->getParamValueByString(p.id, wide.data(), found) != kResultOk || !(found >= 0 && found <= 1)) found = -1;
+            if (controller->getParamValueByString(p.id, wide.data(), found) == kResultOk && found >= 0 && found <= 1)
+                return std::to_string(found);
         }
-        return found < 0 ? "" : std::to_string(found);
+        // Go through its range. One without steps can still be a list, so stop in the middle of the right stretch.
+        const int steps = p.steps > 0 ? std::min(p.steps, turns) : turns;
+        int first = -1, last = -1;
+        for (int step = 0; step <= steps && (first < 0 || last == step - 1); ++step)
+            if (plain(display(i, double(step) / steps)) == wanted) last = step, first = first < 0 ? step : first;
+        return first < 0 ? "" : std::to_string(double(p.steps > 0 ? first : (first + last) / 2) / steps);
     }
     std::vector<char> save() const {
         Bytes s;

@@ -437,16 +437,16 @@ B sings Title.robot
 ```
 
 - `plugin` is the plug-in's file name without `.vst3`. A file can't give a path. A mic uses one plug-in for the whole arrangement.
-- Each control has the plug-in's own name in lower case, with `_` for spaces and signs. **LPC Order** is `plugin.lpc_order`. A second control with the same name ends in `_2`, and so does one called Source. A wrong name lists the right ones.
+- Each control has the plug-in's own name in lower case, with `_` for spaces and signs. **LPC Order** is `plugin.lpc_order` and **Allow C#** is `plugin.allow_c_sharp`. A second control with the same name ends in `_2`, and so does one called Source. A wrong name lists the right ones.
 - A value is a share of the control's range, `on`, `off`, or the plug-in's own text in quotes. A `sound` with `voice = plugin` starts from the plug-in's own settings.
 - The mic is the main input. The part's carrier goes to the sidechain and its notes arrive as MIDI. A part without notes sends only the mic.
 - Every control is a dial in **Audio chains** and can be mapped to MIDI. The plug-in's window never opens.
 
 Each plug-in runs in a process of its own, so its sound is one sound card block late, 5.3 ms at 256 frames, plus any delay of its own. The desk never waits for it. If it stalls or crashes, that mic goes dry and the desk starts it again. After three restarts in a minute it stays off. A plug-in that is missing or won't start leaves the singer dry, and the status line says why.
 
-For Windows plug-ins, run `scripts/install-plugin-bridge FOLDER` on an x86-64 computer with Ubuntu 26.04. It puts Wine and yabridge in that folder, about 3 GB, without root. Copy a `.vst3` into the folder it prints, or run a vendor's installer with `scripts/install-plugin-bridge --run SETUP.exe`. When a plug-in has a Linux build too, the desk uses that one. Windows plug-ins can read your files, as any program you run can, so install only ones you trust. Four bridged plug-ins take 8 of the 15 realtime processes the system allows each user, so don't run a second desk full of them beside the first.
+For Windows plug-ins, run `scripts/install-plugin-bridge FOLDER` on an x86-64 computer with Ubuntu 26.04. It puts Wine and yabridge in that folder, about 3 GB, without root. Copy a `.vst3` into the folder it prints, or run a vendor's installer with `scripts/install-plugin-bridge --run SETUP.exe` while no mic is on a Windows plug-in. When a plug-in has a Linux build too, the desk uses that one. Windows plug-ins can read your files, as any program you run can, so install only ones you trust. Four bridged plug-ins take 8 of the 15 realtime processes the system allows each user, so don't run a second desk full of them beside the first.
 
-`mise run test-plugin-bridge` checks the bridge with the free TAL-Vocoder-2. Add it with `scripts/install-plugin-bridge --test-plugin`.
+`mise run test-plugin-bridge` checks the bridge with three free plug-ins: TAL-Vocoder-2, Graillon 3 and Valhalla Supermassive. Add them with `scripts/install-plugin-bridge --test-plugins`. It also starts every other Windows plug-in in the folder and checks that it keeps up.
 
 ### Switch chants on the desk
 

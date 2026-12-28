@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
 if [[ ${1:-} == --plugin-bridge && -z ${KARAOKE_BRIDGE:-} && ! -f ${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/bridge ]]; then
-    echo "Skipped: no Wine for Windows plug-ins. Run scripts/install-plugin-bridge FOLDER, then scripts/install-plugin-bridge --test-plugin"
+    echo "Skipped: no Wine for Windows plug-ins. Run scripts/install-plugin-bridge FOLDER, then scripts/install-plugin-bridge --test-plugins"
     exit 0
 fi
 work=$(mktemp -d)

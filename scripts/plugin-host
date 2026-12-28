@@ -12,9 +12,10 @@ if [[ ! -d $plugin/Contents/x86_64-linux ]]; then
     export YABRIDGE_TEMP_DIR=$run/$$
     mkdir -p "$YABRIDGE_TEMP_DIR"
     # yabridge is a Linux plug-in that points at the Windows one. Four mics can make the same one at once.
-    name=$(basename "$plugin" .vst3)
     module=$(realpath "$plugin")
     if [[ -d $module ]]; then module=$(find "$module/Contents/x86_64-win" -name '*.vst3' -print -quit); fi
+    # yabridge puts this name in its socket paths, which can only be 108 characters. Plug-in names are often too long.
+    name=$(printf %s "$module" | sha256sum | cut -c1-8)
     plugin=$KARAOKE_BRIDGE/bridged/$name.vst3
     linux=$plugin/Contents/x86_64-linux/$name.so windows=$plugin/Contents/x86_64-win/$name.vst3
     mkdir -p "$(dirname "$linux")" "$(dirname "$windows")"

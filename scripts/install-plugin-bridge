@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Windows VST3 plug-ins for the desk, without root. Needs 3 GB and Ubuntu 26.04 on x86-64.
 #   install-plugin-bridge FOLDER             Wine and yabridge in FOLDER. The desk remembers where.
-#   install-plugin-bridge --test-plugin      Also the free Windows TAL-Vocoder-2, for mise run test-plugin-bridge.
+#   install-plugin-bridge --test-plugins     Three free Windows ones as well, for mise run test-plugin-bridge.
 #   install-plugin-bridge --run SETUP.exe    A plug-in's own Windows installer, on your screen.
 set -euo pipefail
 scripts=$(dirname "$(realpath "$0")")
@@ -16,20 +16,43 @@ case ${1:-} in
 --run)
     source "$scripts/plugin-bridge-env"
     file=$(realpath "${2:?Which installer?}")
+    # Everything in one Wine shares the screen of whatever started first, and a plug-in on a mic has none.
+    if ! timeout 8 wineserver -w; then
+        echo "A Windows plug-in is running. Put its mic on another voice, then try again" >&2
+        exit 1
+    fi
+    if [[ -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} && $# == 2 ]]; then echo "An installer needs a screen" >&2; exit 1; fi
     if [[ $file == *.msi ]]; then wine msiexec /i "$file" "${@:3}"; else wine "$file" "${@:3}"; fi
     wineserver -w
     exit;;
---test-plugin)
+--test-plugins)
     source "$scripts/plugin-bridge-env"
     plugins="$WINEPREFIX/drive_c/Program Files/Common Files/VST3"
-    if [[ -e $plugins/TAL-Vocoder-2.vst3 ]]; then exit 0; fi
     stage=$(mktemp -d "$KARAOKE_BRIDGE/.install-XXXXXXXX")
     trap 'rm -rf "$stage"' EXIT
-    fetch https://tal-software.com/downloads/plugins/install_TAL-Vocoder-2.zip \
-        27a280f13a9d92dda277d4b66748b9234849e85ef5df72e3c87bab315e3acdd5 "$stage/plugin.zip"
-    python3 -I -m zipfile -e "$stage/plugin.zip" "$stage/vendor"
     mkdir -p "$plugins"
-    mv "$stage/vendor/TAL-Vocoder-2.vst3" "$plugins/"
+    lacks() { [[ ! -e $plugins/$1.vst3 ]]; }
+    vendor() { # URL SHA256   Leaves the maker's files in $stage/vendor. Don't call it from an if: a wrong checksum has to stop here.
+        rm -rf "$stage/vendor"
+        fetch "$1" "$2" "$stage/vendor.zip"
+        python3 -I -m zipfile -e "$stage/vendor.zip" "$stage/vendor"
+    }
+    if lacks TAL-Vocoder-2; then
+        vendor https://tal-software.com/downloads/plugins/install_TAL-Vocoder-2.zip \
+            27a280f13a9d92dda277d4b66748b9234849e85ef5df72e3c87bab315e3acdd5
+        mv "$stage/vendor/TAL-Vocoder-2.vst3" "$plugins/"
+    fi
+    if lacks ValhallaSupermassive; then
+        vendor https://valhallaproduction.s3.us-west-2.amazonaws.com/supermassive/ValhallaSupermassiveWin_V6_0_1.zip \
+            60e39b3628c7f6e0fe5f0e5e5a34e96badcfa5a314b2e0621f5712c31d32c1a6
+        "$scripts/install-plugin-bridge" --run "$stage"/vendor/*.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
+    fi
+    if lacks "Auburn Sounds Graillon 3" || [[ ! -d $KARAOKE_BRIDGE/linux ]]; then
+        vendor https://www.auburnsounds.com/downloads/Graillon-FREE-3.2.zip \
+            d9ed254bd6ac89d5c5e670383dec2cb1acf43a72c62ebf2e4401d039ff6bda18
+        "$scripts/install-plugin-bridge" --run "$stage"/vendor/*/Windows/*.exe /S
+        mv "$stage"/vendor/*/Linux/*VST3* "$KARAOKE_BRIDGE/linux" # The same plug-in for Linux, to compare with.
+    fi
     exit;;
 ""|-*) sed -n '2,5p' "$0" | cut -c3- >&2; exit 2;;
 esac
@@ -59,10 +82,10 @@ if [[ -n $missing ]]; then
     echo "Wine needs these libraries from Ubuntu:" "$missing" >&2
     exit 1
 fi
+export KARAOKE_BRIDGE=$folder WINEPREFIX
+source "$scripts/plugin-bridge-env"
 if [[ ! -f $folder/prefix/system.reg ]]; then
     (
-        export KARAOKE_BRIDGE=$folder WINEPREFIX
-        source "$scripts/plugin-bridge-env"
         unset DISPLAY WAYLAND_DISPLAY
         WINEPREFIX=$stage/prefix
         wineboot --init >&2
@@ -72,6 +95,11 @@ if [[ ! -f $folder/prefix/system.reg ]]; then
         find "$WINEPREFIX/drive_c/users" -type l | while IFS= read -r link; do rm "$link"; mkdir "$link"; done
         mv "$WINEPREFIX" "$folder/prefix"
     )
+fi
+if ! grep -q '^"Graphics"="x11,null"' "$folder/prefix/user.reg"; then
+    # Many plug-ins make a hidden window as they load, and hang without a screen. Without one, Wine pretends.
+    wine reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d x11,null /f >&2
+    timeout 8 wineserver -w || true # A plug-in that is running takes it up at its next start.
 fi
 config=${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash
 mkdir -p "$config"

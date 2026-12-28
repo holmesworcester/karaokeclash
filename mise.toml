@@ -146,7 +146,7 @@ description = "Build the native mixer and perform a saved web arrangement in a p
 run = "bash scripts/test-song-builder-desk"
 
 [tasks.test-plugin-bridge]
-description = "Sing through a real Windows VST3 in Wine, kill Wine mid-song and time four plug-ins for a minute. Needs x86-64, 3 GB and scripts/install-plugin-bridge FOLDER, then --test-plugin. Skips without them"
+description = "Sing through real Windows VST3s in Wine, compare two with their Linux builds, kill Wine mid-song, start every Windows plug-in installed and time four for a minute. Needs x86-64, 3 GB and scripts/install-plugin-bridge FOLDER, then --test-plugins. Skips without them"
 run = "bash scripts/test-song-builder-desk --plugin-bridge"
 
 [tasks.test-song-parts]

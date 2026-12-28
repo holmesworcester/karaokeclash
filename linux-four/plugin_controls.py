@@ -46,7 +46,8 @@ def is_windows(path):
 
 
 def slug(name):
-    """A plug-in's own name for a control, as .oke writes it. LPC Order is lpc_order."""
+    """A plug-in's own name for a control, as .oke writes it. LPC Order is lpc_order and Allow C# is allow_c_sharp."""
+    name = re.sub(r"\b([A-G])#", r"\1 sharp", name)
     return re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_") or "control"
 
 

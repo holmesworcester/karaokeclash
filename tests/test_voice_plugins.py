@@ -83,14 +83,24 @@ class Scored(PluginDesk):
         panel = self.panel()
         self.assertEqual(panel.phase, "live", panel.message)
         # Two controls are called Level, and plugin.source is the desk's own. The meter has no dial, and MIDI CC 1 isn't a control.
-        self.assertEqual(panel.by_slug, dict(amount=0, mode=1, level=2, level_2=3, fault=4, source_2=6))
+        self.assertEqual(panel.by_slug, dict(amount=0, mode=1, level=2, level_2=3, fault=4, source_2=6,
+                                             space=7, allow_c_sharp=8))
         self.assertEqual([d and d.get_accessible().get_name() for d in panel.dials],
-                         ["Amount", "Mode", "Level", "Level", "Fault", None, "Source"])
+                         ["Amount", "Mode", "Level", "Level", "Fault", None, "Source", "Space", "Allow C#"])
         amount, mode = panel.dials[:2]
         self.assertEqual((amount.get_value(), amount.formatter(.25), mode.formatter(.5)), (.5, "25 %", "Side Chain"))
         controls = self.desk.midi_map.maps.controls
         self.assertIs(controls["mic.4.plugin.test_voice.level_2"].w, panel.dials[3])
         self.assertEqual(slug("LPC Order (Hz)"), "lpc_order_hz")
+
+    def test_a_control_that_only_describes_its_present_setting_still_shows_and_takes_every_one(self):
+        self.open(SOUND + LEAD + '  plugin.space = "great plate"\n')
+        space, allow = self.panel().dials[7:9]
+        self.assertAlmostEqual(space.get_value(), .5, delta=.01)
+        self.assertEqual([space.formatter(v) for v in (0, .2, .3, .7, .8, 1)],
+                         ["Hall", "Hall", "Great Plate", "Great Plate", "Hydra", "Hydra"])
+        # Learning the words leaves each control where the plug-in had it.
+        self.assertEqual((allow.get_value(), allow.formatter(1), allow.formatter(0)), (1, "On", "Off"))
 
     def test_an_arrangement_sets_controls_by_name_for_parts_and_for_words(self):
         # Amount starts at its default of 50%.
@@ -135,7 +145,7 @@ class Scored(PluginDesk):
 
     def test_a_mistake_names_what_the_plugin_has(self):
         for lines, message in (
-                ("  plugin.amuont = 5%\n", "no amuont. It has amount, mode, level, level_2, fault, source_2"),
+                ("  plugin.amuont = 5%\n", "no amuont. It has amount, mode, level, level_2, fault, source_2, space, allow_c_sharp"),
                 ('  plugin.mode = "Choir"\n', 'no "Choir" for mode')):
             with self.subTest(lines):
                 take = self.save(SOUND + LEAD + lines)[0]

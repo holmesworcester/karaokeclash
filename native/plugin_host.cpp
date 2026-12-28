@@ -120,6 +120,7 @@ int main(int count, char **arguments) {
     setenv("KARAOKE_PLUGIN_PROCESS", (std::to_string(getpid()) + "-").c_str(), 1);
     try {
         plugin::Effect effect(arguments[1], std::atof(arguments[2]), PluginLink::block);
+        effect.learn();
         std::vector<int> places; // JUCE adds 2,080 MIDI controllers to every list. Leave them out.
         for (size_t i = 0; i < effect.parameters.size() && places.size() < PluginLink::maxParameters; ++i) {
             const auto &p = effect.parameters[i];
