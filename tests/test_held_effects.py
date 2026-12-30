@@ -133,8 +133,10 @@ class HeldEffects(unittest.TestCase):
             if mode==1:
                 np.testing.assert_allclose(default[30000:37000], clipped[30000:37000], atol=1e-7)
 
-    def test_tal_bends_the_scored_riff_over_a_continuous_bass_and_separate_lead(self):
-        # A held A2 under A4 sliding to E5. C#5 is an independent lead entry.
+    def test_tal_keeps_scored_pitches_without_chromatic_stepping_over_bass_and_lead(self):
+        # A held A2 under A4 followed by E5, with C#5 as an independent lead entry.
+        # TAL accepts whole MIDI keys only, so default vocoder glide must not walk
+        # chromatic keys like C5 through the gap in poly mode.
         def load(audio):
             for start, end, pitch in [(0,.60,45),(0,.20,69),(.30,.60,76)]:
                 audio.call("note", b"chords", start, end, pitch)
@@ -142,15 +144,90 @@ class HeldEffects(unittest.TestCase):
             audio.call("score", b"chords", 1, None, 0)
 
         for rehearsal in (False, True):
-            bent = self.render(TAL_VOCODER, load_score=load, rehearsal=rehearsal, input_signal=self.sung_vowel)
-            stepped = self.render(TAL_VOCODER, load_score=load, rehearsal=rehearsal, input_signal=self.sung_vowel,
-                                  controls={0:[100,50,5,40,0,55,0,0]})
-            self.assertGreater(self.level(bent,.224,.266,523.25),
-                               2*self.level(stepped,.224,.266,523.25))
-            self.assertGreater(self.level(bent,.206,.295,110), .003)
+            default = self.render(TAL_VOCODER, load_score=load, rehearsal=rehearsal, input_signal=self.sung_vowel)
+            zero_glide = self.render(TAL_VOCODER, load_score=load, rehearsal=rehearsal, input_signal=self.sung_vowel,
+                                     controls={0:[100,50,5,40,0,55,0,0]})
+            # No chromatic C5 stair-stepping in the 100 ms gap before E5.
+            self.assertAlmostEqual(self.level(default,.224,.266,523.25),
+                                   self.level(zero_glide,.224,.266,523.25), delta=1e-4)
+            self.assertGreater(self.level(default,.206,.295,110), .003)
             for hz in (110, 554.37, 659.25):
-                self.assertGreater(self.level(bent,.412,.544,hz), .001)
-            self.assertLess(self.level(bent,.64,.79,554.37), .0008)
+                self.assertGreater(self.level(default,.412,.544,hz), .001)
+            self.assertLess(self.level(default,.64,.79,554.37), .0008)
+
+    def test_tal_compensates_filterbank_delay_for_crisp_arps_and_chorus(self):
+        # Fast 8th-note jump (D3 -> B4) with default 100 ms glide and both chorus off/on:
+        # notes must arrive on the beat (not 12-20 ms late) with no pre-ring in rests
+        # and no chromatic stair-stepping before the transition.
+        rng = np.random.default_rng(7)
+        mod = lambda t: (.12 * (2 * ((150 * t) % 1) - 1) + .06 * rng.standard_normal(len(t))).astype("f4")
+
+        def band(sig, center, lo, hi):
+            c = round(center * self.rate)
+            h = round(.008 * self.rate)
+            seg = sig[c - h:c + h] * np.hanning(2 * h)
+            spec = abs(np.fft.rfft(seg, n=4096))
+            freqs = np.fft.rfftfreq(4096, 1 / self.rate)
+            return float(np.sqrt(np.sum(spec[(freqs >= lo) & (freqs <= hi)]**2)))
+
+        for chorus_val in (0.0, 1.0):
+            with self.subTest(chorus=chorus_val):
+                def load(audio, ch=chorus_val):
+                    audio.call("note", b"arp", .30, .54, 50)
+                    audio.call("note", b"arp", .54, .78, 71)
+                    audio.call("score", b"arp", 1, None, 0)
+                    for i, p in enumerate(audio.tal_parameters(0)):
+                        if p.name == b"chorus":
+                            audio.call("tal_set", 0, i, ch)
+                        elif p.name == b"enveloperelease":
+                            audio.call("tal_set", 0, i, 0.0)
+                    return b"arp"
+
+                left, right = self.render(TAL_VOCODER, load_score=load, input_signal=mod, stereo=True)
+                stereo_band = lambda center, lo, hi: float(np.hypot(band(left, center, lo, hi), band(right, center, lo, hi)))
+                mono = .5 * (left + right)
+                # No pre-ring during the rest before 0.30 s.
+                self.assertLess(np.max(np.abs(mono[:round(.298 * self.rate)])), 1e-6)
+                # Rest -> D3 onset reaches half steady-state RMS within 4 ms of 0.30 s.
+                ref_rms = np.sqrt(np.mean(mono[round(.38 * self.rate):round(.48 * self.rate)]**2))
+                on_ms = next((dt for dt in np.arange(-2, 25, .5)
+                              if np.sqrt(np.mean(mono[round((.30 + dt/1000)*self.rate) - 48:
+                                                      round((.30 + dt/1000)*self.rate) + 48]**2)) >= .5 * ref_rms), None)
+                self.assertIsNotNone(on_ms)
+                self.assertLessEqual(on_ms, 4.0)
+                # D3 -> B4 crosses 50% B4 (470..520 Hz) within +-5 ms of 0.54 s.
+                ref_b4 = stereo_band(.565, 470, 520)
+                base_b4 = stereo_band(.515, 470, 520)
+                cross_ms = next((dt for dt in np.arange(-12, 25, .5)
+                                 if (stereo_band(.54 + dt/1000, 470, 520) - base_b4) / (ref_b4 - base_b4 + 1e-9) >= .5), None)
+                self.assertIsNotNone(cross_ms)
+                self.assertAlmostEqual(cross_ms, 0.0, delta=5.0)
+                # D3's 2nd harmonic (275..315 Hz) stays strong right up to the beat (no 100 ms early glide collapse).
+                self.assertGreater(stereo_band(.50, 275, 315), .6 * stereo_band(.42, 275, 315))
+
+    def test_tal_mono_portamento_glides_across_short_gaps(self):
+        # Mono mode still bridges short gaps so TAL's own continuous Portamento slides smoothly.
+        def run(portamento):
+            def load(audio):
+                audio.call("note", b"mono", .10, .26, 57)
+                audio.call("note", b"mono", .30, .65, 69)
+                audio.call("score", b"mono", 1, None, 0)
+                for i, p in enumerate(audio.tal_parameters(0)):
+                    if p.name == b"polymode":
+                        audio.call("tal_set", 0, i, 0.0)
+                    elif p.name == b"_portamento":
+                        audio.call("tal_set", 0, i, portamento)
+                return b"mono"
+
+            return self.render(TAL_VOCODER, load_score=load, input_signal=self.sung_vowel)
+
+        snapped = run(0.0)
+        glided = run(0.35)
+        # Immediately after 0.30 s, snapped is already at A4 (440 Hz), while portamento
+        # smoothly glides up through E4 (329.63 Hz) and settles on A4 by 0.50 s.
+        self.assertGreater(self.level(snapped, .31, .36, 440.0), 10 * self.level(glided, .31, .36, 440.0))
+        self.assertGreater(self.level(glided, .32, .42, 329.63), 10 * self.level(snapped, .32, .42, 329.63))
+        self.assertGreater(self.level(glided, .50, .62, 440.0), .01)
 
     def test_tal_follows_a_change_of_vowel_across_octave_shifts(self):
         # Move the vocal resonance from 660 to 1760 Hz without changing the
@@ -351,6 +428,26 @@ class HeldEffects(unittest.TestCase):
             self.assertAlmostEqual(np.argmax(spectrum)*self.rate/len(note), pitch, delta=3)
         # Switching to mono in the block that starts a note must keep it sounding.
         self.assertGreater(render({b"polymode": 0}).std(), .02)
+
+    def test_tal_modulator_highpass_rejects_plosives_without_ducking_vowel(self):
+        # A close-mic'd singer's 55 Hz plosive or handling bump must neither open
+        # TAL on its own nor trip the pre-TAL 20:1 leveler to duck the sung vowel.
+        def plosive(t):
+            burst = (t >= .35) & (t < .55)
+            return np.where(burst, .55 * np.sin(2 * np.pi * 55 * t), 0.0)
+
+        args = dict(score_notes=[(0, 1, 69)], rehearsal=False)
+        vowel = self.render(TAL_VOCODER, input_signal=self.sung_vowel, **args)
+        rumble = self.render(TAL_VOCODER, input_signal=plosive, **args)
+        with_plosive = self.render(TAL_VOCODER, input_signal=lambda t: self.sung_vowel(t) + plosive(t), **args)
+        window = slice(round(.40 * self.rate), round(.54 * self.rate))
+        vowel_rms = float(np.sqrt(np.mean(vowel[window] ** 2)))
+        rumble_rms = float(np.sqrt(np.mean(rumble[window] ** 2)))
+        mixed_rms = float(np.sqrt(np.mean(with_plosive[window] ** 2)))
+        self.assertGreater(vowel_rms, .02)
+        self.assertLess(rumble_rms, .08 * vowel_rms)
+        self.assertGreater(mixed_rms, .85 * vowel_rms)
+        self.assertLess(mixed_rms, 1.15 * vowel_rms)
 
     def test_missing_tal_mutes_only_its_strip(self):
         # Load the desk in a fresh process, before the host opens its module.

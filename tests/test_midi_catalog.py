@@ -17,6 +17,7 @@ from import_job import BAR, cut_lyric_form
 from lyric_sections import bridge_candidates, lyric_patterns, recording_regions, section_sheet
 from midi_catalog import CURRENT_PLAN, archive_catalog
 from midi_zone import export_notes
+from panes import assign
 
 
 class CatalogTest(unittest.TestCase):
@@ -94,7 +95,7 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(archive_catalog(self.site,self.archive),[])
         self.assertFalse(file.exists())
 
-    def test_section_dropdown_launches_model_on_absolute_recording_clock(self):
+    def test_a_chosen_section_launches_the_model_on_the_absolute_recording_clock(self):
         self.song("Recording","Artist",["all","dettato","dettato-raw"])
         archive_catalog(self.site,self.archive)
         wav = self.root/"backing.wav"
@@ -114,12 +115,10 @@ class CatalogTest(unittest.TestCase):
                 patch("desk.playback_files",return_value=(wav,wav)):
             desk = Desk()
             self.addCleanup(desk.window.destroy)
-            desk.cells[0][0].assign("Recording")
-            desk.source_buttons[1].clicked()
+            assign(desk, 0, "Recording")
             desk.install()
-            select = desk.loop_controls[1][0]
-            self.assertEqual([r[0] for r in select.get_model()],["Full song","Chorus 1","Intro"])
-            self.assertTrue(select.set_active_id("section/2000-5000"))
+            self.assertEqual([label for _, label in desk.section_menu("Recording")],["Full song","Chorus 1","Intro"])
+            desk.choose_loop(1, "section/2000-5000")
             desk.install()
             self.assertEqual((desk.backing["start"],desk.backing["end"]), (2,5))
             score = desk.backing["backingScoreId"]
@@ -127,7 +126,7 @@ class CatalogTest(unittest.TestCase):
                              {(2250,2500,61),(2250,2500,65)})
             self.assertEqual({r[2] for r in export_notes(desk.audio,score,"dettato-raw")},{52,56})
             self.assertEqual({r[2] for r in export_notes(desk.audio,score,"earlier")},{61,65})
-            self.assertTrue(desk.midi_controls[0].set_active_id("backing-only"))
+            self.assertIn("backing-only", desk.audio.version_labels[desk.backing["midiOptions"]])
             self.assertEqual([row[:3] for row in export_notes(desk.audio,score,"backing-only")],
                              [[2182,2336,70]])
             desk.close()

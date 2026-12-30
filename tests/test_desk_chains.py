@@ -132,7 +132,7 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertGreaterEqual(top, place(rows[-1])[1])
         self.assertLessEqual(bottom, place(rows[-1])[3])
         self.assertLessEqual(right, place(desk.chains_view.crowd_chain)[0])
-        for button in (w for w in walk(block) if isinstance(w, Gtk.Button)):
+        for button in (w for w in walk(block) if isinstance(w, Gtk.Button) and (w.get_visible() or w.get_name() != "stage.extra")):
             self.assertTrue(button.get_mapped() and top <= place(button)[1] and place(button)[3] <= bottom, button.get_name())
         # It needs no more room than a row has on the smallest window, and that one is 1024 wide.
         self.assertLessEqual(block.get_preferred_height()[0], rows[0].get_preferred_height()[0])
@@ -185,6 +185,25 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertIn("The song chose it", block.theme.get_tooltip_text())
         show.set_follow(False)
         self.assertEqual(block.label.get_text(), titles["robots"])
+        # A theme with a switch of its own brings a button for it, which is gone with the theme. There is room for it.
+        extra = desk.midi_map.maps.controls["stage.extra"].w
+        self.assertFalse(extra.get_visible())
+        next(theme for theme in show.themes if theme["name"] == "robots")["switch"] = dict(title="Petals", about="Loose petals")
+        show.changed()
+        pump(.3)
+        self.assertEqual((extra.get_label(), extra.get_mapped(), extra.get_active()), ("Petals", True, True))
+        self.assertLessEqual(place(extra)[2], place(block)[2])
+        self.assertGreater(block.label.get_allocated_width(), 80)
+        self.assertLessEqual(desk.window.get_preferred_width()[0], 1024)
+        click(extra)
+        self.assertFalse(show.extra)
+        with patch.object(show, "start"):
+            show.choose("casino")
+            pump(.2)
+            self.assertEqual((extra.get_visible(), show.extra), (False, True))
+            show.choose("robots")
+            pump(.2)
+        self.assertEqual((extra.get_mapped(), extra.get_active()), (True, False))
         # Another theme is one click away in both views, in a strip no wider than a mic's.
         strips = [row.get_children()[1].get_allocated_width() for row in rows]
         self.assertLessEqual(strips[-1], min(strips[:-1]))
@@ -201,7 +220,7 @@ class DeskChainsAndCompose(unittest.TestCase):
             show.choose("robots")
         desk.flush()
         saved = json.loads(state.read_text())
-        self.assertEqual([saved[k] for k in ("stage_theme", "stage_panes", "stage_callouts", "stage_pointer")], ["robots", "4", "off", "on"])
+        self.assertEqual([saved[k] for k in ("stage_theme", "stage_panes", "stage_callouts", "stage_pointer", "stage_off")], ["robots", "4", "off", "on", ["robots"]])
 
     def test_top_bar_icons_tooltips_no_hamburger_no_bpm_and_tab_switching(self):
         desk, _ = self._make_desk()
@@ -210,17 +229,17 @@ class DeskChainsAndCompose(unittest.TestCase):
         self.assertEqual(desk.mic_mix.translate_coordinates(desk.window, 0, 0)[1], 0)
         self.assertTrue(desk.audio_io_button.get_mapped())
         self.assertTrue(desk.audience_button.get_mapped())
-        self.assertEqual(desk.audio_io_button.get_tooltip_text(), "Audio I/O")
-        self.assertEqual(desk.audience_button.get_tooltip_text(), "Audience window")
-        self.assertEqual(desk.tab_compose.get_tooltip_text(), "Playlist")
-        self.assertEqual(desk.tab_audio.get_tooltip_text(), "Audio chains")
-        self.assertEqual(desk.midi_map.toggle.get_tooltip_text(), "MIDI map")
+        self.assertTrue(desk.audio_io_button.get_tooltip_text().startswith("Audio I/O — "))
+        self.assertTrue(desk.audience_button.get_tooltip_text().startswith("Audience window — "))
+        self.assertTrue(desk.tab_compose.get_tooltip_text().startswith("Playlist — "))
+        self.assertTrue(desk.tab_audio.get_tooltip_text().startswith("Audio chains — "))
+        self.assertTrue(desk.midi_map.toggle.get_tooltip_text().startswith("MIDI map — "))
         # MIDI map toggle, New, and Save are icon-only (no text labels); Save as is keyboard-only.
         self.assertIsNone(desk.midi_map.toggle.get_label())
         self.assertIsNone(desk.compose_view.new_btn.get_label())
         self.assertIsNone(desk.compose_view.save_btn.get_label())
         self.assertFalse(hasattr(desk.compose_view, "save_as_btn"))
-        self.assertEqual(desk.compose_view.new_btn.get_tooltip_text(), "New")
+        self.assertTrue(desk.compose_view.new_btn.get_tooltip_text().startswith("New — "))
         self.assertEqual(desk.compose_view.save_btn.get_tooltip_text(), "Save (Ctrl+S) · Save as (Ctrl+Shift+S)")
         # Playlist/Chains toggle sits at the far top-right, to the right of tempo and other icons.
         win_w = desk.window.get_allocated_width()
@@ -1286,7 +1305,7 @@ class DeskChainsAndCompose(unittest.TestCase):
 
         for button, label in [(comp.originals_btn, "Originals"), (comp.arrangements_btn, "Arrangements")]:
             self.assertIsNone(button.get_label())
-            self.assertEqual(button.get_tooltip_text(), label)
+            self.assertTrue(button.get_tooltip_text().startswith(label + " — "))
             self.assertEqual(button.get_accessible().get_name(), label)
         self.assertEqual(visible(), {"blue", "doin"})
         comp.search.set_text("monday")
@@ -1378,7 +1397,7 @@ class DeskChainsAndCompose(unittest.TestCase):
 
         # Compact '+' button in the search bar opens the SongImport popover.
         self.assertTrue(desk.compose_view.add_song_btn.get_mapped())
-        self.assertEqual(desk.compose_view.add_song_btn.get_tooltip_text(), "Add song")
+        self.assertTrue(desk.compose_view.add_song_btn.get_tooltip_text().startswith("Add song — "))
 
         actions = []
         desk.jobs.close()  # Keep the real import timer from replacing these fixture rows.
@@ -1948,6 +1967,233 @@ class DeskChainsAndCompose(unittest.TestCase):
         pump(0.05)
         self.assertNotIn(duet_id, [e["id"] for e in desk.playlist.entries])
         self.assertEqual(len(desk.playlist.entries), 3)
+
+    def test_every_button_has_explanatory_hover_tooltip_across_views_and_voice_modes(self):
+        from device_chain import (
+            CHORD_TUNE,
+            RUBBER_CHORD,
+            TUNELET,
+            _plugin_menu_groups,
+            _popover_menu,
+            _select_voice_plugin,
+        )
+
+        desk, _ = self._make_desk()
+
+        def missing_tooltips():
+            seen = set()
+            missing = []
+
+            def visit(w, ctx=""):
+                if w is None or w in seen:
+                    return
+                seen.add(w)
+                if isinstance(w, Gtk.Button) and not isinstance(w.get_parent(), Gtk.ComboBox):
+                    tip = (w.get_tooltip_text() or "").strip()
+                    if not tip:
+                        missing.append((ctx, type(w).__name__, w.get_name(), w.get_label()))
+                if isinstance(w, Gtk.MenuButton) and w.get_popover():
+                    visit(w.get_popover(), ctx + "/pop")
+                if isinstance(w, Gtk.TreeView):
+                    for col in w.get_columns():
+                        btn = col.get_button()
+                        if btn is not None:
+                            visit(btn, ctx + "/hdr:" + (col.get_title() or ""))
+                if isinstance(w, Gtk.Container):
+                    for child in w.get_children():
+                        visit(child, ctx)
+
+            visit(desk.window, "win")
+            visit(desk.screen_menu, "screen_menu")
+            visit(desk.audio_io_popover, "audio_io")
+            return missing
+
+        # Audio chains view + popovers + dock + MIDI map bar
+        self.assertEqual(missing_tooltips(), [])
+
+        # Spot-check previously missing or terse buttons now explain what they do
+        for lane in range(4):
+            self.assertIn("Mute", desk.mic_mix.mutes[lane].get_tooltip_text())
+        for arrow in desk.tempo.arrows:
+            self.assertIn("Global BPM", arrow.get_tooltip_text())
+        self.assertIn("MIDI binding", desk.midi_map.clear.get_tooltip_text())
+        for btn in desk.buffer_buttons.values():
+            self.assertIn("GPU character buffer", btn.get_tooltip_text())
+
+        # Compose / Playlist view with Arrangements column headers & expanded playlist row
+        desk.set_screen("compose")
+        desk.compose_view.switch(True)
+        desk.playlist.insert_item(
+            {"song": None, "label": "Track A", "pieceTitle": "Track A", "pieceText": "// A\n", "sourceTitle": "Track A"}
+        )
+        second = desk.playlist.insert_item(
+            {"song": None, "label": "Track B", "pieceTitle": "Track B", "pieceText": "// B\n", "sourceTitle": "Track B"}
+        )
+        desk.compose_view.toggle_expand(second["id"])
+        pump(0.06)
+        self.assertEqual(missing_tooltips(), [])
+
+        # Every voice plugin mode & Chord Tune sub-engine on mic 1
+        desk.set_screen("audio")
+        chain = desk.chains_view.mic_chains[0]
+        for dev in chain.devices:
+            dev["folded"] = False
+        for mode in ("autotune", "clear", "tal", "talkbox", "chord", "pitch", "changer", "dry"):
+            _select_voice_plugin(desk, 0, mode)
+            chain.rebuild()
+            pump(0.03)
+            self.assertEqual(missing_tooltips(), [], f"voice={mode}")
+        for eng in (RUBBER_CHORD, CHORD_TUNE, TUNELET):
+            desk.voice(0, eng)
+            chain.rebuild()
+            pump(0.03)
+            self.assertEqual(missing_tooltips(), [], f"chord_eng={eng}")
+
+        # Popover menu items also carry hover tooltips
+        pop = _popover_menu(desk.audio_io_button, _plugin_menu_groups(desk), "autotune", lambda _: None)
+        pump(0.03)
+        pop_buttons = [w for w in walk(pop) if isinstance(w, Gtk.Button)]
+        self.assertGreater(len(pop_buttons), 5)
+        for btn in pop_buttons:
+            self.assertTrue((btn.get_tooltip_text() or "").strip())
+        pop.popdown()
+        pump(0.02)
+
+        # Compact small hover tooltip CSS is defined and loaded cleanly
+        import desk_layout
+        self.assertIn("tooltip label", desk_layout.DESK_CSS)
+        self.assertIn("font-size:9.5px", desk_layout.DESK_CSS)
+
+    def test_ctrl_plus_minus_and_zero_scale_desk_text_size_and_persist(self):
+        from gi.repository import Gdk
+        import desk_layout
+
+        desk, _ = self._make_desk()
+        self.assertAlmostEqual(desk.text_scale, 1.0)
+
+        def widget_font_size(widget):
+            return widget.get_style_context().get_property("font", Gtk.StateFlags.NORMAL).get_size()
+
+        def send_key(target, keyval, mods):
+            event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            event.keyval = keyval
+            event.state = mods
+            return target.emit("key-press-event", event)
+
+        ctrl = Gdk.ModifierType.CONTROL_MASK
+        ctrl_shift = ctrl | Gdk.ModifierType.SHIFT_MASK
+
+        base_editor_size = widget_font_size(desk.compose_view.editor)
+        self.assertGreater(base_editor_size, 0)
+
+        # Ctrl+= increases text size on the desk window and updates rendered CSS font size
+        self.assertTrue(send_key(desk.window, Gdk.KEY_equal, ctrl))
+        pump(0.03)
+        self.assertAlmostEqual(desk.text_scale, 1.1)
+        self.assertGreater(widget_font_size(desk.compose_view.editor), base_editor_size)
+
+        # Ctrl+Shift++ also increases text size (works when Compose editor is focused)
+        desk.set_screen("compose")
+        pump(0.03)
+        self.assertTrue(send_key(desk.compose_view.editor, Gdk.KEY_plus, ctrl_shift))
+        pump(0.03)
+        self.assertAlmostEqual(desk.text_scale, 1.2)
+        size_120 = widget_font_size(desk.compose_view.editor)
+        self.assertGreater(size_120, base_editor_size)
+
+        # Ctrl+KP_Add works from search entry too
+        self.assertTrue(send_key(desk.compose_view.search, Gdk.KEY_KP_Add, ctrl))
+        pump(0.03)
+        self.assertAlmostEqual(desk.text_scale, 1.3)
+
+        # Ctrl+- and Ctrl+KP_Subtract decrease text size
+        self.assertTrue(send_key(desk.window, Gdk.KEY_minus, ctrl))
+        pump(0.03)
+        self.assertAlmostEqual(desk.text_scale, 1.2)
+        self.assertTrue(send_key(desk.compose_view.editor, Gdk.KEY_KP_Subtract, ctrl))
+        pump(0.03)
+        self.assertAlmostEqual(desk.text_scale, 1.1)
+
+        # Clamps cleanly at min and max bounds
+        for _ in range(15):
+            send_key(desk.window, Gdk.KEY_minus, ctrl)
+        pump(0.02)
+        self.assertAlmostEqual(desk.text_scale, desk_layout.TEXT_SCALE_MIN)
+        self.assertLess(widget_font_size(desk.compose_view.editor), base_editor_size)
+
+        for _ in range(25):
+            send_key(desk.window, Gdk.KEY_equal, ctrl)
+        pump(0.02)
+        self.assertAlmostEqual(desk.text_scale, desk_layout.TEXT_SCALE_MAX)
+
+        # Ctrl+0 resets back to 100%
+        self.assertTrue(send_key(desk.window, Gdk.KEY_0, ctrl))
+        pump(0.03)
+        self.assertAlmostEqual(desk.text_scale, 1.0)
+        self.assertEqual(widget_font_size(desk.compose_view.editor), base_editor_size)
+
+        # Persists chosen text_scale across restarts
+        self.assertTrue(send_key(desk.window, Gdk.KEY_equal, ctrl))
+        self.assertTrue(send_key(desk.window, Gdk.KEY_equal, ctrl))
+        desk.flush()
+        self.assertAlmostEqual(desk.session["text_scale"], 1.2)
+        restarted = Desk()
+        self.addCleanup(restarted.window.destroy)
+        pump(0.06)
+        self.assertAlmostEqual(restarted.text_scale, 1.2)
+        self.assertGreater(widget_font_size(restarted.compose_view.editor), base_editor_size)
+        # Restore default 1.0 scale for subsequent tests sharing the screen
+        restarted.set_text_scale(1.0, save=False)
+
+    def test_window_shrinks_and_scrolls_to_bottom_panel_even_with_tall_row(self):
+        desk, _ = self._make_desk()
+        # Even when a tall card pushes the 6 equal rows past the screen height, the window
+        # stays freely resizable and scrolls vertically to expose the bottom panel.
+        tall = Gtk.Box()
+        tall.set_size_request(160, 220)
+        desk.chains_view.backing_chain.strip.pack_start(tall, False, False, 0)
+        tall.show()
+        pump(0.08)
+
+        min_w = desk.window.get_preferred_width()[0]
+        min_h = desk.window.get_preferred_height()[0]
+        self.assertLessEqual(min_w, 640)
+        self.assertLessEqual(min_h, 420)
+
+        # Left dock rows stay equal-height and vertically aligned with right chain rows.
+        left_rows = desk.mic_mix.get_children()
+        right_rows = desk.chains_view.get_children()
+        for left_row, right_row in zip(left_rows, right_rows):
+            self.assertEqual(left_row.get_allocated_height(), right_row.get_allocated_height())
+
+        # The window can shrink freely below the workspace height and scroll vertically to the bottom panel.
+        desk.window.resize(900, 500)
+        pump(0.12)
+        self.assertLessEqual(desk.window.get_allocated_width(), 920)
+        self.assertLessEqual(desk.window.get_allocated_height(), 520)
+
+        vadj = desk.workspace_scroll.get_vadjustment()
+        self.assertGreater(vadj.get_upper(), vadj.get_page_size() + 100)
+        self.assertEqual(vadj.get_value(), 0.0)
+
+        # Vertical scroll over a horizontal ChannelChain bubbles up and scrolls the desk down.
+        ev = Gdk.Event.new(Gdk.EventType.SCROLL)
+        ev.direction = Gdk.ScrollDirection.DOWN
+        ev.window = desk.chains_view.backing_chain.get_window()
+        ev.set_device(desk.window.get_display().get_default_seat().get_pointer())
+        Gtk.propagate_event(desk.chains_view.backing_chain, ev)
+        pump(0.05)
+        self.assertGreater(vadj.get_value(), 0.0)
+
+        # Scrolling to the bottom brings the bottom MainScreen panel fully inside the visible window.
+        vadj.set_value(vadj.get_upper() - vadj.get_page_size())
+        pump(0.08)
+        block = desk.chains_view.main_screen
+        _, top = block.translate_coordinates(desk.window, 0, 0)
+        bottom = top + block.get_allocated_height()
+        win_h = desk.window.get_allocated_height()
+        self.assertGreaterEqual(top, 0)
+        self.assertLessEqual(bottom, win_h + 2)
 
 
 if __name__ == "__main__":

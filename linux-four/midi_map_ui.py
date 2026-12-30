@@ -118,7 +118,7 @@ class MidiMap:
         self.toggle = Gtk.ToggleButton()
         self.toggle.set_name("desk.midi_map")
         self.toggle.get_accessible().set_name("MIDI map")
-        self.toggle.set_tooltip_text("MIDI map")
+        self.toggle.set_tooltip_text("MIDI map — Learn and edit hardware controller bindings for desk controls")
         icon = Gtk.DrawingArea(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         icon.set_size_request(21, 13)
         def draw_keyboard(widget, ctx):
@@ -156,6 +156,7 @@ class MidiMap:
         self.mode = Gtk.ComboBoxText()
         self.low, self.high = [Gtk.SpinButton.new_with_range(0, 100, .1) for _ in range(2)]
         self.clear = Gtk.Button(label="Clear")
+        self.clear.set_tooltip_text("Remove the MIDI binding for the selected control")
         self.clear.connect("clicked", self.clear_mapping)
         for w in (self.targets, self.source, self.mode, Gtk.Label(label="Min %"), self.low,
                   Gtk.Label(label="Max %"), self.high, self.clear):

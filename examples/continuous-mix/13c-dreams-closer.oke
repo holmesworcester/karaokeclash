@@ -1,6 +1,9 @@
 status = review
 tags = continuous-mix, act-5, fork, closer, classic, singalong
 
+duo prefer C bars 37..55
+duo prefer C bars 90..112
+
 // Act V · Track 13C (Canonical Warm Closer Fork): Dreams (Fleetwood Mac)
 // 120.0 BPM · C major (exact same key as Two Weeks!) · Effortless, warm, multi-gen
 // singalong closer when the room wants one last glowing groove together.

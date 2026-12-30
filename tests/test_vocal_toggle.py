@@ -1,4 +1,4 @@
-"""Exercise the visible toggle, per-strip FX and source selection on the production mixer."""
+"""Exercise the test vocals, per-strip FX and source selection on the production mixer."""
 
 from pathlib import Path
 import sys
@@ -13,12 +13,13 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import Hop, PARAMS
-from desk import Desk, Gtk
+from desk import Desk
 from desk_audio import DeskAudio, FP
+from panes import assign, play_from
 
 
 class VocalToggle(unittest.TestCase):
-    def test_independent_vocal_toggles_and_corner_source_selection(self):
+    def test_independent_vocal_toggles_and_backing_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             def wav(name, data):
@@ -42,7 +43,7 @@ class VocalToggle(unittest.TestCase):
                 self.addCleanup(desk.close)
                 desk.tempo.set_value(120)
                 desk.open_audio = lambda: True
-                desk.cells[0][0].assign("0")
+                assign(desk, 0, "0")
                 desk.install()
                 desk.test.refresh()
                 self.assertFalse(any(button.get_sensitive() for button in desk.test.buttons[1:]))
@@ -50,7 +51,7 @@ class VocalToggle(unittest.TestCase):
                 self.assertEqual(desk.test.active, [True, False, False, False])
                 self.assertEqual(desk.test.keys[1:], [None] * 3)
                 for lane in range(1, 4):
-                    desk.cells[lane][lane % 2].assign(str(lane))
+                    assign(desk, lane, str(lane), ("lyrics", "anchor")[lane % 2])
                     desk.test.refresh()
                     desk.test.buttons[lane].clicked()
                 for strip in desk.strips:
@@ -68,39 +69,25 @@ class VocalToggle(unittest.TestCase):
                     self.assertEqual(desk.test.messages, ["Test vocal" if a else "" for a in desk.test.active])
                 ready()
                 self.assertTrue(desk.audio.call("playing"))
-                for i in range(1, 5):
-                    desk.mic_setups[i - 1].present()
-                    b = desk.source_buttons[i]
-                    deadline = time.monotonic() + 1
-                    while b.get_allocated_width() <= 1 and time.monotonic() < deadline:
-                        while Gtk.events_pending():
-                            Gtk.main_iteration_do(False)
-                        time.sleep(.005)
-                    self.assertFalse(b.get_mode())
-                    self.assertEqual(b.get_label(), "♫")
-                    self.assertTrue(b.get_style_context().has_class("backing-note"))
-                    if i:
-                        self.assertGreater(b.get_allocation().x, desk.loop_controls[i][1].get_allocation().x)
                 def render():
                     left, right = np.zeros((2, 48000), "f4")
                     desk.audio.call("render", None, left.ctypes.data_as(FP), right.ctypes.data_as(FP), len(left))
                     return left
                 # Red supplies Blue's Hear song. Blue rehearses the words on its
                 # own screen, including when it has a different explicit Hear song.
-                desk.cells[1][0].assign("1")
+                assign(desk, 1, "1")
                 for anchor in ("0", "mic:0"):
-                    desk.set_song_assignment(1, "anchor", anchor)
-                    desk.configure()
+                    assign(desk, 1, anchor, "anchor")
                     ready()
                     self.assertEqual(desk.test.song_key(1), "1")
-                    self.assertEqual(desk.test.keys[1][0][0], "1")
+                    self.assertEqual(desk.test.keys[1][0], "1")
                 baseline = render()
                 spectrum = np.abs(np.fft.rfft(baseline))
                 for hz in (300, 700, 1100, 1500):
                     self.assertGreater(spectrum[hz], 300)
                 # With its backing muted, Green's test vocal still goes through
                 # Green's pulse effect. The other three mic signals stay dry.
-                desk.mix_controls[3].set_active_id("mute")
+                desk.backing_mute.set_active(True)
                 desk.strips[2].update(pulse=True)
                 desk.strips[2]["values"][:3] = [100, 50, 100]
                 desk.configure()
@@ -114,7 +101,7 @@ class VocalToggle(unittest.TestCase):
 
                 peers = {}
                 def start(audio, lane, name, epoch, notify, packets):
-                    peer = Mock()
+                    peer = Mock(falling_back=False)
                     peers[lane] = peer
                     notify("ready")
                     return peer
@@ -175,19 +162,22 @@ class VocalToggle(unittest.TestCase):
                 self.assertFalse(any(desk.test.active))
                 self.assertTrue(desk.audio.call("playing"))
                 self.assertLess(np.abs(render()[-4800:]).max(), .001)
-                # A missing vocal stem falls back to the words on that mic.
-                songs["synthetic"] = dict(songs["0"], id="synthetic", title="synthetic",
-                    label="synthetic", guide=root/"missing.wav",
-                    rows={"lead": [[["Hello"], [[100, 600]]]]})
+                # A song without its vocal stem says so, and its mic stays quiet.
+                songs["bare"] = dict(songs["0"], id="bare", title="bare", label="bare",
+                    guide=root/"missing.wav", rows={"lead": [[["Hello"], [[100, 600]]]]})
                 desk.songs.update(songs)
                 desk.refresh_lists()
-                desk.cells[0][0].assign("synthetic")
+                assign(desk, 0, "bare")
                 desk.test.buttons[0].clicked()
-                ready()
-                self.assertGreater(desk.test.dry_sources[desk.test.keys[0][0]].std(), 100)
-                desk.source_buttons[3].clicked()
-                desk.source_buttons[3].clicked()
-                self.assertEqual([i for i,b in desk.source_buttons.items() if b.get_active()], [3])
+                until = time.monotonic() + 10
+                while any(desk.test.pending) and time.monotonic() < until:
+                    desk.test.refresh()
+                    time.sleep(.005)
+                self.assertEqual(desk.test.messages[0], "Test vocal unavailable · No extracted vocal for this song")
+                self.assertLess(np.abs(render()[-4800:]).max(), .001)
+                for _ in range(2):  # Asking twice changes nothing.
+                    play_from(desk, 3)
+                    self.assertEqual(desk.shown_source[0], 3)
 
     def test_empty_mics_pass_only_their_enabled_physical_input(self):
         audio = DeskAudio()

@@ -105,6 +105,28 @@ class MicChain(unittest.TestCase):
         self.sing(desk, tone)
         self.assertAlmostEqual(abs(self.sing(desk, tone)[RATE // 2:]).max(), .5 * 10**(-12 / 20), delta=.002)
 
+    def test_limiter_soft_knee_rounds_transient_overshoots_without_hard_clip_kinks(self):
+        desk = self.desk()
+        desk.compressor_controls[0]["enabled"].set_active(False)
+        desk.dynamics_controls[0]["gate_db"].set_value(-80)
+        desk.dynamics_controls[0]["limiter_db"].set_value(-6)
+        desk.mic_mix.volumes[0].set_value(100)
+        t = np.arange(RATE) / RATE
+        # Smooth 15 ms ramp into a 3 dB overshoot over the -6 dB ceiling on a clean 400 Hz tone.
+        ramp = np.clip((t - .25) / .015, 0.0, 1.0)
+        ramp = .5 - .5 * np.cos(np.pi * ramp)
+        lo_amp, hi_amp = 10**(-12 / 20), 10**(-3 / 20)
+        env = lo_amp + (hi_amp - lo_amp) * ramp
+        burst = (env * np.sin(2 * np.pi * 400 * t)).astype("f4")
+        out = self.sing(desk, burst)
+        ceil = 10**(-6 / 20)
+        self.assertLessEqual(abs(out).max(), ceil + 1e-4)
+        # Measure high-frequency (>6 kHz) crackle energy generated during the overshoot.
+        from scipy.signal import butter, sosfilt
+        hf = sosfilt(butter(4, 6000, fs=RATE, btype="highpass", output="sos"), out)
+        steady = slice(round(.25 * RATE), round(.45 * RATE))
+        self.assertLess(abs(hf[steady]).max(), .01 * ceil)
+
     def test_the_compressor_brings_loud_and_quiet_singers_to_one_level_by_itself(self):
         desk = self.desk()
         for lane, first, second in ((0, -24, -41), (3, -52, -38)):

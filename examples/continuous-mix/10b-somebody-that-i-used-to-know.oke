@@ -1,6 +1,8 @@
 status = review
 tags = continuous-mix, act-4, splice, duet, anthem
 
+duo prefer C bars 52..76
+
 // Act IV · Track 10B (Splice Detour): Somebody That I Used To Know (Gotye feat. Kimbra)
 // 130.43 BPM · D minor · EXACT same 130.43 BPM as We Found Love!
 //

@@ -43,7 +43,7 @@ struct Score {
         Pitches held, attacks, legato;
     };
     // The device thread can select an edition while the library publishes another cut.
-    std::array<std::atomic<const Score *>, 10> versions{};
+    std::array<std::atomic<const Score *>, 11> versions{};
     const Score *version(int slot) const {
         if (slot < 0) {
             auto p = voice(slot);
@@ -70,6 +70,9 @@ struct Score {
     std::vector<CarrierChord> chords;
     std::vector<double> dips; // Where the words start with a consonant. A talk box drops there for a moment.
     static constexpr double dipSeconds=.03;
+    // Continuous pitch/gate/formant guide extracted directly from an isolated original recording.
+    struct GuideFrame { double at; float pitch, gate, formant; };
+    std::vector<GuideFrame> guide;
     Pitches loopTies;  // keys sustained across the join of an extracted MIDI loop
     double previewStart=0;
     double cycle = 0;        // optional break fill, in seconds
@@ -387,5 +390,31 @@ struct Score {
         auto f=lookup(t);
         if (!f || (legato ? f->legato : f->held).any() || !fill || cycle<=0) return f;
         return lookup(frames.front().start+std::fmod(t-frames.front().start,cycle));
+    }
+
+    // Interpolate a continuous audio-derived guide at recording time `t`.
+    // Returns false (gate=0) outside active guide segments (> 50 ms gap between frames).
+    bool guideAt(double t, GuideFrame &out) const {
+        out = {t, NAN, 0.f, 0.f};
+        if (!std::isfinite(t) || guide.empty()) return false;
+        t = localTime(t);
+        if (t < guide.front().at || t > guide.back().at) return false;
+        auto next = std::upper_bound(guide.begin(), guide.end(), t,
+            [](double time, const GuideFrame &g) { return time < g.at; });
+        if (next == guide.begin()) { out = guide.front(); return true; }
+        const auto &a = *(next - 1);
+        if (next == guide.end()) { out = a; return true; }
+        const auto &b = *next;
+        const double span = b.at - a.at;
+        if (span > 0.05) return false; // Gap between separate drops/phrases.
+        const float u = span > 1e-9 ? float((t - a.at) / span) : 0.f;
+        out.at = t;
+        out.gate = a.gate + u * (b.gate - a.gate);
+        out.formant = a.formant + u * (b.formant - a.formant);
+        if (std::isfinite(a.pitch) && std::isfinite(b.pitch) && std::abs(b.pitch - a.pitch) < 6.f)
+            out.pitch = a.pitch + u * (b.pitch - a.pitch);
+        else
+            out.pitch = std::isfinite(a.pitch) ? a.pitch : b.pitch;
+        return true;
     }
 };

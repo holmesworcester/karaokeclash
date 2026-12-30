@@ -11,9 +11,11 @@
 #include "HarmonyMix.h"
 #include "PluginVoice.h"
 #include "MicEffects.h"
+#include "Throat.h"
 #include "VoiceGate.h"
 #include "WordEffects.h"
 #include <array>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
@@ -73,11 +75,15 @@ struct Lane {
     mic_effects::Drive drive;
     mic_effects::Double doubler;
     mic_effects::Flange flange;
+    mic_effects::Throat throat, sideThroat;
+    Dial<float> throatLength{0}; // Semitones. Above zero is a longer throat.
     void clearEffects() {
         filter.clear();
         drive.clear();
         doubler.clear();
         flange.clear();
+        throat.clear();
+        sideThroat.clear();
     }
     VocalDelay delay, echo, sideDelay, sideEcho;
     Dial<float> delayLowCut{0}, delayTone{mic_effects::open}, delayPan{0};
@@ -148,6 +154,7 @@ struct Lane {
     Seam seam[2];
     double expected = NAN;
     std::atomic<unsigned> pluginLate{0};
+    int pluginGuideNote = -1;
     static constexpr double tunerLag(bool rubber) { return rubber ? .0115 : .033; }
     // A new pitch is heard this long after it is set. Rubber Band applies it to audio already inside.
     static constexpr double tunerLead(bool rubber) { return rubber ? .0015 : .033; }
@@ -157,8 +164,9 @@ struct Lane {
         const auto t = tuning();
         const double tuner = t.tune ? tunerLag(t.rubber) : 0;
         if (stage == Holdable::voice) return tuner;
+        const double late = tuner + throat.late(48000);
         const int v = voice;
-        return tuner + (v == pitchShift ? LivePitch::late(semitones) / 48000. : v == talVocoder ? .012 : v == talkBox ? .009 : v == pluginVoice ? pluginLate / 48000. : v == rubberChord ? .0145 :
+        return late + (v == pitchShift ? LivePitch::late(semitones) / 48000. : v == talVocoder ? ScoredVoiceEffect::talDelay : v == talkBox ? .009 : v == pluginVoice ? pluginLate / 48000. : v == rubberChord ? .0145 :
                         v == tunelet ? .0365 : v == chorale ? .0495 : 0);
     }
     void enter(int stage, const WordWindow *window, double rate);
@@ -245,6 +253,13 @@ inline void Lane::nameDials() {
     add("talkbox_double", effect.talkDials.wide, percent, Holdable::voice);
     add("talkbox_dips", effect.talkDials.dips, percent, Holdable::voice);
     add("talkbox_scoop", effect.talkDials.scoop, plain, Holdable::voice);
+    add("realvoc_wet", effect.realDials.wet, percent, Holdable::voice);
+    add("realvoc_richness", effect.realDials.richness, percent, Holdable::voice);
+    add("realvoc_hold", effect.realDials.hold, percent, Holdable::voice);
+    add("realvoc_clarity", effect.realDials.clarity, percent, Holdable::voice);
+    add("realvoc_attack", effect.realDials.attackMs, plain, Holdable::voice);
+    add("realvoc_release", effect.realDials.releaseMs, plain, Holdable::voice);
+    add("realvoc_stems", effect.realDials.stems, plain, Holdable::voice);
     add("chord.wet", effect.chordSound.wet, percent, Holdable::voice);
     add("chord.voices", effect.chordSound.voices, plain, Holdable::voice);
     add("chord.tone", effect.chordSound.treble, decibels, Holdable::voice);
@@ -268,6 +283,7 @@ inline void Lane::nameDials() {
     add("double", doubler.amount, percent);
     add("flange", flange.amount, percent);
     add("flange_time", flange.time, plain);
+    add("throat", throatLength, plain);
     add("compressor.enabled", dynamics.compressor, plain);
     add("compressor.threshold", dynamics.thresholdDB, plain);
     add("compressor.ratio", dynamics.ratio, plain);
@@ -323,7 +339,7 @@ inline void Lane::enter(int stage, const WordWindow *window, double rate) {
             joined = false;
             return;
         }
-        revoice.start((usesCarrier(old) ? .35 : .045) * rate);
+        revoice.start(((usesCarrier(old) || old == realVocoder) ? .35 : .045) * rate);
         for (auto *d : dropped)
             if (d != &voice && !d->held()) {
                 d->keep();
@@ -360,6 +376,47 @@ inline void Lane::expect(int stage, const WordWindow *window) {
             }
     voiceSoon = true;
 }
+struct RealCarrierBus {
+    static constexpr unsigned maxStems = 8;
+    unsigned stemCount = 0;
+    uint32_t drumMask = 0;
+    bool hasBed = false;
+    std::array<Block, maxStems> stemMid{};
+    std::array<Block, maxStems> stemSide{};
+    Block bedMid{}, bedSide{};
+
+    void clear() {
+        stemCount = 0;
+        drumMask = 0;
+        hasBed = false;
+    }
+
+    void mixFor(uint32_t mask, unsigned n, float *midOut, float *sideOut, bool &active) const {
+        active = false;
+        std::fill_n(midOut, n, 0.f);
+        std::fill_n(sideOut, n, 0.f);
+        if (stemCount > 0) {
+            const uint32_t all = (stemCount >= 32u) ? ~0u : ((1u << stemCount) - 1u);
+            uint32_t use = mask & all;
+            if (!use) use = all & ~drumMask; // Auto: all melodic (non-drum) stems
+            if (!use) use = all;             // Fallback if only drum stem exists
+            for (unsigned s = 0; s < stemCount; ++s) {
+                if (!(use & (1u << s))) continue;
+                for (unsigned i = 0; i < n; ++i) {
+                    midOut[i] += stemMid[s][i];
+                    sideOut[i] += stemSide[s][i];
+                }
+                active = true;
+            }
+            return;
+        }
+        if (hasBed) {
+            std::copy_n(bedMid.data(), n, midOut);
+            std::copy_n(bedSide.data(), n, sideOut);
+            active = true;
+        }
+    }
+};
 struct FourMixer {
     uint64_t frame = 0; // Of the sound card, at the start of this piece of the callback.
     Lane lane[lanes];
@@ -393,7 +450,7 @@ struct FourMixer {
     static constexpr float voicesUp = 1.2589254f, restDown = .6309573f; // +2 and -4 dB
     std::atomic<bool> studioMics{true};
     float restGain() const { return studioMics.load() ? 1.f : restDown; }
-    float voiceGain(int voice) const { return usesCarrier(voice) ? restGain() : studioMics.load() ? 1.f : voicesUp; }
+    float voiceGain(int voice) const { return (usesCarrier(voice) || voice == realVocoder) ? restGain() : studioMics.load() ? 1.f : voicesUp; }
     // An offline bounce also collects each mic's return, before the shared limiter.
     float *returns[lanes][2]{};
     stage::EarRing *ears = nullptr; // Four, for the game stage.
@@ -406,7 +463,8 @@ struct FourMixer {
     }
     template <class Transform>
     void renderCaptured(float *left, float *right, unsigned n, Transform transform,
-                        unsigned testing, int carrierLane, Block &backingLeft, Block &backingRight) {
+                        unsigned testing, int carrierLane, Block &backingLeft, Block &backingRight,
+                        const RealCarrierBus *realCarrier = nullptr) {
         auto rev = revision.load();
         if (rev != lastRevision) {
             time = sync.load();
@@ -653,11 +711,25 @@ struct FourMixer {
                         signal[i] = limitVoice(l.shifter.process(signal[i]));
                     shifted = true;
                 }
+                if (id <= 0 && voice == realVocoder) {
+                    Block cMid{}, cSide{};
+                    bool hasReal = false;
+                    if (realCarrier)
+                        realCarrier->mixFor(uint32_t(std::max(0, l.effect.realDials.stems.load())), n,
+                                            cMid.data(), cSide.data(), hasReal);
+                    l.effect.processRealInstrument(signal.data(), side.data(), n,
+                                                   cMid.data(), cSide.data(), hasReal, l.roomFloor);
+                    scored = true;
+                    return;
+                }
                 // Preserve this mic after its gate, before the scored effect.
                 if (voice == talVocoder || voice == rubberChord)
                     std::copy_n(signal.begin(), n, l.wet.begin());
                 const bool preview = !playing;
                 const bool vocode = voice != pluginVoice && (id <= 0 || strict) && usesCarrier(voice);
+                Block restGate{};
+                bool gateRests = false, guideActive = false;
+                float guideDetune = 0.5f, guideFormant = 0.5f;
                 if ((carries || vocode) && notes && (!preview || id == 0)) {
                     double tempo = l.scoreBpm.load();
                     double start = sourceTime[source] >= 0 ? sourceTime[source] : time;
@@ -675,7 +747,57 @@ struct FourMixer {
                         }
                     }
                     if (preview && tempo > 0) speed = bpm.load()/tempo;
-                    if (const auto *frame = plugin ? notes->at(start, true) : nullptr) keys = frame->held;
+                    const double step = speed / rate;
+                    if (plugin && !preview && !l.effect.holdNotes.load() && !notes->guide.empty()) {
+                        // Direct original-audio guide: drives continuous pitch (MIDI + Detune), continuous
+                        // throat (Formant), and 0.33 ms output gating directly from the isolated recording!
+                        gateRests = true;
+                        constexpr unsigned stride = 16;
+                        Score::GuideFrame gf{};
+                        for (unsigned i = 0; i < n; i += stride) {
+                            notes->guideAt(start + i * step, gf);
+                            std::fill_n(restGate.begin() + i, std::min(stride, n - i), gf.gate);
+                        }
+                        const double noteTime = start + plugin->late() * step;
+                        Score::GuideFrame gn{};
+                        if (notes->guideAt(noteTime, gn) && std::isfinite(gn.pitch)) {
+                            int target = l.pluginGuideNote;
+                            if (target < 0 || std::abs(double(gn.pitch) - double(target)) > 0.72)
+                                target = std::clamp(int(std::lround(gn.pitch)), 0, 127);
+                            l.pluginGuideNote = target;
+                            keys.set(size_t(target));
+                            const double frac = std::clamp(double(gn.pitch) - double(target), -1.0, 1.0);
+                            const double hz = 440.0 * std::pow(2.0, frac / 12.0);
+                            guideDetune = float(std::clamp((hz - 415.3047) / (466.1638 - 415.3047), 0.0, 1.0));
+                            guideFormant = std::clamp((gn.formant + 12.f) / 24.f, 0.f, 1.f);
+                            guideActive = true;
+                        } else {
+                            l.pluginGuideNote = -1;
+                        }
+                    } else if (plugin && !preview && !l.effect.holdNotes.load() && !notes->frames.empty()) {
+                        // Enforce written rests on scored plug-ins when hold_notes = off (0.33 ms resolution).
+                        // Gate the output directly at recording time `start` (0 ms lag vs drums), and pre-arm
+                        // the plug-in's MIDI notes ahead by `plugin->late()` so pitch locks behind the closed gate.
+                        gateRests = true;
+                        constexpr unsigned stride = 16;
+                        for (unsigned i = 0; i < n; i += stride) {
+                            const auto *f = notes->at(start + i * step, true);
+                            const float open = f && f->held.any() ? 1.f : 0.f;
+                            std::fill_n(restGate.begin() + i, std::min(stride, n - i), open);
+                        }
+                        const double noteTime = start + plugin->late() * step;
+                        if (const auto *frame = notes->at(noteTime, true); frame && frame->held.any()) {
+                            keys = frame->held;
+                        } else {
+                            const double local = notes->localTime(noteTime);
+                            auto next = std::upper_bound(notes->frames.begin(), notes->frames.end(), local,
+                                [](double t, const Score::Frame &fr) { return t < fr.start; });
+                            while (next != notes->frames.end() && next->held.none()) ++next;
+                            if (next != notes->frames.end()) keys = next->held;
+                        }
+                    } else if (const auto *frame = plugin ? notes->at(start, true) : nullptr) {
+                        keys = frame->held;
+                    }
                     l.effect.process(plugin ? input.data() : signal.data(), n, start, *notes, vocode ? voice : 0, speed,
                                      preview, carries ? rawCarrier.data() : nullptr,
                                      carries ? carrierSide.data() : nullptr, side.data(), beat, j,
@@ -688,16 +810,30 @@ struct FourMixer {
                         }
                 } else if (strict) std::fill_n(signal.data(),n,0.f);
                 if (plugin) {
-                    if (plugin != l.plugged) plugin->begin(frame);
+                    if (plugin != l.plugged) {
+                        plugin->begin(frame);
+                        l.pluginGuideNote = -1;
+                    }
                     plugged = plugin;
                     plugin->notes(keys);
-                    for (int i = 0; i < plugin->info().count; ++i) plugin->set(i, l.pluginDials[i]);
+                    for (int i = 0; i < plugin->info().count; ++i) {
+                        const auto &param = plugin->info().parameters[i];
+                        if ((param.flags & 2) && param.steps == 0) continue;
+                        float val = l.pluginDials[i];
+                        if (guideActive) {
+                            if (!std::strcmp(param.name, "Detune")) val = guideDetune;
+                            else if (!std::strcmp(param.name, "Formant")) val = guideFormant;
+                            else if (!std::strcmp(param.name, "Retune Speed")) val = 1.f;
+                        }
+                        plugin->set(i, val);
+                    }
                     Block left, right;
                     for (unsigned i = 0; i < n; ++i) {
                         left[i] = rawCarrier[i] - carrierSide[i];
                         right[i] = rawCarrier[i] + carrierSide[i];
                     }
-                    plugin->render(signal.data(), left.data(), right.data(), n, l.talSourceLevel, float(safeBpm));
+                    plugin->render(signal.data(), left.data(), right.data(), n, l.talSourceLevel, float(safeBpm),
+                                   gateRests ? restGate.data() : nullptr);
                     for (unsigned i = 0; i < n; ++i) {
                         signal[i] = limitVoice(.5f * (left[i] + right[i]));
                         side[i] = .5f * (right[i] - left[i]);
@@ -773,6 +909,9 @@ struct FourMixer {
             }
             l.lastMid = l.signal[n-1];
             l.lastSide = side[n-1];
+            // The throat is part of the voice, so harmonies share it and every effect repeats it.
+            l.throat.process(l.signal.data(), n, l.throatLength);
+            l.sideThroat.process(side.data(), n, l.throatLength);
             // Everything that repeats the voice from here on repeats it with these.
             l.filter.process(l.signal.data(), side.data(), n, rate);
             l.drive.process(l.signal.data(), side.data(), n, rate);

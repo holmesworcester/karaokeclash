@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo=$(dirname "$(dirname "$(realpath "$0")")")
+config=${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime
+if [[ -z ${KARAOKE_RUNTIME:-} && -f $config ]]; then IFS= read -r KARAOKE_RUNTIME < "$config"; fi
+home=${KARAOKE_SOULX:-${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}/private/linux-four/soulx}
+if [[ ! -x $home/env/bin/python || ! -f $home/model.pt ]]; then
+    echo "Run scripts/install-soulx first" >&2
+    exit 1
+fi
+if [[ -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+export PYTHONPATH="$repo/linux-four:${KARAOKE_RUNTIME:?Install the Linux desk runtime}/linux-four:$home/src"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=${OMP_NUM_THREADS:-6} PYTHONDONTWRITEBYTECODE=1
+export HF_HOME="$home/hf" XDG_CACHE_HOME="$home/cache" TORCH_HOME="$home/torch" NUMBA_CACHE_DIR="$home/numba"
+export MIOPEN_USER_DB_PATH="$home/miopen/db" MIOPEN_CUSTOM_CACHE_DIR="$home/miopen/cache"
+export TORCHINDUCTOR_CACHE_DIR="$home/inductor" TRITON_CACHE_DIR="$home/triton"
+exec "$home/env/bin/python" "$repo/linux-four/soulx_vocals.py" "$@"

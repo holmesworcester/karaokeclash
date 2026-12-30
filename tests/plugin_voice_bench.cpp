@@ -22,6 +22,13 @@ int main(int count, char **v) {
     for (auto &voice : voices) {
         while (voice->state() == PluginLink::starting) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (voice->state() != PluginLink::ready) { std::fprintf(stderr, "%s\n", voice->info().message); return 1; }
+        int notes = 0;
+        if (std::sscanf(v[2], "midi-choir:%d:", &notes) == 1) {
+            std::bitset<128> chord;
+            for (int i = 0; i < notes; ++i) chord.set((48 + i) % 128);
+            voice->begin(0);
+            voice->notes(chord);
+        }
         for (int a = 5; a < count; ++a)
             for (int i = 0; i < voice->info().count; ++i) {
                 const std::string name = voice->info().parameters[i].name;
@@ -37,7 +44,7 @@ int main(int count, char **v) {
     std::array<float, N> mic, left, right;
     for (unsigned i = 0; i < N; ++i) mic[i] = .2f * std::sin(i * float(2 * M_PI * 2 / N));
     std::vector<double> took;
-    double wet = 0;
+    double wet = 0, peak = 0;
     timespec next;
     clock_gettime(CLOCK_MONOTONIC, &next);
     for (size_t b = 0, end = size_t(std::atof(v[3]) * 48000 / N); b < end; ++b) {
@@ -48,7 +55,10 @@ int main(int count, char **v) {
         }
         took.push_back(std::chrono::duration<double, std::micro>(Clock::now() - start).count());
         // The mic repeats every block, so a dry voice would be the same as what went in.
-        if (b > end / 2) for (unsigned i = 0; i < N; ++i) wet = std::max(wet, double(std::abs(left[i] - mic[i])));
+        if (b > end / 2) for (unsigned i = 0; i < N; ++i) {
+            wet = std::max(wet, double(std::abs(left[i] - mic[i])));
+            peak = std::max(peak, double(std::abs(left[i])));
+        }
         next.tv_nsec += 5333333;
         if (next.tv_nsec >= 1000000000) next.tv_nsec -= 1000000000, ++next.tv_sec;
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, nullptr);
@@ -57,6 +67,6 @@ int main(int count, char **v) {
     unsigned missed = 0, running = 0;
     for (auto &voice : voices) missed += voice->missed, running += voice->state() == PluginLink::ready;
     std::printf("{\"plugins\": %u, \"blocks\": %zu, \"median\": %.1f, \"p999\": %.1f, \"worst\": %.1f, \"missed\": %u, "
-                "\"wet\": %.3f, \"realtime\": [%d, %d]}\n", running, took.size(), took[took.size() / 2],
-                took[size_t(took.size() * .999)], took.back(), missed, wet, realtime, voices[0]->info().realtime.load());
+                "\"wet\": %.3f, \"peak\": %.3f, \"realtime\": [%d, %d]}\n", running, took.size(), took[took.size() / 2],
+                took[size_t(took.size() * .999)], took.back(), missed, wet, peak, realtime, voices[0]->info().realtime.load());
 }

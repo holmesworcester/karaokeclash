@@ -22,6 +22,7 @@ from desk_audio import DeskAudio, FP
 from audio import decode as decode_audio
 from desk_midi import decode, Mappings, MidiInput
 from midi_map_ui import MidiMap, WidgetControl
+from tal_pad import TalPad
 
 
 def setUpModule():
@@ -42,6 +43,16 @@ def until(predicate, why, timeout=4):
         if time.monotonic() > end:
             raise AssertionError(why)
         pump(.005)
+
+
+def shown(chain, wanted):
+    """The widgets on this chain in the audio view."""
+    def walk(w):
+        yield w
+        if isinstance(w, Gtk.Container):
+            for child in w.get_children():
+                yield from walk(child)
+    return [w for w in walk(chain.strip) if wanted(w)]
 
 
 class Controller:
@@ -266,10 +277,9 @@ class VirtualDesk(unittest.TestCase):
         desk.open_audio = lambda: True  # Render the desk return synchronously.
         desk.strips[0].update(anchor="pad", vocal_mode="off")
         desk.voice(0, TAL_VOCODER)
-        window = desk.mic_setups[0]
-        window.present()
-        pad = desk.tal_panels[0].pad
+        window = desk.window
         pump(.15)
+        pad, = shown(desk.chains_view.mic_chains[0], lambda w: isinstance(w, TalPad))
         self.assertTrue(pad.get_mapped())
         x, y = pad.translate_coordinates(window, 0, 0)
         _, wx, wy = window.get_window().get_origin()
@@ -286,7 +296,7 @@ class VirtualDesk(unittest.TestCase):
         desk.audio.call("sample", 0, voice.ctypes.data_as(FP), len(voice))
 
         def listen():
-            desk.cells[0][3].clicked()
+            desk.audio.call("hear", 0, 0)
             self.assertTrue(desk.audio.call("hearing", 0))
             left, right = np.zeros((2, 96000), "f4")
             desk.audio.call("render", None, left.ctypes.data_as(FP), right.ctypes.data_as(FP), len(left))
@@ -314,7 +324,7 @@ class VirtualDesk(unittest.TestCase):
         self.assertEqual(desk.strips[1]["tal_params"], {})
         self.assertEqual(desk.strips[1]["tal_source_level"], 0)
         desk.voice(0, 1)
-        self.assertFalse(pad.get_mapped())
+        self.assertFalse(shown(desk.chains_view.mic_chains[0], lambda w: isinstance(w, TalPad)))
 
     def test_mics_open_with_the_desk_and_return_after_the_interface_is_replugged(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -418,18 +428,17 @@ class VirtualDesk(unittest.TestCase):
         self.addCleanup(keyboard.close)
         desk.voice(0, TAL_VOCODER)
         # The sample-by-sample gain check uses the keyboard tone as its phase reference.
+        desk.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
         desk.vocal_modes[0].set_active_id("off")
         desk.ceiling.set_value(-1)
         ui.maps.controls["mic.1.compressor.enabled"].w.set_active(False)
-        gain = desk.vocoder_panels[0].source
         pump(.15)
+        ceiling, = shown(desk.chains_view.backing_chain, lambda w: w.get_name() == "master.ceiling")
+        gain, = shown(desk.chains_view.mic_chains[0], lambda w: w.get_name() == "mic.1.tal_source_level")
+        mute = desk.mic_mix.mutes[0]
 
         def click(w):
             window = w.get_toplevel()
-            if window is desk.all_mics:
-                desk.all_mics_button.clicked()
-                window.get_window().raise_()
-                pump(.15)
             self.assertTrue(w.get_mapped(), w.get_name())
             point = w.translate_coordinates(window, w.get_allocated_width()//2, w.get_allocated_height()//2)
             _, left, top = window.get_window().get_origin()
@@ -467,13 +476,9 @@ class VirtualDesk(unittest.TestCase):
             gain.draw(cairo.Context(surface))
             return bytes(surface.get_data())
 
-        desk.mic_setups[0].present()
-        pump(.15)
         plain = face()
         shortcut()
         self.assertNotEqual(face(), plain, "rotary dial is missing its learn-mode highlight")
-        desk.mic_setups[0].hide()
-        desk.window.present()
         desk.tab_compose.clicked()
         imports = ui.maps.controls["library.import"].w
         imports.set_active(True)
@@ -485,16 +490,13 @@ class VirtualDesk(unittest.TestCase):
         desk.jobs.options.set_expanded(False)
         imports.set_active(False)
         pump(.2)
-        bind(desk.mute, keyboard, 0x90, 60, 100)
-        self.assertFalse(desk.mute.get_active(), "learning a mute must leave the sound alone")
+        bind(mute, keyboard, 0x90, 60, 100)
+        self.assertFalse(mute.get_active(), "learning a mute must leave the sound alone")
         ui.mode.set_active_id("momentary")
-        desk.mic_setups[0].present()
+        desk.tab_audio.clicked()
         pump(.15)
         bind(gain, keyboard, 0xb0, 1, 127)
         self.assertEqual(gain.get_value(), 0)
-        desk.mic_setups[0].hide()
-        desk.window.present()
-        pump(.1)
         eq = Controller(lib, "Virtual EQ", sound=True)
         self.addCleanup(eq.close)
         until(lambda: len(ui.input.sources) == 2, "second MIDI device was not discovered")
@@ -524,7 +526,7 @@ class VirtualDesk(unittest.TestCase):
         until(lambda: lib.jack_port_connected_to(transient.tone, b"Karaoke Playground 4:mic_1"), "returning input did not connect")
         route_widget.w.set_active_id("Virtual keyboard:tone")
         transient.close()
-        bind(desk.ceiling, eq, 0xe0, 0, 0)
+        bind(ceiling, eq, 0xe0, 0, 0)
         shortcut()
         self.assertFalse(ui.maps.learning)
         desk.play_pause()
@@ -567,22 +569,22 @@ class VirtualDesk(unittest.TestCase):
         until(lambda: desk.ceiling.get_value() == -1, "pitch bend did not reach full range")
         pump(.85)
         keyboard.send(0x90, 60, 99)
-        until(desk.mute.get_active, "note on did not mute")
+        until(mute.get_active, "note on did not mute")
         pump(.08)
         muted = rms()
         self.assertLess(muted, 1e-7)
         keyboard.send(0x90, 60, 0)
-        until(lambda: not desk.mute.get_active(), "zero velocity did not release")
+        until(lambda: not mute.get_active(), "zero velocity did not release")
         pump(.08)
         self.assertGreater(rms(), .26)
 
         keyboard.send(0x90, 60, 99)
-        until(desk.mute.get_active, "second note press did not mute")
+        until(mute.get_active, "second note press did not mute")
         keyboard.send(0xb1, 123, 0)
         pump(.03)
-        self.assertTrue(desk.mute.get_active(), "another channel released this key")
+        self.assertTrue(mute.get_active(), "another channel released this key")
         keyboard.send(0xb0, 123, 0)
-        until(lambda: not desk.mute.get_active(), "All Notes Off left a gate held")
+        until(lambda: not mute.get_active(), "All Notes Off left a gate held")
 
         # Repeat one recorded vocal through the real Hear path at two wheel positions.
         desk.route(0, "")
@@ -594,7 +596,7 @@ class VirtualDesk(unittest.TestCase):
             until(lambda: abs(gain.get_value()-100*value/127) < .01, "wheel did not settle")
             pump(.08)
             first = len(keyboard.blocks)
-            desk.cells[0][3].clicked()
+            desk.audio.call("hear", 0, 0)
             self.assertTrue(desk.audio.call("hearing", 0))
             until(lambda: not desk.audio.call("hearing", 0), "recording did not finish")
             pump(.06)
@@ -610,9 +612,9 @@ class VirtualDesk(unittest.TestCase):
         until(lambda: gain.get_value() >= 99.99, "wheel did not restore full vocal level")
 
         shortcut()
-        click(desk.mute)
+        click(mute)
         ui.mode.set_active_id("toggle")
-        bind(desk.ceiling, eq, 0xb0, 1, 1)
+        bind(ceiling, eq, 0xb0, 1, 1)
         ui.mode.set_active_id("twos")
         ui.low.set_value(20)
         ui.high.set_value(80)
@@ -622,12 +624,12 @@ class VirtualDesk(unittest.TestCase):
         until(lambda: desk.ceiling.get_value() >= -11.01, "relative CC did not move from current value")
         self.assertEqual(gain.get_value(), 100)
         keyboard.send(0x90, 60, 70)
-        until(desk.mute.get_active, "toggle note didn't mute")
+        until(mute.get_active, "toggle note didn't mute")
         keyboard.send(0x80, 60, 64)
         pump(.03)
-        self.assertTrue(desk.mute.get_active(), "toggle must stay on after note off")
+        self.assertTrue(mute.get_active(), "toggle must stay on after note off")
         keyboard.send(0x90, 60, 70)
-        until(lambda: not desk.mute.get_active(), "second note didn't toggle off")
+        until(lambda: not mute.get_active(), "second note didn't toggle off")
         eq.close()
         until(lambda: len(ui.input.sources) == 1, "unplugged source remained attached")
         eq = Controller(lib, "Virtual EQ")
@@ -645,6 +647,7 @@ class VirtualDesk(unittest.TestCase):
         desk = Desk()
         self.addCleanup(desk.window.destroy)
         ui = desk.midi_map
+        mute = desk.mic_mix.mutes[0]
         until(lambda: len(ui.input.sources) == 2, "saved mappings did not reopen MIDI")
         self.assertFalse(ui.maps.learning)
         entry = ui.maps.entries["master.ceiling"]
@@ -652,10 +655,10 @@ class VirtualDesk(unittest.TestCase):
         eq.send(0xb0, 1, 2)
         until(lambda: desk.ceiling.get_value() >= -12.01, "restarted desk did not receive encoder")
         shortcut()
-        click(desk.mute)
+        click(mute)
         ui.clear.clicked()
-        self.assertNotIn("master.mute", ui.maps.entries)
+        self.assertNotIn("mic.1.mute", ui.maps.entries)
         shortcut()
         keyboard.send(0x90, 60, 100)
         pump(.08)
-        self.assertFalse(desk.mute.get_active())
+        self.assertFalse(mute.get_active())

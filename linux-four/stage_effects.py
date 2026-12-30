@@ -28,7 +28,7 @@ AUTO_PANES = "auto"
 PANES = (AUTO_PANES, "1", "2", "3", "4")
 CALLOUTS = POINTER = ("auto", "on", "off")  # Praise and cue words, and the hand. Auto leaves it to the theme.
 REST = {**{f"fx.{key}": 0 for key in NAMES}, HITS: 100, WINDOW: 100, "look": "auto"}
-SCREEN = ("theme", "panes", "callouts", "pointer")  # One for everybody, whichever part it is written under.
+SCREEN = ("theme", "panes", "callouts", "pointer", "theme_extra")  # One for everybody, whichever part it is written under.
 KEYS = {"fx", "look", "hits", "window", *SCREEN, *(f"fx.{key}" for key in NAMES)}
 
 
@@ -66,7 +66,7 @@ def assignment(key, value):
     if key.startswith("fx."):
         return {key: amount(value)}
     value = value.strip('"')
-    options = {"look": LOOKS, "panes": PANES, "callouts": CALLOUTS, "pointer": POINTER}.get(key) or [*theme_names(), "auto"]
+    options = {"look": LOOKS, "panes": PANES, "callouts": CALLOUTS, "pointer": POINTER, "theme_extra": ("on", "off")}.get(key) or [*theme_names(), "auto"]
     if value not in options:
         raise ValueError("choose " + ", ".join(options))
     return {key: value}

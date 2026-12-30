@@ -91,11 +91,11 @@ def _passage_span(lines, line_idx):
     return lo, hi
 
 
-def _icon_button(name, title, draw_fn, *, toggle=False):
+def _icon_button(name, title, draw_fn, *, toggle=False, tooltip=None):
     btn = Gtk.ToggleButton() if toggle else Gtk.Button()
     btn.set_name(name)
     btn.get_accessible().set_name(title)
-    btn.set_tooltip_text(title)
+    btn.set_tooltip_text(tooltip or title)
     if not toggle:
         btn.get_style_context().add_class("col-btn")
     area = Gtk.DrawingArea(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
@@ -235,8 +235,14 @@ class OkeComposeView(Gtk.Box):
             srow.get_style_context().add_class("lib-search-row")
             buttons = Gtk.Box(spacing=2, valign=Gtk.Align.CENTER)
             buttons.get_style_context().add_class("view-switch")
-            self.originals_btn = _icon_button("library.originals", "Originals", _record, toggle=True)
-            self.arrangements_btn = _icon_button("library.arrangements", "Arrangements", _tracks, toggle=True)
+            self.originals_btn = _icon_button(
+                "library.originals", "Originals", _record, toggle=True,
+                tooltip="Originals — Browse original song recordings in the library",
+            )
+            self.arrangements_btn = _icon_button(
+                "library.arrangements", "Arrangements", _tracks, toggle=True,
+                tooltip="Arrangements — Browse saved .oke arrangements in the library",
+            )
             self.originals_btn.set_active(True)
             for mode, btn in enumerate((self.originals_btn, self.arrangements_btn)):
                 buttons.pack_start(btn, False, False, 0)
@@ -246,7 +252,7 @@ class OkeComposeView(Gtk.Box):
             add_song = Gtk.MenuButton()
             add_song.set_name("library.import")
             add_song.get_accessible().set_name("Add song")
-            add_song.set_tooltip_text("Add song")
+            add_song.set_tooltip_text("Add song — Import a new song, link, or local audio file")
             add_song.get_style_context().add_class("lib-add-btn")
             add_song.add(Gtk.Label(label="+"))
             pop = Gtk.Popover.new(add_song)
@@ -287,6 +293,7 @@ class OkeComposeView(Gtk.Box):
         bar2.pack_start(self.inspect_title, True, True, 6)
         self.related = Gtk.Button()
         self.related.set_name("compose.related")
+        self.related.set_tooltip_text("Show arrangements that use this recording")
         self.related.set_no_show_all(True)
         self.related.get_style_context().add_class("col-btn")
         self.related.connect("clicked", lambda *_: self.switch(True, related=self.selected_key))
@@ -316,7 +323,10 @@ class OkeComposeView(Gtk.Box):
         self.piece_name.set_width_chars(6)
         self.piece_name.set_text(desk.session.get("oke_current_name") or "Untitled mix")
         self.piece_name.connect("key-press-event", self._intercept_tab)
-        self.new_btn = _icon_button("compose.new", "New", _draw_new_icon)
+        self.new_btn = _icon_button(
+            "compose.new", "New", _draw_new_icon,
+            tooltip="New — Start a blank .oke arrangement in the editor",
+        )
         self.new_btn.connect("clicked", self._new_piece)
         self.save_btn = _icon_button("compose.save", "Save", _draw_save_icon)
         self.save_btn.set_tooltip_text("Save (Ctrl+S) · Save as (Ctrl+Shift+S)")
@@ -342,16 +352,18 @@ class OkeComposeView(Gtk.Box):
         self.sel_count_label.get_style_context().add_class("pl-sel-count")
         self.merge_btn = Gtk.Button(label="Merge .oke")
         self.merge_btn.set_name("compose.merge")
+        self.merge_btn.set_tooltip_text("Combine the selected playlist rows into a single new .oke arrangement")
         self.merge_btn.get_style_context().add_class("pl-sel-btn")
         self.merge_btn.get_style_context().add_class("merge")
         self.merge_btn.connect("clicked", lambda *_: self.merge_selected())
         self.remove_sel_btn = Gtk.Button(label="Remove")
         self.remove_sel_btn.set_name("compose.remove_selected")
+        self.remove_sel_btn.set_tooltip_text("Remove all selected rows from the playlist")
         self.remove_sel_btn.get_style_context().add_class("pl-sel-btn")
         self.remove_sel_btn.connect("clicked", lambda *_: self.remove_selected())
         self.clear_sel_btn = Gtk.Button(label="×")
         self.clear_sel_btn.set_name("compose.clear_selection")
-        self.clear_sel_btn.set_tooltip_text("Clear selection")
+        self.clear_sel_btn.set_tooltip_text("Deselect all checked playlist rows (Esc)")
         self.clear_sel_btn.get_style_context().add_class("pl-sel-btn")
         self.clear_sel_btn.get_style_context().add_class("ghost")
         self.clear_sel_btn.connect("clicked", lambda *_: self.clear_selection())
@@ -763,6 +775,7 @@ class OkeComposeView(Gtk.Box):
             chk = Gtk.ToggleButton(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
             chk.set_name(f"compose.playlist.check.{idx}")
             chk.get_accessible().set_name(f"Select {source}")
+            chk.set_tooltip_text(f"Select {source} for batch merge or removal (Shift-click for range)")
             chk.get_style_context().add_class("pl-chk")
             chk.set_active(is_checked)
             chk.set_no_show_all(True)
@@ -823,7 +836,7 @@ class OkeComposeView(Gtk.Box):
             chev = Gtk.Button(valign=Gtk.Align.CENTER)
             chev.set_name(f"compose.playlist.expand.{idx}")
             chev.get_accessible().set_name(f"{'Collapse' if is_expanded else 'Edit'} {source}")
-            chev.set_tooltip_text("Collapse .oke" if is_expanded else "Edit .oke")
+            chev.set_tooltip_text("Hide the inline .oke editor" if is_expanded else "Open the inline .oke editor for this row")
             chev.get_style_context().add_class("pl-chev")
             if is_expanded:
                 chev.get_style_context().add_class("expanded")
@@ -844,7 +857,7 @@ class OkeComposeView(Gtk.Box):
             rm = Gtk.Button(label="×", valign=Gtk.Align.CENTER)
             rm.set_name(f"compose.playlist.remove.{idx}")
             rm.get_accessible().set_name(f"Remove {source}")
-            rm.set_tooltip_text("Remove")
+            rm.set_tooltip_text(f"Remove {source} from the playlist")
             rm.get_style_context().add_class("pl-rm")
             rm.connect("clicked", lambda _b, iid=item_id: self.desk.playlist.remove({iid}))
             row_box.pack_start(rm, False, False, 0)
@@ -960,6 +973,10 @@ class OkeComposeView(Gtk.Box):
             Gtk.drag_finish(ctx, True, False, time_)
             return
         if info == SONG.info or tname == "application/x-karaoke-song":
+            if self.catalog.works.get(raw, {}).get("graph"):
+                ok = self.queue_mix(raw, target_idx if before else target_idx + 1)
+                Gtk.drag_finish(ctx, ok, False, time_)
+                return
             spec = self._build_playlist_item_for_key(raw)
             if spec:
                 pos = target_idx if before else target_idx + 1
@@ -990,6 +1007,9 @@ class OkeComposeView(Gtk.Box):
             Gtk.drag_finish(ctx, False, False, time_)
             return
         key = data.decode("utf-8", errors="replace")
+        if self.catalog.works.get(key, {}).get("graph"):
+            Gtk.drag_finish(ctx, self.queue_mix(key), False, time_)
+            return
         spec = self._build_playlist_item_for_key(key)
         if spec:
             self.desk.playlist.enqueue(spec["song"] or key, version=spec["version"], piece=spec["piece"],
@@ -1057,6 +1077,8 @@ class OkeComposeView(Gtk.Box):
             self._switching = False
 
     def _intercept_tab(self, _widget, event):
+        if hasattr(self.desk, "handle_text_scale_key") and self.desk.handle_text_scale_key(event):
+            return True
         if event.keyval == Gdk.KEY_Escape and self._checked:
             self.clear_selection()
             return True
@@ -1253,6 +1275,11 @@ class OkeComposeView(Gtk.Box):
     def _save_as(self, *_):
         dialog = Gtk.Dialog(title="Save arrangement as", transient_for=self.desk.window, modal=True)
         dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK)
+        for resp, tip in ((Gtk.ResponseType.CANCEL, "Close without saving a copy"),
+                          (Gtk.ResponseType.OK, "Save a new arrangement copy under this name")):
+            btn = dialog.get_widget_for_response(resp)
+            if btn is not None:
+                btn.set_tooltip_text(tip)
         dialog.set_default_response(Gtk.ResponseType.OK)
         name = Gtk.Entry(text=self.piece_name.get_text() + " copy", activates_default=True, margin=12)
         dialog.get_content_area().add(name)
@@ -1343,6 +1370,15 @@ class OkeComposeView(Gtk.Box):
 
     # ---------------- Library activation & playlist playback ----------------
 
+    def queue_mix(self, key, position=None, *, play=False):
+        try:
+            entries = self.catalog.mix_entries(key)
+        except (ValueError, KeyError, OSError) as error:
+            self.desk.info = f"Check the mix · {error}"
+            return False
+        self.desk.playlist.insert_mix(entries, position, play=play)
+        return True
+
     def add_next_entry(self, key):
         """Double-click or Enter in the library: play immediately if empty, otherwise add NEXT."""
         if not key:
@@ -1364,6 +1400,12 @@ class OkeComposeView(Gtk.Box):
         else:
             pos = len(d.playlist.entries)
         self._scratch = False
+        if self.catalog.works.get(key, {}).get("graph"):
+            before = len(d.playlist.entries)
+            added = self.queue_mix(key, pos)
+            if cur is not None:
+                self._next_offset += len(d.playlist.entries) - before - 1
+            return added
         item = d.playlist.enqueue(
             spec["song"] or key,
             position=pos,
@@ -1419,6 +1461,8 @@ class OkeComposeView(Gtk.Box):
         work = self.catalog.works.get(key)
         if not work:
             return d.playlist.perform(key)
+        if work.get("graph"):
+            return self.queue_mix(key, play=True)
         self._file_text = work.get("text")
         if work.get("error"):
             d.info = work["error"]
@@ -1645,7 +1689,8 @@ class OkeComposeView(Gtk.Box):
 
         buf = self.editor.get_buffer()
         line_count = buf.get_line_count()
-        font = Pango.FontDescription.from_string("DejaVu Sans Mono 7.5")
+        scale = getattr(self.desk, "text_scale", 1.0)
+        font = Pango.FontDescription.from_string(f"DejaVu Sans Mono {7.5 * scale:.2f}")
         layout = widget.create_pango_layout("")
         layout.set_font_description(font)
 

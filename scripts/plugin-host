@@ -3,7 +3,18 @@
 set -euo pipefail
 repo=$(dirname "$(dirname "$(realpath "$0")")")
 plugin=$1
-unset DISPLAY WAYLAND_DISPLAY
+if [[ $plugin == midi-choir:* ]]; then
+    plugin=${plugin#midi-choir:}
+    set -- "$@" --midi-choir "${plugin%%:*}"
+    plugin=${plugin#*:}
+fi
+# Advanced loads and reports success without X11, then returns only zeros.
+# The desk supplies its screen and bounce-oke supplies Xvfb.
+case "${plugin##*/}" in
+    AutoTune*.vst3|Auto-Tune*.vst3)
+        [[ -n ${DISPLAY:-} ]] || { echo "Auto-Tune needs an X11 display or Xvfb" >&2; exit 1; };;
+    *) unset DISPLAY WAYLAND_DISPLAY;;
+esac
 if [[ ! -d $plugin/Contents/x86_64-linux ]]; then
     source "$repo/scripts/plugin-bridge-env"
     # yabridge leaves its sockets behind when a plug-in stops short. Clear those of processes that are gone.

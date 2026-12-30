@@ -1,0 +1,31 @@
+// Be a Man with Pon de Floor's drums, plus an optional second singer (Red) singing Pon de Floor's
+// "oh oh oh" vocal scoop (high 4 bars -> low 4 bars) over the ending chorus repeats (Chorus 2 & 3,
+// Ab major / F minor). Driven directly by the original isolated Pon de Floor audio guide (oh.guide):
+// Classic algorithm (natural 1:1 varispeed throat + vocal buzz), Alto/Tenor range (clean on both
+// high C5 and low C4 octaves), 2 ms continuous pitch glides via MIDI + Detune, and exact 0.33 ms
+// original-audio gating (hold_notes = off). Leave Red out for the solo version.
+// Needs AutoTune Advanced.
+
+sound ohScoop
+  voice = plugin
+  plugin = "AutoTune Advanced"
+  hold_notes = off
+  plugin.midi_perform = on
+  plugin.octave_sync = off
+  plugin.algorithm = "Classic"
+  plugin.vocal_range = "Alto/Tenor"
+  plugin.retune_speed = 100%
+  filter.low = 120Hz
+  filter.high = 4.5kHz
+  filter.presence = 5dB
+  drive = 5dB
+  volume = -5dB
+  compressor.ratio = 3:1
+
+A leads playlist-be-a-man-pon-de-floor.full
+  tempo = original
+  volume = -4dB
+  limiter = -3dB
+
+B sings playlist-be-a-man-pon-de-floor.oh
+  sound = ohScoop

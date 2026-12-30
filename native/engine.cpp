@@ -5,6 +5,7 @@
 #include "TakeRing.h"
 #include "DjEffects.h"
 #include "StudioDrums.h"
+#include "PartialSynth.h"
 #include "TempoWarp.h"
 #include "CharacterGate.h"
 #include "character.h"
@@ -22,9 +23,17 @@ static inline bool validSample(int id) { return id >= 0 && id < FourMixer::maxSa
 static inline float safeClamp(float v, float lo, float hi, float fallback) {
     return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
 }
+static constexpr int maxBackingStems = 8;
+struct BackingStem {
+    std::vector<int16_t> pcm;
+    bool isDrums = false;
+    std::shared_ptr<ObpPartials> partials;
+    std::shared_ptr<StemMidiScore> midi;
+};
 struct Recording {
     int id = 0;
     std::vector<int16_t> bed, guide;
+    std::vector<BackingStem> stems;
 };
 static void setHarmony(BackingLine &harmonies, const int *rows, int count) {
     harmonies.clear();
@@ -150,6 +159,9 @@ struct Engine {
     // One post-DJ stereo fader for the whole desk, including queued songs.
     std::atomic<float> backingVolume{1}, backingPeak{0};
     float backingGain = -1;  // Owned by the audio thread.
+    std::atomic<uint32_t> mutedStems{0};
+    std::array<float, maxBackingStems> stemGain{-1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f};
+    std::array<StemPartialSynth, maxBackingStems> stemSynths;
     std::vector<std::unique_ptr<VocalPart>> voices;
     CharacterLane characters[4];
     CharacterGate characterGates[4];
@@ -164,10 +176,11 @@ struct Engine {
     // immutable plan and splits a render block at its exact launch frame.
     std::atomic<Timeline *> timeline{nullptr};
     std::shared_ptr<Track> staged;
+    std::shared_ptr<Recording> stagedAudio;
     int serial = 0;
     std::atomic<unsigned> readers{0}, lastRevision{0};
     std::atomic<double> elapsed{0}, roomBpm{0};
-    TempoWarp backingWarp, guideWarp, singerWarp[lanes];
+    TempoWarp backingWarp, guideWarp, singerWarp[lanes], stemWarp[maxBackingStems];
     std::vector<std::unique_ptr<Timeline>> plans;
     void publish(Timeline plan) {
         plans.push_back(std::make_unique<Timeline>(std::move(plan)));
@@ -417,7 +430,128 @@ struct Engine {
             const int owner = run ? t->lane.load() : -1;
             const bool audibleBed = run && t->backingEnabled.load() &&
                 (owner < 0 || !(mutedBackings.load() & (1u << owner)));
-            Block musicLeft{}, musicRight{};
+            bool needRealCarrier = false;
+            if (run && t && t->audio) {
+                for (unsigned j = 0; j < lanes; ++j) {
+                    const auto &l = mix.lane[j];
+                    if (l.voice.load() == realVocoder ||
+                        (l.revoice.ring > 0 && l.oldVoice == realVocoder) ||
+                        (l.voiceSoon && l.nextVoice == realVocoder)) {
+                        needRealCarrier = true;
+                        break;
+                    }
+                }
+            }
+            RealCarrierBus realBus;
+            realBus.clear();
+            Block musicLeft{}, musicRight{}, recLeft{}, recRight{}, drumLeft{}, drumRight{};
+            bool hasDrumStem = false, drumsAudible = false, separateDrums = false;
+            const bool mixRecorded = audibleBed && t->recordedBacking;
+            if (run && t && t->audio && (mixRecorded || needRealCarrier)) {
+                const size_t nStems = std::min(t->audio->stems.size(), size_t(maxBackingStems));
+                if (nStems > 0) {
+                    const uint32_t mask = mutedStems.load(std::memory_order_relaxed);
+                    constexpr float stemStep = 1.f / 480.f;  // 10 ms clickless mute/unmute ramp at 48 kHz
+                    const auto *drumPat = studioDrums.pattern.load(std::memory_order_acquire);
+                    if (needRealCarrier) realBus.stemCount = unsigned(nStems);
+                    if (!mixRecorded) stemGain.fill(-1.f);
+                    for (size_t s = 0; s < nStems; ++s) {
+                        const auto &st = t->audio->stems[s];
+                        const float target = (mask & (1u << s)) ? 0.f : 1.f;
+                        if (mixRecorded && stemGain[s] < 0.f) stemGain[s] = target;
+                        const int64_t stemEnd = std::min(t->end, int64_t(st.pcm.size() / 2));
+                        if (st.isDrums) {
+                            if (mixRecorded) hasDrumStem = true;
+                            if (needRealCarrier) realBus.drumMask |= (1u << s);
+                        }
+                        const float userGain = st.isDrums
+                            ? 1.f
+                            : std::clamp(stemSynths[s].targetGain.load(std::memory_order_relaxed), 0.f, 2.f);
+                        const bool hasSource = (st.partials && st.partials->valid()) || (st.midi && st.midi->valid());
+                        const int smode = stemSynths[s].targetMode.load(std::memory_order_relaxed);
+                        const bool useSynth = !st.isDrums && !stemSynths[s].isIdle()
+                            && (hasSource || smode == kModeToneXY || smode == kModeTimbreAB || smode == kModeDirect);
+                        if (useSynth) {
+                            Block sL{}, sR{}, gArr{};
+                            bool anyRead = false;
+                            for (unsigned i = 0; i < size; ++i) {
+                                if (mixRecorded) stemGain[s] += std::clamp(target - stemGain[s], -stemStep, stemStep);
+                                gArr[i] = mixRecorded ? stemGain[s] * userGain : 0.f;
+                                if ((gArr[i] > 1e-6f || needRealCarrier) && stemEnd > t->start) {
+                                    float stereo[2];
+                                    stemWarp[s].read<2>(st.pcm.data(), t->start, stemEnd, pos + i*speed, speed, stereo);
+                                    sL[i] = stereo[0] / 32768.f;
+                                    sR[i] = stereo[1] / 32768.f;
+                                    anyRead = true;
+                                }
+                            }
+                            if (anyRead) {
+                                stemSynths[s].processBlock(
+                                    st.partials.get(), st.midi.get(),
+                                    sL.data(), sR.data(), sL.data(), sR.data(),
+                                    size, pos, speed, tempo, drumPat);
+                                for (unsigned i = 0; i < size; ++i) {
+                                    if (needRealCarrier) {
+                                        realBus.stemMid[s][i] = 0.5f * (sL[i] + sR[i]);
+                                        realBus.stemSide[s][i] = 0.5f * (sR[i] - sL[i]);
+                                    }
+                                    if (gArr[i] > 1e-6f) {
+                                        recLeft[i] += gArr[i] * sL[i];
+                                        recRight[i] += gArr[i] * sR[i];
+                                    }
+                                }
+                            }
+                        } else {
+                            for (unsigned i = 0; i < size; ++i) {
+                                if (mixRecorded) stemGain[s] += std::clamp(target - stemGain[s], -stemStep, stemStep);
+                                const bool wantMix = mixRecorded && stemGain[s] > 1e-6f;
+                                if ((wantMix || needRealCarrier) && stemEnd > t->start) {
+                                    float stereo[2];
+                                    stemWarp[s].read<2>(st.pcm.data(), t->start, stemEnd, pos + i*speed, speed, stereo);
+                                    const float lVal = stereo[0] / 32768.f;
+                                    const float rVal = stereo[1] / 32768.f;
+                                    if (needRealCarrier) {
+                                        realBus.stemMid[s][i] = 0.5f * (lVal + rVal);
+                                        realBus.stemSide[s][i] = 0.5f * (rVal - lVal);
+                                    }
+                                    if (wantMix) {
+                                        const float g = stemGain[s] * userGain;
+                                        if (st.isDrums) {
+                                            drumLeft[i] += g * lVal;
+                                            drumRight[i] += g * rVal;
+                                            drumsAudible = true;
+                                        } else {
+                                            recLeft[i] += g * lVal;
+                                            recRight[i] += g * rVal;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (mixRecorded && st.isDrums && target > 0.5f) drumsAudible = true;
+                    }
+                } else {
+                    if (!mixRecorded) stemGain.fill(-1.f);
+                    for (unsigned i = 0; i < size; ++i) {
+                        double cursor = pos + i*speed;
+                        float stereo[2];
+                        backingWarp.read<2>(t->audio->bed.data(), t->start, t->end, cursor, speed, stereo);
+                        const float lVal = stereo[0] / 32768.f;
+                        const float rVal = stereo[1] / 32768.f;
+                        if (needRealCarrier) {
+                            realBus.bedMid[i] = 0.5f * (lVal + rVal);
+                            realBus.bedSide[i] = 0.5f * (rVal - lVal);
+                        }
+                        if (mixRecorded) {
+                            recLeft[i] += lVal;
+                            recRight[i] += rVal;
+                        }
+                    }
+                    if (needRealCarrier) realBus.hasBed = true;
+                }
+            } else {
+                stemGain.fill(-1.f);
+            }
             for (unsigned c = 0; c < 2*lanes; ++c)
                 mix.returns[c/2][c%2] = stems ? stems + c*frames + at : nullptr;
             mix.frame = framesHeard + at;
@@ -426,27 +560,40 @@ struct Engine {
                 [this](unsigned i, float *p, unsigned n) {
                     characterGates[i].process(characters[i], p, n, mix.lane[i].roomFloor);
                 }, test,
-                audibleBed && t->carrierBacking ? owner : -1, musicLeft, musicRight);
-            if (audibleBed && t->recordedBacking) {
-                bool vocal = guide.load();
+                audibleBed && t->carrierBacking ? owner : -1, musicLeft, musicRight,
+                needRealCarrier ? &realBus : nullptr);
+            if (mixRecorded) {
                 for (unsigned i = 0; i < size; ++i) {
-                    double cursor = pos + i*speed;
-                    float stereo[2];
-                    backingWarp.read<2>(t->audio->bed.data(), t->start, t->end, cursor, speed, stereo);
-                    musicLeft[i] += stereo[0]/32768.f;
-                    musicRight[i] += stereo[1]/32768.f;
-                    if (vocal && t->vocalAt(std::llround(cursor)) && !t->audio->guide.empty()) {
-                        float guide[2];
-                        guideWarp.read<2>(t->audio->guide.data(), std::max(t->start, t->voiceStart),
-                                          std::min<int64_t>(t->voiceEnd, t->audio->guide.size()/2),
-                                          cursor, speed, guide);
-                        left[at+i] += .8f*guide[0]/32768.f;
-                        right[at+i] += .8f*guide[1]/32768.f;
+                    musicLeft[i] += recLeft[i];
+                    musicRight[i] += recRight[i];
+                }
+                if (guide.load() && !t->audio->guide.empty()) {
+                    for (unsigned i = 0; i < size; ++i) {
+                        double cursor = pos + i*speed;
+                        if (t->vocalAt(std::llround(cursor))) {
+                            float gStereo[2];
+                            guideWarp.read<2>(t->audio->guide.data(), std::max(t->start, t->voiceStart),
+                                              std::min<int64_t>(t->voiceEnd, t->audio->guide.size()/2),
+                                              cursor, speed, gStereo);
+                            left[at+i] += .8f*gStereo[0]/32768.f;
+                            right[at+i] += .8f*gStereo[1]/32768.f;
+                        }
+                    }
+                }
+                if (hasDrumStem) {
+                    separateDrums = true;
+                    studioDrums.process(drumLeft.data(), drumRight.data(), size, pos, speed,
+                                        drumsAudible);
+                    for (unsigned i = 0; i < size; ++i) {
+                        musicLeft[i] += drumLeft[i];
+                        musicRight[i] += drumRight[i];
                     }
                 }
             }
-            studioDrums.process(musicLeft.data(), musicRight.data(), size, pos, speed,
-                                audibleBed && t->recordedBacking);
+            if (!separateDrums) {
+                studioDrums.process(musicLeft.data(), musicRight.data(), size, pos, speed,
+                                    audibleBed && t->recordedBacking);
+            }
             dj.process(musicLeft.data(), musicRight.data(), size);
             if (audibleBed) {
                 // Meter before gain. Muting keeps the DJ and MIDI clocks moving
@@ -676,6 +823,20 @@ void desk_score_dips(Engine *e, const char *id, const double *times, int n) {
     dips.erase(std::remove_if(dips.begin(), dips.end(), [](double t) { return !std::isfinite(t); }), dips.end());
     std::sort(dips.begin(), dips.end());
 }
+// Continuous [time_s, pitch_midi, gate_0_1, formant_st] guide frames extracted from an isolated original recording.
+void desk_score_guide(Engine *e, const char *id, const float *frames, int n) {
+    if (!e || !id || !frames || n < 0) return;
+    auto &guide = e->mix.scores[id].guide;
+    guide.clear();
+    guide.reserve(size_t(n));
+    for (int i = 0; i < n; ++i) {
+        const float *row = frames + 4 * i;
+        if (!std::isfinite(row[0])) continue;
+        guide.push_back({double(row[0]), row[1], std::clamp(row[2], 0.f, 1.f),
+                         std::isfinite(row[3]) ? std::clamp(row[3], -12.f, 12.f) : 0.f});
+    }
+    std::sort(guide.begin(), guide.end(), [](const Score::GuideFrame &a, const Score::GuideFrame &b) { return a.at < b.at; });
+}
 void desk_score_gains(Engine *e, const char *id, const float *gains) {
     if (!e || !id || !gains) return;
     auto &levels = e->mix.scores[id].gains;
@@ -858,6 +1019,11 @@ void desk_tal_tail(Engine *e, int lane, float ms) {
     if (e && validLane(lane) && std::isfinite(ms))
         e->mix.lane[lane].effect.tailMs = std::clamp(ms, 2.f, 2000.f);
 }
+// Loads the bundle just as desk_instrument would, without a desk. The desk asks
+// from a process of its own, so a plug-in that crashes here takes nothing with it.
+int desk_is_instrument(const char *path) {
+    return path && ScoredVst(VstKind::Instrument).loadInstrument(path, 48000);
+}
 int desk_instrument(Engine *e, int lane, const char *path) {
     if (!e || !validLane(lane)) return 0;
     std::unique_ptr<ScoredVst> next;
@@ -940,7 +1106,7 @@ float desk_plugin_value(Engine *e, int lane, int index, const char *text) {
     return text && *text && desk_plugin_info(e, lane, index) ? e->plugins[lane]->value(index, text) : -1;
 }
 void desk_plugin_set(Engine *e, int lane, int index, float value) {
-    if (const auto *p = desk_plugin_info(e, lane, index); p && std::isfinite(value) && !(p->flags & 2)) {
+    if (const auto *p = desk_plugin_info(e, lane, index); p && std::isfinite(value) && !((p->flags & 2) && p->steps == 0)) {
         value = std::clamp(value, 0.f, 1.f);
         e->mix.lane[lane].pluginDials[index] = p->steps > 0 ? std::round(value * p->steps) / p->steps : value;
     }
@@ -973,6 +1139,92 @@ int desk_export_notes(Engine *e, const char *anchor, int version, int *out, int 
 int desk_has_carrier(Engine *e, const char *anchor) { return e->carrier(anchor) != nullptr; }
 void desk_backing_volume(Engine *e, float gain) {
     if (std::isfinite(gain)) e->backingVolume = std::clamp(gain, 0.f, 2.f);
+}
+void desk_backing_stem_mutes(Engine *e, uint32_t mask) {
+    if (e) e->mutedStems.store(mask, std::memory_order_relaxed);
+}
+int desk_stage_backing_stem(Engine *e, const int16_t *pcm, int frames, int isDrums) {
+    if (!e || !e->staged || !e->stagedAudio || !pcm || frames <= 0)
+        return 0;
+    if (e->stagedAudio->stems.size() >= size_t(maxBackingStems))
+        return 0;
+    BackingStem st;
+    st.pcm.assign(pcm, pcm + 2ull * size_t(frames));
+    st.isDrums = isDrums != 0;
+    e->stagedAudio->stems.push_back(std::move(st));
+    return int(e->stagedAudio->stems.size());
+}
+int desk_stage_stem_partials(Engine *e, int stemIndex, const char *obpPath) {
+    if (!e || !e->stagedAudio || stemIndex < 0 || size_t(stemIndex) >= e->stagedAudio->stems.size())
+        return 0;
+    auto obp = loadObpPartials(obpPath);
+    if (!obp || !obp->valid()) return 0;
+    e->stagedAudio->stems[size_t(stemIndex)].partials = std::move(obp);
+    return 1;
+}
+int desk_stage_stem_midi(
+    Engine *e, int stemIndex,
+    const double *startsSec, const double *endsSec,
+    const int *pitches, const float *vels, int count)
+{
+    if (!e || !e->stagedAudio || stemIndex < 0 || size_t(stemIndex) >= e->stagedAudio->stems.size())
+        return 0;
+    if (!startsSec || !endsSec || !pitches || !vels || count <= 0)
+        return 0;
+    auto score = std::make_shared<StemMidiScore>();
+    score->notes.reserve(size_t(count));
+    for (int i = 0; i < count; ++i) {
+        if (!std::isfinite(startsSec[i]) || !std::isfinite(endsSec[i]) || endsSec[i] <= startsSec[i])
+            continue;
+        StemMidiNote n;
+        n.startFrame = std::max<int64_t>(0, std::llround(startsSec[i] * 48000.0));
+        n.endFrame = std::max<int64_t>(n.startFrame + 240, std::llround(endsSec[i] * 48000.0));
+        n.pitch = static_cast<uint8_t>(std::clamp(pitches[i], 12, 115));
+        n.velocity = std::clamp(std::isfinite(vels[i]) ? vels[i] : 0.8f, 0.1f, 1.f);
+        score->notes.push_back(n);
+    }
+    if (score->notes.empty()) return 0;
+    std::sort(score->notes.begin(), score->notes.end(),
+              [](const StemMidiNote &a, const StemMidiNote &b) { return a.startFrame < b.startFrame; });
+    e->stagedAudio->stems[size_t(stemIndex)].midi = std::move(score);
+    return int(e->stagedAudio->stems[size_t(stemIndex)].midi->notes.size());
+}
+void desk_stem_mode(Engine *e, int stemIndex, int mode, int timbreTarget) {
+    if (!e || stemIndex < 0 || stemIndex >= maxBackingStems) return;
+    auto &syn = e->stemSynths[size_t(stemIndex)];
+    syn.targetMode.store(std::clamp(mode, 0, 5), std::memory_order_relaxed);
+    syn.targetTimbre.store(std::clamp(timbreTarget, 0, 10), std::memory_order_relaxed);
+}
+void desk_stem_params(Engine *e, int stemIndex, const float *params, int count) {
+    if (!e || !params || stemIndex < 0 || stemIndex >= maxBackingStems) return;
+    auto &syn = e->stemSynths[size_t(stemIndex)];
+    const int n = std::min(count, StemPartialSynth::kNumDirectParams);
+    for (int i = 0; i < n; ++i) {
+        if (std::isfinite(params[i])) {
+            syn.directParams[size_t(i)].store(std::clamp(params[i], 0.f, 1.f), std::memory_order_relaxed);
+        }
+    }
+}
+void desk_stem_xy(Engine *e, int stemIndex, float x, float y, float intensity) {
+    if (!e || stemIndex < 0 || stemIndex >= maxBackingStems) return;
+    auto &syn = e->stemSynths[size_t(stemIndex)];
+    if (std::isfinite(x)) syn.targetX.store(std::clamp(x, 0.f, 1.f), std::memory_order_relaxed);
+    if (std::isfinite(y)) syn.targetY.store(std::clamp(y, 0.f, 1.f), std::memory_order_relaxed);
+    if (std::isfinite(intensity)) syn.targetIntensity.store(std::clamp(intensity, 0.f, 1.f), std::memory_order_relaxed);
+}
+void desk_stem_gain(Engine *e, int stemIndex, float gain) {
+    if (!e || stemIndex < 0 || stemIndex >= maxBackingStems || !std::isfinite(gain)) return;
+    e->stemSynths[size_t(stemIndex)].targetGain.store(std::clamp(gain, 0.f, 2.f), std::memory_order_relaxed);
+}
+void desk_stem_reset_all(Engine *e) {
+    if (!e) return;
+    for (auto &syn : e->stemSynths) {
+        syn.targetX.store(0.f, std::memory_order_relaxed);
+        syn.targetY.store(0.f, std::memory_order_relaxed);
+        syn.targetIntensity.store(0.f, std::memory_order_relaxed);
+        syn.targetGain.store(1.f, std::memory_order_relaxed);
+        syn.directParams[22].store(0.f, std::memory_order_relaxed);
+    }
 }
 void desk_studio_mics(Engine *e, int on) { e->mix.studioMics = on != 0; }
 float desk_backing_peak(Engine *e) { return e->backingPeak.load(); }
@@ -1103,6 +1355,18 @@ void desk_vocoder_shape(Engine *e, int i, float formant, float harmonics, int re
     effect.synthRegister=std::clamp(registerMode,-2,1);
     effect.formant=safeClamp(formant,-12.f,12.f,0.f);
     effect.targetHarmonics=safeClamp(harmonics*.01f,0.f,1.f,.55f);
+}
+void desk_real_vocoder(Engine *e, int lane, float wet, float richness, float hold, float clarity,
+                       float attack, float release, int stems) {
+    if (!e || !validLane(lane)) return;
+    auto &d = e->mix.lane[lane].effect.realDials;
+    d.wet = safeClamp(wet * .01f, 0.f, 1.f, 1.f);
+    d.richness = safeClamp(richness * .01f, 0.f, 1.f, .65f);
+    d.hold = safeClamp(hold * .01f, 0.f, 1.f, .60f);
+    d.clarity = safeClamp(clarity * .01f, 0.f, 1.f, .65f);
+    d.attackMs = safeClamp(attack, 1.f, 40.f, 4.f);
+    d.releaseMs = safeClamp(release, 8.f, 160.f, 24.f);
+    d.stems = std::clamp(stems, 0, 255);
 }
 void desk_harmony_register(Engine *e, int lane, int mode) {
     if (!e || !validLane(lane)) return;
@@ -1441,6 +1705,7 @@ int desk_launch_at(Engine *e, int64_t boundary, int64_t offset) {
     int id = e->staged->id;
     e->publish(std::move(plan));
     e->staged.reset();
+    e->stagedAudio.reset();
     return id;
 }
 int desk_launch(Engine *e, int64_t boundary) { return desk_launch_at(e, boundary, 0); }
@@ -1449,6 +1714,7 @@ int64_t desk_prepare(Engine *e, const int16_t *bed, int frames, const int16_t *g
     if (!e || !std::isfinite(bpm) || bpm <= 0)
         return 0;
     auto t = std::make_shared<Track>();
+    e->stagedAudio.reset();
     if (bed) {
         if (frames <= 0 || std::max(0, start) >= std::min(frames, end))
             return 0;
@@ -1457,6 +1723,7 @@ int64_t desk_prepare(Engine *e, const int16_t *bed, int frames, const int16_t *g
         audio->bed.assign(bed, bed + 2ull * size_t(frames));
         if (guide && guideFrames > 0)
             audio->guide.assign(guide, guide + 2ull * size_t(guideFrames));
+        e->stagedAudio = audio;
         t->audio = std::move(audio);
     } else {
         auto current = e->currentTimeline().current;

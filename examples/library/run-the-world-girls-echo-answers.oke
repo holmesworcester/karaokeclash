@@ -1,0 +1,54 @@
+// One singer. Beyoncé's bracketed backup answers are left out: a crisp single-repeat 1-beat echo
+// answers automatically on "touch this", "crazy", "made me", "children", "me" and "hold me",
+// with tight Auto-Tune retune, 3-part harmony and short-throat lift.
+
+sound Lead
+  voice = autoharmony
+  retune = 12ms
+  harmony_level = -3dB
+  harmony_width = 70%
+  volume = -3dB
+  limiter = -3dB
+  compressor.ratio = 3:1
+
+A leads playlist-beyonc-run-the-world-girls--140a2845ddf29d.lead
+  tempo = original
+  sound = Lead
+  on every "girls"
+    throat = -3st
+  on "touch this" #1
+    retune = 0ms
+    throat = -3st
+    delay.time = 1/4
+    delay.feedback = 0%
+    delay.mix = 65%
+  on "crazy" #1
+    retune = 0ms
+    throat = -3st
+    delay.time = 1/4
+    delay.feedback = 0%
+    delay.mix = 65%
+  on "made me" #1
+    retune = 0ms
+    throat = -3st
+    delay.time = 1/4
+    delay.feedback = 0%
+    delay.mix = 65%
+  on "children" #1
+    retune = 0ms
+    throat = -3st
+    delay.time = 1/4
+    delay.feedback = 0%
+    delay.mix = 65%
+  on "me" #7, "me" #8
+    retune = 0ms
+    throat = -3st
+    delay.time = 1/4
+    delay.feedback = 0%
+    delay.mix = 65%
+  on "hold me" #1
+    retune = 0ms
+    throat = -3st
+    delay.time = 1/2
+    delay.feedback = 0%
+    delay.mix = 65%

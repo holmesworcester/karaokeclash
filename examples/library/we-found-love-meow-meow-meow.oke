@@ -1,0 +1,22 @@
+// We Found Love — Kitten chorus
+// A sings the lead. B meows the stabs from the backing score.
+theme = kittens
+theme_extra = on
+panes = 2
+callouts = off
+B loops "meow" in playlist-kitten-meow
+  carrier = "synth lead" + "electric guitar"
+  place = each attack
+  elide = 65%
+  tal.release = 18%
+  tal.source = 12%
+  wet = 38%
+  volume = +1 dB
+
+A leads playlist-rihanna-calvin-harris-we-found-love--a8731ea1797dd6.full
+  meter = 4/4
+  volume = -7 dB
+  midi = backing-only
+  drums = 0 dB
+  bass = -2 dB
+  guide = -2 dB

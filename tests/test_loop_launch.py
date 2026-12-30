@@ -13,11 +13,12 @@ from audio import D, FP, SP
 from clip_clock import ClipClock
 from desk import Desk
 from desk_audio import DeskAudio
+from panes import assign, play_from, play_mix
 from routing import SongLibrary
 
 
 class LoopLaunch(unittest.TestCase):
-    def test_pane_and_room_arrows_move_the_rendered_tracks_on_the_launch_grid(self):
+    def test_pane_and_room_moves_shift_the_rendered_tracks_on_the_launch_grid(self):
         rate, frames = 48000, 19200  # One bar at 600 BPM.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -37,16 +38,17 @@ class LoopLaunch(unittest.TestCase):
                     patch("desk.playback_files", side_effect=files), patch.object(DeskAudio, "resources"):
                 desk = Desk()
                 self.addCleanup(desk.window.destroy)
+                desk.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
                 desk.open_audio = lambda: True
                 desk.tempo.set_value(600)
                 desk.quantization = ".5"
-                desk.cells[0][0].assign("Backing")
+                assign(desk, 0, "Backing")
                 desk.install()
-                desk.cells[1][0].assign("Singer")
+                assign(desk, 1, "Singer")
                 # The right channel carries bar markers from the backing. The
                 # second pane's rehearsal vocal has separate markers in both ears.
                 vocal = np.repeat(np.arange(1, 5, dtype="i2") * 1000, frames)
-                desk.test.dry_sources[("Singer", "auto")] = vocal
+                desk.test.dry_sources["Singer"] = vocal
                 desk.strips[1]["compressor"] = False
                 # Read the transport's sample boundary directly from the dry bar markers.
                 desk.vocal_modes[1].set_active_id("off")
@@ -78,34 +80,34 @@ class LoopLaunch(unittest.TestCase):
                     desk.tick()
                     np.testing.assert_allclose(positions(), np.array(bars) + 1 / frames, atol=1e-6)
 
-                # Neither pane has had a loop button touched since assignment.
-                desk.loop_controls[1][2].clicked()
+                # Neither pane has moved since assignment.
+                desk.skip_bar(1, 1)
                 cross(.5, (100, 1000), (200, 1000), (1.5, .5))
                 # A third pane with the same recording joins at the current
-                # position, then keeps its own offset through mixed arrow taps.
-                desk.cells[2][0].assign("Backing")
-                desk.loop_controls[3][2].clicked()
-                desk.loop_controls[2][1].clicked()
+                # position, then keeps its own offset through mixed moves.
+                assign(desk, 2, "Backing")
+                desk.skip_bar(3, 1)
+                desk.skip_bar(2, -1)
                 cross(1, (200, 1000), (300, 1000), (2, 0))
                 self.assertAlmostEqual(desk.pane_transport(2)[1] * rate / frames, 3 + 1 / frames)
-                desk.queue_moves(desk.loop_controls, 1)
-                desk.loop_controls[3][1].clicked()
+                desk.queue_moves(range(1, 5), 1)
+                desk.skip_bar(3, -1)
                 cross(1.5, (300, 1000), (400, 2000), (3.5, 1.5))
                 self.assertAlmostEqual(desk.pane_transport(2)[1] * rate / frames, 3.5 + 1 / frames)
-                desk.queue_moves(desk.loop_controls, -1)
+                desk.queue_moves(range(1, 5), -1)
                 cross(2, (400, 2000), (400, 2000), (3, 1))
 
                 desk.choose_loop(1, "main")
                 cross(2.5, (400, 2000), (500, 2000), (4.5, 1.5))
                 desk.play.clicked()
                 for expected in ((5.5, .5), (4.5, 3.5)):
-                    desk.queue_moves(desk.loop_controls, -1)
+                    desk.queue_moves(range(1, 5), -1)
                     np.testing.assert_allclose(positions(), np.array(expected) + 1 / frames, atol=1e-6)
                 self.assertFalse(desk.audio.call("playing"))
                 desk.play.clicked()
                 np.testing.assert_array_equal(render(1)[:, 0], (500, 4000))
 
-    def test_constant_headache_song_assignment_and_tmf_buttons(self):
+    def test_constant_headache_sections_from_a_seen_and_a_heard_song(self):
         title = "Constant Headache"
         chorus = title + " - Chant"
         duration = 16 * 60 / 126
@@ -136,18 +138,15 @@ class LoopLaunch(unittest.TestCase):
                     desk.library.search.set_text(title)
                     matches = [row for row in desk.library.items.values() if row.get_child_visible()]
                     self.assertEqual([row.get_accessible().get_name() for row in matches], [title])
-                    desk.library.rows.select_row(matches[0])
                     # Exercise See on the first mic and Hear alone on the second.
-                    for slot, field in ((1, 0), (2, 1)):
-                        target = desk.cells[slot - 1][field]
-                        target.clicked()
-                        desk.source_buttons[slot].set_active(True)
+                    for slot, field in ((1, "lyrics"), (2, "anchor")):
+                        assign(desk, slot - 1, title, field)
+                        play_from(desk, slot)
                         desk.install()
                         for mode, source in (("teaser", chorus), ("main", chorus), ("full", title)):
                             with self.subTest(slot=slot, mode=mode):
                                 desk.choose_loop(slot, mode)
                                 desk.install()
-                                desk.refresh_loop_controls()
                                 self.assertEqual(desk.selected_mix[:2], (title, mode))
                                 self.assertEqual(desk.source_key(slot), title)
                                 self.assertEqual(desk.test.song_key(slot - 1), source)
@@ -219,22 +218,18 @@ class LoopLaunch(unittest.TestCase):
                     patch("desk.playback_files", return_value=paths), patch.object(DeskAudio, "resources"):
                 desk = Desk()
                 self.addCleanup(desk.window.destroy)
+                desk.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
                 desk.tempo.set_value(song["bpm"])
                 desk.open_audio = lambda: True
                 self.assertIsInstance(desk.library, SongLibrary)
-                self.assertEqual(len(desk.source_buttons), 4)
-                self.assertEqual(len(desk.loop_controls), 4)
-                self.assertTrue(all(not c[0].get_sensitive() for c in desk.loop_controls.values()))
                 desk.play.clicked()
                 self.assertTrue(desk.audio.call("playing"))
                 desk.play.clicked()
                 self.assertFalse(desk.audio.call("playing"))
-                desk.library.rows.select_row(desk.library.items["A"])
-                desk.cells[2][0].clicked()
+                assign(desk, 2, "A")
                 desk.install()
                 self.assertEqual(desk.shown_source, (3, "A"))
                 self.assertEqual(desk.section_menu("A"), [("full", "Full song")])
-                modes, back, forward = desk.loop_controls[3]
 
                 def render(n):
                     left, right = np.zeros((2, n), dtype="f4")
@@ -267,9 +262,9 @@ class LoopLaunch(unittest.TestCase):
                 self.assertAlmostEqual(desk.elapsed(), 500 / sample_rate)
 
                 # Assigning another mic source preserves Mic 3's loop choice.
-                desk.cells[0][0].assign("A")
+                assign(desk, 0, "A")
                 desk.quantization = ".25"
-                desk.source_buttons[1].clicked()
+                play_from(desk, 1)
                 self.assertEqual(desk.pending["target"][1], "full")
                 self.assertAlmostEqual(desk.pending["boundary"], bar / 4)
                 self.assertIsNone(desk.pane_transport(2)[2])
@@ -278,7 +273,7 @@ class LoopLaunch(unittest.TestCase):
                 self.assertEqual(render(int(frames / 4))[-1], 100 + 4*50)
                 desk.sync_launch()
                 self.assertEqual(desk.selected_mix[1], "full")
-                desk.source_buttons[3].clicked()
+                play_from(desk, 3)
                 self.assertEqual(desk.pending["target"][1], "bridge")
                 desk.choose_loop(3, "full")
                 self.assertIsNone(desk.pending)
@@ -286,11 +281,11 @@ class LoopLaunch(unittest.TestCase):
 
                 # A mix change keeps the clock and the same region.
                 pos = desk.elapsed()
-                desk.mix_controls[3].set_active_id("stripped")
+                play_mix(desk, 3, "stripped")
                 desk.install()
                 self.assertAlmostEqual(desk.elapsed(), pos)
                 np.testing.assert_array_equal(render(10), 200 + 4*100)
-                # Both sources take their arrow taps on the same fractional grid.
+                # Both panes move on the same fractional grid.
                 # The sample before that edge is still in the outgoing bar.
                 desk.quantization = ".5"
                 desk.seek.set_value(.04)
@@ -298,9 +293,8 @@ class LoopLaunch(unittest.TestCase):
                 playing = desk.conductor_bar()
                 edge = desk.master_clock.next_edge(desk.elapsed(), ".5")
                 until = round((edge - desk.elapsed()) * sample_rate)
-                forward.clicked()
-                inactive_forward = desk.loop_controls[1][2]
-                inactive_forward.clicked()
+                desk.skip_bar(3, 1)
+                desk.skip_bar(1, 1)
                 self.assertAlmostEqual(desk.pending["boundary"], edge)
                 self.assertAlmostEqual(desk.actions[1][3], desk.actions[3][3])
                 before = int(edge / bar + 1e-6)
@@ -313,22 +307,23 @@ class LoopLaunch(unittest.TestCase):
                 inactive = desk.slot_clocks[1][2]
                 self.assertAlmostEqual(inactive.bar(inactive.seconds(desk.conductor_bar())),
                                        desk.conductor_bar())
-                # Opposing taps before the edge cancel without rewinding the grid.
-                forward.clicked()
-                back.clicked()
+                # Opposite moves before the edge cancel without rewinding the grid.
+                desk.skip_bar(3, 1)
+                desk.skip_bar(3, -1)
                 self.assertIsNone(desk.pending)
                 self.assertNotIn(3, desk.actions)
-                # Selecting an empty backing pane keeps the native transport
-                # running, leaves the mic song in time, and silences only the bed.
-                desk.source_buttons[2].clicked()
+                # A pane without a song has no backing to offer, so the one
+                # already playing carries on in time.
+                play_from(desk, 2)
+                self.assertEqual(desk.shown_source, (3, "A"))
                 pos = desk.elapsed()
                 self.assertTrue(desk.audio.call("playing"))
-                np.testing.assert_array_equal(render(960), 0)
+                self.assertGreater(render(960).min(), 0)
                 self.assertAlmostEqual(desk.elapsed(), pos + .02)
                 desk.tick()
                 desk.play.clicked()
                 desk.play.clicked()
                 self.assertTrue(desk.audio.call("playing"))
-                desk.source_buttons[3].clicked()
+                play_from(desk, 3)
                 self.assertGreater(render(1)[0], 0)
                 desk.close()

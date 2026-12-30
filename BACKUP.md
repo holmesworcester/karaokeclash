@@ -58,7 +58,7 @@ Nothing publishes to GitHub automatically.
 ## Recovering
 
 1. Clone this repository and install the desk as in `README.md`.
-2. Copy `examples/arp/*.oke` into `Karaoke/Arrangements/`. Their file names
+2. Copy `examples/arp/*.oke` and `examples/library/*.oke` into `Karaoke/Arrangements/`. Their file names
    differ from the library's, and may need renaming.
 3. Copy the charts into `Karaoke/Scores/`.
 4. Supply the recordings again. Arrangements refer to recordings by ID, so a

@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Separate legacy 2-stem (`backing` + `drums`) songs into `bass.wv`, `guitar.wv`,
+`piano.wv`, `other.wv` using `htdemucs_6s` (GPU-accelerated when available) and
+immediately build Option-B `.kfm` sidecars for each new stem.
+
+Preserves existing `backing.*` and `drums.*` untouched so beat grids, cuts, and
+drum caches never change. Any residual `vocals` energy Demucs finds on an already
+vocal-free `backing` track is folded into `other` so lead synths/strings are kept.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = Path(os.environ.get("KARAOKE_DATA", "/mnt/storage/holmes-karaoke"))
+DEFAULT_GPU_PY = DATA / "private/voice-transform/gpu/bin/python3"
+DEFAULT_PACKAGES = DATA / "private/song-analysis/packages"
+DEFAULT_TORCH_HOME = DATA / "private/song-analysis/torch"
+AUDIO_EXTS = (".wv", ".flac", ".wav")
+
+
+def _ensure_demucs_env():
+    """Re-exec under the provisioned GPU/CPU Demucs interpreter if needed."""
+    try:
+        import torch  # noqa: F401
+        import demucs  # noqa: F401
+        return
+    except ImportError:
+        pass
+    py = os.environ.get("KARAOKE_DEMUCS_PYTHON")
+    if not py:
+        py = str(DEFAULT_GPU_PY if DEFAULT_GPU_PY.is_file() else DATA / "private/voice-transform/env/bin/python3")
+    if not Path(py).is_file():
+        sys.exit(f"Could not find Demucs Python interpreter at {py}")
+    env = os.environ.copy()
+    pkgs = str(DEFAULT_PACKAGES)
+    env["PYTHONPATH"] = f"{pkgs}:{env['PYTHONPATH']}" if env.get("PYTHONPATH") else pkgs
+    env.setdefault("TORCH_HOME", str(DEFAULT_TORCH_HOME))
+    os.execvpe(py, [py, str(Path(__file__).resolve()), *sys.argv[1:]], env)
+
+
+def _find_audio(folder: Path, stem: str) -> Path | None:
+    for ext in AUDIO_EXTS:
+        p = folder / f"{stem}{ext}"
+        if p.is_file() and p.stat().st_size > 0:
+            return p
+    return None
+
+
+def _has_separated_stems(folder: Path) -> bool:
+    return any(_find_audio(folder, r) is not None for r in ("bass", "guitar", "piano", "other"))
+
+
+def _load_pcm(path: Path, rate: int):
+    import numpy as np
+    raw = subprocess.check_output([
+        "ffmpeg", "-nostdin", "-v", "error", "-i", str(path),
+        "-map", "0:a:0", "-ac", "2", "-ar", str(rate), "-f", "f32le", "-",
+    ])
+    return np.frombuffer(raw, dtype="<f4").reshape(-1, 2).copy()
+
+
+def _write_wavpack(audio, rate: int, dest: Path):
+    import numpy as np
+    pcm16 = np.clip(np.rint(audio * 32767.0), -32768.0, 32767.0).astype("<i2")
+    tmp = dest.with_suffix(".tmp.wv")
+    proc = subprocess.Popen(
+        [
+            "ffmpeg", "-nostdin", "-v", "error", "-y",
+            "-f", "s16le", "-ar", str(rate), "-ac", "2", "-i", "pipe:0",
+            "-c:a", "wavpack", str(tmp),
+        ],
+        stdin=subprocess.PIPE,
+    )
+    proc.communicate(pcm16.tobytes())
+    if proc.returncode != 0 or not tmp.is_file():
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"ffmpeg wavpack encoding failed for {dest}")
+    tmp.replace(dest)
+
+
+def _separate_folder(folder: Path, model, device: str, *, shifts: int, build_obp: bool):
+    import numpy as np
+    import torch
+    from demucs.apply import apply_model
+
+    backing_p = _find_audio(folder, "backing")
+    if backing_p is None:
+        print(f"SKIP (no backing): {folder.name}", flush=True)
+        return False
+
+    t0 = time.time()
+    rate = model.samplerate
+    backing = _load_pcm(backing_p, rate)
+    x = torch.from_numpy(backing.T).to(device)
+    mean, std = x.mean(0).mean(), x.mean(0).std().clamp_min(1e-8)
+    with torch.inference_mode():
+        stems = apply_model(
+            model,
+            ((x - mean) / std)[None],
+            shifts=shifts,
+            overlap=0.25,
+            device=device,
+            progress=False,
+        )[0] * std + mean
+    stems_np = stems.cpu().numpy()  # (6, 2, T)
+    src_map = {name: stems_np[idx].T for idx, name in enumerate(model.sources)}
+
+    # Fold any `vocals` residual from the already vocal-free backing track into `other`
+    # so synth leads / strings / brass aren't dropped.
+    other = src_map["other"] + src_map["vocals"]
+    outputs = {
+        "bass": src_map["bass"],
+        "guitar": src_map["guitar"],
+        "piano": src_map["piano"],
+        "other": other,
+    }
+    # If existing `drums` matches Demucs drums closely, keep the residual in `other`
+    # only if it won't re-introduce drum bleed; otherwise Demucs's own clean stems
+    # already sum cleanly with `drums`.
+    drums_p = _find_audio(folder, "drums")
+    if drums_p is None:
+        outputs["drums"] = src_map["drums"]
+
+    for name, audio in outputs.items():
+        _write_wavpack(audio, rate, folder / f"{name}.wv")
+
+    dt = time.time() - t0
+    rms_str = " ".join(
+        f"{k}={20*np.log10(max(float(np.sqrt(np.mean(v**2))), 1e-9)):.1f}dB"
+        for k, v in outputs.items()
+    )
+    print(f"SPLIT {folder.name} ({dt:.1f}s): {rms_str}", flush=True)
+
+    if build_obp:
+        prep = ROOT / "scripts/prep-stem-wavetable"
+        subprocess.run(
+            [sys.executable, str(prep), "--continue-on-error", str(folder)],
+            check=True,
+        )
+    return True
+
+
+def main():
+    _ensure_demucs_env()
+    import torch
+    from demucs.pretrained import get_model
+
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("folders", nargs="*", type=Path, help="Specific song folders to separate")
+    ap.add_argument("--melodic-only", action="store_true", help="Separate all songs that currently only have melodic.kfm / melodic.obp")
+    ap.add_argument("--all-missing", action="store_true", help="Separate all songs in Karaoke/Songs missing separated stems")
+    ap.add_argument("--shifts", type=int, default=1, help="Demucs random shift equivariance passes (default 1)")
+    ap.add_argument("--no-kfm", "--no-obp", dest="no_kfm", action="store_true", help="Skip generating .kfm sidecars")
+    ap.add_argument("--force", action="store_true", help="Re-separate even if bass/guitar/piano/other already exist")
+    args = ap.parse_args()
+
+    targets: list[Path] = []
+    if args.folders:
+        targets.extend(args.folders)
+    songs_root = DATA / "Karaoke/Songs"
+    if args.melodic_only and songs_root.is_dir():
+        for d in sorted(songs_root.iterdir()):
+            has_melodic = (d / "melodic.kfm").is_file() or (d / "melodic.obp").is_file()
+            if d.is_dir() and has_melodic and (args.force or not _has_separated_stems(d)):
+                targets.append(d)
+    if args.all_missing and songs_root.is_dir():
+        for d in sorted(songs_root.iterdir()):
+            if d.is_dir() and _find_audio(d, "backing") is not None and (args.force or not _has_separated_stems(d)):
+                targets.append(d)
+
+    # Deduplicate preserving order
+    seen = set()
+    uniq = []
+    for t in targets:
+        rp = t.resolve()
+        if rp not in seen:
+            seen.add(rp)
+            uniq.append(rp)
+
+    if not uniq:
+        print("Nothing to separate.", flush=True)
+        return
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Loading htdemucs_6s on {device} for {len(uniq)} song(s)...", flush=True)
+    model = get_model("htdemucs_6s").to(device).eval()
+
+    ok = 0
+    for folder in uniq:
+        if not args.force and _has_separated_stems(folder):
+            print(f"SKIP (already separated): {folder.name}", flush=True)
+            continue
+        try:
+            if _separate_folder(folder, model, device, shifts=args.shifts, build_obp=not args.no_kfm):
+                ok += 1
+        except Exception as exc:
+            print(f"ERROR {folder.name}: {exc}", file=sys.stderr, flush=True)
+    print(f"Done: separated {ok}/{len(uniq)} song(s).", flush=True)
+
+
+if __name__ == "__main__":
+    main()

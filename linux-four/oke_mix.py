@@ -844,17 +844,20 @@ def _bar_grid_from_report(report: dict, total_seconds: float) -> list[float]:
 def bounce_segment(oke_path: Path, node_id: str, title: str, key: str,
                    bars: tuple[int, int], *,
                    cache_dir: Path = DEFAULT_CACHE,
-                   bounce_script: Path = DEFAULT_BOUNCE) -> BouncedSegment:
+                   bounce_script: Path = DEFAULT_BOUNCE, two_player: bool = False) -> BouncedSegment:
     """Bounce `[bars[0]..bars[1]]` of `oke_path` through the real desk (with disk caching)."""
     oke_path = oke_path.resolve()
     text = oke_path.read_text(encoding="utf-8")
-    digest = hashlib.sha256(f"{oke_path}:{text}:{bars[0]}..{bars[1]}".encode()).hexdigest()[:16]
+    mode = "duo:" if two_player else ""
+    digest = hashlib.sha256(f"{mode}{oke_path}:{text}:{bars[0]}..{bars[1]}".encode()).hexdigest()[:16]
     out_dir = cache_dir / f"{node_id}_{bars[0]}-{bars[1]}_{digest}"
     report_path = out_dir / "bounce.json"
 
     if not report_path.is_file() or not (out_dir / "full.wav").is_file():
         out_dir.mkdir(parents=True, exist_ok=True)
         cmd = [str(bounce_script), str(oke_path), str(out_dir), "--bars", f"{bars[0]}..{bars[1]}"]
+        if two_player:
+            cmd.append("--two-player")
         env = dict(os.environ)
         env.setdefault("TMPDIR", "/mnt/storage/holmes-tmp")
         res = subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -921,6 +924,7 @@ def render_variation_transitions(
     cache_dir: Path = DEFAULT_CACHE,
     bounce_script: Path = DEFAULT_BOUNCE,
     encode_mp3_files: bool = True,
+    two_player: bool = False,
 ) -> list[dict]:
     """Render one standalone beat-matched preview segment per transition edge."""
     graph = oke_graph.load_graph(graph_path)
@@ -965,9 +969,9 @@ def render_variation_transitions(
         title_a = info_a.song_title or info_a.label or a_id
         title_b = info_b.song_title or info_b.label or b_id
         seg_a = bounce_segment(path_a, a_id, title_a, info_a.key or "", bars_a,
-                               cache_dir=cache_dir, bounce_script=bounce_script)
+                               cache_dir=cache_dir, bounce_script=bounce_script, two_player=two_player)
         seg_b = bounce_segment(path_b, b_id, title_b, info_b.key or "", bars_b,
-                               cache_dir=cache_dir, bounce_script=bounce_script)
+                               cache_dir=cache_dir, bounce_script=bounce_script, two_player=two_player)
 
         rel = edge.tempo_relation or oke_graph.tempo_comparison(seg_a.bpm, seg_b.bpm)[2]
         result = stitch_transition(
@@ -1044,6 +1048,7 @@ def render_continuous_mix(
     cache_dir: Path = DEFAULT_CACHE,
     bounce_script: Path = DEFAULT_BOUNCE,
     encode_mp3_files: bool = True,
+    two_player: bool = False,
 ) -> dict:
     """Render one unbroken continuous preview mix chaining every chapter in `variation`."""
     graph = oke_graph.load_graph(graph_path)
@@ -1063,7 +1068,7 @@ def render_continuous_mix(
         bars = seam_bars_for_node(nid, info, "medley")
         title = info.song_title or info.label or nid
         seg = bounce_segment(oke_path, nid, title, info.key or "", bars,
-                             cache_dir=cache_dir, bounce_script=bounce_script)
+                             cache_dir=cache_dir, bounce_script=bounce_script, two_player=two_player)
         segments.append(seg)
         if i > 0:
             e = st.edge_from_prev
@@ -1109,6 +1114,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("output", type=Path, help="Output directory")
     ap.add_argument("--variation", default="mainline_classic", help="Named variation to resolve (default: mainline_classic)")
     ap.add_argument("--transitions", action="store_true", help="Render standalone short preview segment per transition")
+    ap.add_argument("--two-player", action="store_true", help="Use the desk’s Red and Blue arrangement for every segment")
     ap.add_argument("--mix", action="store_true", help="Render single unbroken continuous preview mix")
     ap.add_argument("--extra-edge", action="append", default=[], help="Additional fork edge as SOURCE:TARGET")
     ap.add_argument("--cache", type=Path, default=DEFAULT_CACHE, help="Bounce cache directory")
@@ -1130,12 +1136,12 @@ def main(argv: list[str] | None = None) -> int:
         render_variation_transitions(
             args.graph, args.output, variation=args.variation,
             extra_edges=extra_edges, cache_dir=args.cache,
-            encode_mp3_files=not args.wav_only,
+            encode_mp3_files=not args.wav_only, two_player=args.two_player,
         )
     if args.mix:
         render_continuous_mix(
             args.graph, args.output, variation=args.variation,
-            cache_dir=args.cache, encode_mp3_files=not args.wav_only,
+            cache_dir=args.cache, encode_mp3_files=not args.wav_only, two_player=args.two_player,
         )
     return 0
 

@@ -1,0 +1,126 @@
+// Right Here, Right Now — Fatboy Slim
+//
+// Intro (bars 2..33): three singers chant Technologic.
+//   Red    "Trash it, change it, mail, upgrade it"   on the fast arp, even bars
+//   Gold   "Charge it, point it, zoom it, press it"  on the fast arp, odd bars
+//   Green  "Buy it, use it, break it, fix it"        half speed, held on the chord notes (harp)
+// Then "Right here, right now" is the room's chant, and Blue takes "Waking up to find".
+
+B loops "trash it" ... "upgrade it" in technologic-cd4715 every 2 bars
+  carrier = "violin" + "flute" + "synth lead"
+  during = bars 2..33
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+  elide = 100%
+  tal.transpose = -1
+  tal.source = 45%
+  tal.saw = 50%
+  tal.ess = 16%
+  tal.release = 20%
+  B.pan = -35%
+  reverb = 16%
+
+C loops "charge it" ... "press it" in technologic-cd4715 every 2 bars
+  carrier = "violin" + "flute" + "synth lead"
+  during = bars 3..33
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+  elide = 100%
+  tal.transpose = -1
+  tal.source = 30%
+  tal.saw = 50%
+  tal.ess = 16%
+  tal.release = 20%
+  C.pan = 35%
+  reverb = 16%
+
+D loops "buy it" ... "fix it" in technologic-cd4715 every 2 bars
+  chant = "Technologic" every 2 bars at 0.5x
+  carrier = "harp"
+  during = bars 2..33
+  wet = 100%
+  elide = 100%
+  hold_notes = on
+  vocoder.glide = 160 ms
+  reverb = 35%
+  reverb.time = 3s
+
+crowd "Right here Right now" every 1 bar
+  during = bars 34..41, 139..150, 167..182
+
+A leads playlist-fatboy-slim-right-here-right-now--948c46d9959a5c.full
+  drums = -8 dB
+  guide = -5 dB
+  tune.follow = on
+  at bar 34
+    voice = dry
+  at bar 58
+    voice = autotune
+    highpass = 350Hz
+    lowpass = 3800Hz
+    filter.presence = 9dB
+    drive = 4dB
+    delay = on
+    delay.time = 1/8
+    delay.mix = 12%
+    delay.tone = 3kHz
+  at bar 66
+    voice = dry
+    highpass = off
+    lowpass = off
+    filter.presence = 0dB
+    drive = 0dB
+    delay = off
+  at bar 74
+    voice = autotune
+    highpass = 350Hz
+    lowpass = 3800Hz
+    filter.presence = 9dB
+    drive = 4dB
+    delay = on
+    delay.time = 1/8
+    delay.mix = 12%
+    delay.tone = 3kHz
+  at bar 82
+    voice = dry
+    highpass = off
+    lowpass = off
+    filter.presence = 0dB
+    drive = 0dB
+    delay = off
+  at bar 105
+    voice = autotune
+    highpass = 350Hz
+    lowpass = 3800Hz
+    filter.presence = 9dB
+    drive = 4dB
+    delay = on
+    delay.time = 1/8
+    delay.mix = 12%
+    delay.tone = 3kHz
+  at bar 122
+    voice = dry
+    highpass = off
+    lowpass = off
+    filter.presence = 0dB
+    drive = 0dB
+    delay = off
+  at bar 159
+    voice = autotune
+    highpass = 350Hz
+    lowpass = 3800Hz
+    filter.presence = 9dB
+    drive = 4dB
+    delay = on
+    delay.time = 1/8
+    delay.mix = 12%
+    delay.tone = 3kHz
+  at bar 166
+    voice = dry
+    highpass = off
+    lowpass = off
+    filter.presence = 0dB
+    drive = 0dB
+    delay = off

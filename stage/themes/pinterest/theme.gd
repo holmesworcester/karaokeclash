@@ -84,7 +84,7 @@ func arranged() -> void:
 	for i in rects:
 		var view := Window_.new()
 		view.box = rects[i]
-		var cols: int = 4 if rects.size() > 2 and view.box.size.x < stage.size.x else 6 if rects.size() == 1 else 8
+		var cols: int = 4 if view.box.size.x < stage.size.x else 6 if rects.size() == 1 else 8
 		view.unit = view.box.size.x / (cols * 237.0 + 15.0)
 		view.most = int(minf(view.box.size.y * 0.16, view.box.size.x * 0.066) * (0.85 if rects.size() == 1 else 1.0))
 		var top := bar.high(view.box, view.unit)

@@ -1,5 +1,5 @@
 """The operator's side of the singers' screen: its theme, windows, callouts, pointer and effects, and the crowd."""
-from gi.repository import Gtk, Pango
+from gi.repository import GObject, Gtk, Pango
 
 from crowd import Crowd
 from stage_effects import CALLOUTS, PANES, POINTER
@@ -35,6 +35,7 @@ class MainScreen(Gtk.Box):
     def __init__(self, desk):
         super().__init__(spacing=4)
         self.desk, self.show_ = desk, desk.stage_show
+        self.syncing = False
         self.names = {theme["name"]: theme["title"] for theme in self.show_.themes} | {AUTO: "Surprise us", PLAIN: "Plain lyrics"}
         self.set_name("chain.screen")
         for name in ("screen-chain", "screen-main"):
@@ -50,7 +51,16 @@ class MainScreen(Gtk.Box):
         inner.pack_end(Gtk.Label(label="\u25be"), False, False, 0)
         self.theme.add(inner)
         self.theme.connect("clicked", lambda w: desk.screen_menu.open(w))
-        column.pack_start(self.theme, False, False, 0)
+        top = Gtk.Box(spacing=2)
+        top.pack_start(self.theme, True, True, 0)
+        self.extra = Gtk.ToggleButton(can_focus=False, no_show_all=True)
+        self.extra.set_name("stage.extra")
+        self.extra.set_tooltip_text("Theme-specific toggle for the singers' screen")
+        self.extra.get_style_context().add_class("screen-pill")
+        self.extra.connect("toggled", lambda w: None if self.syncing else self.show_.set_extra(w.get_active()))
+        desk.midi_map.register(self.extra)
+        top.pack_end(self.extra, False, False, 0)
+        column.pack_start(top, False, False, 0)
         for key, text, names in (("panes", "Windows", PANES), ("callouts", "Callouts", CALLOUTS), ("pointer", "Pointer", POINTER)):
             row = Gtk.Box(spacing=2)
             label = Gtk.Label(label=text, xalign=0)
@@ -60,6 +70,7 @@ class MainScreen(Gtk.Box):
             for name in names:
                 origin = desk.screen_menu.choices[key, name]
                 button = face(origin, origin.get_label())
+                origin.bind_property("sensitive", button, "sensitive", GObject.BindingFlags.SYNC_CREATE)
                 desk.midi_map.register(button)
                 row.pack_start(button, True, True, 0)
             column.pack_start(row, False, False, 0)
@@ -72,12 +83,23 @@ class MainScreen(Gtk.Box):
         self.sync()
 
     def sync(self):
-        """Name the theme that is on, also when the song has chosen it."""
+        """Name the theme that is on, also when the song has chosen it, and show the switch that only this theme has."""
         written = self.show_.written.get("theme") if self.show_.follows else None
         name = self.names.get(written) or self.names.get(self.show_.theme, "")
         self.label.set_text(name)
         self.theme.get_accessible().set_name(f"Theme: {name}")
         self.theme.set_tooltip_text(f"{name}. The song chose it" if written in self.names else "One theme for the whole screen")
+        switch = self.show_.switch
+        self.syncing = True
+        try:
+            if switch:
+                self.extra.set_label(switch["title"])
+                self.extra.get_accessible().set_name(switch["title"])
+                self.extra.set_tooltip_text(switch["about"])
+            self.extra.set_active(bool(switch) and self.show_.extra)
+            self.extra.set_visible(bool(switch))
+        finally:
+            self.syncing = False
 
 
 class CrowdChain(Gtk.Box):
@@ -133,7 +155,9 @@ class CrowdChain(Gtk.Box):
         for bars in (None, 1, 2, 4, 8):
             button = Gtk.ToggleButton(label=str(bars) if bars else "Auto", can_focus=False)
             button.set_name(f"crowd.every.{bars or 'auto'}")
-            button.set_tooltip_text(f"Again every {bars} bars" if bars else "As long as the chant")
+            button.set_tooltip_text(
+                "Repeat every bar" if bars == 1 else (f"Repeat every {bars} bars" if bars else "Repeat at the chant's natural length")
+            )
             button.get_style_context().add_class("screen-pill")
             button.connect("clicked", lambda _, n=bars: None if self.syncing else self.crowd.set_bars(n))
             every.pack_start(button, False, False, 0)
@@ -254,7 +278,7 @@ class ScreenMenu(Gtk.Popover):
         columns = -(-len(rows) // self.TALL)
         tall = -(-len(rows) // columns)
         for n, (name, label, about) in enumerate(rows):
-            button = Gtk.ToggleButton(can_focus=False, tooltip_text=about)
+            button = Gtk.ToggleButton(can_focus=False, tooltip_text=about or f"Use the {label} theme on the singers' screen")
             button.set_name(f"stage.theme.{name}")
             button.get_accessible().set_name(label)
             button.add(Gtk.Label(label=label, xalign=0))
@@ -319,6 +343,8 @@ class ScreenMenu(Gtk.Popover):
             for name, button in self.themes.items():
                 button.set_active(name == self.show_.theme)
             for (key, name), button in self.choices.items():
+                if key == "panes":
+                    button.set_sensitive(not getattr(self.show_.desk, "two_player", False))
                 button.set_active(name == getattr(self.show_, key))
             self.follow.set_active(self.show_.follows)
             written = self.show_.written.get("theme")

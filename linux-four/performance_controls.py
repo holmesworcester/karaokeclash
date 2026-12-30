@@ -56,6 +56,7 @@ def octaves(hz):
 # The engine knows these by the same names. Each one is off at its resting value.
 MIC_EFFECTS = (
     # Strip key, label, unit, lowest, highest, resting value, hint.
+    ("throat", "Throat", "st", -12, 12, 0, "Throat length. Right is longer and deeper, left is shorter and smaller. The note stays."),
     ("filter_low", "Low cut", "Hz", 0, 120, 0, "Take away everything below this. 24 dB an octave."),
     ("filter_high", "High cut", "Hz", 0, 120, 120, "Take away everything above this. 24 dB an octave."),
     ("filter_resonance", "Resonance", "dB", 0, 24, 0, "Let the high cut ring at its edge. The voice below it steps back."),
@@ -95,6 +96,16 @@ TALK_BOX = (
     ("talkbox_double", "Second voice", "%", 0, 150, 100, "The two copies beside the robot, a little sharp and a little flat."),
     ("talkbox_dips", "Dips", "%", 0, 150, 100, "How far the robot drops before a word that starts with a consonant."),
     ("talkbox_scoop", "Scoop", "st", -12, 12, 0, "Each word starts this far off its note, then slides to it."),
+)
+
+# Real-instrument-driven robot vocoder dials (backed directly by real song stems).
+REAL_VOCODER = (
+    ("realvoc_wet", "Dry / Wet", "%", 0, 100, 100, "At 100% only the real-instrument vocoder is heard."),
+    ("realvoc_richness", "Richness", "%", 0, 100, 65, "Pitch-locked upper harmonics and band leveling so warm instruments carry clear vowels."),
+    ("realvoc_hold", "Hold", "%", 0, 100, 60, "Adaptive chord sustain bridging staccato gaps so syllables never cut out."),
+    ("realvoc_clarity", "Clarity", "%", 0, 100, 65, "Crisp consonants and pitch-neutral formant-edge presence so every word stays clear."),
+    ("realvoc_attack", "Attack", "ms", 1, 40, 4, "How quickly syllables open the vocoder bands."),
+    ("realvoc_release", "Release", "ms", 8, 160, 24, "How quickly vocoder bands follow speech articulation."),
 )
 
 

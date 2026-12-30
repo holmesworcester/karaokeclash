@@ -60,6 +60,8 @@ class TestMode:
 
     def song_key(self, lane):
         d = self.desk
+        if lane not in d.active_mics:
+            return None
         if hasattr(d, "chant_choice"):
             override = d.chant_choice.test_song(lane)
             if override is not None:

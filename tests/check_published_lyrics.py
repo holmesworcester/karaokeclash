@@ -6,13 +6,18 @@ import sqlite3
 import zlib
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
+
+import numpy as np
 
 from import_queue import read, save
 from catalog_words import find_words, instrumental_credit
 from song_models import sung_rows
 from published_lyrics import check, playlist_check
-from published_clock import alignment_language, apply_clock, corroboration, recover_clock, select_clock
+from published_clock import (SHEETS, apply_clock, corroborated, fill_passages, fitting_sheets, quarters, recover_clock,
+                             sung_language)
+from voice_fit import FRAMES, backwards, gain, left_out, score, sung_here, voice_fit
 from labeled_lyrics import local_sheet, locate, LyricContainers
 
 
@@ -76,47 +81,203 @@ class PublishedLyrics(unittest.TestCase):
         aligned = [[[w], [[2000+i*500,2400+i*500]]] for i,w in enumerate(words)]
         outside = [[["intro"],[[100,500]]],[["outro"],[[22500,23000]]]]
         heard = [(ws[0][0],ws[0][1],w[0]) for w,ws in aligned]
-        evidence = corroboration(aligned,heard)
+        evidence = quarters(aligned,heard)
         self.assertEqual([q["matched"] for q in evidence["windows"]],[10]*4)
+        self.assertTrue(corroborated(evidence["windows"]))
         self.assertEqual(apply_clock([outside[0],*aligned,outside[1]],aligned,
                                      evidence["startMs"],evidence["endMs"]), [outside[0],*aligned,outside[1]])
         wrong = [(a,b,word if i<30 else "different") for i,(a,b,word) in enumerate(heard)]
-        with self.assertRaises(ValueError):
-            corroboration(aligned,wrong)
+        self.assertFalse(corroborated(quarters(aligned,wrong)["windows"]))
 
-    def test_use_printed_english_only_when_the_candidate_agrees(self):
-        line = "we can hear the music playing from the window in the morning"
-        english = {"text":"[Verse]\n"+line+"\n"+line}
-        candidate = dict(duration=40,syncedLyrics="[00:03.00] "+line+"\n[00:20.00] "+line)
-        self.assertEqual(alignment_language("la",candidate,english),"en")
-        self.assertEqual(alignment_language("es",candidate,{"text":"otra canción diferente " * 20}),"es")
-        self.assertEqual(alignment_language("cy",candidate,None),"cy")
+    def test_an_english_sheet_overrules_a_detector_confused_by_the_intro(self):
+        english = dict(syncedLyrics="[00:03.00] we can hear the music playing\n[00:20.00] and you know it is for me")
+        spanish = dict(syncedLyrics="[00:03.00] cuando escucho la música de tu corazón")
+        self.assertEqual(sung_language("cy",[english]),"en")
+        self.assertEqual(sung_language("es",[spanish]),"es")
 
-    def test_lookup_selects_the_recorded_edition_and_rejects_unrelated_audio(self):
-        words = [f"token{i}" for i in range(48)]
-        heard = [(i*500,i*500+400,w) for i,w in enumerate(words)]
-        text = "\n".join(f"[00:{i*3:02d}.00] "+" ".join(words[i*6:i*6+6]) for i in range(8))
-        matched = dict(id=17,artistName="Singer",trackName="Station",duration=24,syncedLyrics=text)
-        rows = [dict(matched,id=19,duration=70),dict(matched,id=20,artistName="Cover band"),matched]
-        self.assertEqual(select_clock(rows,"Singer","Station",24,heard)["id"],17)
-        self.assertEqual(select_clock(rows,"Singer","Station (Radio Edit)",24,heard)["id"],17)
-        unrelated = [[a,b,"different"] for a,b,w in heard]
-        self.assertIsNone(select_clock(rows,"Singer","Station",24,unrelated))
+    # One recording and the sheets a catalog search returns for it.
+    lyric = [f"token{i}" for i in range(48)]
+    clock = [(i*500,i*500+400,f"token{i}") for i in range(48)]
+
+    def listing(self, ident, words=None, *, late=0, **changes):
+        words = words or self.lyric
+        text = "\n".join(f"[00:{i*3+late:02d}.00] "+" ".join(words[i*6:i*6+6]) for i in range(8))
+        return dict(dict(id=ident,artistName="Singer",trackName="Station",duration=24,syncedLyrics=text),**changes)
+
+    def test_only_sheets_for_this_song_and_length_reach_the_voice(self):
+        rows = [self.listing(19,duration=70),self.listing(20,artistName="Cover band"),self.listing(17)]
+        for title in ("Station","Station (Radio Edit)"):
+            self.assertEqual([s["id"] for s in fitting_sheets(rows,"Singer",title,24,self.clock)],[17])
+        misheard = [(a,b,"different") for a,b,_ in self.clock]
+        self.assertEqual([s["id"] for s in fitting_sheets(rows,"Singer","Station",24,misheard)],[17])
+
+    def test_a_popular_song_keeps_its_versions_and_drops_the_copies(self):
+        other = ["alternate",*self.lyric[1:]]
+        rows = [self.listing(1,other),self.listing(2),self.listing(3),self.listing(4,late=1)]
+        self.assertEqual([s["id"] for s in fitting_sheets(rows,"Singer","Station",24,self.clock)],[2,1])
+        short = self.listing(9,["hey","x8",*self.lyric[2:]])
+        self.assertEqual([s["id"] for s in fitting_sheets([short,*rows],"Singer","Station",24,self.clock)],[2,1])
+        self.assertEqual([s["id"] for s in fitting_sheets([short],"Singer","Station",24,self.clock)],[9])
+        doubled = self.listing(8,["can''t",*self.lyric[1:]])
+        self.assertIn("] can't token1",fitting_sheets([doubled],"Singer","Station",24,self.clock)[0]["syncedLyrics"])
+        many = [self.listing(i,[f"v{i}",*self.lyric[1:]]) for i in range(1,40)]
+        self.assertEqual(len(fitting_sheets(many,"Singer","Station",24,self.clock)),SHEETS)
+
+    def recover(self, job, heard, fits, chosen):
+        """Run the recovery with a timing model that answers `fits` and picks the sheet numbered `chosen`."""
+        def model(command):
+            dest = Path(command[3])
+            save(dest/"rows.json",[[[w],[[i*500,i*500+400]]] for i,w in enumerate(self.lyric)])
+            save(dest/"fit.json",dict(chosen=chosen,sheets=fits))
+            save(dest/"ctc.json",[])
+            save(dest/"releases.json",[])
+            self.compared = [Path(f).read_text() for f in command[command.index("--lrc")+1:]]
+        stage = SimpleNamespace(HERE=job,KIT=job,model_command=model)
+        with patch.dict("sys.modules",scripted_song=stage):
+            return recover_clock(job,"Singer","Station",24,"en",heard,job/"guide.wav","hash",
+                                 search=lambda *_:[self.listing(5),self.listing(6,["alternate",*self.lyric[1:]])])
+
+    def test_the_voice_settles_what_recognition_misheard(self):
+        misheard = [(a,b,"different") for a,b,_ in self.clock]
+        sung = dict(words=48,sure=.6,covered=.97,quarters=[.6]*4,gain=1.1,quarterGains=[1.2,.9,1.3,1.0])
+        with tempfile.TemporaryDirectory() as folder:
+            job = Path(folder)
+            self.assertEqual(self.recover(job,misheard,[dict(sung,sure=.3),sung],1),"aligned")
+            self.assertEqual(len(self.compared),2)
+            clock = read(job/"published-clock.json")
+            self.assertEqual(clock["source"],"LRCLIB 6")
+            # No misheard word stays before or after the sheet's.
+            self.assertEqual((clock["startMs"],clock["endMs"]),(0,24000))
+            self.assertEqual(read(job/"published-clock-review.json")["referenceId"],6)
+
+    def test_a_sung_passage_the_sheet_skips_keeps_its_recognized_words(self):
+        sung = dict(words=48,sure=.6,covered=.8,quarters=[.6]*4,gain=1.1,quarterGains=[1.2,.9,1.3,1.0])
+        misheard = [(a,b,"different") for a,b,_ in self.clock]
+        ending = misheard[-1][1]
+        with tempfile.TemporaryDirectory() as folder:
+            job = Path(folder)
+            self.assertEqual(self.recover(job,misheard,[dict(sung,leftOut=[[ending-9000,ending]])],0),"aligned")
+            self.assertEqual(read(job/"published-clock.json")["kept"],[[ending-9000,ending]])
+        # Recognition heard nothing there either, or only noise in another alphabet, so there is nothing to keep.
+        noise = [(a,b,"роджер") for a,b,_ in self.clock]
+        for words,passage in ((misheard,[ending+1000,ending+9000]),(noise,[ending-9000,ending])):
+            with tempfile.TemporaryDirectory() as folder:
+                job = Path(folder)
+                self.assertEqual(self.recover(job,words,[dict(sung,leftOut=[passage])],0),"aligned")
+                self.assertEqual(read(job/"published-clock.json")["kept"],[])
+        # Recognition confirms the sheet, and its words before the sheet's first one stay anyway.
+        with tempfile.TemporaryDirectory() as folder:
+            job, before = Path(folder), [(-9000+i*900,-8500+i*900,"intro") for i in range(9)]
+            self.assertEqual(self.recover(job,before+list(self.clock),[dict(sung,leftOut=[[-9000,0]])],0),"aligned")
+            self.assertEqual(read(job/"published-clock.json")["kept"],[])
+
+    def test_kept_words_fill_the_skipped_passage_and_nothing_else(self):
+        chorus = ["jump","for","my","love"]
+        line = lambda start,words: [words,[[start+i*500,start+i*500+400] for i in range(len(words))]]
+        sheet = [line(0,chorus),line(20000,["when","you","are","next"])]
+        # One word per row, as recognition writes them, over the whole recording.
+        words = [(100,"jam"),(1900,"love"),(2300,"jump"),(9000,"four"),(9500,"my"),(12000,"валерий"),(19900,"when"),(20600,"you")]
+        heard = [[[w],[[t,t+400]]] for t,w in words]
+        filled = fill_passages(sheet,heard,[[1900,20000]])
+        # "love" and "when" cross an edge: each stays on the side its middle is on.
+        self.assertEqual([ws for ws,_ in filled],[chorus,["love"],["jump"],["four"],["my"],["when","you","are","next"]])
+        self.assertEqual([s for ws,s in filled if ws in (chorus,sheet[1][0])],[sheet[0][1],sheet[1][1]])
+        late = [[["when"],[[19700,20200]]]]
+        self.assertEqual(fill_passages(sheet,late,[[1900,20000]])[1],[["when"],[[19700,20000]]])
+        self.assertEqual(fill_passages(sheet,heard,[]),sheet)
+
+    def test_the_song_gets_the_sheet_and_its_own_words_where_the_sheet_is_silent(self):
+        line = lambda start,words: [words,[[start+i*500,start+i*500+400] for i in range(len(words))]]
+        sheet = [line(0,["hold","me","tonight"]),line(20000,["when","you","are","next"])]
+        heard = [[[w],[[t,t+400]]] for t,w in [(0,"old"),(500,"knee"),(9000,"jump"),(9500,"for"),(10000,"валерий"),
+                                               (20000,"went"),(20500,"shoe")]]
+        clock = dict(rows=sheet,startMs=0,endMs=24000,windows=[],source="LRCLIB 6",recordingSha256="hash")
+        for kept,middle in (([[1900,20000]],[["jump"],["for"]]),([],[])):
+            with tempfile.TemporaryDirectory() as folder:
+                job = Path(folder)
+                save(job/"analysis.json",dict(title="Station",artist="Singer",rows=heard,
+                                              lyricTiming=dict(method="Whisper word-timing estimates",language="en")))
+                save(job/"rows.json",heard)
+                save(job/"source.json",dict(sha256="hash",seconds=24))
+                save(job/"published-clock.json",dict(clock,kept=kept))
+                with patch("published_lyrics.search",return_value=[]), patch("published_lyrics.labeled_sheet",return_value=None), \
+                     patch("catalog_words.get",return_value="{}"):
+                    playlist_check(job)
+                song = read(job/"analysis.json")
+                self.assertEqual([ws for ws,_ in song["rows"]],[sheet[0][0],*middle,sheet[1][0]])
+                self.assertEqual(song["publishedLyrics"]["publishedAlignment"].get("kept",[]),kept)
+                self.assertEqual(read(job/"rows.json"),heard)
+
+    def test_singing_without_words_is_found_and_instruments_are_not(self):
+        vocab = {"<pad>":0,"|":1,"a":2}
+        scores = np.full((40*FRAMES,3),np.log(.01)); scores[:,0] = np.log(.98)
+        def sing(a,b):
+            for i in range(a*FRAMES,b*FRAMES,5):
+                scores[i,2], scores[i,0] = np.log(.98), np.log(.01)
+        sing(0,10); sing(18,30)
+        words = lambda *parts: [[[t*1000,t*1000+1000] for t in range(a,b)] for a,b in parts]
+        self.assertEqual(left_out(scores,words((0,10),(18,30)),vocab),[])
+        self.assertEqual(left_out(scores,words((0,10)),vocab),[[10000,40000]])
+        self.assertEqual(left_out(scores,words((0,10),(21,30)),vocab),[])
+        self.assertEqual(left_out(scores,words((0,10),(24,30)),vocab),[[10000,24000]])
+
+    def test_a_sheet_nobody_sings_is_refused(self):
+        misheard = [(a,b,"different") for a,b,_ in self.clock]
+        fit = dict(words=48,sure=.2,covered=.9,quarters=[.2]*4)
+        for proof in (dict(gain=.1,quarterGains=[.1]*4),             # another song's words
+                      dict(gain=.9,quarterGains=[1.4,1.2,1.1,-.1]),  # the last quarter is not sung
+                      dict(gainError="no baseline")):
+            with tempfile.TemporaryDirectory() as folder:
+                job = Path(folder)
+                self.assertEqual(self.recover(job,misheard,[dict(fit,**proof),fit],0),"alignment needs review")
+                self.assertFalse((job/"published-clock.json").exists())
+
+    def test_recognition_can_still_confirm_a_voice_the_model_cannot_read(self):
+        robot = dict(words=48,sure=.1,covered=.9,quarters=[.1]*4,gain=.1,quarterGains=[.1]*4)
+        with tempfile.TemporaryDirectory() as folder:
+            job = Path(folder)
+            self.assertEqual(self.recover(job,self.clock,[robot,robot],0),"aligned")
+            clock = read(job/"published-clock.json")
+            self.assertEqual((clock["startMs"],clock["endMs"]),(0,47*500+400))
+
+    def test_a_failed_lookup_is_retried_and_another_length_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
             job = Path(folder)
             def fail(*_):
                 raise TimeoutError("provider temporarily unavailable")
-            result = recover_clock(job,"Singer","Station",24,"en",heard,job/"guide.wav","hash",search=fail)
+            result = recover_clock(job,"Singer","Station",24,"en",self.clock,job/"guide.wav","hash",search=fail)
             self.assertEqual(result,"lookup or model unavailable")
             saved = read(job/"published-clock-review.json")
             self.assertGreater(saved["retryAfter"],0)
             with patch("published_clock.align_candidate",side_effect=AssertionError("accepted a rejected edition")):
                 saved["retryAfter"]=0
                 save(job/"published-clock-review.json",saved)
-                result = recover_clock(job,"Singer","Station",24,"en",heard,job/"guide.wav","hash",
-                                       search=lambda *_:[dict(matched,duration=90)])
+                result = recover_clock(job,"Singer","Station",24,"en",self.clock,job/"guide.wav","hash",
+                                       search=lambda *_:[self.listing(5,duration=90)])
                 self.assertEqual(result,"no corroborated synced edition")
                 self.assertFalse((job/"published-clock.json").exists())
+
+    def test_a_sheet_that_skips_a_verse_loses_to_the_full_one(self):
+        vocab = {"<pad>":0,"|":1,"A":2}
+        scores = np.full((400,3),np.log(.05))
+        scores[:,0] = np.log(.9)
+        sung = [(i*.5,i*.5+.2) for i in range(16)]
+        for start,end in sung:
+            scores[int(start*FRAMES):int(end*FRAMES)] = np.log([.05,.05,.9])
+        full = voice_fit(scores,[[[a,b,.6] for a,b in sung]],vocab)
+        short = voice_fit(scores,[[[a,b,.65] for a,b in sung[:12]]],vocab)
+        self.assertEqual(full["covered"],1)
+        self.assertLess(short["covered"],.85)
+        self.assertGreater(score(full),score(short))
+
+    def test_the_same_words_backwards_are_the_baseline(self):
+        rows = [(1.0,["one","two"]),(4.0,[]),(6.0,["three","four","five"])]
+        self.assertEqual(backwards(rows),[(1.0,["five","four"]),(4.0,[]),(6.0,["three","two","one"])])
+        line = lambda c: [[[i,i+.2,c] for i in range(12)]]
+        self.assertTrue(sung_here(gain(line(.6),line(.1))))
+        self.assertFalse(sung_here(gain(line(.12),line(.1))))
+        half = [[[i,i+.2,.6 if i<8 else .1] for i in range(12)]]
+        self.assertFalse(sung_here(gain(half,line(.1))))
 
     def test_offline_labeled_edition_and_ambiguous_artist(self):
         with tempfile.TemporaryDirectory() as folder:

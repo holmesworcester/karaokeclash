@@ -88,9 +88,6 @@ void fragment() {
 	for px in [40, 60, 80]:
 		text.warm(px, int(px * 0.16))
 
-func plan(cast: Array[int], size: Vector2) -> Dictionary:
-	return columns(cast, size) if cast.size() == 2 else super(cast, size)
-
 func facing(i: int) -> float:
 	return 1.0 if rects[i].get_center().x <= stage.size.x * 0.5 + 1 else -1.0
 

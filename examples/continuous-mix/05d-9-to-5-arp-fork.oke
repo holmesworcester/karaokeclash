@@ -1,6 +1,8 @@
 status = review
 tags = continuous-mix, act-2, fork, classic, arp
 
+duo drop C + D
+
 // Act II · Arp Fork D (Tempo-Bridge Wildcard): 9 to 5 (Dolly Parton)
 // 107.1 BPM · Gb major (exact relative major of Stronger's Eb minor AND almost exact BPM!)
 // Joyful, canonical multi-gen curveball that lands directly at Stronger's door (107 -> 103.5 BPM).

@@ -32,6 +32,8 @@ var lid := 0.45                  ## 0 wide open, 1 shut.
 var look := Vector2.ZERO         ## From -1 to 1.
 var worry := 0.0
 var mouth := 0.0
+var wind := 0.0                  ## From the front, 0 to 1: it lays the hair flat.
+var goggles := -1.0              ## 0 on its forehead, 1 over its eyes, and below 0 it has none.
 var wears: Array = []            ## Pieces on its head.
 var dressed: Array = []          ## Pieces on its body.
 var grip := Vector2.INF          ## Where the end of the trunk is, in the machine's units, if it holds on to something, and
@@ -96,11 +98,11 @@ func step(delta: float, clock: float) -> void:
 	var down := Vector2(sin(roll) * flip, cos(roll))
 	var lean := down.angle() - PI / 2
 	# Hair lags behind whatever the body does.
-	_hair_speed += ((down - Vector2.DOWN) * 9 + Vector2(-push.x * 0.010, -fall * 7.0 - push.y * 0.002) + Vector2(sin(clock * 1.7 + _seed), 0) * 0.5 - _hair) * 130 * delta - _hair_speed * 9 * delta
+	_hair_speed += ((down - Vector2.DOWN) * 9 + Vector2(-push.x * 0.010, -fall * 7.0 - push.y * 0.002) + Vector2(sin(clock * 1.7 + _seed) * 0.5 - 12 * wind, -4 * wind) - _hair) * 130 * delta - _hair_speed * 9 * delta
 	_hair = (_hair + _hair_speed * delta).limit_length(12)
-	_ear_speed += (0.05 * sin(clock * 0.9 + _seed) - fall * 0.75 + 0.5 * maxf(0, sin(clock * 0.43 + _seed * 3) - 0.97) * 30 * sin(clock * 22) * 0.1 - _ear) * 170 * delta - _ear_speed * 11 * delta
+	_ear_speed += (0.05 * sin(clock * 0.9 + _seed) - fall * 0.75 + 0.5 * maxf(0, sin(clock * 0.43 + _seed * 3) - 0.97) * 30 * sin(clock * 22) * 0.1 - 0.7 * wind - _ear) * 170 * delta - _ear_speed * 11 * delta
 	_ear += _ear_speed * delta
-	_tail_speed += (0.18 * sin(clock * 1.3 + _seed) - fall * 0.8 - push.x * 0.0004 - _tail) * 90 * delta - _tail_speed * 6 * delta
+	_tail_speed += (0.18 * sin(clock * 1.3 + _seed) - fall * 0.8 - push.x * 0.0004 + 0.7 * wind - _tail) * 90 * delta - _tail_speed * 6 * delta
 	_tail += _tail_speed * delta
 	_head_speed += (nod - fall * 0.10 - _head) * 150 * delta - _head_speed * 16 * delta
 	_head += _head_speed * delta
@@ -143,6 +145,8 @@ func draw(pen: Pieces, tint := Color(0, 0, 0, 1)) -> void:
 	_eye(pen, head, tint)
 	for it in wears:
 		pen.put(it, head, tint)
+	if goggles >= 0:
+		pen.put("goggles", head * Pieces.place(Vector2(-3, -15) * (1 - goggles)), tint)
 	pen.put("ear", head * Pieces.place(Vector2(47, -88), 0.10 - _ear), tint)
 	_nose(pen, head, tint)
 	pen.put("tusk", head * Pieces.place(Vector2(63, -65)), tint)

@@ -33,6 +33,7 @@ var size := Vector2(1920, 1080)
 var theme: Node
 var theme_name := ""
 var callouts := false   ## Whether to write praise and cue words ("PERFECT!!", "READY?").
+var extra := true       ## Whether the switch that this theme's theme.json has is on.
 var _callouts := "auto"  ## What the desk wants. Auto leaves it to the theme.json.
 var _pointer := "auto"   ## The same for the hand.
 var governor: Governor
@@ -161,6 +162,7 @@ func _take(message: Dictionary) -> void:
 			_wanted = get_meta("pinned") if has_meta("pinned") else message.name
 			_callouts = get_meta("callouts") if has_meta("callouts") else message.get("callouts", "auto")
 			_pointer = get_meta("pointer") if has_meta("pointer") else message.get("pointer", "auto")
+			extra = message.get("extra", true)
 			_choose_words()
 		"lead":
 			pointer.ranks = message.ranks

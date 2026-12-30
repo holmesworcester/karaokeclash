@@ -127,10 +127,6 @@ func _cover(parent: Node, code: String) -> ShaderMaterial:
 	parent.add_child(it)
 	return look
 
-## Two singers stand side by side, as in a duet.
-func plan(cast: Array[int], size: Vector2) -> Dictionary:
-	return columns(cast, size) if cast.size() == 2 else super(cast, size)
-
 ## 1 if the words are to the right of the dancer. Two in a row stand back to back at the border between them.
 func facing(i: int) -> float:
 	return 1.0 if rects[i].position.x > 1 or rects[i].size.x > stage.size.x * 0.9 else -1.0

@@ -8,8 +8,9 @@
 #include "Score.h"
 #include "VocalBass.h"
 #include "TalkBox.h"
+#include "RealInstrumentVocoder.h"
 
-constexpr int vocoderHold = -1, talVocoder = -3, pluginVoice = -7, talkBox = -8;
+constexpr int vocoderHold = -1, talVocoder = -3, pluginVoice = -7, talkBox = -8, realVocoder = -9;
 inline bool isVocoder(int voice) { return voice == 1 || voice == vocoderHold || voice == talVocoder; }
 constexpr int firstVoicePreset = -100, voicePresetSlots = 32;
 inline bool namedVoice(int voice) { return voice<=firstVoicePreset && voice>firstVoicePreset-voicePresetSlots; }
@@ -27,23 +28,27 @@ class ScoredVoiceEffect {
     ClearVoice vocoder;
     LiveDynamics modulator;
     DynamicsControls inputLevel;
+    VoiceBiquad talModHighpass[2];
     VocalBass bass;
     TalkBox talk;
+    RealInstrumentVocoder realVoc;
     size_t dipIndex=0;
     ClearChord chord;
     const Pitches *previous=nullptr;
     const Score *lastScore=nullptr;
     bool previewing=false;
-    size_t riffIndex=0, leadIndex=0, bassIndex=0;
+    size_t riffIndex=0, leadIndex=0, bassIndex=0, talRiffIndex=0, talLeadIndex=0;
     int previousRiff=-1, previousRegister=0;
     float leadLevel=.7f;
     double rate=0, nextTime=0;
-    float gate=0, mix=1.f, clarity=.5f, harmonics=.55f, lastAttack=5, lastRelease=40, lastFormant=0;
+    float gate=0, talNoteGate=0, mix=1.f, clarity=.5f, harmonics=.55f, lastAttack=5, lastRelease=40, lastFormant=0;
 public:
+    static constexpr double talDelay=.012;
     std::atomic<ScoredVst *> instrument{nullptr};
     struct {
         Dial<float> hiss{0}, treble{0}, smooth{1}, wide{1}, dips{1}, scoop{0};
     } talkDials;
+    RealVocoderDials realDials;
     std::atomic<float> tailMs{2.f};
     Dial<bool> holdNotes{false};
     RubberChordSound chordSound;
@@ -83,9 +88,31 @@ public:
         inputLevel.attackMs=5;
         inputLevel.releaseMs=150;
         inputLevel.maxLiftDB=22;
-        rate=hz; quietHold=unsigned(.012*hz); lastScore=nullptr; previous=nullptr; gate=0;
+        rate=hz; quietHold=unsigned(.012*hz); lastScore=nullptr; previous=nullptr; gate=0; talNoteGate=0;
         lastAttack=lastRelease=-1;
-        vocoder.prepare(hz); chord.prepare(hz); tal.prepare(hz); harmony.prepare(hz); talStereo.prepare(hz); bass.prepare(hz); talk.prepare(hz);
+        for (auto &hp : talModHighpass) {
+            hp.prepare(hz, 120, true);
+            hp.z1 = hp.z2 = 0;
+        }
+        vocoder.prepare(hz); chord.prepare(hz); tal.prepare(hz); harmony.prepare(hz); talStereo.prepare(hz); bass.prepare(hz); talk.prepare(hz); realVoc.prepare(hz);
+    }
+
+    // Real-instrument-driven robot vocoder using live separated backing stems.
+    void processRealInstrument(float *signal, float *side, unsigned n,
+                               const float *carrierMid, const float *carrierSide,
+                               bool carrierActive, float roomFloor) {
+        std::array<float, ScoredVst::blockSize> normalized;
+        if (lastMode != realVocoder) {
+            modulator.prepare(rate, 100);
+            realVoc.reset();
+        }
+        inputLevel.thresholdDB = -22;
+        inputLevel.floorDB = roomFloor;
+        std::copy_n(signal, n, normalized.begin());
+        modulator.processSinger(normalized.data(), n, inputLevel);
+        realVoc.process(signal, normalized.data(), side, carrierMid, carrierSide, n,
+                        carrierActive, realDials, stereoWidth.load());
+        lastMode = realVocoder;
     }
 
     // The talk box plays the part's notes through the singer's mouth.
@@ -119,10 +146,18 @@ public:
         std::array<float,ScoredVst::blockSize> normalized;
         if (isVocoder(mode)) {
             if (!lastScore || !isVocoder(lastMode)) modulator.prepare(rate,100);
+            if (lastScore!=&score || lastMode!=talVocoder)
+                for (auto &hp : talModHighpass) hp.z1 = hp.z2 = 0;
             // Leave an extra dB of headroom for TAL’s ringing filters.
             inputLevel.thresholdDB=mode==talVocoder ? -24 : -23;
             inputLevel.floorDB=roomFloor;
             std::copy_n(signal,n,normalized.begin());
+            if (mode==talVocoder) {
+                // Reject mic plosives and handling rumble before the 20:1 leveler
+                // and TAL's low bands so close-mic'd singers don't pump or distort.
+                for (unsigned i=0;i<n;++i)
+                    normalized[i]=talModHighpass[1].process(talModHighpass[0].process(normalized[i]));
+            }
             modulator.processSinger(normalized.data(),n,inputLevel);
         }
         updateEnvelope();
@@ -167,7 +202,7 @@ public:
         const bool hold=midiHold || mode==vocoderHold || tunesChord(mode);
         const bool jumped = std::abs(time-nextTime)>.02;
         if (changed || (!hold && mode!=talVocoder && jumped)) {
-            previous=nullptr; previousRiff=-1; gate=0; chord.reset(); leadLevel=targetLead.load();
+            previous=nullptr; previousRiff=-1; gate=0; talNoteGate=0; chord.reset(); leadLevel=targetLead.load();
             vocoder.reset(); bass.reset(); talStereo.reset();
             if (tunesChord(mode)) harmony.reset(mode);
             if (fullyWet(mode)) { mix=targetMix.load(); quietFrames=quietHold; }
@@ -187,6 +222,7 @@ public:
         const float targetWidth=stereoWidth.load();
         auto *synth=mode==talVocoder ? instrument.load() : nullptr;
         const bool talPoly=mode==talVocoder && (synth || tal.polyphonic());
+        const double talLead=mode==talVocoder ? (talDelay+(synth ? synth->latency()/rate : 0.))*speed : 0.;
         const float tail=tailMs.load();
         const float closeStep=float(1000/(tail*rate));
         if (changed || jumped || tail<=2) ringing.reset();
@@ -254,37 +290,51 @@ public:
             }
             bool active=(notes && notes->any()) || slide.key>=0 || leadPitch>=0;
             if (mode==talVocoder) {
+                const bool talLeadActive=melody.key>=0 && (!talPoly || midiHold || (leadIndex<score.lead.size() && at<score.lead[leadIndex].end));
+                const bool talActive=(notes && notes->any()) || (!talPoly && slide.key>=0) || talLeadActive;
                 // TAL's analysis filters can ring after the singer stops. The
                 // short hold bridges zero crossings and closes on a silent mic.
                 quietFrames=std::abs(input)>1.e-5f ? 0 : std::min(quietFrames+1,quietHold);
-                float target=quietFrames<quietHold && (active || tail<=2) ? 1.f : 0.f;
+                float target=quietFrames<quietHold && (talActive || tail<=2) ? 1.f : 0.f;
                 gate+=std::clamp(target-gate,-closeStep,float(1/(.002*rate)));
-                Pitches keys=notes ? *notes : Pitches{};
-                // TAL accepts whole MIDI keys. In poly mode walk only the
-                // moving lines through the score glide, leaving held keys
-                // alone. Mono uses TAL's own continuous Portamento instead.
-                if (slide.key>=0 && slide.key<128) {
-                    keys.reset(slide.key);
-                    const int target=talPoly ? std::clamp(int(std::lround(slide.pitch)), 0, 127) : slide.key;
-                    keys.set(target);
+                // Advance TAL's MIDI lookup by its filterbank delay so notes emerge
+                // on the beat, while keeping the wet gate on `at` so rests stay silent.
+                const double talAt=at+talLead;
+                const Pitches *talNotes=nullptr;
+                if (hold) {
+                    if (auto held=score.heldAt(talAt, !midiHold)) talNotes=&held->notes;
+                } else if (auto frame=score.at(talAt,true,glide>0)) {
+                    talNotes=glide>0 ? &frame->legato : &frame->held;
                 }
-                if (melody.key>=0 && melody.key<128) {
-                    const int target=talPoly ? std::clamp(int(std::lround(melody.pitch)), 0, 127) : melody.key;
-                    keys.set(target);
+                Pitches keys=talNotes ? *talNotes : Pitches{};
+                // TAL accepts whole MIDI keys only. Never approximate a continuous
+                // glide by stepping through chromatic keys; Mono bridges short gaps
+                // for TAL's own continuous Portamento.
+                if (!talPoly && glide>0 && talAt>=0 && (!midiHold || talNotes)) {
+                    auto talSlide=Score::slideAt(score.upper,score.localTime(talAt),glide,score.loop,talRiffIndex,hold);
+                    if (midiHold && score.builder && talSlide.key>=0 && (!talNotes || !(*talNotes)[talSlide.key])) talSlide={};
+                    if (talSlide.key>=0 && talSlide.key<128) keys.set(talSlide.key);
+                }
+                if (leadLevel>0 && !score.lead.empty()) {
+                    const auto *leadNote=talAt>=0 ? Score::noteBefore(score.lead,talAt,talLeadIndex) : nullptr;
+                    if (leadNote && (midiHold || talAt<leadNote->end) && leadNote->pitch>=0 && leadNote->pitch<128)
+                        keys.set(leadNote->pitch);
                 }
                 // Keep the last chord alive during a release into a rest. Stop
                 // feeding new syllables into it. A new attack replaces it at once.
                 if (tail>2) {
-                    if (active) ringing=keys;
-                    else if (gate>0) {
-                        keys=ringing;
-                        normalized[i]=0;
-                    } else ringing.reset();
+                    if (keys.any()) ringing=keys;
+                    else if (talActive || gate>0) keys=ringing;
+                    else ringing.reset();
+                    if (!talActive && gate>0) normalized[i]=0;
                 }
                 (synth ? *synth : tal).notes(octave<0 ? keys >> (-12*octave) : keys << (12*octave), i);
+                const float noteTarget=talActive || (tail>2 && ringing.any()) ? 1.f : 0.f;
+                const float noteStep=float(1/(.002*rate));
+                talNoteGate+=std::clamp(noteTarget-talNoteGate,-noteStep,noteStep);
                 panReference[i]=carrier;
                 sideDifference[i]=side;
-                wetGain[i]=active || keys.any() ? mix*gate : 0;
+                wetGain[i]=mix*gate*talNoteGate;
                 wetBass[i]=mix*gate*lowVoice;
                 continue;
             }
@@ -310,5 +360,5 @@ public:
             }
         }
     }
-    void deselect() { builder.reset(); lastScore=nullptr; }
+    void deselect() { builder.reset(); lastScore=nullptr; lastMode=0; }
 };

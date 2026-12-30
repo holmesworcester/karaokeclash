@@ -254,6 +254,33 @@ def prepare(song, settings, data, output):
         blend(combined, full, max(0, round(bars[a]*RATE)), round(min(song["seconds"], bars[b])*RATE),
               round((bars[a+1]-bars[a])*RATE/16))
         stems["performance"] = write(output / "performance.flac", combined)
+    # Keep per-instrument stems only for full or drums+bass mixes (never drums-only or bar-crossfade mixes).
+    meta = song.get("instrumentMeta")
+    if isinstance(meta, list) and meta:
+        if "full" in settings:
+            drum_gain = 10 ** (max(-120., min(24., float(settings.get("drums", 0)))) / 20)
+            full_gain = 10 ** (max(-120., min(24., float(settings["full"]))) / 20)
+            kept = []
+            for item in meta:
+                if item["role"] in stems:
+                    g = drum_gain if item.get("isDrums") else full_gain
+                    kept.append(dict(item, gain=g))
+            song["instrumentMeta"] = kept
+        elif "bass" in settings:
+            drum_gain = 10 ** (max(-120., min(24., float(settings.get("drums", 0)))) / 20)
+            bass_gain = 10 ** (max(-120., min(24., float(settings["bass"]))) / 20)
+            kept = []
+            for item in meta:
+                if item["role"] in stems and (item.get("isDrums") or item["id"].casefold() == "bass"):
+                    g = drum_gain if item.get("isDrums") else bass_gain
+                    kept.append(dict(item, gain=g))
+                else:
+                    stems.pop(item["role"], None)
+            song["instrumentMeta"] = kept if len(kept) >= 2 else []
+        else:
+            for item in meta:
+                stems.pop(item["role"], None)
+            song.pop("instrumentMeta", None)
 
 
 def split_hold(samples, entry):

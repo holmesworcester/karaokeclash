@@ -2,6 +2,7 @@
 // crash without touching the sound. The desk starts it with the shared memory and a control socket.
 #include "PluginHost.h"
 #include "PluginLink.h"
+#include "MidiChoir.h"
 #include <csignal>
 #include <cstdio>
 #include <filesystem>
@@ -51,7 +52,7 @@ bool bridgeRealtime(const std::string &marker) {
     return all;
 }
 
-void play(PluginLink &link, plugin::Effect &effect, const std::vector<int> &places, std::atomic<pid_t> &thread) {
+void play(PluginLink &link, plugin::Effect &effect, const std::vector<int> &places, std::atomic<pid_t> &thread, MidiChoir *choir) {
     thread = pid_t(syscall(SYS_gettid));
     constexpr unsigned ring = PluginLink::ring, n = PluginLink::block;
     std::vector<float> sent(places.size(), NAN);
@@ -75,6 +76,7 @@ void play(PluginLink &link, plugin::Effect &effect, const std::vector<int> &plac
                         effect.changes.push(effect.parameters[places[i]].id, value)) sent[i] = value;
             const uint32_t notes = link.noteCount.load(std::memory_order_acquire);
             if (notes - note > PluginLink::maxNotes) note = notes - PluginLink::maxNotes;
+            unsigned offset = 0;
             for (; note != notes; ++note) {
                 const auto &next = link.notes[note % PluginLink::maxNotes];
                 if (next.at >= at + n) break;
@@ -90,10 +92,22 @@ void play(PluginLink &link, plugin::Effect &effect, const std::vector<int> &plac
                     e.noteOff.pitch = next.key;
                     e.noteOff.noteId = next.key;
                 }
-                effect.events.addEvent(e);
+                if (!choir) effect.events.addEvent(e);
+                else {
+                    if (unsigned(e.sampleOffset) != offset) {
+                        choir->route(offset);
+                        choir->envelope(offset, e.sampleOffset);
+                        offset = e.sampleOffset;
+                    }
+                    choir->note(e);
+                }
             }
             effect.context.tempo = link.bpm.load();
-            if (!effect.render(mic.data(), carrier, wet[0].data(), wet[1].data(), n)) _exit(3);
+            if (choir) {
+                choir->route(offset);
+                choir->envelope(offset, n);
+                if (!choir->render(mic.data(), carrier, wet[0].data(), wet[1].data(), effect.context.tempo)) _exit(3);
+            } else if (!effect.render(mic.data(), carrier, wet[0].data(), wet[1].data(), n)) _exit(3);
             for (unsigned i = 0; i < n; ++i)
                 for (int c : {0, 1}) link.wet[c][(at + i) % ring] = std::isfinite(wet[c][i]) ? wet[c][i] : 0.f;
             link.rendered.store(at + n, std::memory_order_release);
@@ -104,7 +118,7 @@ void play(PluginLink &link, plugin::Effect &effect, const std::vector<int> &plac
 } // namespace
 
 int main(int count, char **arguments) {
-    if (count != 3) return 2;
+    if (count != 3 && count != 5) return 2;
     auto *link = static_cast<PluginLink *>(mmap(nullptr, sizeof(PluginLink), PROT_READ | PROT_WRITE, MAP_SHARED,
                                                  PluginLink::memory, 0));
     if (link == MAP_FAILED) return 2;
@@ -119,10 +133,20 @@ int main(int count, char **arguments) {
     const std::string marker = "KARAOKE_PLUGIN_PROCESS=" + std::to_string(getpid()) + "-";
     setenv("KARAOKE_PLUGIN_PROCESS", (std::to_string(getpid()) + "-").c_str(), 1);
     try {
-        plugin::Effect effect(arguments[1], std::atof(arguments[2]), PluginLink::block);
-        effect.learn();
+        std::unique_ptr<MidiChoir> choir;
+        std::unique_ptr<plugin::Effect> single;
+        const double rate = std::atof(arguments[2]);
+        if (count == 5) {
+            const int voices = std::atoi(arguments[4]);
+            if (std::string(arguments[3]) != "--midi-choir" || voices < 1 || voices > 128)
+                throw std::runtime_error("Invalid MIDI choir size");
+            choir = std::make_unique<MidiChoir>(arguments[1], rate, voices);
+        }
+        else single = std::make_unique<plugin::Effect>(arguments[1], rate, PluginLink::block);
+        auto &effect = choir ? choir->first() : *single;
+        if (!choir) effect.learn();
         std::vector<int> places; // JUCE adds 2,080 MIDI controllers to every list. Leave them out.
-        for (size_t i = 0; i < effect.parameters.size() && places.size() < PluginLink::maxParameters; ++i) {
+        for (size_t i = 0; !choir && i < effect.parameters.size() && places.size() < PluginLink::maxParameters; ++i) {
             const auto &p = effect.parameters[i];
             if (p.name.empty() || p.name.rfind("MIDI CC ", 0) == 0) continue;
             auto &out = link->parameters[places.size()];
@@ -142,9 +166,11 @@ int main(int count, char **arguments) {
         std::snprintf(link->message, sizeof link->message, "%s", effect.name.c_str());
         std::array<float, PluginLink::block> quiet{}, left, right;
         const float *carrier[] = {quiet.data(), quiet.data()};
-        if (!effect.render(quiet.data(), carrier, left.data(), right.data(), PluginLink::block)) throw std::runtime_error("does not render");
+        if (choir) {
+            if (!choir->render(quiet.data(), carrier, left.data(), right.data(), 120)) throw std::runtime_error("Auto-Tune does not render");
+        } else if (!effect.render(quiet.data(), carrier, left.data(), right.data(), PluginLink::block)) throw std::runtime_error("does not render");
         std::atomic<pid_t> thread{0};
-        std::thread(play, std::ref(*link), std::ref(effect), std::cref(places), std::ref(thread)).detach();
+        std::thread(play, std::ref(*link), std::ref(effect), std::cref(places), std::ref(thread), choir.get()).detach();
         while (!thread) std::this_thread::yield();
         link->realtime = !link->wait && realtime(getpid(), thread) & bridgeRealtime(marker);
         link->state.store(PluginLink::ready, std::memory_order_release);

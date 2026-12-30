@@ -100,10 +100,16 @@ def resolve(data, clock, stems, folder, name):
         raise ValueError(f"No sung part named {name!r}. Choose {', '.join(singable(ext))}")
     charts = data.get("backingHarmonyByLead", {})
     chart = data.get("backingHarmonyMs", []) if ident == lead else charts.get(ident, [])
+    audio_path = str(folder / audio) if audio else stems.get("guide") if ident in (lead, "lead") else None
+    guide = part.get("guide")
+    guide_path = str(folder / guide) if guide else (
+        str(Path(audio_path).with_suffix(".guide"))
+        if audio_path and Path(audio_path).with_suffix(".guide").is_file() else None
+    )
     return dict(id=ident, primary=ident == lead, label=part.get("label", name),
                 words=words, backingHarmonyMs=chart,
                 backing=part.get("backing"),
-                audio=str(folder / audio) if audio else stems.get("guide") if ident in (lead, "lead") else None)
+                audio=audio_path, guide=guide_path)
 
 
 def passages(bars, seconds, words):
@@ -147,6 +153,7 @@ def together(finished, song, names):
         raise ValueError(f"{' + '.join(names)} has no timed lyrics")
     return dict(parts[0], label=" + ".join(p["label"] for p in parts), words=singers[0]["words"], singers=singers,
                 backingHarmonyMs=sorted(chart, key=lambda row: row[0]), audio=[p["audio"] for p in parts if p["audio"]],
+                guide=[p["guide"] for p in parts if p.get("guide")],
                 backing=[p["backing"] for p in parts if p["backing"]])
 
 
@@ -210,7 +217,7 @@ def carried(singer, mic, own, track):
 def cast(finished, song, lead_parts, singers, track):
     """Give each mic its own parts. A natural voice gets a lead sheet, a robot gets a carrier."""
     mics = [0]
-    guides, labels, placed = {}, {}, []
+    guides, score_guides, labels, placed = {}, {}, {}, []
     song["otherLeads"], song["_mix"], song["_turns"] = [], {}, {}
 
     def take(mic, names, stem):
@@ -227,6 +234,11 @@ def cast(finished, song, lead_parts, singers, track):
             song["_stems"][stem] = part["audio"][0]
             if mic:
                 guides[str(mic)] = stem
+        if part.get("guide"):
+            gstem = f"{stem}-guide"
+            song["_stems"][gstem] = part["guide"][0]
+            if mic:
+                score_guides[str(mic)] = gstem
         if len(part["audio"]) > 1:
             song["_mix"][stem] = part["audio"]
         return part
@@ -256,6 +268,8 @@ def cast(finished, song, lead_parts, singers, track):
                 own = MICS[mic].lower() + "-"
                 if guide:
                     guides[str(mic)] = stem
+                if f"{stem}-guide" in song["_stems"]:
+                    score_guides[str(mic)] = f"{stem}-guide"
             if any(mode == "lines" for _, mode in modes):
                 part, spans = turns(whole, turn, len(team(singer)), modes, song["bars"])
                 if guide:
@@ -286,7 +300,7 @@ def cast(finished, song, lead_parts, singers, track):
                                       instruments=sorted({name for _, ids in carriers for name in ids}))
         if guide and stem not in guides.values():
             del song["_stems"][stem]  # Every singer has a share of it instead.
-    return placed, dict(leadMics=mics, partGuides=guides, micLabels=labels)
+    return placed, dict(leadMics=mics, partGuides=guides, partScoreGuides=score_guides, micLabels=labels)
 
 
 def mix_guides(song, output):

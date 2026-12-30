@@ -3,11 +3,12 @@ import math
 from pathlib import Path
 import re
 
-from performance_controls import (CHORD_DIALS, CHORD_SOUNDS, COMP, CONTROLS, DYNAMICS, MIC_EFFECTS, REVERB_PRESETS, TALK_BOX,
-                                  VOCODER_PARAMS, VOCODER_PRESETS, octaves)
+from performance_controls import (CHORD_DIALS, CHORD_SOUNDS, COMP, CONTROLS, DYNAMICS, MIC_EFFECTS, REAL_VOCODER,
+                                  REVERB_PRESETS, TALK_BOX, VOCODER_PARAMS, VOCODER_PRESETS, octaves)
 from song_voice_presets import VOICE_IDS
 from song_builder_audio import saved_lead_words
 from song_parts import team
+from oke_instruments import parse_backing_xy_assignment
 import crowd
 import stage_effects
 import word_effects
@@ -55,8 +56,10 @@ for key, _, unit, low, high, off, _ in MIC_EFFECTS:
     OFF[key.replace("_", ".", 1)] = off
 for key, _, unit, low, high, _, _ in TALK_BOX:
     DIALS[key.replace("_", ".", 1)] = (key, unit, low, high)
+for key, _, unit, low, high, _, _ in REAL_VOCODER:
+    DIALS["real_vocoder." + key.removeprefix("realvoc_")] = (key, unit, low, high)
 # These can move while a word is sung. The engine glides them from sample to sample.
-MOVES = ("volume", "filter.low", "filter.high", "filter.resonance", "filter.presence", "drive", "double", "flange", "pan")
+MOVES = ("volume", "filter.low", "filter.high", "filter.resonance", "filter.presence", "drive", "double", "flange", "pan", "throat")
 # The first six keep their places on the dial, which saved mixes refer to.
 DELAY_TIMES = ("1/32", "1/16", "1/8", "1/8.", "1/4", "1/2", "1/8t", "1/16.", "1/4t", "1/4.", "1/2.", "1/1")
 # Mic tone has no dial on the desk. The values go straight to the engine and
@@ -82,7 +85,7 @@ TAL = {
     **{f"eq[{i+1}]": f"vocoderband{i:02}" for i in range(11)},
 }
 VOICES = {"plugin": -7, "dry": 0, "autotune": 0, "autoharmony": 0, "vocoder": 1, "hold": -1, "tal": -3, "talkbox": -8,
-          "chord": -6, "chord.tunelet": -2, "chord.chorale": -4, "pitch": -5, **VOICE_IDS}
+          "real_vocoder": -9, "chord": -6, "chord.tunelet": -2, "chord.chorale": -4, "pitch": -5, **VOICE_IDS}
 CARRIERS = {VOICES[k] for k in ("vocoder", "hold", "tal", "talkbox", "plugin", "chord", "chord.tunelet", "chord.chorale")}
 TRACK = r'(?:"[^"]+"|\w+)'
 DRUM_KITS_OKE = {"707": 0, "tr-707": 0, "909": 1, "tr-909": 1, "808": 2, "tr-808": 2}
@@ -104,9 +107,10 @@ DRUM_DIALS = {
     "drums.glue": (0, 100, "%"),
 }
 DRUM_KEYS = {"drums.studio", "drums.kit", "drums.mood", *DRUM_DIALS}
+BACKING_KEYS = {"backing.mute"}
 
-MIC_KEYS = set(DIALS) | set(SWITCHES) | DRUM_KEYS | {
-    "compressor.max_lift",
+MIC_KEYS = set(DIALS) | set(SWITCHES) | DRUM_KEYS | BACKING_KEYS | {
+    "compressor.max_lift", "real_vocoder.stems",
     "sound", "voice", "plugin", "autoharmony", "autotune", "engine", "chord.sound", "vocoder.preset", "reverb.preset", "delay.time", "delay.hold",
     *TONE, *stage_effects.KEYS,
 }
@@ -166,7 +170,45 @@ def tone_value(key, value):
     return number(value, "Hz", 20, 20000)
 
 
+def backing_mute_names(value):
+    raw = value.strip()
+    if raw.casefold() in ("off", "none"):
+        return ()
+    parts = [p.strip() for p in raw.split(",")]
+    names = []
+    for p in parts:
+        if not p:
+            raise ValueError('expected instrument names like "Fast synth", "Piano" or off')
+        if len(p) >= 2 and p[0] == '"' and p[-1] == '"':
+            p = p[1:-1].strip()
+        elif not re.fullmatch(r"[\w][\w .+-]*", p):
+            raise ValueError('expected instrument names like "Fast synth", "Piano" or off')
+        if not p:
+            raise ValueError('expected instrument names like "Fast synth", "Piano" or off')
+        norm = " ".join(p.casefold().split())
+        if norm not in names:
+            names.append(norm)
+    return tuple(names)
+
+
 def assignment(key, value):
+    if key == "backing.mute":
+        return {"backing.muted": backing_mute_names(value)}
+    if key.startswith("backing."):
+        parsed = parse_backing_xy_assignment(key, value)
+        if parsed is not None:
+            return parsed
+        raise ValueError(f"unknown backing setting {key!r}")
+    if key == "real_vocoder.stems":
+        raw = value.strip()
+        if raw.casefold() in ("auto", "melodic", "all"):
+            return {"realvoc_stems": 0}
+        if re.fullmatch(r"\d+", raw):
+            mask = int(raw)
+            if 0 <= mask <= 255:
+                return {"realvoc_stems": mask}
+            raise ValueError("expected stem bitmask 0 to 255, melodic, or stem names")
+        return {"realvoc_stems": backing_mute_names(raw)}
     if key == "drums.studio":
         return {"drums.enabled": choice(value, ("on", "off")) == "on"}
     if key == "drums.mood":
@@ -404,7 +446,7 @@ def part_settings(lines, start, sounds, mics, *, named=False, carriers=None, spl
             continue
         if not nested and not singer:
             # Leave carrier, fit, stem levels and legacy quoted presets to their original parser.
-            if key not in MIC_KEYS and not key.startswith(("tal.", "plugin.")):
+            if key not in MIC_KEYS and not key.startswith(("tal.", "plugin.", "backing.")):
                 continue
             if named and key == "sound" and value.startswith('"'):
                 continue
@@ -436,7 +478,7 @@ def part_settings(lines, start, sounds, mics, *, named=False, carriers=None, spl
         for mic in mics:
             values = {**group.get(None, {}), **group.get("ABCD"[mic], {})}
             if values and cue.startswith("on "):
-                if dkey := next((k for k in values if k.startswith("drums.")), None):
+                if dkey := next((k for k in values if k.startswith(("drums.", "backing."))), None):
                     raise ValueError(f'Line {line}: {dkey} can\'t change on one word. Use at bar N or at "words"')
                 if key := next((k for k in TONE if "tone." + k in values), None):
                     instead = f". Use {WORD_TONE[key]}" if key in WORD_TONE else ""

@@ -15,10 +15,11 @@ from clip_clock import native_grid
 from backing_midi import SCORE as BACKING_MIDI
 from backing_loops import PRESETS, family_key
 from song_voice_presets import LIVE_VOICES, SOUNDS
-from desk_catalog import DeskCatalog, model_part
+from desk_catalog import DeskCatalog, model_part, track_part
+from repeat_fill import fill_repeats
 from midi_catalog import current_song, exempt
 from carrier import prepare_score
-from midi_versions import VERSIONS, arrangements
+from midi_versions import REPEAT_SLOT, VERSIONS, arrangements
 from vocoder_bass import PARTS
 import lead_pitch
 from song_key import key_timeline, vocal_key_source, vocal_scale_mask
@@ -55,6 +56,8 @@ class DeskAudio(Audio):
         self.archive_export = archive_export
         self.zone = DeskCatalog(os.environ.get("KARAOKE_MIDI_ZONE", DATA / "tracks/midi-zone"))
         self.model_scores = {}
+        self.repeat_sources = {}
+        self.repeat_counts = {}
         engine = os.environ.get("KARAOKE_DESK_ENGINE")
         if not engine:
             build = Path(__file__).resolve().parents[1] / "scripts/build-engine.sh"
@@ -94,6 +97,7 @@ class DeskAudio(Audio):
             "lead_level": (None, (P, I, F)),
             "score_gains": (None, (P, S, FP)),
             "score_dips": (None, (P, S, C.POINTER(D), I)),
+            "score_guide": (None, (P, S, FP, I)),
             "sample": (None, (P, I, FP, I)),
             "tal_count": (I, (P, I)),
             "tal_info": (C.POINTER(TalParameter), (P, I, I)),
@@ -130,11 +134,21 @@ class DeskAudio(Audio):
             "harmony_register": (None, (P, I, I)),
             "vocoder_shape": (None, (P, I, F, F, I)),
             "vocoder": (None, (P, I, F, F, F, F)),
+            "real_vocoder": (None, (P, I, F, F, F, F, F, F, I)),
             "reverb": (None, (P, I, F)),
             "hear": (I, (P, I, I)),
             "hearing": (I, (P, I)),
             "peak": (F, (P, I)),
             "backing_volume": (None, (P, F)),
+            "backing_stem_mutes": (None, (P, U)),
+            "stage_backing_stem": (I, (P, SP, I, I)),
+            "stage_stem_partials": (I, (P, I, S)),
+            "stage_stem_midi": (I, (P, I, C.POINTER(D), C.POINTER(D), C.POINTER(I), FP, I)),
+            "stem_mode": (None, (P, I, I, I)),
+            "stem_params": (None, (P, I, FP, I)),
+            "stem_xy": (None, (P, I, F, F, F)),
+            "stem_gain": (None, (P, I, F)),
+            "stem_reset_all": (None, (P,)),
             "studio_mics": (None, (P, I)),
             "backing_peak": (F, (P,)),
             "mic_volume": (None, (P, I, F)),
@@ -490,11 +504,34 @@ class DeskAudio(Audio):
                 self.call("score_variant", main.encode(), list(VERSIONS).index(mode), ident.encode())
             else:
                 main = ident
+                # Keep the unflattened lanes until the first request for this
+                # variant. A cut's MIDI starts at zero on its own clock.
+                start = 0 if version["id"] in local else offset
+                self.repeat_sources[main] = (key, song, part["tracks"], asset, start, duration)
             labels[mode] = version["label"]
         main = self.bind_vocal_leads(song, main)
         self.version_labels[key] = labels
         self.model_scores[signature] = (main, key)
         return main, key
+
+    def prepare_repeats(self, main):
+        """Bind an alternate score once. Existing clocks keep pointing at the original."""
+        if main not in self.repeat_sources:
+            return
+        key, song, tracks, asset, start, duration = self.repeat_sources[main]
+        bars = [t-start for t in song.get("downbeats", ())]
+        if len(bars) < 2 and song.get("bpm", 0) > 0:
+            step = 240 / song["bpm"]
+            first = (song.get("beat_zero", 0)-start) % step - step
+            bars = np.arange(first, duration-start+step, step).tolist()
+        filled, count = fill_repeats(tracks, bars, duration-start)
+        if count:
+            part = track_part(filled, asset, start, duration)
+            ident = self.load_backing_score(key, song, "", part, False, family_key(song),
+                                            version="repeat-fill", corrections=False)
+            self.call("score_variant", main.encode(), REPEAT_SLOT, ident.encode())
+        self.repeat_counts[main] = count
+        del self.repeat_sources[main]
 
     def default_model(self, song):
         key = song["id"]
@@ -585,7 +622,7 @@ class DeskAudio(Audio):
         bars, grid_size = native_grid(song)
         settings = [part["source"], bool(part.get("rendered")), extra, original, family, keep_written,
                     song["bpm"], song.get("beat_zero", 0), bars, song.get("album_bar_offset", 0)]
-        glide_line = part.get("leadMelody", []) if version == "all" else []
+        glide_line = part.get("leadMelody", []) if version in ("all", "repeat-fill") else []
         settings.extend([version, part["notes"], part.get("pan", {}), glide_line])
         stamp = hashlib.sha256(json.dumps(settings, separators=(",", ":")).encode()).hexdigest()
         ident = f"{key} / backing {stamp}"
@@ -660,6 +697,69 @@ class DeskAudio(Audio):
             max(-cap, min(cap, round(a * 48000))),
             max(-cap, min(cap, round(b * 48000))),
         )
+
+    def stage_backing_stems(self, stems):
+        """Attach stereo 48 kHz int16 instrument stems `(pcm, is_drums)` to the staged track."""
+        count = 0
+        cap = 0x7fffffff
+        for pcm, is_drums in stems or ():
+            if pcm is None or not len(pcm):
+                continue
+            arr = np.ascontiguousarray(pcm, dtype=np.int16)
+            count = self.call(
+                "stage_backing_stem",
+                arr.ctypes.data_as(SP),
+                min(cap, len(arr) // 2),
+                int(bool(is_drums)),
+            )
+        return count
+
+    def set_backing_stem_mutes(self, mask: int):
+        """Atomically update which backing instrument stems are muted (bit k = stem k)."""
+        self.call("backing_stem_mutes", int(mask) & 0xffffffff)
+
+    def stage_stem_partials(self, stem_index: int, obp_path: str | Path | None) -> bool:
+        """Attach an offline Option-B `.kfm` (or legacy `.obp`) Sines+STN partial file to a staged backing stem."""
+        if not obp_path:
+            return False
+        p = Path(obp_path)
+        if not p.is_file():
+            return False
+        return bool(self.call("stage_stem_partials", int(stem_index), str(p).encode("utf-8")))
+
+    def stage_stem_midi(self, stem_index: int, notes: list[tuple[float, float, int, float]] | None) -> int:
+        """Attach a list of `(start_sec, end_sec, pitch, velocity)` MIDI notes to a staged backing stem."""
+        if not notes:
+            return 0
+        n = len(notes)
+        starts = (D * n)(*(float(x[0]) for x in notes))
+        ends = (D * n)(*(float(x[1]) for x in notes))
+        pitches = (I * n)(*(int(x[2]) for x in notes))
+        vels = (F * n)(*(float(x[3]) for x in notes))
+        return int(self.call("stage_stem_midi", int(stem_index), starts, ends, pitches, vels, n))
+
+    def set_stem_mode(self, stem_index: int, mode_code: int, timbre_target: int = 0):
+        """Lock-free update of a backing stem's synth mode (0=Worlds8, 1=ToneXY, 2=TimbreAB, 3=MidiSynth, 4=Direct, 5=Seams)."""
+        self.call("stem_mode", int(stem_index), int(mode_code), int(timbre_target))
+
+    def set_stem_params(self, stem_index: int, params: list[float] | tuple[float, ...]):
+        """Lock-free update of all 24 direct real-time synth parameters [0..1] (pads 16-param legacy inputs)."""
+        from stem_wavetable import NUM_DIRECT_PARAMS, normalize_direct_params
+        norm = normalize_direct_params(params)
+        arr = (F * NUM_DIRECT_PARAMS)(*norm)
+        self.call("stem_params", int(stem_index), arr, NUM_DIRECT_PARAMS)
+
+    def set_stem_xy(self, stem_index: int, x: float, y: float, intensity: float):
+        """Lock-free update of a backing stem's 2D XY Transform Pad `(x, y, intensity)`."""
+        self.call("stem_xy", int(stem_index), float(x), float(y), float(intensity))
+
+    def set_stem_gain(self, stem_index: int, gain: float):
+        """Lock-free update of a backing stem's linear gain (0.0..2.0)."""
+        self.call("stem_gain", int(stem_index), float(gain))
+
+    def reset_stem_synths(self):
+        """Reset all per-stem Option-B XY synths to Neutral pass-through."""
+        self.call("stem_reset_all")
 
     def set_drum_hits(self, hits):
         """Upload exact 48 kHz (frame, voice_0k_1s, velocity) triggers to native StudioDrums."""

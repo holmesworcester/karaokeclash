@@ -1,6 +1,9 @@
 status = review
 tags = continuous-mix, act-1, party, duet, 80s
 
+duo prefer C bars 55..72
+duo prefer C bars 209..245
+
 // Act I · Track 2: Blue Monday (New Order) — Dark 80s Synth + Choir Pad + Technologic Switch
 // 130.4 BPM · D minor · Stays in the hard, dark 80s synth world after Sweet Dreams.
 //

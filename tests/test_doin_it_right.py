@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import FP
 from desk import Desk
 from desk_audio import DeskAudio
+from panes import assign
 
 LEAD = "Doin' It Right"
 ROBOT = LEAD + " - Vocoder"
@@ -64,9 +65,7 @@ class DoinItRight(unittest.TestCase):
                           if r.get_child_visible()], [LEAD + " · Daft Punk", BACKING_TITLE + " · Daft Punk"])
 
     def assign(self, lane, key):
-        d = self.desk
-        d.library.rows.select_row(d.library.items[key])
-        d.cells[lane][0].clicked()
+        assign(self.desk, lane, key)
 
     def render(self, frames, signal=None):
         inputs = (FP * 4)()
@@ -164,7 +163,9 @@ class DoinItRight(unittest.TestCase):
             self.assertEqual(round(region["end"] * RATE), 12166400)
         self.assertEqual(d.elapsed(), 0)
         self.assert_parts(FULL_START, (None, "Doing it right"))
-        d.strips[1].update(voice=1, pulse=False, delay=False, compressor=False, reverb=0)
+        d.mic_mix.studio.set_active(True)  # Exact levels in, exact levels out.
+        d.strips[1].update(voice=1, pulse=False, delay=False, compressor=False, reverb=0,
+                           vocal_mode="off", gate_db=-80, limiter_db=0)
         d.configure()
         d.audio.call("live", 1, 1)
         d.tempo.set_value(89)

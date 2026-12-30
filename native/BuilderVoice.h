@@ -442,8 +442,11 @@ public:
             cursor=written=0; fx=nullptr; held=nullptr; solo={}; soloPitch=-1; source=&score;
         }
         const double step=speed/rate;
+        const double talLead=.012*speed;
         auto frame=std::upper_bound(score.frames.begin(),score.frames.end(),time,
                                     [](double t,const auto &f){return t<f.at;});
+        auto talFrame=std::upper_bound(score.frames.begin(),score.frames.end(),time+talLead,
+                                       [](double t,const auto &f){return t<f.at;});
         auto effect=std::upper_bound(score.effects.begin(),score.effects.end(),time,
                                      [](double t,const auto &f){return t<f.start;});
         std::array<float,ScoredVst::blockSize> carrier{}, wet{}, harmonics{}, mouth{}, ensembleSolo{};
@@ -530,13 +533,20 @@ public:
                     wet[i]=syllable.process(signal[i],beatSeconds);
                     sounding[i]=true;
                 } else if (usesTal(engine)) {
+                    const double talAt=at+talLead;
+                    while (talFrame!=score.frames.end() && talFrame->at<=talAt) ++talFrame;
+                    auto tf=talFrame==score.frames.begin()?nullptr:&*std::prev(talFrame);
+                    std::bitset<128> talKeys;
+                    if (fx && tf)
+                        for (auto idx:tf->notes)
+                            talKeys.set(std::clamp(int(std::lround(score.notes[idx].key)), 0, 127));
                     if (engine==BuilderEngine::VocalEnsemble) {
                         ensemble.soloBlend+=ensemble.blendStep*(float(keys.count()==1)-ensemble.soloBlend);
                         ensembleSolo[i]=ensemble.soloBlend;
                         mouth[i]=ensemble.articulation(signal[i],ensembleSolo[i]);
                         signal[i]=ensemble.modulator.process(signal[i]);
                     }
-                    if (talReadyFlag.load(std::memory_order_acquire)) tal.notes(keys,i-begin);
+                    if (talReadyFlag.load(std::memory_order_acquire)) tal.notes(talKeys,i-begin);
                 }
                 else if (engine!=BuilderEngine::Tunelet && engine!=BuilderEngine::Chorale) {
                     if (chant) signal[i]=presence.levelChant(signal[i]);

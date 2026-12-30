@@ -95,14 +95,18 @@ def readable(values):
     rest = {key: rest for key, _, unit, _, _, rest, _ in MIC_EFFECTS if unit == "Hz"}
 
     def hz(key, value):
+        if value is None:
+            return "room"
         if isinstance(value, list):
             return [hz(key, v) for v in value]
         return "off" if value == rest[key] else f"{20 * 2 ** (value / 12):.0f} Hz"
     return {key: hz(key, value) if key in rest else value for key, value in values.items()}
 
 
-def bounce(source, output, bars=None, only="", inputs=None, live=None, tap=None, studio=False, hold_passes=1):
+def bounce(source, output, bars=None, only="", inputs=None, live=None, tap=None, studio=False, hold_passes=1, two_player=False, force_midi=False):
     inputs, live = inputs or {}, live or {}
+    if two_player and (inputs.keys() | live.keys()) - {"A", "B"}:
+        raise ValueError("Two-player inputs must be Red (B) or Blue (A)")
     from audio import FP, decode
     import karaoke_files
     library = karaoke_files.root()
@@ -111,9 +115,10 @@ def bounce(source, output, bars=None, only="", inputs=None, live=None, tap=None,
     cache, private = private_library(library)
     text = source.read_text(encoding="utf-8")
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="bounce-oke-") as work:
-        os.environ.update(KARAOKE_LIBRARY=str(private), KARAOKE_SONG_BUILDER_DB=str(cache / "versions.sqlite3"),
-                          KARAOKE_STATE=str(Path(work) / "session.json"), KARAOKE_IMPORTS=str(Path(work) / "songs"))
+    with tempfile.TemporaryDirectory(prefix="bounce-oke-") as work, patch.dict(
+        os.environ, KARAOKE_LIBRARY=str(private), KARAOKE_SONG_BUILDER_DB=str(cache / "versions.sqlite3"),
+        KARAOKE_STATE=str(Path(work) / "session.json"), KARAOKE_IMPORTS=str(Path(work) / "songs"),
+    ):
         import oke
         try:
             saved = oke.save_text(text, source.stem, desk_render=True, directory=source.resolve().parent)
@@ -124,9 +129,12 @@ def bounce(source, output, bars=None, only="", inputs=None, live=None, tap=None,
         from desk_catalog import DeskCatalog
         from library_songs import SongFolders
         # The take carries its own media, so the desk can open without reading the whole library.
-        with patch.object(DeskAudio, "resources"), patch.object(SongFolders, "editions", return_value={}), \
+        # A caller can have an open desk. Its imported STATE may include live mutes or two-player mode.
+        with patch("desk.STATE", Path(work) / "session.json"), patch.object(DeskAudio, "resources"), patch.object(SongFolders, "editions", return_value={}), \
                 patch.object(DeskCatalog, "scan_library", return_value=({}, {})), \
                 patch.object(Desk, "open_audio", return_value=True), closing(Desk()) as desk:
+            desk.force_midi = force_midi
+            desk.duo_button.set_active(two_player)
             desk.mic_mix.studio.set_active(studio)
             return play(desk, saved, source, output, bars, only, {k: decode(v, 1) for k, v in inputs.items()},
                         {MICS.index(k): decode(v, 1) for k, v in live.items()}, FP, tap, hold_passes=hold_passes)
@@ -277,6 +285,8 @@ def main():
                         help="sing this file instead of the extracted vocal, from the start of the recording")
     parser.add_argument("--hold-passes", type=int, default=1, metavar="N",
                         help="how many passes to play of each `hold bars` pattern before releasing (default: 1)")
+    parser.add_argument("--force-midi", action="store_true", help="Use Antares Auto-Tune on vocoder parts")
+    parser.add_argument("--two-player", action="store_true", help="Red instruments and Blue vocals")
     parser.add_argument("--studio-mics", action="store_true",
                         help="keep the song's own balance, like the desk's Emulate studio mics button")
     parser.add_argument("--live", action="append", default=[], metavar="B=mic.wav",
@@ -296,7 +306,7 @@ def main():
         parser.error("--input and --live take a mic letter and a file, such as B=dry.wav, and one of them for each mic")
     began = time.monotonic()
     report = bounce(args.source, args.output, bars, "".join(args.mic), inputs, live, studio=args.studio_mics,
-                    hold_passes=args.hold_passes)
+                    hold_passes=args.hold_passes, two_player=args.two_player, force_midi=args.force_midi)
     for warning in report["warnings"]:
         print("Warning: " + warning, file=sys.stderr)
     print(f"{report['seconds']:.1f} s in {time.monotonic() - began:.0f} s: " + ", ".join(report["files"].values()))

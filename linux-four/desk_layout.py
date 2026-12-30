@@ -1,4 +1,7 @@
 """Two-screen Ableton-style operator desk: persistent 5-channel dock + Audio Chains / .oke Compose."""
+import math
+import re
+
 from gi.repository import Gtk, Pango
 
 from chant_choice import ChantChoice
@@ -11,11 +14,29 @@ from stage_panel import ScreenMenu
 
 VERTICAL = Gtk.Orientation.VERTICAL
 
+TEXT_SCALE_MIN = 0.7
+TEXT_SCALE_MAX = 2.0
+TEXT_SCALE_STEP = 0.1
+_FONT_SIZE_RE = re.compile(r"font-size:(\d+(?:\.\d+)?)px")
+_SCREEN_PROVIDERS = {}
+_current_text_scale = 1.0
 
-def skin(window):
-    window.set_name("performance-desk")
-    css = Gtk.CssProvider()
-    css.load_from_data(b"""
+
+def clamp_text_scale(value):
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(numeric):
+        return 1.0
+    return round(max(TEXT_SCALE_MIN, min(TEXT_SCALE_MAX, numeric)), 2)
+
+
+def current_text_scale():
+    return _current_text_scale
+
+
+DESK_CSS = """
       #performance-desk, #performance-desk box, #performance-desk stack,
       #performance-desk viewport {background-color:#333637;color:#f0eeea;}
       #performance-desk button, #performance-desk entry, #performance-desk spinbutton,
@@ -28,6 +49,14 @@ def skin(window):
       #performance-desk button:checked {background-color:#475153;color:#ffffff;}
       #performance-desk label {color:inherit;}
       #performance-desk separator {background:#424647;min-width:1px;min-height:1px;}
+
+      /* Compact small hover tooltips matching the dark operator desk */
+      tooltip, tooltip.background {
+        background-color:rgba(24,27,28,0.96);color:#e6eae8;
+        border:1px solid #4a5052;border-radius:2px;box-shadow:none;padding:0;
+      }
+      tooltip box {background-color:transparent;padding:2px 6px;}
+      tooltip label {color:#e6eae8;font-size:9.5px;text-shadow:none;}
 
       /* Classy auto-hiding dark overlay scrollbars everywhere on the desk */
       #performance-desk scrollbar, popover.chain-pop scrollbar {
@@ -72,11 +101,13 @@ def skin(window):
       #performance-desk .lib-search-row .view-switch button:checked:hover {background-color:#666e70;color:#ffffff;}
 
       /* Main workspace gutter */
+      #performance-desk .workspace-scroll, #performance-desk .workspace-scroll viewport {
+        background-color:#17191a;border:0;box-shadow:none;}
       #performance-desk .workspace-main {background-color:#17191a;}
       #performance-desk .chains-stack {background-color:#17191a;}
       #performance-desk .chain-scroll, #performance-desk .chain-scroll viewport,
       #performance-desk .chain-strip {background-color:#2d3031;}
-      #performance-desk .chain-strip {padding:4px 6px;}
+      #performance-desk .chain-strip {padding:2px 6px;}
 
       /* Ableton-style device modules */
       #performance-desk .chain-dev {background-color:#353839;border:1px solid #222526;}
@@ -89,11 +120,11 @@ def skin(window):
       #performance-desk .chain-dev.drop-after {border-right:2px solid #f4b46d;}
       #performance-desk .dev-head, #performance-desk .dev-head-ev {background-color:#3e4243;}
       #performance-desk .dev-head box, #performance-desk .dev-head spinner {background-color:transparent;}
-      #performance-desk .dev-head {min-height:21px;padding:0 5px;border-bottom:1px solid #292c2d;}
+      #performance-desk .dev-head {min-height:18px;padding:0 5px;border-bottom:1px solid #292c2d;}
       #performance-desk .dev-title {font-size:10.5px;font-weight:600;color:#e8ebe9;}
       #performance-desk .fold-name {font-size:10px;font-weight:500;color:#c9cecb;}
       #performance-desk .chain-dev.bypassed .fold-name {color:#7c8280;}
-      #performance-desk .dev-body {background-color:#353839;padding:4px 8px 3px;}
+      #performance-desk .dev-body {background-color:#353839;padding:2px 8px 2px;}
       #performance-desk .dev-opts {background-color:#353839;padding-right:6px;border-right:1px solid #444849;}
       #performance-desk .knob-cap {font-size:9.5px;color:#c5cac8;}
       #performance-desk .knob-cap-mini {font-size:8.5px;color:#b8bfbd;}
@@ -135,6 +166,14 @@ def skin(window):
       #performance-desk button.chant-pill:hover {background-color:#444a4b;color:#ffffff;}
       #performance-desk button.chant-pill:checked {background-color:#f4b46d;color:#17191a;
         border-color:#815926;font-weight:600;}
+
+      /* Backing Instruments mute pills (lit = audible, dim = muted) */
+      #performance-desk button.inst-pill {background-image:none;min-height:20px;min-width:52px;padding:1px 7px;
+        font-size:10px;background-color:#222526;color:#747c7a;border:1px solid #383c3d;border-radius:2px;box-shadow:none;}
+      #performance-desk button.inst-pill:hover {background-color:#34393a;color:#d6dad8;border-color:#52595b;}
+      #performance-desk button.inst-pill:checked {background-color:#f4b46d;color:#17191a;
+        border-color:#815926;font-weight:600;}
+      #performance-desk button.inst-pill:checked:hover {background-color:#f8c78d;color:#17191a;}
 
       /* Ableton amber power dot */
       #performance-desk button.pwr-dot {min-width:10px;min-height:10px;padding:0;border-radius:99px;
@@ -305,10 +344,52 @@ def skin(window):
       #performance-desk button.pl-rm:hover {opacity:1;}
       #performance-desk button.pl-rm:hover {background-color:#4c3434;color:#ff9f97;}
       #performance-desk .pl-drawer {background-color:#1e2122;border-top:1px solid #323738;}
-    """)
-    Gtk.StyleContext.add_provider_for_screen(
-        window.get_screen(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
+"""
+
+
+def scaled_desk_css(scale=1.0):
+    scale = clamp_text_scale(scale)
+    if abs(scale - 1.0) < 1e-6:
+        return DESK_CSS, ""
+    base = _FONT_SIZE_RE.sub(
+        lambda m: f"font-size:{float(m.group(1)) * scale:.2f}px",
+        DESK_CSS,
     )
+    override = (
+        f"#performance-desk {{font-size:{12.0 * scale:.2f}px;}}\n"
+        f"popover.chain-pop {{font-size:{11.5 * scale:.2f}px;}}\n"
+        f"#performance-desk scale value {{font-size:{9.5 * scale:.2f}px;}}\n"
+    )
+    return base, override
+
+
+def apply_text_scale(window, scale=1.0):
+    global _current_text_scale
+    scale = clamp_text_scale(scale)
+    _current_text_scale = scale
+    screen = window.get_screen()
+    providers = _SCREEN_PROVIDERS.get(screen)
+    if providers is None:
+        base_provider = Gtk.CssProvider()
+        override_provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, base_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1
+        )
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, override_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 3
+        )
+        providers = (base_provider, override_provider)
+        _SCREEN_PROVIDERS[screen] = providers
+    base_css, override_css = scaled_desk_css(scale)
+    providers[0].load_from_data(base_css.encode("utf-8"))
+    providers[1].load_from_data(override_css.encode("utf-8"))
+    window.queue_draw()
+    return scale
+
+
+def skin(window, scale=1.0):
+    window.set_name("performance-desk")
+    apply_text_scale(window, scale)
 
 
 def _cairo_icon(width, height, draw_fn, owner_btn):
@@ -423,12 +504,12 @@ def arrange(desk, outer, header):
     tab_compose = desk.tab_compose = Gtk.ToggleButton()
     tab_compose.set_name("desk.view.compose")
     tab_compose.get_accessible().set_name("Playlist")
-    tab_compose.set_tooltip_text("Playlist")
+    tab_compose.set_tooltip_text("Playlist — Browse songs, manage the queue, and edit .oke arrangements (Tab)")
     tab_compose.add(_cairo_icon(15, 13, _draw_playlist_icon, tab_compose))
     tab_audio = desk.tab_audio = Gtk.ToggleButton()
     tab_audio.set_name("desk.view.audio")
     tab_audio.get_accessible().set_name("Audio chains")
-    tab_audio.set_tooltip_text("Audio chains")
+    tab_audio.set_tooltip_text("Audio chains — Shape backing, mic effects, voices, and screen controls (Tab)")
     tab_audio.add(_cairo_icon(15, 13, _draw_chains_icon, tab_audio))
     view_switch.pack_start(tab_compose, False, False, 0)
     view_switch.pack_start(tab_audio, False, False, 0)
@@ -444,21 +525,51 @@ def arrange(desk, outer, header):
     studio = desk.mic_mix.studio
     studio.get_accessible().set_name("Emulate studio mics")
     studio.get_style_context().add_class("studio-btn")
-    studio.set_tooltip_text("Emulate studio mics")
+    studio.set_tooltip_text("Emulate studio mics — Keep each song's original mix instead of lifting vocals above the backing")
     studio.add(_cairo_icon(15, 17, _draw_plaque_icon, studio))
     desk.midi_map.register(studio)
+
+    def toggle_midi(button):
+        import plugin_controls
+        if button.get_active() and not plugin_controls.antares_path():
+            desk.info = "Force MIDI needs Auto-Tune Advanced or Pro in the Windows VST3 folder"
+            button.set_active(False)
+            return
+        if button.get_active() != desk.force_midi:
+            desk.force_midi = button.get_active()
+            desk.reload_performance()
+
+    desk.force_midi = False
+    force = desk.force_midi_button = Gtk.ToggleButton(label="Force MIDI")
+    force.set_name("desk.force_midi")
+    force.set_tooltip_text("Sing the vocoder and Talk Box parts through Antares Auto-Tune, one voice per pitch")
+    force.connect("toggled", toggle_midi)
+
+    fill = desk.repeat_button = Gtk.ToggleButton(label="Fill repeats")
+    fill.set_name("desk.repeat_fill")
+    fill.set_tooltip_text("Fill missing instrument MIDI from matching passages in this song. "
+                          "The count covers the source score before mic assignments. "
+                          "May fill intentional rests. Turn off for the original score.")
+    fill.connect("toggled", desk.toggle_repeat_fill)
+    desk.midi_map.register(fill)
+
+    duo = desk.duo_button = Gtk.ToggleButton(label="2 players")
+    duo.set_name("desk.two_player")
+    duo.set_tooltip_text("Two players — Red plays the instruments and Blue sings the vocals")
+    duo.set_active(desk.two_player)
+    duo.connect("toggled", desk.toggle_two_player)
 
     audio_io = desk.audio_io_button = Gtk.Button()
     audio_io.set_name("desk.audio_io")
     audio_io.get_accessible().set_name("Audio I/O")
-    audio_io.set_tooltip_text("Audio I/O")
+    audio_io.set_tooltip_text("Audio I/O — Route mic inputs, stereo outputs, and the GPU character buffer")
     audio_io.add(_cairo_icon(15, 13, _draw_audio_io_icon, audio_io))
     audio_io.connect("clicked", lambda _: desk.devices())
 
     audience_btn = desk.audience_button = Gtk.ToggleButton()
     audience_btn.set_name("desk.audience")
     audience_btn.get_accessible().set_name("Audience window")
-    audience_btn.set_tooltip_text("Audience window")
+    audience_btn.set_tooltip_text("Audience window — Show or hide the singers' screen window")
     audience_btn.add(_cairo_icon(15, 13, _draw_audience_icon, audience_btn))
     syncing_stage = False
 
@@ -485,7 +596,7 @@ def arrange(desk, outer, header):
     look = desk.look_button = Gtk.Button()
     look.set_name("desk.look")
     look.get_accessible().set_name("Theme and windows")
-    look.set_tooltip_text("Theme and windows")
+    look.set_tooltip_text("Theme and windows — Pick the screen theme, windows, callouts, and pointer")
     look.add(_cairo_icon(15, 13, _draw_look_icon, look))
     look.connect("clicked", lambda w: desk.screen_menu.open(w))
     desk.screen_menu = ScreenMenu(desk, look)
@@ -518,6 +629,9 @@ def arrange(desk, outer, header):
         with_arrows(desk.tempo, ""),
         desk.midi_map.toggle,
         studio,
+        duo,
+        force,
+        fill,
         audio_io,
         audience_btn,
         look,
@@ -549,11 +663,23 @@ def arrange(desk, outer, header):
     workspace.pack_start(desk.mic_mix, False, False, 0)
     workspace.pack_start(stack, True, True, 0)
 
+    workspace_scroll = desk.workspace_scroll = Gtk.ScrolledWindow()
+    workspace_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+    workspace_scroll.set_overlay_scrolling(True)
+    workspace_scroll.set_min_content_width(480)
+    workspace_scroll.set_min_content_height(320)
+    workspace_scroll.get_style_context().add_class("workspace-scroll")
+    workspace_scroll.add(workspace)
+
     overlay = Gtk.Overlay()
-    overlay.add(workspace)
+    overlay.add(workspace_scroll)
     overlay.add_overlay(header)
     overlay.set_overlay_pass_through(header, False)
-    header.connect("size-allocate", lambda _w, rect: desk.compose_view.reserve_corner_width(rect.width))
+    def _reserve_corners(_w, rect):
+        desk.compose_view.reserve_corner_width(rect.width)
+        desk.chains_view.backing_chain.reserve_corner_width(rect.width)
+
+    header.connect("size-allocate", _reserve_corners)
     outer.pack_start(overlay, True, True, 0)
 
     switching = False

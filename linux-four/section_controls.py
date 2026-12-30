@@ -111,7 +111,7 @@ class SectionControls(Gtk.Box, PassageClocks):
         self.loop = Gtk.ToggleButton(sensitive=False)
         self.loop.set_name("transport.loop_section")
         self.loop.get_accessible().set_name("Loop passage")
-        self.loop.set_tooltip_text("Loop passage (Ctrl+L)")
+        self.loop.set_tooltip_text("Loop the current passage continuously (Ctrl+L)")
         self.loop.get_style_context().add_class("loop-toggle")
         area = Gtk.DrawingArea(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         area.set_size_request(14, 13)
@@ -126,14 +126,14 @@ class SectionControls(Gtk.Box, PassageClocks):
         self.loop_on_button = Gtk.Button(label="Hold")
         self.loop_on_button.set_name("transport.loop_on")
         self.loop_on_button.get_accessible().set_name("Loop on")
-        self.loop_on_button.set_tooltip_text("Loop on / Hold (Ctrl+H)")
+        self.loop_on_button.set_tooltip_text("Hold and loop the current section or holding pattern (Ctrl+H)")
         self.loop_on_button.get_style_context().add_class("hold-btn")
         self.loop_on_button.connect("clicked", lambda _: self.loop_on())
         self.pack_start(self.loop_on_button, False, False, 0)
         self.loop_off_button = Gtk.Button(label="Release")
         self.loop_off_button.set_name("transport.loop_off")
         self.loop_off_button.get_accessible().set_name("Loop off")
-        self.loop_off_button.set_tooltip_text("Release hold / Loop off (Ctrl+Shift+L, Ctrl+Enter)")
+        self.loop_off_button.set_tooltip_text("Release the active hold and turn looping off (Ctrl+Shift+L, Ctrl+Enter)")
         self.loop_off_button.get_style_context().add_class("release-btn")
         self.loop_off_button.connect("clicked", lambda _: self.loop_off())
         self.pack_start(self.loop_off_button, False, False, 0)
@@ -146,7 +146,7 @@ class SectionControls(Gtk.Box, PassageClocks):
         button.set_name(f"transport.{action}_section")
         button.get_accessible().set_name(action.capitalize() + " section")
         key = "Left" if direction < 0 else "Right"
-        button.set_tooltip_text(f"{action.capitalize()} section (Ctrl+{key})")
+        button.set_tooltip_text(f"Jump to the {action} section (Ctrl+{key})")
         button.connect("clicked", lambda _: self.step(direction))
         self.pack_start(button, False, False, 0)
         return button
@@ -260,8 +260,8 @@ class SectionControls(Gtk.Box, PassageClocks):
             self.loop.set_tooltip_text(f"Holding: {hold.label} (Ctrl+L to release)")
         else:
             off_ctx.remove_class("hold-active")
-            self.loop_off_button.set_tooltip_text("Release hold / Loop off (Ctrl+Shift+L, Ctrl+Enter)")
-            self.loop.set_tooltip_text("Loop passage (Ctrl+L)")
+            self.loop_off_button.set_tooltip_text("Release the active hold and turn looping off (Ctrl+Shift+L, Ctrl+Enter)")
+            self.loop.set_tooltip_text("Loop the current passage continuously (Ctrl+L)")
 
     def rearm_holds(self, position, previous=None):
         """Re-arm holds when seeking back before a hold's start or back from past its end."""

@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import Audio, FP
 from desk import Desk, Gdk
 from import_job import publish
+from panes import assign, play_from, play_mix
 from playback import playback_files
 
 
@@ -56,6 +57,7 @@ class Playback(unittest.TestCase):
                 self.addCleanup(desk.window.destroy)
                 try:
                     desk.open_audio = lambda: True
+                    desk.tempo.set_value(120)  # The song's own speed.
                     space = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
                     space.keyval = Gdk.KEY_space
                     space.state = Gdk.ModifierType(0)
@@ -66,39 +68,35 @@ class Playback(unittest.TestCase):
                         return tones(left)
 
                     for i in range(4):
-                        lyrics = desk.cells[i][0]
-                        self.assertTrue(lyrics.assign("hook-1"))
-                        desk.source_buttons[i+1].clicked()
-                        self.assertEqual([j for j,b in desk.source_buttons.items() if b.get_active()], [i+1])
-                    self.assertEqual(len(desk.source_buttons), 4)
+                        assign(desk, i, "hook-1")
+                        play_from(desk, i + 1)
+                        self.assertEqual(desk.shown_source[0], i + 1)
                     desk.install()
                     desk.play.grab_focus()
                     desk.window.emit("key-press-event", space)
                     self.assertTrue(desk.audio.call("playing"))
                     render()
                     pos = desk.elapsed()
-                    desk.mix_controls[4].set_active_id("stripped")
+                    play_mix(desk, 4, "stripped")
                     desk.install()
                     self.assertEqual(desk.elapsed(), pos)
                     self.assertEqual(render(), {90})
-                    desk.mix_controls[2].set_active_id("mute")
-                    self.assertEqual(render(), {90})
                     pos = desk.elapsed()
-                    desk.mix_controls[4].set_active_id("mute")
+                    desk.backing_mute.set_active(True)
+                    render()  # The fader glides down.
                     self.assertEqual(render(), set())
-                    self.assertAlmostEqual(desk.elapsed(), pos + 1)
-                    desk.mix_controls[4].set_active_id("stripped")
+                    self.assertAlmostEqual(desk.elapsed(), pos + 2)
+                    desk.backing_mute.set_active(False)
                     self.assertEqual(render(), {90})
                     desk.stage.emit("key-press-event", space)
                     self.assertFalse(desk.audio.call("playing"))
                     desk.jobs.source.grab_focus()
                     self.assertFalse(desk.transport_key(desk.window, space))
-                    desk.cells[0][0].assign("full")
+                    assign(desk, 0, "full")
                     previous_time = desk.elapsed()
-                    desk.source_buttons[1].clicked()
-                    desk.mix_controls[1].set_active_id("full")
+                    play_from(desk, 1)
                     desk.install()
-                    self.assertAlmostEqual(desk.elapsed(), previous_time * 126 / 120, places=4)
+                    self.assertAlmostEqual(desk.elapsed(), previous_time, places=4)
                     desk.play.clicked()
                     self.assertEqual(render(), {90, 220})
                     desk.seek.set_value(7.9)

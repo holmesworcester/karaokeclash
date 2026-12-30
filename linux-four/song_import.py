@@ -18,6 +18,7 @@ class SongImport(Gtk.Box):
         self.model.get_accessible().set_name("Cloud model")
         self.custom = Gtk.CheckButton(label="Custom preparation with Codex")
         self.custom.set_name("library.custom_import")
+        self.custom.set_tooltip_text("Use Codex with an optional prompt and model to prepare a custom arrangement")
         self.custom.connect("toggled", self.custom_toggled)
         for field in (self.notes, self.model):
             field.set_no_show_all(True)
@@ -29,6 +30,7 @@ class SongImport(Gtk.Box):
         self.options.add(options)
         self.action = Gtk.Button(label="Add song")
         self.action.set_name("library.add_song")
+        self.action.set_tooltip_text("Queue this song, link, or local audio file to be imported into the library")
         self.action.connect("clicked", self.activate)
         for field in (self.source, self.notes):
             field.connect("activate", lambda *_: self.action.clicked())

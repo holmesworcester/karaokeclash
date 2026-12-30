@@ -34,7 +34,7 @@ def recorded_vocal(song, cancelled):
         if speed != 1:
             filters.append(f"atempo={speed}")
         command = [
-            "ffmpeg", "-nostdin", "-v", "error", "-ss", str(start),
+            "ffmpeg", "-nostdin", "-v", "error", *(["-ss", str(start)] if start else []),
             "-t", str(duration), "-i", str(guide), "-ac", "1", "-ar", str(rate),
         ]
         if filters:
@@ -127,4 +127,8 @@ def prepare_vocal(song, cancelled=None, *, source="extracted"):
 
 def rehearsal_vocal(song, cancelled=None):
     """What a test vocal plays on the desk."""
+    from timed_speech import rehearsal_take
+    take = rehearsal_take(song)
+    if take:
+        return at_singing_level(decode(take, 1))
     return at_singing_level(prepare_vocal(song, cancelled))

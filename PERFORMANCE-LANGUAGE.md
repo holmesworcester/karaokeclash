@@ -16,6 +16,31 @@ The line below the editor shows progress or the error. Hover for the full messag
 - Blue sings the lead. Red sings Technologic over the arp. When the arp rests, Gold calls and Green answers over bass, pad and piano. Each singer has a separate pane.
 - **Full** plays the drum stem with a passage of the original instrumental during the break. **Stripped** plays drums throughout. The lead recording follows the Blue mic in either mix.
 
+### Sing with two mics
+
+Turn on **2 players** in the top bar. Red gets the left half of the screen and plays the featured instrumental part. Blue gets the right half and sings the original vocals. The desk keeps both windows open through rests. Gold and Green disappear from the mixer, effect chains and input controls. On an M4 the usual Red and Blue connections stay in place. With only two automatic capture routes available, Blue uses the second one.
+
+The switch applies to the queue and is remembered across launches. Flip it during a rehearsal to keep your place, tempo and hold. A plain original has one lyric sheet on Blue. Choose a chant on Red if you want words for its instrument.
+
+Write the four-mic score once. Red follows B, fills its rests from the other instruments, rejoins lines split between partners, and prints a unison once. Blue takes complete guest lines in the gaps between the lead's lines. Keep the default for an arrangement like Sweet Dreams. The handoff from the opening chant to the chords is already in the score.
+
+Use only the exceptions a song needs. These are independent examples from different songs.
+
+```oke
+// Blue Monday. Choose the pad over the bass while both play.
+duo prefer C bars 55..72
+
+// We Found Love. The guest recording on D supplies Blue's words during the splice.
+duo lead D
+
+// Just Dance. Stay on the synth lead and let the backing carry the bass.
+duo drop C + D
+```
+
+Bar ranges include both ends. If the preferred instrument rests, the available part can still play. With **Full** backing the desk keeps omitted instruments audible for their passages. It uses the original separated stems when available. With only a stereo instrumental, it brings back the music after subtracting the drums already playing. Overlapping guest lines and dropped singers use the recorded vocal when available. **Stripped** still selects the drum bed.
+
+For an offline check, pass `--two-player` to `scripts/bounce-oke` or `scripts/oke-mix`. The files use the existing A (Blue) and B (Red) mic letters. Run `mise run test-source-desk` on a Linux desk with the runtime installed to check switching, routing, graph playback and stem returns. `mise run test-stage` checks the themes.
+
 ### Tag and star arrangements
 
 Put top-level `status` and `tags` directives anywhere in an `.oke` file to mark approved arrangements and organize them in **Arrangements**:
@@ -145,7 +170,17 @@ The words go on the carrier's attacks in order, one each. These horns play six n
 - `+` joins quotes from one recording into one pass. Each can have its own `#N`.
 - The syllables must use up the attacks. If they don't, the error lists the attacks that come back on every pass, in sixteenths.
 
-`place` needs one singer and a period such as `every 2 beats`. It takes the place of `fit`, `shift`, `warp`, `articulation` and `align`.
+A quoted `place` pattern needs one singer and a period such as `every 2 beats`. It takes the place of `fit`, `shift`, `warp`, `articulation` and `align`.
+
+For a single recorded word that should follow every change of rhythm, omit the period and use `place = each attack`. The desk groups notes struck within 85 ms into a single chord. The word starts on that chord and shortens if it needs to make room for the next attack. The test recording follows the same cues.
+
+```oke
+B loops "meow" in playlist-kitten-meow
+  carrier = "synth lead" + "electric guitar"
+  place = each attack
+```
+
+[We Found Love — Meow Meow Meow](examples/arp/rihanna-we-found-love-meow.oke) opens with ten bars of nothing but “meow”, doubling like a drum build. Then the record starts and Red, Gold and Green meow its riff, six hits a bar: eight bars on one note so the room can learn it, then on the riff’s own notes. They are vocoded, and turn to a scooping talk box for the riser. Blue meows in the build-up and then sings the lead. Make the song with those bars first: `scripts/build-meow-intro`. It reads your local recording, leaves it alone, and plays the record’s first four bars twice. `theme = mochi` swaps in the drawn kittens.
 
 ### Sing the parts of one recording
 
@@ -357,7 +392,7 @@ A leads Title.full
     volume = 100% -> 20%
 ```
 
-Cutoffs move evenly in octaves and other settings evenly in their own unit. `->` works with `filter.low`, `filter.high`, `filter.resonance`, `filter.presence`, `drive`, `double`, `flange`, `pan` and `volume`, and only under `on`.
+Cutoffs move evenly in octaves and other settings evenly in their own unit. `->` works with `filter.low`, `filter.high`, `filter.resonance`, `filter.presence`, `drive`, `double`, `flange`, `pan`, `throat` and `volume`, and only under `on`.
 
 Use `delay.hold` to loop a word until another one. It repeats at the same level and brightness each time, and stops where this mic next starts to sing the word you name.
 
@@ -416,11 +451,12 @@ Use the same names under a sound, a part or a cue. A space before a unit is opti
 | Pitch shift | `pitch.shift = -3st`, `pitch.wet = 70%`, `pitch.formants = on`. The shifted voice comes out about 12 ms after the singer, or 22 ms when it is more than four semitones down. With `pitch.wet` below 100% the dry voice waits for it, so the two sound together. |
 | Chord Tune | `chord.sound = "Warm choir"`, `chord.wet = 90%`, `chord.voices = 3`, `chord.tone = +2dB`, `chord.detune = 5ct`, `chord.drive = 4dB`, `chord.formants = on` |
 | Classic vocoder | `vocoder.preset = "Tight speech"`, `vocoder.wet = 90%`, `vocoder.consonants = 60%`, `vocoder.attack = 5ms`, `vocoder.release = 40ms`, `vocoder.formant = -2st`, `vocoder.harmonics = 50%`, `vocoder.glide = 20ms` |
-| TAL levels | `tal.wet`, `tal.source`, `tal.output`, `tal.mod`, `tal.carrier`, `tal.ess`, `tal.release`, `tal.harmonics`, `tal.chorus`, `tal.compand`, `tal.pulse`, `tal.saw`, `tal.noise`, `tal.sub`, `tal.sub_octave`, `tal.portamento` and `tal.unknown` take percentages. |
+| TAL levels | `tal.wet`, `tal.source`, `tal.output`, `tal.mod`, `tal.carrier`, `tal.ess`, `tal.release`, `tal.harmonics`, `tal.chorus`, `tal.compand`, `tal.pulse`, `tal.saw`, `tal.noise`, `tal.sub`, `tal.sub_octave`, `tal.portamento` and `tal.unknown` take percentages. For a clean, friendly synth without internal filterbank distortion, keep `tal.carrier` around `35–42%`, `tal.mod` `30–36%`, oscillator levels `40–52%`, and `tal.release` `18–25%`, making up loudness at `tal.output` or `volume`. `tal.chorus` acts as an on/off switch at `50%` and smears chord pitch when on; prefer mic `pan` and `delay.pingpong` for clean stereo width. |
 | TAL tone | `tal.eq[1]` through `tal.eq[11]`, `tal.pulse_fine`, `tal.saw_fine` and `tal.tune` take −1 to +1. `tal.pulse_tune` and `tal.saw_tune` take −12st to +12st or a raw percentage. |
-| TAL switches | `tal.voices = mono` or `poly`, `tal.sync = on`, `tal.bypass = off`, `tal.transpose = -1`, `0`, `+1` or `+2` octaves |
+| TAL switches | `tal.voices = mono` or `poly`, `tal.sync = on`, `tal.bypass = off`, `tal.transpose = -1`, `0`, `+1` or `+2` octaves. Avoid `tal.transpose = -1` on close-voiced chords (`C3-E3-G3`), which drops them into muddy low harmonics. |
 | Talk box | `talkbox.consonants = -3dB`, `talkbox.treble = +2dB` (both -12 to 12dB), `talkbox.smooth = 60%`, `talkbox.double = 50%`, `talkbox.dips = 120%`, `talkbox.scoop = -2st`. See [Sing through the talk box](#sing-through-the-talk-box). |
 | Plug-in | `plugin = "Test Voice"` with `voice = plugin`, then the plug-in's own controls, such as `plugin.lpc_order = 60%`. `plugin.source = 20%` adds the dry mic. See [Sing through a plug-in](#sing-through-a-plug-in). |
+| Throat | `throat = 4st` (-12 to 12st). Right is a longer throat, so the voice is bigger and deeper; left is shorter and smaller. The note stays. It adds 21 ms. It works under `on`, and `throat = 0st -> 5st` moves while the words are sung. |
 | Filter | `filter.low = 300Hz`, `filter.high = 4kHz` (20Hz–20kHz or `off`), `filter.resonance = 24dB` (0–24dB), `filter.presence = 8dB` (0–12dB) |
 | Drive, double, flange | `drive = 6dB` (0–24dB), `double = 45%`, `flange = 50%` (-100–100%), `flange.time = 1ms` (0–5ms). All accept `off`. |
 | Dynamics | `gate = -60dB`, `limiter = -3dB` (both accept `off`), `compressor = on`, `compressor.threshold = -14dB`, `compressor.ratio = 4:1`, `compressor.attack = 8ms`, `compressor.release = 100ms`, `compressor.makeup = 12dB`, `compressor.room_floor = -66dB` |
@@ -503,6 +539,8 @@ A render sounds like the desk with **Emulate studio mics** off, so the singers s
 
 ### Dress the singers' screen
 
+Use `theme_extra = on` or `theme_extra = off` to set the theme’s own switch for a performance. For example, `theme = kittens` with `theme_extra = on` opens **Kitten chorus** with **Diamonds** enabled. The song leaves your saved switch setting intact.
+
 The [singers' screen](README.md#the-singers-screen) takes its theme and effects from the same file. Settings above the first singer are for the whole screen, or for every mic. Under a singer they are for that mic.
 
 ```text
@@ -532,7 +570,7 @@ crowd chants "Get Low" #2 every 4 bars
 
 | Setting | What it does |
 | --- | --- |
-| `theme` | `classic`, `fighter`, `casino`, `dance`, `gameshow`, `flight`, `robots`, `conquest`, `moonwar`, `comet`, `azure`, `gaul`, `oldmagic`, `clarke`, `yeats`, `klimt`, `impossible`, `schiele`, `mosaic`, `rio`, `hellmouth`, `grotesque`, `cathedral`, `vegas`, `hifi`, `oldtech`, `wireframe`, `ducks` or `warroom`. `plain` is the desk's own lyrics and `auto` picks one for each song. It can change `at bar`, not on one word. |
+| `theme` | `classic`, `fighter`, `casino`, `dance`, `gameshow`, `flight`, `robots`, `conquest`, `moonwar`, `comet`, `azure`, `gaul`, `oldmagic`, `clarke`, `yeats`, `klimt`, `impossible`, `schiele`, `mosaic`, `rio`, `hellmouth`, `grotesque`, `cathedrals`, `vegas`, `hifi`, `oldtech`, `wireframe`, `ducks` or `warroom`. `plain` is the desk's own lyrics and `auto` picks one for each song. It can change `at bar`, not on one word. |
 | `panes` | `auto`, `1`, `2`, `3` or `4` windows. Auto closes the window of a singer who has a long rest. A singer who is due within four bars always has a window, even above the number. |
 | `callouts` | `on` or `off` for the theme's praise and cue words, such as "PERFECT!!" and "READY?". `auto` leaves it to the theme. |
 | `pointer` | `on` for an old white mouse hand that follows the lead singer's words and clicks them, or `off`. `auto` leaves it to the theme. |

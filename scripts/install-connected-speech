@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Provision the pinned speech model and expose its last synthesis stage for timing edits.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+model=${1:-${KARAOKE_TTS_MODEL_DIR:-${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}/private/linux-four/kokoro-v1}}
+scripts/install-speech-model "$model"
+if [[ "$model/reader.onnx" -nt "$model/model.onnx" && "$model/synth.onnx" -nt "$model/model.onnx" &&
+      "$model/reader.onnx" -nt linux-four/connected_speech.py ]]; then
+    exit 0
+fi
+work=$(mktemp -d "$model/.prepare-XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+export TMPDIR="$work" PYTHONDONTWRITEBYTECODE=1
+if ! /usr/bin/python3 -c "import onnx" 2>/dev/null; then
+    /usr/bin/python3 -m pip install --no-cache-dir --disable-pip-version-check --target "$work" \
+        --only-binary=:all: --no-deps onnx==1.24.0 ml_dtypes==0.7.0 typing_extensions==4.16.0 protobuf==7.37.1
+    export PYTHONPATH="$work${PYTHONPATH:+:$PYTHONPATH}"
+fi
+/usr/bin/python3 linux-four/connected_speech.py "$model"

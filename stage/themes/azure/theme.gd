@@ -114,10 +114,6 @@ void fragment() {
 	for px in [40, 60, 80]:
 		text.warm(px, int(px * 0.24))
 
-## Two singers stand side by side: a bird needs height.
-func plan(cast: Array[int], size: Vector2) -> Dictionary:
-	return columns(cast, size) if cast.size() == 2 else super(cast, size)
-
 func new_song() -> void:
 	for i in 4:
 		life[i] = {past = PackedFloat32Array(), spot = Vector2(0, 0.36), leap = -99.0, side = 1.0, mouths = []}

@@ -32,6 +32,7 @@ import lead_pitch
 from published_clock import align_candidate
 from scripted_song import HERE, KIT, PLAN, lyrics, model_command, split_dettato, voice_edition
 from song_key import METHOD, KeyDetector, apply_detection, cached_measurement, migrate_midi_key
+from stem_wavetable import prep_song_kfm
 import transcript_audit
 from transcript_audit import digest, recognizer
 
@@ -293,6 +294,7 @@ def prepare(job, row, item):
         traceback.print_exc()
     if not (job / "stems-verified.json").is_file():
         archive_stems(job, seconds)
+    prep_song_kfm(job, stage=lambda msg: stage(job, msg))
     if errors:
         raise ValueError(str(errors))
     artist, _, title = row.partition(" - ")
@@ -360,7 +362,7 @@ def align_published_edition(row, ident):
             raise ValueError("The published clock upgrade requires independent recognition rows")
         heard = [(a,b,t) for ws,spans in read(job/"rows.json") for w,(a,b) in zip(ws,spans)
                  for t in transcript_audit.tokens(w)]
-        align_candidate(job,candidate,job/"guide.wv",source["seconds"],meta["lyricTiming"]["language"],
+        align_candidate(job,[candidate],job/"guide.wv",source["seconds"],meta["lyricTiming"]["language"],
                         heard,source["sha256"])
         playlist_check(job)
         recover_harmonies(job, locked=True)

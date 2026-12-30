@@ -21,8 +21,13 @@ def test_vocal_button(lane, control):
     button.set_name(control.get_name())
     button.midi_origin = control
     title = "All test vocals" if lane is None else f"{MIC_NAMES[lane]} mic · Test vocal"
+    tip = (
+        "All test vocals — Play every assigned rehearsal vocal through its live mic chain"
+        if lane is None
+        else f"{MIC_NAMES[lane]} mic test vocal — Play this mic's extracted rehearsal vocal through its effects"
+    )
     button.get_accessible().set_name(title)
-    button.set_tooltip_text(title)
+    button.set_tooltip_text(tip)
     icon = Gtk.DrawingArea()
     icon.set_size_request(14, 13)
 
@@ -136,11 +141,13 @@ class MicMix(Gtk.Box):
         self.solos = []
         self.solo = None
         self.test_buttons = []
+        self.mic_rows = []
         for lane, name in enumerate(MIC_NAMES):
             strip = desk.strips[lane]
             fader = MicFader(lane)
             fader.set_value(strip["volume"])
             mute = MuteButton(MIC_COLORS[lane], f"mic.{lane + 1}.mute", name + " mic mute")
+            mute.set_tooltip_text(f"Mute the {name} mic. Click to silence or unmute this singer.")
             mute.set_active(strip["mic_muted"])
             solo = SoloButton(MIC_COLORS[lane], f"mic.{lane + 1}.solo", name + " mic solo")
             solo.set_tooltip_text(f"Solo {name} mic. Hold Ctrl or Shift to solo more than one.")
@@ -155,6 +162,7 @@ class MicMix(Gtk.Box):
             )
             panel.get_accessible().set_description(name + " microphone volume")
             self.pack_start(panel, True, True, 0)
+            self.mic_rows.append(panel)
             self.volumes.append(fader)
             self.mutes.append(mute)
             self.solos.append(solo)
@@ -196,7 +204,7 @@ class MicMix(Gtk.Box):
 
     def apply_mix(self, save=False):
         desk = self.desk
-        solos = (desk.backing_solo, *self.solos)
+        solos = (desk.backing_solo, *(self.solos[i] for i in desk.active_mics))
         any_solo = self.solo is None and any(button.get_active() for button in solos)
 
         backing_muted = desk.backing_mute.get_active()
@@ -219,11 +227,11 @@ class MicMix(Gtk.Box):
             muted = mute.get_active()
             soloed = solo.get_active()
             level = fader.get_value()
-            others = self.solo not in (None, i) or (any_solo and not soloed)
+            others = i not in desk.active_mics or self.solo not in (None, i) or (any_solo and not soloed)
             fader.show_muted(muted or others or desk.overdub.left_out(i))
             desk.strips[i].update(volume=level, mic_muted=muted, mic_solo=soloed)
             desk.audio.call("mic_volume", i, 0 if others else level / 100)
-            desk.audio.call("mic_mute", i, muted)
+            desk.audio.call("mic_mute", i, muted or i not in desk.active_mics)
 
         if save:
             desk.save()

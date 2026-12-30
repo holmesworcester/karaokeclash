@@ -2,6 +2,7 @@
 
 import ctypes as C
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
@@ -15,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from audio import FP, PARAMS, SP, VOICES
 from desk import Desk, TAL_VOCODER
 from desk_audio import DeskAudio
+from device_chain import _active_voice_spec
+from panes import assign
 
 
 class MicEffects(unittest.TestCase):
@@ -27,6 +30,13 @@ class MicEffects(unittest.TestCase):
         )
         audio.call("launch_at", -1, 0)
         audio.call("transport", 0, 1)
+
+    @staticmethod
+    def _hold_levels(desk):
+        """Keep the automatic levels at 0 dB, so the compressors get exactly what is sung."""
+        for lane in range(4):
+            desk.audio.call("mic_gain", lane, 0)
+            desk.audio.call("mic_follow", lane, False)
 
     def test_mics_stay_silent_when_stopped_paused_or_ended(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -131,7 +141,7 @@ class MicEffects(unittest.TestCase):
         self.assertEqual([(s["gate_db"], s["limiter_db"]) for s in saved],
                          [(-40, -20), (-80, 0), (-80, 0), (-80, 0)])
 
-    def test_four_faders_and_shared_compression_in_the_rendered_mix(self):
+    def test_four_faders_keep_their_ratios_through_the_compressors(self):
         with tempfile.TemporaryDirectory() as tmp, patch("desk.STATE", Path(tmp) / "session"), \
                 patch("desk.catalog", return_value={}), patch.object(DeskAudio, "resources"):
             desk = Desk()
@@ -139,10 +149,11 @@ class MicEffects(unittest.TestCase):
                 mix = desk.mic_mix
                 self.assertEqual([w.get_name() for w in mix.volumes],
                                  [f"mic.{n}.volume" for n in range(1, 5)])
-                mix.compression["enabled"].set_active(False)
-                mix.dynamics["gate_db"].set_value(-80)
-                mix.dynamics["limiter_db"].set_value(0)
+                mix.studio.set_active(True)  # Exact levels in, exact levels out.
                 for lane in range(4):
+                    desk.compressor_controls[lane]["enabled"].set_active(False)
+                    desk.dynamics_controls[lane]["gate_db"].set_value(-80)
+                    desk.dynamics_controls[lane]["limiter_db"].set_value(0)
                     desk.vocal_modes[lane].set_active_id("off")  # Measure the written FFT bins.
                     desk.audio.call("live", lane, 1)
                 self._start_playback(desk.audio)
@@ -169,10 +180,11 @@ class MicEffects(unittest.TestCase):
                 self.assertGreater(abs(fading[30] - (expected - .25*signals[1])[30]), .003)
                 np.testing.assert_allclose(fading[1000:], (expected - .25*signals[1])[1000:], atol=1.e-7)
                 mix.volumes[1].set_value(25)
-                desk.compressor_controls[2]["threshold"].set_value(-32)
-                self.assertEqual(mix.compression["threshold"].value_text(0), "Mixed")
-                mix.compression["enabled"].set_active(True)
-                mix.compression["threshold"].set_value(-36)
+                self._hold_levels(desk)
+                for comp in desk.compressor_controls:
+                    comp["enabled"].set_active(True)
+                    comp["makeup"].set_value(0)
+                    comp["threshold"].set_value(-36)
                 self.assertTrue(all(s["compressor"] and s["values"][8] == -36 for s in desk.strips))
                 self.assertTrue(all(s["volume"] == g*100 for s, g in zip(desk.strips, gains)))
                 # All four compressors use the same curve; the post-effect
@@ -246,10 +258,9 @@ class MicEffects(unittest.TestCase):
         mix.mutes[1].clicked()
         self.assertEqual(heard(), [True]*4)
 
-    def test_version_backing_knob_changes_three_rendered_mics_and_recalls_mixed_room(self):
+    def test_a_versions_backing_mic_setting_changes_three_rendered_mics_and_recalls_the_room(self):
         from desk_midi import decode
         from performance_controls import validate_controls
-        from version_rack import DEFAULT_ROWS
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("desk.STATE", Path(tmp) / "session"))
         self.enterContext(patch("desk.catalog", return_value={}))
@@ -257,23 +268,18 @@ class MicEffects(unittest.TestCase):
         desk = Desk()
         self.addCleanup(desk.window.destroy)
         mix, rack = desk.mic_mix, desk.version_rack
+        mix.studio.set_active(True)  # Exact levels in, exact levels out.
         threshold = "mic.backing.compressor.threshold"
-        lead = "mic.4.compressor.threshold"
-        defaults = [key for _, keys in DEFAULT_ROWS for key in keys]
-        self.assertEqual(list(rack.visible_dials), defaults)
-        for key, dial in rack.visible_dials.items():
-            self.assertEqual(dial.get_name(), key)
-            target = desk.midi_map.maps.controls[key]
-            self.assertIs(target.face.get_adjustment(), dial.get_adjustment())
-            self.assertTrue(hasattr(dial, 'midi_gesture'))
-            self.assertIs(target.w.get_adjustment(), dial.get_adjustment())
+        knobs = [comp["threshold"] for comp in desk.compressor_controls]
         for lane in range(4):
             desk.vocal_modes[lane].set_active_id("off")
             desk.audio.call("live", lane, 1)
         self._start_playback(desk.audio)
-        mix.compression["enabled"].set_active(True)
-        mix.compression["makeup"].set_value(0)
-        mix.compression["threshold"].set_value(-8)
+        self._hold_levels(desk)
+        for comp in desk.compressor_controls:
+            comp["enabled"].set_active(True)
+            comp["makeup"].set_value(0)
+            comp["threshold"].set_value(-8)
         pitches = np.array([134, 326, 562, 874])
         frames = 48000
         waves = (.05 * np.sin(2*np.pi*pitches[:, None]*np.arange(frames)/frames)).astype("f4")
@@ -289,13 +295,11 @@ class MicEffects(unittest.TestCase):
         baseline = amplitudes()
         # The first backing mic already has the authored value. The other
         # two must still follow it, without disturbing the fourth mic.
-        desk.compressor_controls[0]["threshold"].set_value(-36)
-        self.assertEqual(rack.visible_dials[threshold].value_text(-36), "Mixed")
+        knobs[0].set_value(-36)
         assignment = dict(source=["*", 1, "cc", 21], mode="absolute", min=0., max=1.)
         rows = [dict(id=threshold, value=-36, mapping=assignment), dict(id="dj.filter", value=0)]
         validate_controls(rows)
         rack.select("backing-compression", rows)
-        self.assertEqual(list(rack.visible_dials), [threshold, "dj.filter"])
         self.assertEqual([s["values"][8] for s in desk.strips], [-36, -36, -36, -8])
         amplitudes()
         wet = amplitudes() / baseline
@@ -306,11 +310,11 @@ class MicEffects(unittest.TestCase):
         maps.advance(2)
         self.assertEqual([s["values"][8] for s in desk.strips], [-8]*4)
         rack.select("original:other")
-        self.assertEqual(list(rack.visible_dials), defaults)
         self.assertEqual([s["values"][8] for s in desk.strips], [-36, -8, -8, -8])
-        rack.visible_dials[threshold].set_value(-36)
+        for knob in knobs[1:3]:
+            knob.set_value(-36)
         self.assertEqual([s["values"][8] for s in desk.strips], [-36, -36, -36, -8])
-        rack.visible_dials[lead].set_value(-24)
+        knobs[3].set_value(-24)
         self.assertEqual([s["values"][8] for s in desk.strips], [-36, -36, -36, -24])
         rack.select()
         self.assertEqual([s["values"][8] for s in desk.strips], [-36, -8, -8, -8])
@@ -323,14 +327,13 @@ class MicEffects(unittest.TestCase):
         # on mic 3 retains its independent room threshold.
         rack.select("duet", rows, backing_mics=(1, 2))
         self.assertEqual([s["values"][8] for s in desk.strips], [-36, -36, -8, -8])
-        self.assertFalse(rack.visible_dials[threshold].mixed)
         # In a trio version only mic 1 is a backing singer. The same
         # authored control and its CC must leave both extra leads alone.
         rack.select("trio", rows, backing_mics=(1,))
-        maps.event(decode("Live controller", 0xb0, 21, 127), 3)
+        maps.event(decode("Live controller", 0xb0, 21, 64), 3)
         maps.advance(4)
-        rack.visible_dials[threshold].set_value(-22)
-        self.assertEqual([s["values"][8] for s in desk.strips], [-22, -8, -8, -8])
+        self.assertAlmostEqual(desk.strips[0]["values"][8], -36 + 28*64/127, delta=.5)
+        self.assertEqual([s["values"][8] for s in desk.strips[1:]], [-8, -8, -8])
 
     def test_carrier_assignment_and_character_rehearsal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -350,26 +353,26 @@ class MicEffects(unittest.TestCase):
                 desk = Desk()
                 try:
                     desk.open_audio = lambda: True
-                    desk.cells[0][0].assign("A")
+                    def voice(lane):
+                        return _active_voice_spec(desk, lane)[1]
+
+                    assign(desk, 0, "A")
                     self.assertEqual(desk.strips[0]["voice"], TAL_VOCODER)
-                    desk.strips[0]["anchor"] = "autotune"
-                    desk.configure()
-                    self.assertIn("D minor", desk.cells[0][1].get_accessible().get_name())
+                    assign(desk, 0, "autotune", "anchor")
+                    self.assertEqual(desk.tuning_key(0), "D minor")
                     # A carrier on a later strip must still be configured.
                     desk.set_song_assignment(2, "anchor", "mic:1")
-                    desk.cells[1][1].assign("A")
-                    self.assertEqual(desk.cells[1][2].get_label(), "TAL Vocoder")
-                    self.assertEqual(desk.cells[2][2].get_label(), "TAL Vocoder")
+                    assign(desk, 1, "A", "anchor")
+                    self.assertEqual([voice(1), voice(2)], ["TAL Vocoder"] * 2)
                     desk.voice(1, 1)
                     desk.voice(2, 1)
-                    self.assertEqual(desk.cells[1][2].get_label(), "Vocoder Clear")
-                    self.assertEqual(desk.cells[2][2].get_label(), "Vocoder Clear")
-                    self.assertEqual(desk.cells[2][2].get_tooltip_text(), "Vocoder notes from A")
+                    self.assertEqual([voice(1), voice(2)], ["Classic Vocoder"] * 2)
+                    self.assertEqual(desk.carrier_names[1:3], ["A", "A"])
                     # With a natural Hear assignment, explicitly choosing the
                     # vocoder on Red uses Red's own displayed song score.
                     desk.set_song_assignment(0, "anchor", "natural")
                     desk.voice(0, 1)
-                    self.assertEqual(desk.cells[0][2].get_tooltip_text(), "Vocoder notes from A")
+                    self.assertEqual(desk.carrier_names[0], "A")
                     desk.voice(0, 0)
                     desk.install()
                     desk.test.refresh()
@@ -387,7 +390,7 @@ class MicEffects(unittest.TestCase):
                         desk.audio.call("render", None, left.ctypes.data_as(FP), right.ctypes.data_as(FP), len(left))
                         return abs(np.fft.rfft(left * np.hanning(len(left))))
 
-                    desk.mix_controls[1].set_active_id("mute")
+                    desk.backing_mute.set_active(True)
                     wet = spectrum()
                     self.assertGreater(wet[440], 15)
                     desk.voice(1, 0)
@@ -399,7 +402,7 @@ class MicEffects(unittest.TestCase):
                     # Its selected character must not silently apply a MIDI carrier.
                     with patch("desk.character_worker", side_effect=OSError("GPU in use")):
                         desk.voice(1, 3)
-                        desk.cells[1][1].assign("A")
+                        assign(desk, 1, "A", "anchor")
                         self.assertEqual(desk.worker_status[1], "GPU in use")
                         mix = spectrum()
                         self.assertGreater(mix[300], 300)
@@ -440,8 +443,6 @@ class MicEffects(unittest.TestCase):
                     self.assertGreater(left.std(), .01)
 
     def test_blue_monday_bass_rests_do_not_cut_syllables(self):
-        from test_singing import spoken_word
-
         audio = DeskAudio()
         self.addCleanup(audio.close)
         # Select original note lengths to hear the dry syllable in the bass rest.
@@ -457,7 +458,11 @@ class MicEffects(unittest.TestCase):
         audio.call("config", 0, 1, b"Blue Monday", 0, 0, values)
         audio.call("live", 0, 1)
         audio.call("transport", 0, 1)
-        word = spoken_word("sister").astype("f4")
+        # FFmpeg's own Flite voice needs no download.
+        word = np.frombuffer(subprocess.check_output([
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "flite=text=sister:voice=slt",
+            "-ar", "48000", "-f", "s16le", "-"]), "<i2").astype("f4")
+        word = word[np.flatnonzero(abs(word) > 110)[0] - 120:]
         speech = .15 * np.resize(word, 24000) / max(abs(word))
         inputs = (FP * 4)()
         inputs[0] = speech.ctypes.data_as(FP)

@@ -84,6 +84,9 @@ class StageShow:
             self.session["stage_callouts"] = "auto"
         if self.session.get("stage_pointer") not in POINTER:
             self.session["stage_pointer"] = "auto"
+        for key in ("stage_off", "stage_on"):
+            names = self.session.get(key)
+            self.session[key] = sorted({name for name in names if isinstance(name, str)}) if isinstance(names, list) else []
         self.written = {}     # What the song's .oke asks of the whole screen.
         self.playing = None   # The recording it asked for.
         self.deck, self.dealt = [], {}  # Surprise us: the themes still to come, and what each song has got.
@@ -103,6 +106,7 @@ class StageShow:
         self.preview_frame, self.rects = 0, [None] * 4
         self.missed = 0
         self.listeners = []
+        self.seen = None
         self.unseen = []      # Themes that Random has still to show.
 
     # Choosing what the room sees.
@@ -118,6 +122,8 @@ class StageShow:
 
     @property
     def panes(self):
+        if getattr(self.desk, "two_player", False):
+            return "2"
         return self.follows and self.written.get("panes") or self.session["stage_panes"]
 
     @property
@@ -129,6 +135,31 @@ class StageShow:
     def pointer(self):
         """Whether a hand follows the words: auto, on or off."""
         return self.follows and self.written.get("pointer") or self.session["stage_pointer"]
+
+    @property
+    def switch(self):
+        """The switch that only the theme on the screen has, from its theme.json, or None."""
+        now = self.scene()
+        return next((theme.get("switch") for theme in self.themes if theme["name"] == now), None)
+
+    @property
+    def extra(self):
+        """Each theme remembers its own exceptions to its switch default."""
+        if self.follows and "theme_extra" in self.written:
+            return self.written["theme_extra"] == "on"
+        if (self.switch or {}).get("opt_in"):
+            return self.scene() in self.session["stage_on"]
+        return self.scene() not in self.session["stage_off"]
+
+    def set_extra(self, on):
+        self.written.pop("theme_extra", None)
+        now = self.scene()
+        opt_in = (self.switch or {}).get("opt_in", False)
+        key = "stage_on" if opt_in else "stage_off"
+        others = set(self.session[key]) - {now}
+        self.session[key] = sorted(others | {now} if on == opt_in else others)
+        self.desk.save()
+        self.changed()
 
     def write_choice(self, key, value):
         """From an .oke. It lasts until the next one, the next song or a hand on the control."""
@@ -177,6 +208,7 @@ class StageShow:
 
     def choose(self, name):
         written = self.written.pop("theme", None)
+        self.written.pop("theme_extra", None)
         if name == self.theme and not written:
             return
         self.session["stage_theme"] = name
@@ -412,7 +444,10 @@ class StageShow:
         self.send_changed("song", dict(
             t="song", id=str(song.get("id", "")), title=title, artist=str(song.get("artist") or ""), names=list(MIC_NAMES),
             colors=COLORS))
-        self.send_changed("theme", dict(t="theme", name=self.scene(), callouts=self.callouts, pointer=self.pointer))
+        self.send_changed("theme", dict(t="theme", name=self.scene(), callouts=self.callouts, pointer=self.pointer, extra=self.extra))
+        if self.scene() != self.seen:   # Also when a song has brought its own theme.
+            self.seen = self.scene()
+            self.changed()
         # Without a sound card there is no audio clock, only the desk's own position.
         self.send_changed("desk", dict(t="desk", bar=None if playing else round(now, 4), playing=playing, ready=desk.ready))
         busy = [i for i, worker in enumerate(desk.workers) if worker]
@@ -477,7 +512,8 @@ class StageShow:
         singing = [i for i in self.cast() if self.desk.strips[i]["fx.window"] > 0]
         spare = [i for i in range(4) if self.desk.strips[i]["fx.window"] > 0]
         lines = {i: self.pages[i].lines for i in singing}
-        shown = self.windows.choose(self.panes, singing, spare, lines, now)
+        shown = (list(self.desk.active_mics) if getattr(self.desk, "two_player", False)
+                 else self.windows.choose(self.panes, singing, spare, lines, now))
         self.send_changed("panes", dict(t="panes", show=shown))
         self.desk.stage.show_panes(shown)
 

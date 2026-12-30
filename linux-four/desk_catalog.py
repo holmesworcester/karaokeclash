@@ -229,9 +229,14 @@ class DeskCatalog:
 def model_part(path, asset, start, duration):
     if hashlib.sha256(path.read_bytes()).hexdigest()[:24] != asset:
         raise ValueError(f"MIDI checksum mismatch for {asset}")
+    tracks = read_parts(path)
+    return dict(track_part(tracks, asset, start, duration), tracks=tracks)
+
+
+def track_part(tracks, asset, start, duration):
     offset = round(start * 1000)
     notes, lead, pan = [], [], {}
-    for track in read_parts(path):
+    for track in tracks:
         if track["channel"] == 9:
             continue
         spans = [[round(a*1000)+offset, min(round(duration*1000), round(b*1000)+offset), k]

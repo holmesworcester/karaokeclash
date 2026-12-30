@@ -1,4 +1,4 @@
-"""Corroborate an edition's forced alignment with independent words on the same clock."""
+"""Pick the published sheet that is sung on this recording, and put its words on the recording's clock."""
 from difflib import SequenceMatcher
 import hashlib
 import json
@@ -11,16 +11,22 @@ import time
 
 from extraction import check_rows
 from import_queue import read, save
-from labeled_lyrics import artist_key, local_sheet, passages, title_key
+from labeled_lyrics import artist_key, title_key
 from lyric_sections import section_sheet
 
 from transcript_audit import compare, tokens
+from voice_fit import sung_here
 
 # Audio inference uses several CPU threads. Other workers can fetch and check sheets concurrently.
 _MODEL_SLOTS = BoundedSemaphore(3)
+WORDS = 5          # recognized words in a passage that the sheet's silence may not take away
+SHEETS = 8         # versions the timing model compares, about a second each
+ENGLISH = frozenset("""the you i and to a me my it in of that on is be your for don't i'm we with this all when so can
+                    know but what just like""".split())
 
 
-def corroboration(rows, observations, *, minimum=.55):
+def quarters(rows, observations):
+    """How many independently recognized words agree with each quarter of the timed sheet."""
     expected = sorted((a,b,t,"lead") for line,spans in rows for w,(a,b) in zip(line,spans) for t in tokens(w))
     if not expected:
         raise ValueError("The reference contains no timed words")
@@ -29,11 +35,13 @@ def corroboration(rows, observations, *, minimum=.55):
     for i in range(4):
         a,b = start+(end-start)*i/4, start+(end-start)*(i+1)/4
         heard = [w for w in observations if a <= w[0] < b]
-        matched = compare(expected, heard)["matched"]
-        windows.append(dict(heard=len(heard), matched=matched))
-    if any(w["heard"] < 6 or w["matched"]/w["heard"] < minimum for w in windows):
-        raise ValueError(f"Independent vocal words do not corroborate all four quarters: {windows}")
+        windows.append(dict(heard=len(heard), matched=compare(expected, heard)["matched"]))
     return dict(startMs=start, endMs=end, windows=windows)
+
+
+def corroborated(windows):
+    return (all(w["heard"] >= 6 and w["matched"]/w["heard"] >= .55 for w in windows)
+            and sum(w["matched"] for w in windows) >= .65*sum(w["heard"] for w in windows))
 
 
 def apply_clock(original, aligned, start, end):
@@ -47,6 +55,27 @@ def apply_clock(original, aligned, start, end):
                 result.append([[w for w,_ in kept],[span for _,span in kept]])
         return result
     return outside(True) + aligned + outside(False)
+
+
+def readable(rows):
+    """Tells words the sheet's own alphabet could spell from noise recognition wrote in another script."""
+    letters = {c for words,_ in rows for w in words for c in w.casefold() if c.isalpha()}
+    def check(word):
+        own = {c for c in word.casefold() if c.isalpha()}
+        return not own or bool(own & letters)
+    return check
+
+
+def fill_passages(aligned, original, passages):
+    """Put the recording's own words into the passages a sheet skips. A word belongs where its middle is."""
+    can_read = readable(aligned)
+    filled = list(aligned)
+    for lo,hi in passages:
+        for words,spans in original:
+            kept = [(w,[max(a,lo),min(b,hi)]) for w,(a,b) in zip(words,spans) if lo <= (a+b)/2 < hi and can_read(w)]
+            if kept:
+                filled.append([[w for w,_ in kept],[span for _,span in kept]])
+    return sorted(filled,key=lambda row: row[1][0][0])
 
 
 def line_prior(text, seconds):
@@ -71,90 +100,84 @@ def line_prior(text, seconds):
     return rows
 
 
-def select_clock(candidates, artist, title, seconds, observed, reference=()):
-    ranked = []
-    base = re.sub(r"\s*[\[(][^()\[\]]+[\])]\s*$", "", title).strip() or title
-    acceptable_titles = {title_key(title),title_key(base)}
-    seen = set()
+def base_title(title):
+    return re.sub(r"\s*[\[(][^()\[\]]+[\])]\s*$", "", title).strip() or title
+
+
+def fitting_sheets(candidates, artist, title, seconds, observed):
+    """The different sheets for this artist, title and length. The voice chooses among them later.
+
+    Popular songs have dozens of versions. Those closest to the recognized words go first, which only decides
+    what the timing model gets to compare: recognition mishears singing and cannot rule a sheet out."""
+    heard = [w for _,_,w in observed]
+    acceptable = {title_key(title),title_key(base_title(title))}
+    versions = {}
     for sheet in candidates:
         if (not isinstance(sheet,dict) or not sheet.get("id") or not sheet.get("syncedLyrics")
                 or not isinstance(sheet.get("duration"),(float,int)) or abs(sheet["duration"]-seconds)>3
                 or artist_key(sheet.get("artistName",""))!=artist_key(artist)
-                or title_key(sheet.get("trackName","")) not in acceptable_titles):
+                or title_key(sheet.get("trackName","")) not in acceptable):
             continue
-        if sheet["syncedLyrics"] in seen:
-            continue
-        seen.add(sheet["syncedLyrics"])
+        # Some sheets were uploaded with every apostrophe doubled.
+        sheet = dict(sheet,syncedLyrics=sheet["syncedLyrics"].replace("''","'"))
         rows = line_prior(sheet["syncedLyrics"],seconds)
-        try:
-            proof = corroboration(rows, observed, minimum=.30)
-        except ValueError:
-            continue
-        score = sum(q["matched"] for q in proof["windows"])/sum(q["heard"] for q in proof["windows"])
-        if score >= .45:
-            ranked.append((score,abs(seconds-sheet["duration"]),sheet))
-    ranked.sort(key=lambda x:(-x[0],x[1],x[2]["id"]))
-    if not ranked:
-        return None
-    # Several album listings can share a sheet. Count distinct texts, never listings.
-    texts = {}
-    for score, _, sheet in ranked:
-        if ranked[0][0]-score >= .035:
-            break
-        words = tuple(w for ws,_ in line_prior(sheet["syncedLyrics"],seconds) for w in ws)
-        texts.setdefault(words,sheet)
-    if len(texts)==1:
-        return next(iter(texts.values()))
-    if reference:
-        supports = sorted(((SequenceMatcher(None,words,reference,autojunk=False).ratio(),words)
-                           for words in texts), reverse=True)
-        best,words = supports[0]
-        if best >= .65 and (best-supports[1][0])*len(reference) >= 8:
-            return texts[words]
-    return None
+        if rows:
+            # Listings share sheets. The same words two seconds apart are still the same version.
+            version = tuple(w for ws,_ in rows for w in ws), round(rows[0][1][0][0]/2000)
+            versions.setdefault(version,[]).append(sheet)
+    def order(version):
+        (words,_), copies = version
+        return -SequenceMatcher(None,heard,words,autojunk=False).ratio(), -len(copies), copies[0]["id"]
+    # "hey x8" is not written out to be sung. Use such a sheet only when there is no other.
+    written = {v:c for v,c in versions.items() if not any(re.fullmatch(r"x\d+|\d+x",w) for w in v[0])}
+    ranked = sorted((written or versions).items(),key=order)
+    return [sheets[0] for _,sheets in ranked[:SHEETS]]
 
 
-def alignment_language(detected, candidate, english_sheet):
-    """An English catalog entry can resolve a detector confused by a musical intro."""
-    if not english_sheet or detected.startswith("en"):
-        return detected
-    reference = tokens(re.sub(r"\[[^\]]*\]", " ", english_sheet["text"]))
-    chosen = [w for words,_ in line_prior(candidate["syncedLyrics"],candidate["duration"]) for w in words]
-    if len(reference) >= 24 and SequenceMatcher(None,reference,chosen,autojunk=False).ratio() >= .65:
-        return "en"
-    return detected
+def sung_language(detected, sheets):
+    """An English sheet settles it when a musical intro made the detector answer Welsh."""
+    words = tokens(re.sub(r"\[[^\]]*\]", " ", sheets[0]["syncedLyrics"]))
+    return "en" if words and sum(w in ENGLISH for w in words) >= .2*len(words) else detected
 
 
-def align_candidate(job, candidate, guide, seconds, language, observed, recording_sha):
+def align_candidate(job, sheets, guide, seconds, language, observed, recording_sha):
+    """Time the sheet that fits the voice best, and keep it only with proof that it is what is sung."""
     from scripted_song import HERE, KIT, model_command
 
     with tempfile.TemporaryDirectory(dir=job) as work:
         dest = Path(work)
-        lrc = dest/"reference.lrc"
-        lrc.write_text(section_sheet(candidate["syncedLyrics"])[0])
-        model_command([HERE/"song_models.py","align",guide,dest,"--kit",KIT,"--lrc",lrc,"--language",language])
+        files = []
+        for sheet in sheets:
+            files.append(dest/f"sheet-{sheet['id']}.lrc")
+            files[-1].write_text(section_sheet(sheet["syncedLyrics"])[0])
+        model_command([HERE/"song_models.py","align",guide,dest,"--kit",KIT,"--language",language,"--lrc",*files])
         rows = read(dest/"rows.json")
         check_rows(rows,seconds)
-        proof = corroboration(rows,observed)
-        windows = proof["windows"]
-        if sum(q["matched"] for q in windows) < .65*sum(q["heard"] for q in windows):
-            raise ValueError("Insufficient independent word agreement on the recording clock")
-        save(job/"published-clock.json",dict(**proof,rows=rows,source=f"LRCLIB {candidate['id']}",
+        fits = read(dest/"fit.json")
+        fit = fits["sheets"][fits["chosen"]]
+        proof = quarters(rows,observed)
+        heard = corroborated(proof["windows"])
+        # The pass mark was measured on the English model only.
+        if not heard and not (language.startswith("en") and sung_here(fit)):
+            raise ValueError(f"Neither the voice nor the recognized words support this sheet: {fit}, {proof['windows']}")
+        if not heard:
+            # Recognition was wrong about the song, so none of its words stay before or after the sheet's.
+            proof.update(startMs=0,endMs=round(seconds*1000))
+        # A sheet may end early or skip a repeat. Better a misheard word there than none.
+        can_read = readable(rows)
+        kept = [[a,b] for a,b in fit.get("leftOut",()) if a < proof["endMs"] and b > proof["startMs"]
+                and sum(a <= w[0] < b and can_read(w[2]) for w in observed) >= WORDS]
+        chosen = sheets[fits["chosen"]]
+        save(job/"published-clock.json",dict(**proof,rows=rows,kept=kept,source=f"LRCLIB {chosen['id']}",voiceFit=fit,
              recordingSha256=recording_sha,language=language,ctc=read(dest/"ctc.json"),releases=read(dest/"releases.json")))
+        return chosen
 
 
 def recover_clock(job, artist, title, seconds, language, observed, guide, recording_sha, *, search):
     """Run the same resumable edition check on fresh imports and historical recognition jobs."""
 
     result = job/"published-clock-review.json"
-    labeled = job/"labeled-sheet.json"
-    label_source = read(labeled).get("sheet") if labeled.is_file() else None
-    inputs = [2,artist,title,recording_sha,language,observed,label_source]
-    english_sheet = None
-    if not language.startswith("en"):
-        english_sheet = local_sheet(artist,title,[w for _,_,w in observed])
-        if english_sheet:
-            inputs.append(english_sheet["source"])
+    inputs = [4,artist,title,recording_sha,language,observed]
     stamp = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
     accepted = job/"published-clock.json"
     if accepted.is_file() and read(accepted).get("recordingSha256")==recording_sha:
@@ -165,23 +188,19 @@ def recover_clock(job, artist, title, seconds, language, observed, guide, record
     status = "no corroborated synced edition"
     review = dict(stamp=stamp)
     try:
-        reference = ()
-        if label_source:
-            reference = [w for _,ws in passages(label_source["text"]) for w in ws]
         artist_base = re.split(r"\s+(?:feat\.?|ft\.?)\s+",artist,flags=re.I)[0]
-        title_base = re.sub(r"\s*[\[(][^()\[\]]+[\])]\s*$", "", title).strip() or title
-        candidate = None
-        for performer,track in dict.fromkeys(((artist,title),(artist_base,title_base))):
-            candidates = search(performer,track)
-            candidate = select_clock(candidates,artist,title,seconds,observed,reference)
-            if candidate:
+        sheets = []
+        for performer,track in dict.fromkeys(((artist,title),(artist_base,base_title(title)))):
+            sheets = fitting_sheets(search(performer,track),artist,title,seconds,observed)
+            if sheets:
                 break
-        if candidate:
-            review["referenceId"] = candidate["id"]
-            model_language = alignment_language(language,candidate,english_sheet)
-            review.update(recognizedLanguage=language, alignmentLanguage=model_language)
+        if sheets:
+            model_language = sung_language(language,sheets)
+            review.update(sheets=[sheet["id"] for sheet in sheets], recognizedLanguage=language,
+                          alignmentLanguage=model_language)
             with _MODEL_SLOTS:
-                align_candidate(job,candidate,guide,seconds,model_language,observed,recording_sha)
+                chosen = align_candidate(job,sheets,guide,seconds,model_language,observed,recording_sha)
+            review["referenceId"] = chosen["id"]
             status = "aligned"
     except (OSError, TimeoutError) as error:
         status = "lookup or model unavailable"

@@ -9,6 +9,7 @@ from threading import Event
 from gi.repository import GLib, Gtk, Pango
 
 from audio import decode
+from backing_instruments import load_backing_with_stems
 from backing_loops import backing_loops
 from clip_clock import grid_position
 import oke
@@ -29,6 +30,7 @@ class Preview:
     songs: dict | None = None
     pcm: dict | None = None
     bed: object = None
+    stems: list | None = None
     path: Path | None = None
     chant: str | None = None
 
@@ -67,7 +69,8 @@ def recalculate_cues(parsed, version):
     return Preview(oke_sounds.timeline(lead, draft, sheet, blocks))
 
 
-def build(text, title, directory, previous, version, recording, path, stripped, chant, testing, cancel):
+def build(text, title, directory, previous, version, recording, path, stripped, chant, testing, cancel,
+          two_player=False, repeat_fill=False):
     """Worker only. Finish all fallible recording work before touching the desk."""
     parsed = oke.parse(text, directory=directory)
     try:
@@ -76,7 +79,7 @@ def build(text, title, directory, previous, version, recording, path, stripped, 
         prior = None
     if parsed == prior:
         return None
-    cues_only = version and prior and score(parsed) == score(prior)
+    cues_only = not two_player and version and prior and score(parsed) == score(prior)
     if cues_only and (edit := recalculate_cues(parsed, version)):
         return edit
     data = Path(os.environ.get("KARAOKE_DATA", "/mnt/storage/holmes-karaoke"))
@@ -96,10 +99,10 @@ def build(text, title, directory, previous, version, recording, path, stripped, 
     take = oke.render_text(draft, sources, data, desk_render=True)
     if cancel.is_set():
         return None
-    songs = builder.prepare_version(builder.database_path(), take["id"])
+    songs = builder.prepare_version(builder.database_path(), take["id"], two_player=two_player, repeat_fill=repeat_fill)
     first = next(iter(songs.values()))
     target = playback_files(first)[stripped]
-    bed = decode(target, 2) if target != path else None
+    bed, loaded_stems = load_backing_with_stems(first, target, stripped=stripped) if target != path or two_player else (None, None)
     pcm = {}
     for key, song in songs.items():
         if cancel.is_set():
@@ -110,7 +113,7 @@ def build(text, title, directory, previous, version, recording, path, stripped, 
             first["okeRepeats"] = chosen["okeRepeats"]
         if testing[song["builderMic"]-1] and (song.get("continuousGuide") or song.get("recordedPhrases")):
             pcm[key] = rehearsal_vocal(song, cancel)
-    return Preview(first.get("micCues", []), songs, pcm, bed, target, chant)
+    return Preview(first.get("micCues", []), songs, pcm, bed, loaded_stems, target, chant)
 
 
 class LiveEdits:
@@ -186,7 +189,7 @@ class LiveEdits:
             testing = (True,) * 4
         job = self.job = self.pool.submit(
             build, text, title, v.catalog.directory(v._piece), v._loaded_text, v._version, recording,
-            active_path, d.selected_mix[2].startswith("stripped"), chant, testing, cancel)
+            active_path, d.selected_mix[2].startswith("stripped"), chant, testing, cancel, d.two_player, d.repeat_fill)
 
         def ready():
             if d.closed or self.job is not job:
@@ -206,11 +209,12 @@ class LiveEdits:
                                    chant != (d.chant_choice.selected if d.chant_choice.key else None)):
                     self.changed()
                     return False
-                if not plugin_controls.ready(d, edit.events):
+                events = plugin_controls.performance_cues(d, edit.songs or d.builder_songs, edit.events)
+                if not plugin_controls.ready(d, events):
                     self.job = job
                     GLib.timeout_add(30, ready)
                     return False
-                cues = MicCues(d, edit.events)
+                cues = MicCues(d, events)
                 if edit.songs:
                     builder.install_scores(d.audio, edit.songs)
                 self.stage(edit, cues, item, text)
@@ -319,6 +323,20 @@ class Replacement:
     def prepare(self, d, edit):
         if not d.audio.prepare_track(edit.bed, None, self.clock.region):
             raise ValueError("The new backing is unavailable")
+        if edit.bed is not None:
+            if edit.stems:
+                d.audio.stage_backing_stems([(pcm, meta["isDrums"]) for meta, pcm in edit.stems])
+                for s_idx, (meta, _pcm) in enumerate(edit.stems):
+                    if meta.get("obp"):
+                        d.audio.stage_stem_partials(s_idx, meta["obp"])
+                    if meta.get("midi") and not meta.get("isDrums"):
+                        from backing_instruments import load_stem_midi_notes
+                        notes = load_stem_midi_notes(Path(meta["midi"]), meta.get("id", ""), meta.get("label", ""))
+                        if notes:
+                            d.audio.stage_stem_midi(s_idx, notes)
+                d.instruments.set_stems([meta for meta, _ in edit.stems], song_key=self.key)
+            else:
+                d.instruments.set_stems([], song_key=self.key)
         d.audio.call("stage_lane", self.slot - 1)
         d.audio.call("stage_backing_enabled", d.backing_slot is not None)
         d.audio.call("stage_backing_mix", self.mode != "carrier", self.mode in ("carrier", "stripped_midi"))

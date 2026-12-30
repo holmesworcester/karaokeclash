@@ -596,7 +596,7 @@ class AudioRouting(unittest.TestCase):
         d = self.desk
         studio = d.mic_mix.studio
         self.assertTrue(studio.get_mapped())
-        self.assertEqual(studio.get_tooltip_text(), "Emulate studio mics")
+        self.assertTrue(studio.get_tooltip_text().startswith("Emulate studio mics — "))
         self.assertIs(d.midi_map.maps.controls["desk.studio_mics"].w, studio)
         d.test.buttons[1].clicked()
         deadline = time.monotonic() + 3

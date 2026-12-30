@@ -251,7 +251,7 @@ def _read_mono_slice(path, start, duration):
     raw = subprocess.check_output(
         [
             "ffmpeg", "-nostdin", "-v", "error",
-            "-ss", f"{max(0.0, start):.6f}",
+            *(["-ss", f"{start:.6f}"] if start > 0 else []),
             "-t", f"{max(0.01, duration):.6f}",
             "-i", str(path),
             "-ac", "1", "-ar", str(RATE), "-f", "f32le", "-",
@@ -975,6 +975,39 @@ def syllables(source, word, count):
         near = [t for t in heard if abs(t - even) < .4 * share and t > found[-1] + .05]
         found.append(min(near, key=lambda t: abs(t - even)) if near else even)
     return found
+
+
+def each_attack(section, lead, tracks, first, end):
+    """Repeat a single word on the actual score clock, including changes within a bar."""
+    if len(section["words"]) != 1:
+        raise ValueError("place = each attack needs one recorded word")
+    _, start, stop = section["words"][0]
+    origin = lead["bars"][first]
+    lo, hi = max(0., origin), min(lead["seconds"], lead["bars"][end])
+    # Merge slightly staggered chord notes into one singable entrance.
+    notes = [(max(lo, a), b) for track in tracks for a, b, _, v in track["notes"]
+             if v > 0 and a < hi and b > max(a, lo)]
+    attacks = audio.chord_onsets(notes, cluster_s=.085)
+    clips, lines = [], []
+    last = -math.inf
+    for at, following in pairwise([*attacks, hi]):
+        # A small bank of reusable lengths keeps rehearsal decoding cheap. Only
+        # shorten the sample, never move an attack to accommodate the word.
+        room = following - at
+        if room < .03:
+            continue
+        length = min(stop - start, math.floor((room - .012) * 50) / 50)
+        if length < .015:
+            continue
+        if not lines or at - last > .6 or len(clips) - lines[-1] >= 4:
+            lines.append(len(clips))
+        last = at
+        clips.append(dict(start=0., end=length, offset=at-origin, sourceStart=start, sourceEnd=stop,
+                          warpMap=[[0., stop-start], [0., length]], wordOffsets=[[0., length]]))
+    if not clips:
+        raise ValueError("No singable carrier attacks in this passage")
+    return dict(section, id=f"{section['id']}-attacks-{first}", cycleBars=end-first, fitRate=1.,
+                words=section["words"] * len(clips), lineStarts=lines, clips=clips)
 
 
 def place_on_attacks(source, quoted, loop, lead, tracks, spans):

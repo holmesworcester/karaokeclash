@@ -120,6 +120,32 @@ export KARAOKE_DESK_ENGINE="${KARAOKE_DESK_ENGINE:-$(scripts/build-engine.sh "$K
 xvfb-run -a env PYTHONPATH="linux-four:$KARAOKE_RUNTIME/linux-four" /usr/bin/python3 -Wignore::DeprecationWarning -m unittest tests/test_studio_drums.py -v
 """
 
+[tasks.test-backing-instruments]
+description = "Build the native transport engine and verify per-instrument backing stem muting, GTK Backing row UI, and .oke bounce"
+run = """
+set -eu
+export KARAOKE_RUNTIME="${KARAOKE_RUNTIME:-$(cat ~/.config/karaokeclash/runtime)}"
+export KARAOKE_DESK_ENGINE="${KARAOKE_DESK_ENGINE:-$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")}"
+xvfb-run -a env PYTHONPATH="linux-four:$KARAOKE_RUNTIME/linux-four" /usr/bin/python3 -Wignore::DeprecationWarning -m unittest tests/test_backing_instruments.py -v
+"""
+
+[tasks.test-optionb-deck]
+description = "Build the native transport engine and verify Option-B 3-way STN .obp prep, real-time C++ PartialSynth, .oke instrument lines, and GTK 2D XY Transform Pads"
+run = """
+set -eu
+export KARAOKE_RUNTIME="${KARAOKE_RUNTIME:-$(cat ~/.config/karaokeclash/runtime)}"
+export KARAOKE_DESK_ENGINE="${KARAOKE_DESK_ENGINE:-$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")}"
+xvfb-run -a env PYTHONPATH="linux-four:$KARAOKE_RUNTIME/linux-four" /usr/bin/python3 -Wignore::DeprecationWarning -m unittest tests/test_optionb_deck.py -v
+"""
+
+[tasks.test-real-instrument-vocoder]
+description = "Build the native transport engine and verify real-instrument-driven robot vocoder DSP, CPU budget, .oke grammar, and GTK UI"
+run = """
+set -eu
+export KARAOKE_RUNTIME="${KARAOKE_RUNTIME:-$(cat ~/.config/karaokeclash/runtime)}"
+export KARAOKE_DESK_ENGINE="${KARAOKE_DESK_ENGINE:-$(scripts/build-engine.sh "$KARAOKE_RUNTIME/build/linux-four")}"
+xvfb-run -a env PYTHONPATH="linux-four:$KARAOKE_RUNTIME/linux-four" /usr/bin/python3 -Wignore::DeprecationWarning -m unittest tests/test_real_instrument_vocoder.py -v
+"""
 [tasks.test-installed-playlist]
 description = "Exercise the playlist on the provisioned recording library and compare rendered stereo to its backings"
 run = "bash scripts/test-desk.sh --playlist-installed"
@@ -187,7 +213,7 @@ description = "Run the current import lyric checks and acoustic recovery on comp
 run = "scripts/backfill-playlist-lyrics"
 
 [tasks.test-playlist-lyric-recovery]
-description = "Recover the album chorus and verses from the original Tubthumping recognition on the installed library"
+description = "Recover published words for Tubthumping and for a song that recognition took for Welsh, on the installed library"
 run = """
 set -eu
 scripts/install-transcript-model
@@ -214,3 +240,14 @@ run = "/usr/bin/python3 linux-four/prepare_vocal_leads.py"
 [tasks.test-listening]
 description = "Check that the listening tools notice injected faults, ignore harmless changes and find a hidden double"
 run = "PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 tests/test_listening.py"
+
+[tasks.test-soulx]
+description = "Provision SoulX-Singer, then render and reload a timed test mic on CPU"
+run = """
+set -eu
+export KARAOKE_SOULX="${KARAOKE_SOULX:-${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}/private/linux-four/soulx}"
+export KARAOKE_TTS_MODEL_DIR="${KARAOKE_TTS_MODEL_DIR:-${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}/private/linux-four/kokoro-v1}"
+scripts/install-soulx
+scripts/install-speech-model "$KARAOKE_TTS_MODEL_DIR"
+bash scripts/test-song-builder-desk --soulx
+"""

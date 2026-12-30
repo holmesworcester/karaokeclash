@@ -119,7 +119,9 @@ def with_arrows(field, unit=""):
     for count, icon, hint in ((1, "pan-up-symbolic", "Raise "), (-1, "pan-down-symbolic", "Lower ")):
         arrow = Gtk.Button(can_focus=False)
         arrow.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU))
-        arrow.get_accessible().set_name(hint + field.get_accessible().get_name())
+        field_name = field.get_accessible().get_name()
+        arrow.get_accessible().set_name(hint + field_name)
+        arrow.set_tooltip_text(f"{hint}{field_name} by 1 (hold Shift for 0.1)")
         repeat(arrow, lambda fine, count=count: field.step(count, fine))
         arrows.pack_start(arrow, True, True, 0)
         field.arrows.append(arrow)

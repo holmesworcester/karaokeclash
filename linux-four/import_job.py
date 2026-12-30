@@ -35,6 +35,7 @@ from scripted_song import PLAN, analyze_song, master_for
 from import_arrangement import install_arrangement, load_arrangement
 from import_patterns import recording_patterns
 from published_lyrics import check_job as check_published_words
+from stem_wavetable import prep_song_kfm
 from transcript_audit import audit as audit_transcript
 from song_key import KEY_FIELDS, KeyDetector, apply_detection, audio_stamp, cached_measurement, migrate_midi_key
 from import_queue import enqueue, job_root, read, save, sync_dir
@@ -634,6 +635,7 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
         for cut in cuts:
             if cut["id"] in pitches:
                 cut["leadPitch"] = pitches[cut["id"]]
+        prep_song_kfm(out, stage=stage)
         record = {k: meta[k] for k in ("title", "artist", "review")}
         if section_loops:
             record["loopScheme"] = "song-sections-v1"

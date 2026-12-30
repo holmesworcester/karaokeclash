@@ -96,11 +96,11 @@ def printed(seen, behind):
 
 @unittest.skipUnless(stage_show.godot(), "scripts/install-godot has not run")
 class Films(Singing):
-    def record(self, name, mic, change=None, seconds=SECONDS):
+    def record(self, name, mic, change=None, seconds=SECONDS, beside=None):
         """Sing into the desk and keep what the stage is told. `change` may alter a message."""
         stem = self.root / name
         desk = self.rehearse_for(stem, change)
-        self.sing(mic, seconds=seconds)
+        self.sing(mic, seconds=seconds, beside=beside)
         desk.stage_show.sink = None
         self.tap.close()
         return stem, desk
@@ -186,6 +186,43 @@ class Films(Singing):
                 return dict(m, calls=[[["Hey!", n + k / 2, n + k / 2 + .2]] for n in range(1, 6) for k in range(2)])
             return m
         return change
+
+    def test_kittens_come_for_meows_and_diamonds_for_their_name(self):
+        if "kittens" not in {item["name"] for item in every_theme()}:
+            self.skipTest("Another shard draws Kitten chorus")
+        self.open(fixture.DRY)
+        sheet = {}
+
+        def cast(meows, gems):
+            """The leader's page, retold: a meow mic beside it, and perhaps the word that brings the stones."""
+            def change(m):
+                if m["t"] != "page":
+                    return m
+                if m["lane"] == LEAD and m["lines"]:
+                    sheet["lines"] = m["lines"]
+                lines = sheet.get("lines", [])
+
+                def said(word):
+                    return [[role, [[word, *w[1:]] for w in words], row, at, until] for role, words, row, at, until in lines]
+                if m["lane"] == LEAD:
+                    return dict(m, lines=said("diamonds") if gems else m["lines"])
+                return dict(m, lines=said("meow") if meows and m["lane"] == (LEAD + 1) % 4 else [])
+            return change
+
+        sung = fixture.sung()
+        films = [self.film(self.record(name, sung, cast(meows, gems))[0], "kittens")
+                 for name, meows, gems in (("quiet", False, False), ("meows", True, False), ("gems", True, True))]
+        at = round(4.5 * stage_film.FPS)
+        quiet, meows, gems = (film[at] for film in films)
+        self.keep("kitten-chorus", quiet, meows, gems)
+        # Kittens stand on the floor only once somebody has meowed.
+        floor = slice(HIGH * 2 // 3, HIGH - 12)
+        self.assertGreater((np.abs(meows[floor].astype("i2") - quiet[floor]).max(axis=2) > 40).mean(), .08)
+
+        def yellow(frame):
+            r, g, b = frame.transpose(2, 0, 1)
+            return (r > 165) & (g > 130) & (b < 90)
+        self.assertGreater(yellow(gems[HIGH // 3:]).mean() - yellow(meows[HIGH // 3:]).mean(), .008)
 
     @by_theme
     def test_every_theme_shows_the_words_and_answers_a_voice(self):
@@ -327,6 +364,49 @@ class Films(Singing):
         before, after = (cells(picture.min(axis=2))[both].ravel() for picture in (without, chanted))
         self.assertGreater(np.corrcoef(before, after)[0, 1], .6, "The shout hides the lyrics")
 
+    def test_the_lyrics_can_be_read_through_the_flowers_shout_and_it_clears_fast(self):
+        """In the laserdisc (cherry blossoms) theme, the hollow blossom-wreath chant leaves lyrics readable underneath
+        and flashes for roughly one beat so it clears out of the singers' way fast."""
+        self.open(fixture.DRY)
+        quiet, four = np.zeros(16*fixture.RATE, "f4"), self.crowded([0, 1, 2, 3])
+        self.record("first-fl", quiet, four)   # Every mic gets the leader's page from here on.
+        calls = [[["KEISHA!", .75, .98]]]  # ~0.92 beats (one beat shout)
+        stems = [self.record(name, quiet, lambda m, c=c: dict(four(m), calls=c) if m["t"] == "crowd" else four(m))[0]
+                 for name, c in (("silent-fl", []), ("loud-fl", calls))]
+        size, films = (1920, 1080), [self.root / f"{stem.name}-laserdisc.avi" for stem in stems]
+        with ThreadPoolExecutor(WORKERS) as pool:
+            list(pool.map(lambda stem, film: stage_film.draw(stem, film, size, "laserdisc", 3, film.with_suffix(".log")), stems, films))
+        notes = readable.notes(films[1].with_suffix(".log"))
+        # Verify snappy ~1-beat on-screen duration (solid frames span <= 1.3 beats total)
+        shown = [fr["bar"] for fr in notes if fr["rate"] > 0 and (fr.get("shout") or {}).get("solid", 0) > 0.05]
+        self.assertTrue(shown, "The shout never appeared")
+        self.assertLessEqual((max(shown) - min(shown)) * 4.0, 1.4, "The shout lingered too long beyond ~1 beat")
+
+        now = next(n for n, fr in enumerate(notes) if fr["rate"] > 0 and (fr.get("shout") or {}).get("solid", 0) >= .99)
+        without, chanted = (np.frombuffer(subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-i", str(film), "-vf", f"select=eq(n\\,{now})", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            capture_output=True, check=True).stdout, "u1").reshape(1080, 1920, 3).astype("i2") for film in films)
+        self.keep("laserdisc-through", without.astype("u1"), chanted.astype("u1"))
+        fr = notes[now]
+        sx, sy, sw, sh = fr["shout"]["box"]
+        shout_mask = np.zeros((1080, 1920), bool)
+        shout_mask[max(0, int(sy)):min(1080, int(sy + sh)), max(0, int(sx)):min(1920, int(sx + sw))] = True
+        lyric_mask = np.zeros((1080, 1920), bool)
+        for line in fr["lines"]:
+            if line["alpha"] < .7:
+                continue
+            for _, lx, ly, lw, _ in line["words"]:
+                lyric_mask[max(0, int(ly)):min(1080, int(ly + line["tall"]) + 1), max(0, int(lx)):min(1920, int(lx + lw) + 1)] = True
+        overlap = shout_mask & lyric_mask
+        self.assertGreater(int(overlap.sum()), 2000, "The 4-pane shout did not overlap top-pane lyrics")
+        w_lum = .299 * without[:, :, 0] + .587 * without[:, :, 1] + .114 * without[:, :, 2]
+        c_lum = .299 * chanted[:, :, 0] + .587 * chanted[:, :, 1] + .114 * chanted[:, :, 2]
+        # Solid baseline dropped correlation to ~0.16; hollow cherry-blossom wreath keeps it well above 0.60 (matching realtmux)!
+        self.assertGreater(float(np.corrcoef(w_lum[overlap], c_lum[overlap])[0, 1]), .60, "The flowers shout hides the lyrics")
+        # Also verify the shout itself is genuinely visible in the middle (> 15% ink)
+        diff = np.abs(chanted - without).max(axis=2)
+        self.assertGreater(float((diff[270:810, 480:1440] > 24).mean()), .15, "The flowers shout is too faint")
+
     @by_theme
     def test_no_effect_touches_the_letters_that_somebody_has_to_read(self):
         """Every effect that bends a window, all at once and at full strength, in every theme and in the commercial."""
@@ -337,7 +417,8 @@ class Films(Singing):
                 def bend(m):
                     return dict(m, base=dict(m["base"], look=look, **dict.fromkeys(BENDING, much))) if m["t"] == "fx" else m
                 stems[look, name], _ = self.record(f"{look}-{name}", quiet, bend)
-        # Over a film the words to come are not white but in the mic's color, so they are told from the picture by a film without them.
+        # Over a film the words to come are in the mic's color, and on the laserdisc one singer's are white. So is much of
+        # the picture, so the words are told from it by a film without them.
         stems["film", "still"], stems["film", "bent"] = stems["theme", "still"], stems["theme", "bent"]
         stems["film", "bare"], _ = self.record("film-bare", quiet, lambda m: dict(m, lines=[]) if m["t"] == "page" else m)
         color = tuple(int(stage_show.COLORS[LEAD][k:k+2], 16) for k in (0, 2, 4))
@@ -356,7 +437,9 @@ class Films(Singing):
                     for start, left, top, wide, _ in line["words"]:
                         box = np.s_[max(0, int(top)):int(top+line["tall"])+1, max(0, int(left)):int(left+wide)+1]
                         ink, there = still[at][box].min(axis=2) > 200, bent[at][box].min(axis=2) > 150  # White: not sung yet.
-                        if bare:
+                        if theme == "laserdisc":
+                            ink &= printed(still[at][box], bare[0][at][box])
+                        elif bare:
                             near = [hue_apart(movie[at][box].reshape(-1, 3).astype(float), color).reshape(ink.shape) for movie in (still, bent)]
                             ink, there = printed(still[at][box], bare[0][at][box]) & (near[0] < 24), (near[1] < 40) & (bent[at][box].max(axis=2) > 100)
                         if start > notes[at]["bar"] + .1 and ink.sum() > 8:
@@ -681,6 +764,40 @@ class Films(Singing):
                     self.assertGreater(color_in[0], .42, "A word to come has too little of the mic's color")
                     self.assertGreater(color_in[0] - color_in[1], .2, "A sung word looks like one that is still to come")
 
+    def test_the_laserdisc_has_the_discs_own_letters_and_a_switch_for_the_petals(self):
+        """One mic: the letters are white with a black edge until the light reaches them, and in the mic's color from then on."""
+        self.open(fixture.DRY)
+        sung, _ = self.record("disc", fixture.sung())
+        calm, _ = self.record("disc-calm", fixture.sung(), lambda m: dict(m, extra=False) if m["t"] == "theme" else m)
+        bare, _ = self.record("disc-bare", fixture.sung(), lambda m: dict(m, lines=[]) if m["t"] == "page" else dict(m, extra=False) if m["t"] == "theme" else m)
+        with ThreadPoolExecutor(WORKERS) as pool:
+            with_petals, film, empty = pool.map(lambda stem: self.film(stem, "laserdisc"), (sung, calm, bare))
+        self.keep("laserdisc-letters", film[round(3.5 * stage_film.FPS)], with_petals[round(3.5 * stage_film.FPS)])
+        notes = readable.notes(self.root / f"{calm.name}-laserdisc.log")
+        to_come, wiped, edges = [], [], []
+        for at in range(round(2.4 * stage_film.FPS), round(4.6 * stage_film.FPS), 4):
+            for line in notes[at]["lines"]:
+                for start, left, top, wide, row in line["words"]:
+                    box = np.s_[int(top + .2 * line["tall"]):int(top + .8 * line["tall"]) + 1, int(left):int(left + wide) + 1]
+                    seen = film[at][box]
+                    letters = printed(seen, empty[at][box])
+                    light = line["light"][row]
+                    if light > left + wide + 1 and letters.any():
+                        wiped.append(seen[letters])
+                    elif light < left - 1 and letters.any():
+                        to_come.append(seen[letters])
+                        edges.append(seen.max(axis=-1).min() < 40)
+        before, after = (np.concatenate(found).astype(float) for found in (to_come, wiped))
+        self.assertGreater(min(len(before), len(after)), 200)
+        inside = lambda ink: ink[ink.max(axis=1) > 190]  # noqa: E731
+        color = tuple(int(stage_show.COLORS[LEAD][k:k+2], 16) for k in (0, 2, 4))
+        self.assertLess(float(np.median(np.ptp(inside(before), axis=1))), 25, "A word to come is not white")
+        self.assertGreater(float((hue_apart(inside(after), color) < 14).mean()), .75, "A sung word is not in the mic's color")
+        self.assertGreater(float(np.mean(edges)), .9, "There is no black edge")
+        # The petals fly from the words. With the switch off there are none, and nothing else has changed.
+        self.assertGreater(changed(with_petals, film, *BURST), .004, "No petals")
+        self.assertLess(changed(with_petals, film, 0, 1), .001, "The switch changes more than the petals")
+
     def test_the_commercial_the_crowd_and_every_effect_change_the_picture(self):
         self.open(fixture.DRY)
         plain, _ = self.record("plain", fixture.sung())
@@ -777,6 +894,12 @@ class Live(Singing):
 
 
 class Scripts(unittest.TestCase):
+    @unittest.skipUnless(stage_show.godot(), "scripts/install-godot has not run")
+    def test_kitten_motion_and_diamond_collisions(self):
+        done = subprocess.run([str(stage_show.godot()), "--headless", "--path", str(stage_show.PROJECT), "-s", "tests/kittens.gd"],
+                              capture_output=True, text=True, timeout=15)
+        self.assertIn("Kitten motion passed", done.stdout, done.stdout + done.stderr)
+
     @unittest.skipUnless(stage_show.godot(), "scripts/install-godot has not run")
     def test_every_script_and_shader_compiles(self):
         done = subprocess.run([str(stage_show.godot()), "--headless", "--path", str(stage_show.PROJECT), "-s", "tests/compile.gd"],

@@ -1,5 +1,5 @@
 extends "res://themes/mammoths/plate.gd"
-## Fig. 1. The printing press. The mammoth hauls the bar, the bar turns the screw, the screw comes down: one impression
+## The printing press. The mammoth hauls the bar, the bar turns the screw, the screw comes down: one impression
 ## for every word. After a line the bed rolls out, and the sheet with that line on it goes up to dry.
 
 const MID := -40.0             ## The screw.
@@ -21,7 +21,6 @@ var _printed := -1             ## The line that was hung up last.
 var _evening := false          ## Nobody sings for a while.
 
 func set_up() -> void:
-	captions = ["Fig. 1.  The press. One word, one pull, one impression.", "Fig. 1b.  The type is set in mirror writing. The mammoth reads it without difficulty.", "Fig. 1c.  Sheets are hung up to dry. So, in the evening, is the apron."]
 	beast.flip = -1.0
 	beast.dressed = ["apron"]
 	beast.wears = ["paperhat"]
@@ -31,7 +30,6 @@ func set_up() -> void:
 	for side in [-1, 1]:                        # They ink the type between two blows.
 		hire(MID + 65 * side, MID + 65 * side, "ink", "ink", RAIL - 3)
 		crew[-1].face = -side
-	label = -200.0
 	dial = Vector2(272, 0)
 	steps = [0.72, 0.70, 0.68, 0.66]
 	sky = [0.92]

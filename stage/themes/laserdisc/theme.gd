@@ -1,26 +1,33 @@
 extends "res://core/cinema.gd"
 ## The picture behind every song in every karaoke box: cherry blossoms, from a real laserdisc of 1991.
-## A voice puts the soft-focus filter on the lens, and each word that lands shakes petals loose. The words
-## are the subtitles of the disc, and went through the same yellow plug as the picture.
+## A voice puts the soft-focus filter on the lens, and each word that lands shakes petals loose, unless the
+## desk has switched the petals off.
+##
+## The words are the machine's own, as on the discs that were made in Asia: narrow gothic capitals, white with
+## a hard black edge, laid flat on the picture. The mic's color wipes across them, and nothing jumps or glows.
 
 const DiscLines := preload("res://themes/laserdisc/lines.gd")
 const PETALS := 170
+const WHITE := Color(0.96, 0.96, 0.94)
+const SECOND := Color(0.66, 0.90, 1.0)   ## The words of another voice on the same mic.
 
 var air: Control
 var glow := [0.0, 0.0, 0.0, 0.0]
 var petals: Array[Dictionary] = []
 var dice := RandomNumberGenerator.new()
 var _owed := 0.0
+var _alone := 1.0
 
 func _init() -> void:
-	text = DiscLines.new(face("PaytoneOne"))
-	text.dot = blossom
-	big_face = "PaytoneOne"
-	rows = 540
-	edge = 0.22
+	var gothic := face("Kosugi")
+	gothic.set_embolden(0, 0.45)
+	text = DiscLines.new(gothic)
+	big_face = "Kosugi"
+	caps = true
+	rows = 480
+	edge = 0.38
 	pop = 0.0
-	place = Rect2(0.06, 0.50, 0.88, 0.44)
-	print_ = {smear = 1.0, shadow = 0.35, wrap = 0.30}
+	print_ = {smear = 1.0, shadow = 0.0, wrap = 0.0}
 
 const CAMERA := """
 uniform vec2 px; uniform vec2 shape; uniform int panes; uniform vec4 pane[4]; uniform vec2 state[4]; uniform vec2 words_at;
@@ -76,6 +83,11 @@ void fragment() {
 }""")
 	air = sheet(4, _petals)
 
+## Two lines at the foot of the picture. A quarter of a screen needs more of itself.
+func arranged() -> void:
+	place = Rect2(0.09, 0.60, 0.82, 0.34) if rects.size() < 2 else Rect2(0.06, 0.48, 0.88, 0.46)
+	super()
+
 func ease_off(to: int) -> void:
 	super(to)
 	back.set_shader_parameter("cheap", 1.0 if to >= 1 else 0.0)
@@ -98,7 +110,8 @@ func tick(delta: float) -> void:
 		boxes.append(Vector4(0, 0, 1, 1))
 		states.append(Vector2.ZERO)
 	shoot([["panes", rects.size()], ["pane", boxes], ["state", states]])
-	_owed += delta * minf(air_, 1.5) * 9.0
+	_alone = move_toward(_alone, 1.0 if rects.size() < 2 else 0.0, delta * 4)
+	_owed = _owed + delta * minf(air_, 1.5) * 9.0 if stage.extra else 0.0
 	while _owed > 1.0:
 		_owed -= 1.0
 		_shed(Vector2(dice.randf_range(-0.05, 1.0) * stage.size.x, -0.03 * stage.size.y), Vector2(40, 60))
@@ -106,6 +119,8 @@ func tick(delta: float) -> void:
 	air.queue_redraw()
 
 func landed(lane: Lane, mark: Dictionary) -> void:
+	if not stage.extra:
+		return
 	var from := word_spot(lane.index, mark.id)
 	for k in 5 + 3 * int(mark.get("grade", 0)):
 		_shed(from + Vector2(dice.randf_range(-90, 90), dice.randf_range(-40, 10)) * stage.size.y / 1080, Vector2(dice.randf_range(-120, 260), dice.randf_range(-330, -120)))
@@ -144,13 +159,13 @@ func _petals(canvas: Control) -> void:
 
 func most_of(i: int) -> float:
 	var rect: Rect2 = rects[i]
-	return minf(rect.size.y * 0.16, rect.size.x * 0.064) * (0.90 if rects.size() == 1 else 1.0)
+	return minf(rect.size.y * 0.15, rect.size.x * 0.075) * (0.76 if rects.size() == 1 else 1.0)
 
-static func blossom(canvas: CanvasItem, at_: Vector2, r: float, color: Color, since: float, alpha: float, _clock: float) -> void:
-	var bloom := 1.0 if since < 0 else 1.0 + 0.5 * exp(-since * 8.0)
-	for pass_ in 2:
-		for k in 5:
-			var way := Vector2.from_angle(k * TAU / 5 - PI / 2)
-			canvas.draw_set_transform_matrix(Transform2D(0, Vector2.ONE * bloom, 0, at_))
-			canvas.draw_circle(way * r * 0.56, r * (0.52 if pass_ else 0.80), Color(color.lerp(Color.WHITE, 0.75 if since < 0 else 0.0), alpha) if pass_ else Color(0.04, 0.02, 0.06, alpha))
-	canvas.draw_circle(Vector2.ZERO, r * 0.24, Color(1, 1, 1, alpha) if since >= 0 else Color(color, alpha))
+## One singer gets white words and a light in the mic's color, so the yellow mic looks just like a disc. Where
+## several share the screen, their words are in their mics' colors, as in every film.
+func worn(line: Dictionary, lane) -> Dictionary:
+	var look := super(line, lane)
+	var other: bool = line.role > 0 and lane.singers.size() > 1
+	look.base = (look.base as Color).lerp(SECOND if other else WHITE, _alone)
+	look.lit = (look.lit as Color).lerp(lane.color, _alone)
+	return look.merged({rim = Color.BLACK, flash = 0.0, comet = false, steady = true}, true)

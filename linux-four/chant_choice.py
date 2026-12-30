@@ -266,21 +266,19 @@ class ChantChoice:
             if (bars is None and speed is None) or "entry" not in raw:
                 return raw
             entry = raw["entry"]
-            guide = chant_library.resolve_guide(entry, self.desk)
-            return chant_library.project_chant(
-                entry, base_song, requested_bars=bars, speed_mult=speed,
-                spans=base_song.get("chantSpans"), guide_path=guide, desk=self.desk,
-            )
-        if mode == "library":
+        elif mode == "library":
             entry = chant_library.entry_by_id(chant_id)
             if entry is None:
                 raise ValueError(f"Unknown chant: {chant_id}")
-            guide = chant_library.resolve_guide(entry, self.desk)
-            return chant_library.project_chant(
-                entry, base_song, requested_bars=bars, speed_mult=speed, part_id=part,
-                spans=base_song.get("chantSpans"), guide_path=guide, desk=self.desk,
-            )
-        raise ValueError(f"Unsupported chant mode: {mode}")
+        else:
+            raise ValueError(f"Unsupported chant mode: {mode}")
+        from two_player import chant_take
+        guide = chant_library.resolve_guide(entry, self.desk)
+        take = chant_library.project_chant(
+            entry, base_song, requested_bars=bars, speed_mult=speed, part_id=part,
+            spans=base_song.get("chantSpans"), guide_path=guide, desk=self.desk,
+        )
+        return chant_take(base_song, take)
 
     # --- Lifecycle hooks called by Desk / LiveEdits / SectionControls ---
 

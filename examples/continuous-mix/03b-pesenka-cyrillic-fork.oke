@@ -1,6 +1,9 @@
 status = review
 tags = continuous-mix, act-1, fork, 90s, cyrillic
 
+duo prefer C bars 21..44
+duo prefer C bars 75..85
+
 // Act I · Track 3B (Alternate Fork): Pesenka — Руки Вверх! (Cyrillic Original of Around the World)
 // 125 BPM · C major · Exact tempo & key match to ATC's Around the World.
 // Visually verified on GPU 3D/2D Godot stage (classic + fighter): Cyrillic renders cleanly.

@@ -1,0 +1,7 @@
+// Be a Man with Pon de Floor's drums: kick only under the verses, full beat on the choruses,
+// snare rolls into new sections.
+
+A leads playlist-be-a-man-pon-de-floor.full
+  tempo = original
+  volume = -4dB
+  limiter = -3dB

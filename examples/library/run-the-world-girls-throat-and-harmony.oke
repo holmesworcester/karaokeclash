@@ -1,0 +1,28 @@
+// Blue sings everything, with auto-harmonies on Beyoncé's backup answers ("Girls!", "(Touch this)",
+// "(Crazy)", "(Made me)", etc.) and a tight short-throat pop lift on "Girls!".
+// Red can join on the backup answers through Antares Auto-Tune Force MIDI in 3-part harmony.
+// Red needs AutoTune Advanced.
+
+sound Tuned
+  voice = autoharmony
+  retune = 12ms
+  harmony_level = -4dB
+  harmony_width = 65%
+  volume = -3dB
+  limiter = -3dB
+  compressor.ratio = 3:1
+
+sound Choir
+  voice = plugin
+  plugin = "Auto-Tune · Force MIDI × 3"
+  throat = -3st
+  compressor.ratio = 3:1
+
+A leads playlist-beyonc-run-the-world-girls--140a2845ddf29d.every
+  tempo = original
+  sound = Tuned
+  on every "girls"
+    throat = -3st
+
+B sings playlist-beyonc-run-the-world-girls--140a2845ddf29d.backup
+  sound = Choir

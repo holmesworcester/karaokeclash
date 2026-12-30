@@ -1,7 +1,7 @@
 """Playback queue and transport stepping for the Compose playlist."""
 from uuid import uuid4
 
-from gi.repository import Gtk
+from gi.repository import GLib, Gtk
 
 
 class PerformancePlaylist:
@@ -12,6 +12,7 @@ class PerformancePlaylist:
         self.state = desk.session.setdefault("playlist", {"entries": [], "current": None})
         self.ended = False
         self.queued_advance = None  # (target_id, trigger_bar) for quantized barline advance
+        self.compiling = {}
         self.controls = {}
         self.on_change = None
 
@@ -65,11 +66,60 @@ class PerformancePlaylist:
             self.prestage_next()
         self._notify()
 
+    def insert_mix(self, entries, position, *, play):
+        """Keep the existing queue. A graph may be queued more than once."""
+        pos = len(self.entries) if position is None else position
+        self.entries[pos:pos] = [dict(item, id=uuid4().hex) for item in entries]
+        if play:
+            self.state["autoAdvance"] = True
+            self.activate(self.entries[pos]["id"], True)
+        else:
+            self.desk.save()
+            self.prestage_next()
+            self._notify()
+
+    def prepare_node(self, item):
+        """An uncached node must play its arrangement, including on automatic advance."""
+        import oke
+        d = self.desk
+        ident, text, piece = item["id"], item["pieceText"], item["piece"]
+        if ident in self.compiling:
+            return
+        directory = d.compose_view.catalog.directory(piece)
+        job = self.compiling[ident] = d.pool.submit(oke.save_text, text, item["label"],
+                                                  desk_render=True, directory=directory)
+
+        def ready():
+            self.compiling.pop(ident, None)
+            if d.closed or item is not self.item_by_id(ident) or text != item.get("pieceText"):
+                return False
+            current = item is self.current and d.preparing_version == d.builder_request
+            try:
+                draft = job.result()
+            except Exception as error:
+                if current:
+                    d.preparing_version = None
+                d.info = f"Check {item['label']} · {error}"
+                return False
+            item.update(version=draft["id"], song=d.compose_view.catalog.by_id.get(draft["song"], draft["song"]))
+            d.compose_view.cache_take(piece, text, draft["id"])
+            d.save()
+            if current:
+                d.load_built_version(draft["id"], playlist=True, play=d.version_autoplay)
+            elif item is self.next_item:
+                d.prestage_version(draft["id"])
+            self._notify()
+            return False
+
+        job.add_done_callback(lambda _: GLib.idle_add(ready))
+
     def prestage_next(self):
         """Warm the next queued built version in the background so transitions never stall."""
         nxt = self.next_item
         if nxt and nxt.get("version") and hasattr(self.desk, "prestage_version"):
             self.desk.prestage_version(nxt["version"])
+        elif nxt and nxt.get("graphMeta") and nxt.get("pieceText"):
+            self.prepare_node(nxt)
 
     def advance_quantized(self):
         """Arm a downbeat-aligned advance to the next playlist entry (or jump immediately if paused)."""

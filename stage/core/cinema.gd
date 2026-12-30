@@ -114,10 +114,12 @@ func paint_words(canvas: Control, i: int, alpha: float) -> void:
 	var lane = stage.lanes[i]
 	var by: float = canvas.get_viewport_rect().size.y / stage.size.y
 	var box := _box(i)
-	var look := func(line: Dictionary) -> Dictionary:
-		var ink := inks(lane, line.role)
-		return {base = ink[0], lit = ink[1], rim = Color(0.02, 0.02, 0.05), edge = edge, pop = pop, lift = pop / 2, lean = lean}
-	text.read(canvas, lane, stage, Rect2(box.position * by, box.size * by), int(most_of(i) * by), look, alpha, caps)
+	text.read(canvas, lane, stage, Rect2(box.position * by, box.size * by), int(most_of(i) * by), worn.bind(lane), alpha, caps)
+
+## How a line is painted, see Lyrics.paint.
+func worn(line: Dictionary, lane) -> Dictionary:
+	var ink := inks(lane, line.role)
+	return {base = ink[0], lit = ink[1], rim = Color(0.02, 0.02, 0.05), edge = edge, pop = pop, lift = pop / 2, lean = lean}
 
 ## The song's name, over all four, in the same letters.
 func paint_title(canvas: Control, card: float, by: float) -> void:

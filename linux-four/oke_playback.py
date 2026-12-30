@@ -2,7 +2,7 @@
 from bisect import bisect_right
 
 from oke_sounds import DIALS, SWITCHES, TAL, VOICES
-from performance_controls import MIC_EFFECTS, TALK_BOX
+from performance_controls import MIC_EFFECTS, REAL_VOCODER, TALK_BOX
 from plugin_controls import PLUGIN_VOICE, wanted
 import stage_effects
 import word_effects
@@ -12,8 +12,8 @@ DIAL_KEYS = {key for key, *_ in DIALS.values()} - {"lead"} | {"values.4"}
 SWITCH_KEYS = set(SWITCHES.values()) - {"midi_hold"}
 # The inline power buttons and discrete selectors mirror these.
 MIRRORED = SWITCH_KEYS | {"gate_db", "limiter_db", "reverb", "tal.polymode", "tal.oscsync", "tal.osctranspose",
-                          "drums.enabled", "drums.kit"}
-MIRRORED |= {key for key, *_ in (*MIC_EFFECTS, *TALK_BOX)}
+                          "drums.enabled", "drums.kit", "backing.muted"}
+MIRRORED |= {key for key, *_ in (*MIC_EFFECTS, *TALK_BOX, *REAL_VOCODER)} | {"realvoc_stems"}
 
 
 def room_key(key):
@@ -80,7 +80,7 @@ class MicCues:
                     value = VOICES["vocoder"]
             if key == "tal.wet":
                 key = "vocoder.0"
-            if key == "voice" and value == PLUGIN_VOICE and not plugin.dials:
+            if key == "voice" and value == PLUGIN_VOICE and plugin.phase != "live":
                 value = VOICES["dry"]
             if key == "plugin" or key.startswith("plugin."):
                 continue
@@ -115,7 +115,7 @@ class MicCues:
                     continue  # Its number means another control now. The room's values go back together.
                 if target not in self.tracks:
                     self.desk.set_lane_control(lane, key, value)
-                    if key.startswith("drums.") and key in MIRRORED:
+                    if key.startswith(("drums.", "backing.")) and (key in MIRRORED or key.startswith("backing.")):
                         backing_changed = True
                     elif key in MIRRORED:
                         changed.add(lane)
@@ -149,10 +149,12 @@ class MicCues:
             self.position[target] = index
             value = steps[index-1][1] if index else self.initial[target]
             lane, key = target
+            if value is None:  # A two-player handoff releases the previous part's knob.
+                value = self.initial[target]
             if key.startswith("plugin.") and self.desk.plugin_panels[lane].name != self.plugins.get(lane):
                 continue  # The next take's plug-in is already loading.
             self.desk.set_lane_control(lane, key, value)
-            if key.startswith("drums.") and key in MIRRORED:
+            if key.startswith(("drums.", "backing.")) and key in MIRRORED:
                 backing_changed = True
             elif key in MIRRORED:
                 changed.add(lane)

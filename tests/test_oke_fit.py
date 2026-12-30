@@ -313,6 +313,34 @@ class OkeFitAudioWarpTest(unittest.TestCase):
             # Both half-bar clips share one deduplicated warped FLAC stem.
             self.assertEqual(lane["clips"][0]["stem"], lane["clips"][1]["stem"])
 
+    def test_single_word_tracks_the_recorded_stabs_across_irregular_bars(self):
+        text = 'A leads Lead.full\nB loops "meow" in Donor\n  carrier = "keys"\n  place = each attack\n'
+        _, _, (loop,), _ = oke.parse(text)
+        self.assertTrue(loop.each_attack)
+        with self.assertRaisesRegex(ValueError, "without a loop period"):
+            oke.parse(text.replace("in Donor", "in Donor every 2 bars"))
+        lead = dict(bars=[0., 2., 3.71, 5.65, 7.65], seconds=7.65)
+        starts = [2.02, 2.35, 2.46, 3.8, 4.03]
+        keys = dict(notes=[[t, t+.08, 60, 100] for t in [1., *starts, 6.]])
+        chords = dict(notes=[[t+.012, t+.09, 64, 80] for t in starts])
+        source = dict(bars=[0., 2.], leadWords=[dict(text="Meow", start=.2, end=.44)])
+        lane = oke_fit.each_attack(oke.phrase(source, loop), lead, [keys, chords], 1, 3)
+        self.assertEqual(lane["lineStarts"], [0, 3])
+        part = dict(mic=1, sourceSong="donor", section=lane["id"], startBar=1, endBar=3, repeat=False, rate=1)
+        source["sections"] = [lane]
+        with tempfile.TemporaryDirectory() as tmp:
+            guide = Path(tmp) / "guide.wav"
+            _write_mono_wav(guide, .4*np.sin(2*np.pi*330*np.arange(48000)/48000))
+            source["_stems"] = {"guide": str(guide)}
+            prepare_turns(source, Path(tmp))
+            clips = list(audio.recorded_phrases(lead, {"donor": source}, [part], 1))
+            cues = list(audio._project(source, lead, part, lane, [(a, b, w) for w, a, b in lane["words"]]))
+            np.testing.assert_allclose([c[0] for c in cues], starts)
+            np.testing.assert_allclose([c[3] for c in clips], starts)
+            for clip, next_at in zip(clips, starts[1:] + [5.65]):
+                self.assertLess(clip[4], next_at)
+                self.assertGreater(np.max(np.abs(oke_fit._read_mono_slice(*clip[:3]))), .1)
+
     def test_written_words_and_syllables_land_on_the_carriers_attacks(self):
         sr, bar = 48000, 2.4
         guide = np.zeros(12 * sr, dtype=np.float32)
@@ -565,6 +593,30 @@ A leads target.full
                 "single-opt", zone,
             )
             self.assertEqual(draft_opt["okeLevels"]["full"], -16.0)
+
+    def test_we_found_love_meows_follow_the_backing_score(self):
+        from song_builder_playlist import FinishedRecordings
+        example = Path(__file__).resolve().parents[1] / "examples/arp/rihanna-we-found-love-meow.oke"
+        text = example.read_text()
+        backing, _, (loop,), levels = oke.parse(text)
+        self.assertEqual((loop.mic, loop.phrase, loop.each_attack), (1, "meow", True))
+        self.assertEqual(levels["midi"], "backing-only")
+        self.assertNotIn("full", levels)
+        zone = Path("/mnt/storage/holmes-karaoke/tracks/midi-zone")
+        available = FinishedRecordings.for_zone(zone)
+        if not available.disk or not {backing, loop.recording} <= {r["id"] for r in available.library()}:
+            self.skipTest("Requires the local recording and kitten chant")
+        draft, sources = oke.arrange(text, example.stem, zone)
+        lead = sources[backing]
+        score = audio.compile_draft(lead, sources, draft)
+        words = [w for w in score["words"] if w["mic"] == 1]
+        self.assertEqual({w["text"].lower() for w in words}, {"meow"})
+        self.assertGreater(len(words), 600)
+        self.assertLess(words[0]["start"], .5)
+        self.assertGreater(words[-1]["start"], lead["seconds"] - 8)
+        notes = [note for track in audio.carrier_tracks(lead) if track["label"] in loop.carriers
+                 for note in track["notes"] if note[3] > 0]
+        np.testing.assert_allclose([w["start"] for w in words], audio.chord_onsets(notes, cluster_s=.085), atol=.0001)
 
     def test_sequenced_arps_sing_through_their_full_recordings(self):
         """I Feel Love, Blue Monday and Smalltown Boy use full imports, not the older practice cuts."""

@@ -140,7 +140,13 @@ class Dial(Gtk.Scale):
         ctx.line_to(x + (radius - 1.1) * math.cos(a), y + (radius - 1.1) * math.sin(a))
         ctx.stroke()
         layout = self.create_pango_layout(self.value_text(value))
-        font = Pango.FontDescription.from_string("Inter, sans-serif 6.6" if self.mini else "Inter, sans-serif 7.5")
+        try:
+            from desk_layout import current_text_scale
+            scale = current_text_scale()
+        except Exception:
+            scale = 1.0
+        size = (6.6 if self.mini else 7.5) * scale
+        font = Pango.FontDescription.from_string(f"Inter, sans-serif {size:.2f}")
         layout.set_font_description(font)
         text_width, _ = layout.get_pixel_size()
         ctx.move_to((w - text_width) / 2, y + radius - (2.2 if self.mini else 2.5))

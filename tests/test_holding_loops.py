@@ -280,7 +280,7 @@ class HoldingLoopsDesk(unittest.TestCase):
             pane.draw_pane(pane, ctx)
             return np.frombuffer(surf.get_data(), dtype=np.uint8).reshape(270, 480, 4).copy()
 
-        # Frame 0 while holding: accessible name marks Holding, top-right spinner has bright amber pixels.
+        # Frame 0 while holding: accessible name marks Holding, top-right spinner is drawn transparently.
         frame0 = render_pane()
         self.assertIn("Holding", pane.get_accessible().get_name())
         self.assertNotIn("Vocals in", pane.get_accessible().get_name())
@@ -288,23 +288,32 @@ class HoldingLoopsDesk(unittest.TestCase):
         d.audio.call("transport", 0, 1)
         self.step_play(0.125)
         frame1 = render_pane()
-        # Top-right header crop where spinner sits: pixels must change as the circle spins.
+        # Top-right header crop where spinner sits: pixels must change as the loop chases.
         crop0 = frame0[:45, 420:480]
         crop1 = frame1[:45, 420:480]
         self.assertGreater(int(np.abs(crop1.astype(int) - crop0.astype(int)).sum()), 500)
 
-        # Release hold -> hold_state clears, amber spinner disappears from top-right corner!
+        # Release hold -> hold_state clears, spinner disappears from top-right corner!
         d.sections.loop_off_button.clicked()
         self.assertFalse(d.hold_state()["active"])
         frame2 = render_pane()
         self.assertNotIn("Holding", pane.get_accessible().get_name())
         # In Cairo ARGB32 on little-endian x86, channel order is B, G, R, A.
-        # Amber spinner (#F4B46D) has high R (>200) and mid-high G (>140), low B (<140).
-        def amber_pixels(frame):
-            crop = frame[:45, 420:480]
-            return int(((crop[:, :, 2] > 200) & (crop[:, :, 1] > 140) & (crop[:, :, 0] < 140)).sum())
-        self.assertGreater(amber_pixels(frame0), 30)
-        self.assertEqual(amber_pixels(frame2), 0)
+        # Blue pane (index 3) background is #0D1924 -> BGR (0x24, 0x19, 0x0D).
+        crop2 = frame2[:45, 420:480]
+        bg_bgr = np.array([0x24, 0x19, 0x0D], dtype=np.uint8)
+        self.assertTrue(np.all(crop2[:, :, :3] == bg_bgr))
+        # Drawn spinner pixels must be translucent (no opaque dark badge, no bright amber, no solid white)
+        # so the Blue pane background (B > G > R) comes through.
+        drawn_mask = np.any(crop0[:, :, :3] != bg_bgr, axis=2)
+        self.assertGreater(int(drawn_mask.sum()), 80)
+        drawn = crop0[:, :, :3][drawn_mask]
+        self.assertTrue(np.all(crop0[:, :, :3] >= bg_bgr))
+        self.assertTrue(np.all(drawn[:, 0] > drawn[:, 1]))
+        self.assertTrue(np.all(drawn[:, 1] > drawn[:, 2]))
+        self.assertLess(int(drawn.max()), 180)
+        # Center of the spinner between the two pause bars remains pure pane background.
+        self.assertTrue(np.array_equal(frame0[20, 448, :3], bg_bgr))
 
 
 class HoldingLoopsBounce(fixture.DuetRecording):

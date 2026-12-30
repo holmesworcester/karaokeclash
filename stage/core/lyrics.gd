@@ -198,7 +198,8 @@ static func through(word: Dictionary, bar: float) -> float:
 	return clampf((bar - word.from) / maxf(0.001, word.to - word.from), 0.0, 1.0)
 
 ## Paint a set line with its top centre at `top`. `look` holds: base, lit, rim (colors), edge (em),
-## halo and halo_edge (a wider rim), pop (how far a word jumps), lift (em), lean (skew), gold (color for a hit word), alpha.
+## halo and halo_edge (a wider rim), pop (how far a word jumps), lift (em), lean (skew), gold (color for a hit word), alpha,
+## flash (how white a word starts), comet (a light under the row), steady (nothing is fainter for being further off).
 func paint(canvas: CanvasItem, set_: Dictionary, line: Dictionary, lane, stage, top: Vector2, look: Dictionary) -> void:
 	var px: int = set_.px
 	var rim := int(px * look.get("edge", 0.1))
@@ -256,7 +257,7 @@ func paint(canvas: CanvasItem, set_: Dictionary, line: Dictionary, lane, stage, 
 			lit = lit.lerp(look.gold, 0.35 + 0.2 * mark.grade + (0.25 if mark.tuned else 0.0))
 		var since: float = (stage.bar - word.from) / stage.tempo
 		if since > 0:
-			lit = lit.lerp(Color.WHITE, 0.8 * exp(-since * 9.0))
+			lit = lit.lerp(Color.WHITE, look.get("flash", 0.8) * exp(-since * 9.0))
 		if since <= 0 or done <= 0 or done >= place.w:
 			font.draw_string(id, pos, place.text, HORIZONTAL_ALIGNMENT_LEFT, -1, px, fade(lit if since > 0 and done > 0 else look.base, alpha))
 			continue
@@ -297,6 +298,7 @@ func _guide(canvas: CanvasItem, set_: Dictionary, line: Dictionary, stage, top: 
 	var rest: Color = look.get("dot", look.base)
 	var lit: Color = look.get("dot_lit", look.lit)
 	var dark: Color = look.get("dot_rim", look.rim)
+	var faint: bool = not look.get("steady", false)
 	for r in set_.tracks.size():
 		var track: Dictionary = set_.tracks[r]
 		var y: float = top.y + (r + 0.5) * px * lead + 0.03 * px
@@ -309,7 +311,7 @@ func _guide(canvas: CanvasItem, set_: Dictionary, line: Dictionary, stage, top: 
 			var a: float = place.x + place.w + 0.14 * px
 			var b: float = place.x + place.w + place.tail - 0.06 * px
 			canvas.draw_line(Vector2(top.x + a - 0.05 * px, y), Vector2(top.x + b + 0.05 * px, y), fade(dark, alpha), 0.26 * px)
-			canvas.draw_line(Vector2(top.x + a, y), Vector2(top.x + b, y), fade(rest, 0.55 * alpha), 0.14 * px)
+			canvas.draw_line(Vector2(top.x + a, y), Vector2(top.x + b, y), fade(rest, alpha * (0.55 if faint else 1.0)), 0.14 * px)
 			if now > a and stage.bar > line.words[n].from:
 				canvas.draw_line(Vector2(top.x + a, y), Vector2(top.x + minf(now, b), y), fade(lit, alpha), 0.14 * px)
 		for dot in track.dots:
@@ -317,7 +319,7 @@ func _guide(canvas: CanvasItem, set_: Dictionary, line: Dictionary, stage, top: 
 			var grow := 1.0 + (0.9 * exp(-since * 9) if since >= 0 else 0.0)
 			var at := Vector2(top.x + dot.x + 0.12 * px, y)
 			canvas.draw_circle(at, 0.185 * px * grow, fade(dark, alpha))
-			canvas.draw_circle(at, 0.125 * px * grow, fade(lit.lerp(Color.WHITE, 0.7 * exp(-maxf(0, since) * 9)) if since >= 0 else rest, alpha * (1.0 if since >= 0 else 0.8)))
+			canvas.draw_circle(at, 0.125 * px * grow, fade(lit.lerp(Color.WHITE, 0.7 * exp(-maxf(0, since) * 9)) if since >= 0 else rest, alpha * (0.8 if since < 0 and faint else 1.0)))
 		if stage.bar > track.time[0] and stage.bar < track.time[-1] and look.get("comet", true):
 			# A comet under the row, so the eye has one thing to follow from the count to the last word.
 			var low: float = y + 0.56 * px
@@ -333,12 +335,15 @@ func _guide(canvas: CanvasItem, set_: Dictionary, line: Dictionary, stage, top: 
 ## Every line this window has up, each in its own row of `box`. `look` is a Callable(line) that
 ## answers with a look for `paint`. A line appears, waits, is sung and leaves without moving.
 func read(canvas: CanvasItem, lane, stage, box: Rect2, most: int, look: Callable, alpha := 1.0, caps := false) -> void:
+	# A full-height column has room for bigger type and a second line. fit() still bounds both.
+	if stage.cast.size() == 2:
+		most = roundi(most * 1.25)
 	var seen := {}
 	for line in lane.shown:
 		var lay := lay_out(line, lane, box, most, caps)
 		var wear: Dictionary = look.call(line)
-		wear.alpha = alpha * wear.get("alpha", 1.0) * presence(line, lane, stage)
-		wear.comet = not stage.pointer.follows(lane, line)   # One thing to follow is enough.
+		wear.alpha = alpha * wear.get("alpha", 1.0) * presence(line, lane, stage, wear.get("steady", false))
+		wear.comet = wear.get("comet", true) and not stage.pointer.follows(lane, line)   # One thing to follow is enough.
 		var top := top_of(line, lane, box, lay, most)
 		paint(canvas, lay, line, lane, stage, top, wear)
 		seen[line.id] = [lay, top, line]
@@ -380,9 +385,11 @@ func top_of(line: Dictionary, lane, box: Rect2, lay: Dictionary, most: int) -> V
 	return Vector2(box.get_center().x, box.get_center().y + (line.row - lane.rows / 2.0 + 0.5) * slot - lay.height / 2)
 
 ## How much of a line to show.
-static func presence(line: Dictionary, lane, stage) -> float:
+static func presence(line: Dictionary, lane, stage, steady := false) -> float:
 	var come := clampf((stage.bar - line.at) / stage.tempo / 0.2, 0, 1) if stage.rate > 0 else 1.0
 	var go := clampf((line.until - stage.bar) / 0.06, 0, 1)
+	if steady:
+		return come * go
 	var near := clampf(1.0 - (line.from - stage.bar - 0.25) * 3, 0, 1)
 	# Bright now, then the next one, then the one after: the order needs no reading.
 	var turn: int = lane.shown.find(line) - (0 if lane.shown[0].id == lane.line.get("id") else 1)

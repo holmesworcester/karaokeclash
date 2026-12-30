@@ -1,0 +1,226 @@
+status = star
+tags = party, mashup, 90s, hip-hop, live-keys
+
+// I Love You Always Forever x Freek-A-Leek — Live keys edition (opening held synth & grand piano muted for live playing).
+//
+// Same C2 ClearVoice + Silky Flute four-singer arrangement as "Full", using booty-nokeys so the backing track leaves room
+// for a live keyboardist at STANDARD CONCERT PITCH A = 440 Hz (retuned -26c from the 1996 studio master — no detuning needed!):
+//   - Opening held synth (Bars 2..17, after the 1-bar count-in on Bar 1):
+//       Korg M1 warm low-passed pad/organ (cutoff ~1.2 kHz, light stereo chorus & hall)
+//       Chords: (C -> C/E -> Fadd9 -> Bbadd9) x3, then Am7 -> Gadd4 -> F (2 bars)
+//   - Grand piano bridge & return (Bars 70..85, over Girl Names #1 & Front/Back):
+//       Bright studio grand piano (or M1 Piano 16' + acoustic grand, wide hall)
+//       Chords: (C -> Em -> F -> Dm7 Em7 F G) x4
+//   - Key of C major / C Mixolydian, 103.76 BPM, A = 440 Hz.
+
+panes = auto
+
+crowd ". SHAMEKA! KEISHA! TARA! SHONDA! SABRINA! CRYSTA! DARONDA! THERESA! FELICIA! TENISHA! SHA'VON! MONICA! MONIQUE! CHRISTINA! YOLANDA!" every 8 bars
+  during = bars 70..77, 90..101
+
+sound ClearPluck
+  voice = vocoder
+  hold_notes = off
+  vocoder.wet = 96%
+  vocoder.harmonics = 16%
+  vocoder.consonants = 34%
+  vocoder.attack = 2ms
+  vocoder.release = 18ms
+  vocoder.formant = 0st
+  vocoder.glide = 0ms
+  compressor.makeup = 8dB
+  highpass = 180Hz
+  filter.high = 5.8kHz
+  reverb = 10%
+
+sound ExtraBootyEcho
+  delay.time = 1/2
+  delay.mix = 52%
+  delay.feedback = 0%
+  delay.tone = 3.0kHz
+  delay.pan = 42%
+
+sound SilkyFlute
+  voice = tal
+  hold_notes = off
+  tal.voices = poly
+  tal.transpose = +1
+  tal.tune = +0.00
+  tal.carrier = 48%
+  tal.mod = 42%
+  tal.saw = 0%
+  tal.pulse = 56%
+  tal.sub = 0%
+  tal.harmonics = 14%
+  tal.chorus = 28%
+  tal.ess = 0%
+  tal.release = 18%
+  tal.output = 44%
+  tal.wet = 100%
+  tal.source = 0%
+  tal.eq[1] = -0.60
+  tal.eq[2] = -0.30
+  tal.eq[3] = +0.05
+  tal.eq[4] = +0.20
+  tal.eq[5] = +0.20
+  tal.eq[6] = +0.10
+  tal.eq[7] = -0.05
+  tal.eq[8] = -0.25
+  tal.eq[9] = -0.50
+  tal.eq[10] = -0.70
+  tal.eq[11] = -0.80
+  compressor.makeup = 8dB
+  highpass = 180Hz
+  filter.high = 4.2kHz
+  delay = on
+  delay.time = 1/8.
+  delay.pingpong = on
+  delay.mix = 16%
+  delay.feedback = 18%
+  delay.lowpass = 3400Hz
+  delay.highpass = 240Hz
+  vocoder.glide = 0ms
+  reverb = 12%
+
+sound DeepGirlNamesA
+  voice = plugin
+  plugin = "Auburn Sounds Graillon 3"
+  plugin.bypass = off
+  plugin.correction = off
+  plugin.fx_enabled = on
+  plugin.global_amount = 100%
+  plugin.dry_mix = 62%
+  plugin.wet_mix = 54%
+  plugin.formant = on
+  plugin.formant_shift = 24%
+  plugin.pitch_shift = 50%
+  plugin.ptm_enabled = on
+  plugin.ptm = 52%
+  plugin.1st_sub_5th_mix = 0%
+  plugin.1st_sub_oct_mix = 80%
+  plugin.2nd_sub_oct_mix = 0%
+  plugin.source = 0%
+  compressor.makeup = 6dB
+  double = 30%
+  filter.high = 7.5kHz
+  reverb = 15%
+  reverb.time = 0.85s
+  volume = -1.5dB
+  fx = big + shake 40%
+
+sound DeepGirlNamesD
+  voice = plugin
+  plugin = "Auburn Sounds Graillon 3"
+  plugin.bypass = off
+  plugin.correction = off
+  plugin.fx_enabled = on
+  plugin.global_amount = 100%
+  plugin.dry_mix = 60%
+  plugin.wet_mix = 50%
+  plugin.formant = on
+  plugin.formant_shift = 30%
+  plugin.pitch_shift = 50%
+  plugin.ptm_enabled = on
+  plugin.ptm = 48%
+  plugin.1st_sub_5th_mix = 0%
+  plugin.1st_sub_oct_mix = 72%
+  plugin.2nd_sub_oct_mix = 0%
+  plugin.source = 0%
+  compressor.makeup = 6dB
+  double = 20%
+  filter.high = 8.0kHz
+  reverb = 15%
+  reverb.time = 0.85s
+  volume = -2.5dB
+  fx = big + shake 40%
+
+A leads ILoveYouAlwaysForeverXFreekALeek.lead-a
+  tempo = original
+  drums = -6.5 dB
+  backing = full -6.5 dB
+  backing.mute = "Fast synth", "Piano", "Held synths"
+  drums.mood = studio
+  compressor.makeup = 6dB
+  highpass = 100Hz
+  volume = -3dB
+  voice = autotune
+  retune = 35ms
+  reverb = 22%
+  reverb.time = 2.6s
+
+  at bar 38
+    double = 25%
+  at bar 46
+    double = off
+
+  at bar 62
+    autotune = off
+    reverb = 10%
+    reverb.time = 0.7s
+    double = off
+    volume = -2dB
+
+  on every "Shameka", "Keisha", "Tara", "Shonda", "Sabrina", "Crysta", "Daronda", "Theresa", "Felicia", "Tenisha", "Sha'von", "Monica", "Monique", "Christina", "Yolanda"
+    sound = DeepGirlNamesA
+
+B sings ILoveYouAlwaysForeverXFreekALeek.booty
+  sound = ClearPluck
+  elide = 100%
+  volume = -1.5dB
+  pan = -42%
+
+  on "booty" #4, "booty" #8, "booty" #12, "booty" #16, "booty" #20, "booty" #24, "booty" #28, "booty" #32, "booty" #36, "booty" #40, "booty" #44, "booty" #48, "booty" #52, "booty" #56, "booty" #60, "booty" #64, "booty" #68, "booty" #72, "booty" #76, "booty" #80, "booty" #84, "booty" #88, "booty" #92, "booty" #96, "booty" #100, "booty" #104, "booty" #108, "booty" #112, "booty" #116, "booty" #120, "booty" #124, "booty" #128, "booty" #132, "booty" #136, "booty" #140, "booty" #144, "booty" #148, "booty" #152, "booty" #156, "booty" #160, "booty" #164, "booty" #168, "booty" #172, "booty" #176, "booty" #180, "booty" #184, "booty" #188, "booty" #192, "booty" #196, "booty" #200, "booty" #204
+    sound = ExtraBootyEcho
+
+  at bar 22
+    volume = -3.5dB
+  at bar 38
+    volume = -2.5dB
+  at bar 46
+    volume = -3.5dB
+  at bar 62
+    volume = -4.5dB
+  at bar 86
+    volume = -4.0dB
+  at bar 90
+    volume = -3.5dB
+
+C sings ILoveYouAlwaysForeverXFreekALeek.booty
+  sound = SilkyFlute
+  elide = 100%
+  volume = -0.5dB
+  pan = 42%
+
+  at bar 22
+    volume = -2.5dB
+  at bar 38
+    volume = -1.5dB
+  at bar 46
+    volume = -2.5dB
+  at bar 62
+    volume = -3.5dB
+  at bar 86
+    volume = -3.0dB
+  at bar 90
+    volume = -2.5dB
+
+D sings ILoveYouAlwaysForeverXFreekALeek.lead-d
+  compressor.makeup = 6dB
+  highpass = 100Hz
+  volume = -4dB
+  pan = 18%
+  voice = autotune
+  retune = 35ms
+  reverb = 22%
+  reverb.time = 2.6s
+  double = 30%
+
+  at bar 68
+    autotune = off
+    reverb = 10%
+    reverb.time = 0.7s
+    double = off
+    volume = -5.0dB
+
+  on every "Shameka", "Keisha", "Tara", "Shonda", "Sabrina", "Crysta", "Daronda", "Theresa", "Felicia", "Tenisha", "Sha'von", "Monica", "Monique", "Christina", "Yolanda"
+    sound = DeepGirlNamesD

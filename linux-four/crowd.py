@@ -27,10 +27,11 @@ RANGES = re.compile(r"during = bars ([1-9]\d*\.\.[1-9]\d*(?:, ?[1-9]\d*\.\.[1-9]
 
 
 def slots(text, beats):
-    """Spread words evenly over a number of beats. Each holds until the next one or a rest."""
+    """Spread words evenly over a number of beats. Cap each shout to ~1 beat so it flashes fast and clears."""
     tokens = text.split()
     size = beats / len(tokens)
-    return [[token, i * size, (i + .9) * size] for i, token in enumerate(tokens) if token != "."]
+    hold = min(.85 * size, .92)
+    return [[token, i * size, i * size + hold] for i, token in enumerate(tokens) if token != "."]
 
 
 def from_library(entry, part=None):

@@ -77,7 +77,7 @@ func _init(stage_: Node, lane_: Lane, where: Rect2, first: int, window: int) -> 
 	size = where.size
 	wide = int(size.x)
 	high = int(size.y)
-	large = high >= 200
+	large = high >= 200 and wide >= 330
 	px = 12 if large else 10
 	story = first
 	posters = Posts.posters(window, first)
@@ -465,6 +465,8 @@ func _foot(c: Control) -> void:
 		Ink.type(c, digits[n], at + 1, (foot - h) / 2 + h - (3 if large else 1), Ink.BOLD, 15 if large else 10, ink.pale)
 
 func _reply(c: Control, n: int, points: int, y: float) -> void:
+	if said.is_empty():
+		return
 	var it: Array = said[n % said.size()]
 	var jump := roundf(3 * exp(-bump * 12))
 	var text: String = it[0]

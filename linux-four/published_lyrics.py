@@ -14,7 +14,7 @@ import time
 
 from catalog_words import find_words, instrumental_credit
 from import_queue import read, save
-from published_clock import apply_clock, recover_clock
+from published_clock import apply_clock, fill_passages, recover_clock
 from labeled_lyrics import correct_words, get, labeled_sheet, local_sheet, locate, passages
 from transcript_audit import tokens
 
@@ -226,16 +226,19 @@ def apply_published_form(job, meta, report, raw, observations, *, recording_sha=
         clock = read(clock_path)
         if clock["recordingSha256"] != (recording_sha or read(job/"source.json")["sha256"]):
             raise ValueError("Published clock belongs to a different recording")
-        corrected = apply_clock(corrected, clock["rows"], clock["startMs"], clock["endMs"])
-        timed = [(a,b,t) for line,spans in clock["rows"] for w,(a,b) in zip(line,spans) for t in tokens(w)]
+        rows = fill_passages(clock["rows"], corrected, clock.get("kept",()))
+        corrected = apply_clock(corrected, rows, clock["startMs"], clock["endMs"])
+        timed = [(a,b,t) for line,spans in rows for w,(a,b) in zip(line,spans) for t in tokens(w)]
         regions = locate(text, timed, source) if text else []
         if not reference:
-            reference = [word for _,_,word in timed]
+            reference = [t for line,_ in clock["rows"] for w in line for t in tokens(w)]
             source = clock["source"]
             transcript = SequenceMatcher(None,independent,reference,autojunk=False)
             matched = sum(block.size for block in transcript.get_matching_blocks())
             ratio = transcript.ratio()
         clock_info = {key: clock[key] for key in ("source","startMs","endMs","windows")}
+        if clock.get("kept"):
+            clock_info["kept"] = clock["kept"]
         clock_info["alignedWords"] = sum(len(line) for line,_ in clock["rows"])
     prev = meta.get("publishedLyrics", {})
     summary = dict(reference=source if reference else "", agreement=round(ratio,4), matchedWords=matched,

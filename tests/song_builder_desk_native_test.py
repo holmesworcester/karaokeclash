@@ -835,6 +835,7 @@ class BuiltDesk(unittest.TestCase):
 
     def test_separate_carrier_vst3_plays_score_into_tal_and_tail_releases(self):
         from desk import TAL_VOCODER
+        from tal_controls import installed_instruments
         root = Path(__file__).resolve().parents[1]
         sdk = subprocess.check_output([root / "scripts/install-tal-vst3", "--headers"], text=True).strip()
         bundle = self.store.path.parent / "Carrier test.vst3"
@@ -842,6 +843,15 @@ class BuiltDesk(unittest.TestCase):
         lib.parent.mkdir(parents=True)
         subprocess.run(["g++", "-std=c++17", "-shared", "-fPIC", "-I" + sdk,
                         root / "tests/carrier_instrument.cpp", "-o", lib], check=True)
+        # The synth menu offers the synth, not an effect or a bundle that will not load.
+        home = self.store.path.parent / "home"
+        (home / ".vst3/Broken.vst3/Contents/x86_64-linux").mkdir(parents=True)
+        (home / ".vst3/Broken.vst3/Contents/x86_64-linux/Broken.so").write_bytes(b"not a library")
+        (home / ".vst3/Carrier test.vst3").symlink_to(bundle)
+        (home / ".vst3/TAL-Vocoder-2.vst3").symlink_to(root / "build/tal-vst3/TAL-Vocoder-2.vst3")
+        with patch.object(Path, "home", return_value=home):
+            listed = installed_instruments(self.desk.audio.lib._name)
+        self.assertEqual([p.stem for p in listed if p.is_relative_to(home)], ["Carrier test"])
         sources = self.store.sources(self.version["id"])
         parts = [dict(p, mode="hold", robotVocal=0., delay=None) for p in self.version["parts"]]
         self.version = self.store.save(dict(self.version, parts=parts, oke="// Synth rehearsal"), sources)

@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Prepare Option B Sines+STN (.kfm) wavetables for song folders or Continuous Mix songs.
+
+Usage:
+  scripts/prep-stem-wavetable "/path/to/song" [--overwrite] [--device cuda|cpu|numpy]
+  scripts/prep-stem-wavetable --continuous-mix [--overwrite] [--gpu-lock]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "linux-four"))
+_FALLBACK_SITE = Path("/mnt/storage/holmes-karaoke/private/voice-transform/env/lib/python3.12/site-packages")
+if _FALLBACK_SITE.is_dir() and str(_FALLBACK_SITE) not in sys.path:
+    sys.path.append(str(_FALLBACK_SITE))
+
+from stem_wavetable import _discover_non_drum_stems, kfm_path_for_stem, prep_song_folder
+
+
+def _is_folder_prepped(folder: Path) -> bool:
+    stems = _discover_non_drum_stems(folder)
+    if stems:
+        return all(kfm_path_for_stem(Path(st["path"])).is_file() for st in stems)
+    backing = any((folder / f"backing{ext}").is_file() for ext in (".wv", ".flac", ".wav"))
+    if backing:
+        return (folder / "melodic.kfm").is_file()
+    return True
+
+
+def _has_audio_stems(d: Path) -> bool:
+    return any(
+        (d / f"{role}{ext}").is_file()
+        for role in ("backing", "drums", "bass", "other")
+        for ext in (".wv", ".flac", ".wav")
+    )
+
+
+def find_continuous_mix_folders(songs_roots: list[Path]) -> list[tuple[str, Path]]:
+    by_id: dict[str, Path] = {}
+    for root in songs_roots:
+        if not root.is_dir():
+            continue
+        for d in sorted(root.iterdir()):
+            if not d.is_dir() or not _has_audio_stems(d):
+                continue
+            sj = d / "song.json"
+            if sj.is_file():
+                try:
+                    meta = json.loads(sj.read_text(encoding="utf-8"))
+                    sid = meta.get("id") or d.name
+                    by_id.setdefault(sid, d)
+                except Exception:
+                    pass
+            by_id.setdefault(d.name, d)
+
+    mix_dir = REPO / "examples" / "continuous-mix"
+    found: list[tuple[str, Path]] = []
+    seen: set[Path] = set()
+    for p in sorted(mix_dir.glob("*.oke")):
+        if p.name == "continuous-mix.graph.oke":
+            continue
+        txt = p.read_text(encoding="utf-8")
+        m = re.search(r"^\s*[A-D](?:\s*\+\s*[A-D])?\s+leads\s+([^\s.\n]+)", txt, re.M)
+        if not m:
+            continue
+        ref = m.group(1)
+        folder = by_id.get(ref)
+        if folder is None:
+            norm = re.sub(r"[^a-z0-9]+", "", ref.lower())
+            for k, v in by_id.items():
+                if norm and norm in re.sub(r"[^a-z0-9]+", "", k.lower()):
+                    folder = v
+                    break
+        if folder is not None and folder not in seen:
+            seen.add(folder)
+            found.append((p.name, folder))
+    return found
+
+
+def find_arranged_folders(songs_roots: list[Path]) -> list[tuple[str, Path]]:
+    """Find all unique song folders referenced by `.oke` arrangements or Song Builder versions."""
+    by_id: dict[str, Path] = {}
+    by_norm: dict[str, Path] = {}
+    for root in songs_roots:
+        if not root.is_dir():
+            continue
+        for d in sorted(root.iterdir()):
+            if not d.is_dir() or not _has_audio_stems(d):
+                continue
+            sj = d / "song.json"
+            if sj.is_file():
+                try:
+                    meta = json.loads(sj.read_text(encoding="utf-8"))
+                    by_id.setdefault(meta.get("id") or d.name, d)
+                except Exception:
+                    pass
+            by_id.setdefault(d.name, d)
+            by_norm.setdefault(re.sub(r"[^a-z0-9]+", "", d.name.lower()), d)
+
+    found: list[tuple[str, Path]] = []
+    seen: set[Path] = set()
+
+    def _add(label: str, folder: Path | None):
+        if folder is not None and folder not in seen:
+            seen.add(folder)
+            found.append((label, folder))
+
+    # Continuous mix first (highest priority), then all other .oke arrangements, then Song Builder versions
+    for label, folder in find_continuous_mix_folders(songs_roots):
+        _add(label, folder)
+
+    for base in (
+        REPO / "examples",
+        Path("/mnt/storage/holmes-karaoke/Karaoke/Arrangements"),
+        Path("/mnt/storage/holmes-karaoke/private/linux-four/pieces"),
+    ):
+        if not base.is_dir():
+            continue
+        for p in sorted(base.rglob("*.oke")):
+            txt = p.read_text(encoding="utf-8", errors="ignore")
+            for ref in re.findall(r"^\s*[A-D](?:\s*\+\s*[A-D])?\s+leads\s+([^\s.\n]+)", txt, re.M):
+                folder = by_id.get(ref)
+                if folder is None:
+                    n = re.sub(r"[^a-z0-9]+", "", ref.lower())
+                    for k, v in by_norm.items():
+                        if n and n in k:
+                            folder = v
+                            break
+                _add(p.name, folder)
+
+    sb_db = Path("/mnt/storage/holmes-karaoke/private/song-builder/versions.sqlite3")
+    if sb_db.is_file():
+        con = sqlite3.connect(f"file:{sb_db}?mode=ro", uri=True)
+        try:
+            for (val,) in con.execute("SELECT DISTINCT song FROM versions WHERE song IS NOT NULL"):
+                _add(f"sb:{val}", by_id.get(str(val)))
+        finally:
+            con.close()
+    return found
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Prepare Option B .kfm Sines+STN files for karaoke stems.")
+    ap.add_argument("folders", nargs="*", help="Song folder path(s) to analyze")
+    ap.add_argument("--continuous-mix", action="store_true", help="Analyze all songs referenced in examples/continuous-mix/")
+    ap.add_argument("--arranged", action="store_true", help="Analyze all songs that have .oke or Song Builder arrangements")
+    ap.add_argument("--overwrite", action="store_true", help="Re-analyze existing .kfm files")
+    ap.add_argument("--device", default=None, help="cuda, cpu, or numpy (default: auto)")
+    ap.add_argument("--gpu-lock", default=None, help="Optional gpu_run.sh wrapper for per-song fair GPU locking")
+    ap.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help="Log per-song failures and keep going through the remaining batch",
+    )
+    args = ap.parse_args()
+
+    targets: list[tuple[str, Path]] = []
+    roots = [
+        Path("/mnt/storage/holmes-karaoke/Karaoke/Songs"),
+        Path("/mnt/storage/holmes-karaoke/private/linux-four/songs"),
+    ]
+    if args.arranged:
+        targets.extend(find_arranged_folders(roots))
+    elif args.continuous_mix:
+        targets.extend(find_continuous_mix_folders(roots))
+    for f in args.folders:
+        p = Path(f).resolve()
+        targets.append((p.name, p))
+
+    if not targets:
+        ap.print_help()
+        return 1
+
+    # If --gpu-lock is given and we have multiple songs, invoke ourselves one song per lock!
+    if args.gpu_lock and len(targets) > 1:
+        failures: list[tuple[str, str]] = []
+        total = len(targets)
+        for idx, (label, folder) in enumerate(targets, 1):
+            if not args.overwrite and _is_folder_prepped(folder):
+                print(f"=== [{idx}/{total}] [{label}] -> {folder.name} (already prepped, skip) ===", flush=True)
+                continue
+            tag = "kfm-" + re.sub(r"[^a-zA-Z0-9_-]+", "", label[:24])
+            cmd = [args.gpu_lock, tag, sys.executable, str(Path(__file__).resolve()), str(folder)]
+            if args.overwrite:
+                cmd.append("--overwrite")
+            if args.device:
+                cmd += ["--device", args.device]
+            print(f"=== [{idx}/{total}] [{label}] -> {folder.name} ===", flush=True)
+            proc = subprocess.run(cmd)
+            if proc.returncode != 0:
+                msg = f"exit code {proc.returncode}"
+                print(f"  ERROR [{label}] {folder.name}: {msg}", file=sys.stderr, flush=True)
+                failures.append((folder.name, msg))
+                if not args.continue_on_error:
+                    return proc.returncode
+        if failures:
+            print(f"Completed with {len(failures)} failure(s):", file=sys.stderr)
+            for name, msg in failures:
+                print(f"  - {name}: {msg}", file=sys.stderr)
+            return 1
+        return 0
+
+    failures = []
+    for label, folder in targets:
+        try:
+            res = prep_song_folder(folder, overwrite=args.overwrite, device=args.device)
+        except Exception as exc:
+            print(f"  ERROR [{label}] {folder.name}: {exc}", file=sys.stderr, flush=True)
+            failures.append((folder.name, str(exc)))
+            if not args.continue_on_error:
+                raise
+            continue
+        summary = ", ".join(
+            f"{r['stem']}={'skip' if r.get('skipped') else str(r.get('tonal_capture_pct')) + '%(' + str(r.get('elapsed_s')) + 's)'}"
+            for r in res
+        )
+        print(f"  {folder.name}: {summary or 'no stems'}", flush=True)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -138,7 +138,8 @@ class Overdub:
 
     def playing(self, lane):
         """Whether this mic plays its recording and not the singer."""
-        return bool(self.want[lane] and self.parts.get(MIC_NAMES[lane]) and lane not in self.armed)
+        return bool(lane in self.desk.active_mics and self.want[lane]
+                    and self.parts.get(MIC_NAMES[lane]) and lane not in self.armed)
 
     def left_out(self, lane):
         """While others record, a mic with nothing to play stays silent, so it doesn't pick them up."""
@@ -148,7 +149,7 @@ class Overdub:
     def recording(self):
         """The mics a new take saves, and those it saves as their part of the song."""
         armed = self.armed
-        return armed or [i for i in range(4) if not self.playing(i)], armed
+        return armed or [i for i in self.desk.active_mics if not self.playing(i)], armed
 
     def arm(self, button, lane):
         if self.updating:
@@ -271,9 +272,13 @@ class Overdub:
             menu = button.menu = Gtk.Popover.new(button)
             menu.get_style_context().add_class("chain-pop")
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, margin=3)
-            for ident, label, everything in (("undo", "Undo last recording", False), ("clear", "Start this mic over", True)):
+            for ident, label, everything, tip in (
+                ("undo", "Undo last recording", False, "Remove the newest take from this mic's part (files stay in Takes)"),
+                ("clear", "Start this mic over", True, "Clear all takes from this mic's part (files stay in Takes)"),
+            ):
                 item = Gtk.Button(label=label)
                 item.set_name(f"mic.{lane + 1}.recording.{ident}")
+                item.set_tooltip_text(tip)
                 item.get_style_context().add_class("chain-menu-item")
                 item.get_child().set_xalign(0)
                 item.connect("clicked", lambda _, all=everything: (menu.popdown(), self.undo(lane, all)))

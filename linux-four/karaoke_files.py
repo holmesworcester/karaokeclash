@@ -189,6 +189,11 @@ def scan(library, details):
             if "\x00" in text:
                 item["text"] = ""
                 raise ValueError("Expected a UTF-8 arrangement")
+            if path.name.endswith(".graph.oke"):
+                from oke_graph import parse_graph
+                graph = parse_graph(text, source_path=path)
+                item.update(graph=graph, title=graph.title)
+                continue
             signature = fingerprint(text, path.parent)
             match = links.get(key)
             if not match:

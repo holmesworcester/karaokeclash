@@ -203,7 +203,7 @@ def _square_perimeter_point(half: float, corner: float, u: float):
 
 
 def draw_hold_spinner(ctx, cx, cy, radius, angle, *, monochrome=False):
-    """Draw an aggressive chasing square-loop border around a bold center pause (||) icon."""
+    """Draw a translucent chasing square-loop border around a center pause (||) icon."""
     if radius < 3:
         return
     ctx.save()
@@ -211,14 +211,10 @@ def draw_hold_spinner(ctx, cx, cy, radius, angle, *, monochrome=False):
 
     half = radius * 1.16
     corner = max(2.2, half * 0.24)
-    stroke = max(2.2, radius * 0.29)
-    head = max(4.2, radius * 0.62)
+    stroke = max(1.8, radius * 0.25)
+    head = max(3.8, radius * 0.56)
     phase = (angle / (2.0 * math.pi)) % 1.0
-    beat_pulse = 0.88 + 0.12 * math.cos(4.0 * angle)
-
-    fg_loop = (0.86, 0.88, 0.87) if monochrome else (1.0, 0.58, 0.08)   # Aggressive hot amber-orange
-    fg_glow = (0.70, 0.72, 0.71) if monochrome else (1.0, 0.38, 0.04)
-    fg_pause = (0.98, 0.99, 0.98) if monochrome else (1.0, 0.97, 0.90)  # Stark high-contrast pause bars
+    alpha = 0.42 if monochrome else 0.46
 
     def trace_rounded_square(h, c):
         ctx.new_path()
@@ -233,77 +229,54 @@ def draw_hold_spinner(ctx, cx, cy, radius, angle, *, monochrome=False):
         ctx.arc(-h + c, -h + c, c, math.pi, math.pi * 1.5)
         ctx.close_path()
 
-    # 1) Solid dark aggressive badge backing + outer hot glow so the square hold state jumps off screen.
-    trace_rounded_square(half + stroke * 0.72, corner + stroke * 0.45)
-    ctx.set_source_rgba(0.05, 0.05, 0.06, 0.94)
-    ctx.fill()
+    # Composite the entire icon as a single translucent layer so the pane background shows through
+    # with no opaque badge, color cast, or overlapping stroke seams.
+    ctx.push_group()
 
+    # 1) Faint full square loop track so the loop silhouette reads cleanly.
     trace_rounded_square(half, corner)
-    ctx.set_source_rgba(fg_glow[0], fg_glow[1], fg_glow[2], 0.30 * beat_pulse)
-    ctx.set_line_width(stroke + 3.2)
-    ctx.stroke()
-
-    # 2) Subtle full square loop track so the loop silhouette reads instantaneously.
-    trace_rounded_square(half, corner)
-    ctx.set_source_rgba(fg_loop[0], fg_loop[1], fg_loop[2], 0.28)
+    ctx.set_source_rgba(1.0, 1.0, 1.0, 0.28)
     ctx.set_line_width(stroke * 0.85)
     ctx.stroke()
 
-    # 3) Two bold, opposing chasing arrow segments racing clockwise around the square perimeter.
+    # 2) Two opposing chasing arrow segments racing clockwise around the square perimeter.
     seg_span = 0.34
     steps = 28
     ctx.set_line_cap(cairo.LINE_CAP_BUTT)
     ctx.set_line_join(cairo.LINE_JOIN_MITER)
+    ctx.set_source_rgba(1.0, 1.0, 1.0, 1.0)
     for base in (phase, (phase + 0.5) % 1.0):
         pts = [_square_perimeter_point(half, corner, base + seg_span * (k / steps)) for k in range(steps + 1)]
-        # Dark halo behind chasing segment
         ctx.new_path()
         ctx.move_to(pts[0][0], pts[0][1])
         for px, py, _, _ in pts[1:]:
             ctx.line_to(px, py)
-        ctx.set_source_rgba(0.04, 0.04, 0.05, 0.90)
-        ctx.set_line_width(stroke + 2.0)
-        ctx.stroke()
-
-        # Hot amber foreground segment
-        ctx.new_path()
-        ctx.move_to(pts[0][0], pts[0][1])
-        for px, py, _, _ in pts[1:]:
-            ctx.line_to(px, py)
-        ctx.set_source_rgb(*fg_loop)
         ctx.set_line_width(stroke)
         ctx.stroke()
 
-        # Large sharp directional arrowhead at tip
         tx_p, ty_p, tx, ty = pts[-1]
         nx, ny = -ty, tx
-        for scale, col in ((1.25, (0.04, 0.04, 0.05, 0.92)), (1.0, (*fg_loop, 1.0))):
-            hl = head * scale
-            hw = head * 0.68 * scale
-            ctx.new_path()
-            ctx.move_to(tx_p + tx * (hl * 0.65), ty_p + ty * (hl * 0.65))
-            ctx.line_to(tx_p - tx * (hl * 0.45) + nx * hw, ty_p - ty * (hl * 0.45) + ny * hw)
-            ctx.line_to(tx_p - tx * (hl * 0.45) - nx * hw, ty_p - ty * (hl * 0.45) - ny * hw)
-            ctx.close_path()
-            ctx.set_source_rgba(*col)
-            ctx.fill()
+        hl = head
+        hw = head * 0.66
+        ctx.new_path()
+        ctx.move_to(tx_p + tx * (hl * 0.65), ty_p + ty * (hl * 0.65))
+        ctx.line_to(tx_p - tx * (hl * 0.45) + nx * hw, ty_p - ty * (hl * 0.45) + ny * hw)
+        ctx.line_to(tx_p - tx * (hl * 0.45) - nx * hw, ty_p - ty * (hl * 0.45) - ny * hw)
+        ctx.close_path()
+        ctx.fill()
 
-    # 4) Bold crisp center PAUSE icon (||) inside the square loop!
-    bar_w = max(2.2, half * 0.28)
-    bar_h = max(6.0, half * 1.02)
-    gap = max(1.8, half * 0.20)
+    # 3) Center pause icon (||) inside the square loop, leaving the interior transparent.
+    bar_w = max(2.0, half * 0.26)
+    bar_h = max(5.5, half * 0.96)
+    gap = max(1.8, half * 0.22)
     for sign in (-1.0, 1.0):
         bx = sign * (gap * 0.5 + bar_w * 0.5) - bar_w * 0.5
         by = -bar_h * 0.5
-        # Dark outline
-        ctx.rectangle(bx - 1.1, by - 1.1, bar_w + 2.2, bar_h + 2.2)
-        ctx.set_source_rgba(0.03, 0.03, 0.04, 0.95)
-        ctx.fill()
-        # Bright pause bar
         ctx.rectangle(bx, by, bar_w, bar_h)
-        ctx.set_source_rgba(fg_pause[0], fg_pause[1], fg_pause[2], beat_pulse)
         ctx.fill()
 
+    ctx.pop_group_to_source()
+    ctx.paint_with_alpha(alpha)
     ctx.restore()
 
 
@@ -321,6 +294,9 @@ class Pane(Gtk.DrawingArea):
         self.connect("draw", self.draw_pane)
 
     def song_for(self, backing, pair, fallback=None):
+        duo = not pair and getattr(self.desk, "two_player", False)
+        if duo and self.index not in self.desk.active_mics:
+            return None
         if not pair and hasattr(self.desk, "chant_choice"):
             override = self.desk.chant_choice.pane_song(self.index)
             if override is not None:
@@ -329,6 +305,9 @@ class Pane(Gtk.DrawingArea):
         song = self.desk.songs.get(key, self.desk.songs.get(fallback))
         if song is None:
             return backing if pair else None
+        if duo and self.index == 0 and not song.get("builderVersion") and key == self.desk.strips[3]["lyrics"]:
+            # A plain recording has only one lead sheet. Red can still choose a chant.
+            return None
         if backing and song.get("id") and backing.get("id") and song["id"] != backing["id"]:
             family = family_key(song)
             if family == family_key(backing):
@@ -867,9 +846,9 @@ class Pane(Gtk.DrawingArea):
         if section:
             draw_section(ctx, caption, width, header, size=shared_size if width <= 220 else None)
         if holding:
-            # Chase smoothly around the square loop at 1 full lap per bar with bold center pause (||).
+            # Chase smoothly around the square loop at 1 full lap per bar with translucent center pause (||).
             bar_phase = ClipClock(backing).bar(elapsed) if length > 0 and math.isfinite(elapsed) else 0.0
-            radius = max(7.0, min(15.0, header * 0.37))
+            radius = max(7.0, min(13.0, header * 0.33))
             draw_hold_spinner(ctx, width - margin - radius * 1.25 - 2, header * 0.5, radius,
                               bar_phase * 2.0 * math.pi, monochrome=monochrome)
         for slot, row in rows:
@@ -1019,8 +998,8 @@ class Audience(Gtk.Window):
             if panel.get_parent():
                 self.grid.remove(panel)
         for n, i in enumerate(shown):
-            alone = len(shown) < 3 or i ^ 1 not in shown
-            left, top = (0, n if len(shown) < 3 else i // 2) if alone else (i % 2, i // 2)
+            alone = len(shown) == 1 or (len(shown) > 2 and i ^ 1 not in shown)
+            left, top = (n, 0) if len(shown) <= 2 else (0 if alone else i % 2, i // 2)
             self.grid.attach(self.panels[i], left, top, 2 if alone else 1, 1)
             self.panels[i].show_all()
 

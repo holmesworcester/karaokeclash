@@ -1,5 +1,5 @@
 extends "res://themes/mammoths/plate.gd"
-## Fig. 2. The phonograph. The record is of stone, the needle is a tusk, and the sound goes through the mammoth and out
+## The phonograph. The record is of stone, the needle is a tusk, and the sound goes through the mammoth and out
 ## of the horn. After a line the record is changed. At rest the mammoth rides round on it, asleep.
 
 const DISC := Vector2(20, -42)
@@ -27,14 +27,12 @@ var _groove := PackedFloat32Array()
 var _next := 0.0
 
 func set_up() -> void:
-	captions = ["Fig. 2.  The phonograph. The needle reads the groove, and the mammoth passes it on.", "Fig. 2b.  Records are cut in stone, for a long life. They take four people and a crane.", "Fig. 2c.  When nothing is played the needle may lie down."]
 	beast.flip = -1.0
 	beast.dressed = ["scarf"]
 	_groove.resize(PAST)
 	hire(-124, -112, "note", "oil")
 	hire(-282, -300, "sweep", "note")
 	hire(246, 240, "note", "note")
-	label = -46.0
 	dial = Vector2(338, 0)
 	steps = [0.66, 0.65, 0.65, 0.64]
 	sky = [0.07, 0.95]

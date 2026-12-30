@@ -1,0 +1,156 @@
+// We Found Love — Kitten chorus
+// Ten bars of nothing but "meow", doubling like a drum build. Then the record starts and everybody meows
+// its riff, six hits a bar, on one note for eight bars so the room can learn it, and tuned after that.
+// First make the song with those bars: scripts/build-meow-intro
+// B, C and D meow from start to finish. A meows up to the tune, then sings the lead. The room meows too.
+theme = kittens
+theme_extra = on
+panes = 1
+callouts = off
+
+sound Vocoded
+  voice = tal
+  hold_notes = off
+  tal.wet = 80%
+  tal.source = 8%
+  tal.release = 18%
+  reverb = 28%
+  compressor.ratio = 4:1
+  compressor.makeup = 12dB
+
+// The riser: a tuned robot that scoops up into every note, in a bigger room.
+sound Scoop
+  voice = talkbox
+  talkbox.scoop = -3st
+  compressor.ratio = 1:1
+  compressor.makeup = 24dB
+  talkbox.dips = 0%
+  reverb = 45%
+
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 1..18
+  sound = Vocoded
+  volume = +1 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 3..18
+  sound = Vocoded
+  volume = +1 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 4..18
+  sound = Vocoded
+  volume = +1 dB
+
+// Tuned: the same rhythm on the riff's notes. Quieter under the first verse, so the diamonds lead.
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 19..42
+  sound = Vocoded
+  volume = +0 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 19..19
+  sound = Vocoded
+  volume = +1 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 20..34
+  sound = Vocoded
+  volume = -6 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 35..42
+  sound = Vocoded
+  volume = -2 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 19..19
+  sound = Vocoded
+  volume = +1 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 20..34
+  sound = Vocoded
+  volume = -6 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 35..42
+  sound = Vocoded
+  volume = -2 dB
+
+// The riser.
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 43..50
+  sound = Scoop
+  volume = +6 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 43..50
+  sound = Scoop
+  volume = +6 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 43..50
+  sound = Scoop
+  volume = +6 dB
+
+// The drop, when the kittens fly.
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 51..74
+  sound = Vocoded
+  volume = +1 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 51..74
+  sound = Vocoded
+  volume = +1 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 51..74
+  sound = Vocoded
+  volume = +1 dB
+
+crowd "Meow . Meow . Meow . Meow ."
+  during = bars 8..10
+
+A leads playlist-wfl-meow-build.full
+  volume = -7 dB
+  midi = backing-only
+  drums = 0 dB
+  guide = -2 dB
+  backing bars 11..120
+  reverb = 35%
+  at bar 19
+    reverb = 15%

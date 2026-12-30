@@ -131,6 +131,26 @@ class ComposeCatalog:
             )
         return rows
 
+    def mix_entries(self, key, variation=None):
+        """Use the graph's normal playlist export, linking nodes to their shared takes."""
+        import oke_graph
+        graph = self.works[key]["graph"]
+        report = oke_graph.audit_graph(graph)
+        path = oke_graph.resolve_path(report, variation=variation or next(iter(graph.variations), None))
+        pieces = {work["path"].resolve(): k for k, work in self.works.items() if work.get("path")}
+        entries = oke_graph.export_playlist(report, path)["entries"]
+        for item in entries:
+            node = report.nodes[item["graphMeta"]["nodeId"]]
+            piece = pieces.get(Path(node.arrangement_path).resolve()) if node.arrangement_path else None
+            if (node.arrangement_path and not piece) or not item["pieceText"]:
+                raise ValueError(f"Missing arrangement for {node.label}")
+            work = self.works.get(piece, {})
+            if work.get("error"):
+                raise ValueError(work["error"])
+            cached = work.get("version") if work.get("text") == item["pieceText"] else None
+            item.update(piece=piece or key, song=work.get("song") or item["song"], version=cached or "")
+        return entries
+
     def _legacy_works(self):
         d = self.desk
         works = {}

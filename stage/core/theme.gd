@@ -38,8 +38,7 @@ func plan(cast: Array[int], size: Vector2) -> Dictionary:
 		1:
 			result[cast[0]] = Rect2(Vector2.ZERO, size)
 		2:
-			for n in 2:
-				result[cast[n]] = Rect2(0, n * size.y / 2, size.x, size.y / 2)
+			return columns(cast, size)
 		_:
 			for i in cast:
 				result[i] = Rect2(Vector2(i % 2, i / 2) * size / 2, size / 2)

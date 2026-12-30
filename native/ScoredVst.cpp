@@ -178,16 +178,21 @@ public:
     void update(const std::bitset<128> &keys, unsigned offset) {
         if (held==keys) return;
         auto change=held^keys;
-        for (int k=0;k<128;++k) if (change[k] && size_t(count)<events.size()) {
-            Event &e=events[count++];
-            e={};
-            e.sampleOffset=offset;
-            if (keys[k]) {
-                e.type=Event::kNoteOnEvent; e.noteOn.pitch=k; e.noteOn.velocity=.8f; e.noteOn.noteId=k;
-            } else {
-                e.type=Event::kNoteOffEvent; e.noteOff.pitch=k; e.noteOff.noteId=k;
+        // Emit note-ons before note-offs so monophonic synths see legato
+        // transitions both upward and downward (preserving TAL Mono Portamento).
+        for (int pass=0; pass<2; ++pass) {
+            const bool wantOn=pass==0;
+            for (int k=0;k<128;++k) if (change[k] && keys[k]==wantOn && size_t(count)<events.size()) {
+                Event &e=events[count++];
+                e={};
+                e.sampleOffset=offset;
+                if (wantOn) {
+                    e.type=Event::kNoteOnEvent; e.noteOn.pitch=k; e.noteOn.velocity=.8f; e.noteOn.noteId=k;
+                } else {
+                    e.type=Event::kNoteOffEvent; e.noteOff.pitch=k; e.noteOff.noteId=k;
+                }
+                held[k]=keys[k];
             }
-            held[k]=keys[k];
         }
     }
     void retrigger() {

@@ -2,12 +2,14 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <ctime>
 #include <fcntl.h>
 #include <new>
 #include <poll.h>
 #include <spawn.h>
 #include <stdexcept>
+#include <string_view>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -15,6 +17,11 @@
 #include <unistd.h>
 
 PluginVoice::PluginVoice(const char *host, const char *path, double rate, bool wait) {
+    constexpr std::string_view prefix = "midi-choir:";
+    if (std::string_view(path).rfind(prefix, 0) == 0) {
+        choirSize = std::atoi(path + prefix.size());
+        follow(PluginLink::block);
+    }
     const int memory = memfd_create("karaoke-plugin", MFD_CLOEXEC);
     if (memory < 0 || ftruncate(memory, sizeof(PluginLink))) throw std::runtime_error("no shared memory");
     void *shared = mmap(nullptr, sizeof(PluginLink), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, memory, 0);
@@ -112,19 +119,27 @@ void PluginVoice::begin(uint64_t frame) {
     dry = false; // Its first sound is as late as its last, so start without the dry voice between them.
     healthy = 0;
     last[0] = last[1] = gap[0] = gap[1] = 0;
+    gateLevel = 1.f;
 }
 
 void PluginVoice::notes(const std::bitset<128> &keys) {
     if (keys == held) return;
     auto count = link->noteCount.load(std::memory_order_relaxed);
+    const auto at = link->written.load(std::memory_order_relaxed);
+    // Release ended notes before pressing new ones so monophonic plug-ins (like Auto-Tune MIDI Perform)
+    // treat downward transitions the same as upward ones.
     for (unsigned k = 0; k < 128; ++k)
-        if (keys[k] != held[k])
-            link->notes[count++ % PluginLink::maxNotes] = {link->written.load(std::memory_order_relaxed), uint8_t(k), keys[k]};
+        if (held[k] && !keys[k]) link->notes[count++ % PluginLink::maxNotes] = {at, uint8_t(k), false};
+    for (unsigned k = 0; k < 128; ++k)
+        if (keys[k] && !held[k]) link->notes[count++ % PluginLink::maxNotes] = {at, uint8_t(k), true};
     held = keys;
     link->noteCount.store(count, std::memory_order_release);
 }
 
-bool PluginVoice::render(const float *mic, float *left, float *right, unsigned n, float source, float bpm) {
+bool PluginVoice::render(const float *mic, float *left, float *right, unsigned n, float source, float bpm,
+                         const float *restGate) {
+    // The dry send belongs to the underlying playlist vocoder, not its Force MIDI override.
+    if (choirSize) source = 0;
     constexpr unsigned ring = PluginLink::ring;
     link->bpm.store(bpm, std::memory_order_relaxed);
     const uint64_t at = link->written.load(std::memory_order_relaxed), end = at + n;
@@ -151,6 +166,14 @@ bool PluginVoice::render(const float *mic, float *left, float *right, unsigned n
     // Return after a run of finished blocks, so that a struggling plug-in doesn't flicker.
     const bool wasDry = dry;
     dry = !done || (dry && healthy < (link->wait ? 1 : 4096));
+    // Smooth the output rest gate (2 ms open, 3 ms cut at 48 kHz) aligned directly to the recording clock.
+    constexpr float attackStep = 1.f / 96.f, releaseStep = 1.f / 144.f;
+    std::array<float, ScoredVst::blockSize> env{};
+    for (unsigned i = 0; i < n; ++i) {
+        const float target = !choirSize && restGate ? restGate[i] : 1.f;
+        gateLevel += std::clamp(target - gateLevel, -releaseStep, attackStep);
+        env[i] = gateLevel;
+    }
     float *out[] = {left, right};
     const uint64_t start = since + delay, late = this->late();
     for (int c : {0, 1}) {
@@ -159,6 +182,7 @@ bool PluginVoice::render(const float *mic, float *left, float *right, unsigned n
             const float voice = from >= since + late ? link->mic[(from - late) % ring] : 0.f;
             float value = dry ? voice : source * voice;
             if (!dry && from >= start) value += link->wet[c][(from - delay) % ring];
+            value *= env[i];
             if (!i && dry != wasDry) gap[c] = last[c] - value; // Join the two without a click.
             gap[c] *= .985f;
             out[c][i] = value + gap[c];

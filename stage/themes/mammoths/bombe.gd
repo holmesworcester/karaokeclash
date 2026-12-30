@@ -1,5 +1,5 @@
 extends "res://themes/mammoths/plate.gd"
-## Fig. 3. The codebreaking machine of 1940. Thirty-six columns of three drums: the top ones run, the middle ones
+## The codebreaking machine of 1940. Thirty-six columns of three drums: the top ones run, the middle ones
 ## step once for each of their turns, and the bottom ones once for each turn of those. All drums of a row go together.
 ## Every word is a plug that goes in. When a line is complete the whole wall stops dead, and somebody has to think.
 
@@ -25,12 +25,10 @@ var _word := ""                ## What the tape says in the end, and
 var _said := 99.0              ## how long it has had for it.
 
 func set_up() -> void:
-	captions = ["Fig. 3.  The codebreaker. 108 drums try 17,576 positions, and the mammoth tries to be patient.", "Fig. 3b.  When everything stops, that is the answer.", "Fig. 3c.  One turn of the middle drum takes 26 of the top one. The lowest is in no hurry.", "Fig. 3d.  The wiring at the back is quite simple, and nobody goes there."]
 	beast.flip = -1.0
 	beast.wears = ["phones"]
 	hire(36, 46, "note", "note")
 	hire(300, 292, "sweep", "oil")
-	label = 60.0
 	dial = Vector2(306, 0)
 	steps = [0.70, 0.70, 0.69, 0.68]
 	sky = [0.92]

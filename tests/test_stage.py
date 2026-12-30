@@ -37,6 +37,12 @@ class Markup(fixture.WordRecording):
     def events(self, text):
         return self.compile(text)[0].get("micCues", [])
 
+    def test_arrangement_can_open_the_diamond_fountain(self):
+        events = self.events("theme = kittens\ntheme_extra = on\n" + fixture.DRY)
+        self.assertEqual([(e["mic"], e["values"]["theme_extra"]) for e in events if "theme_extra" in e["values"]], [(0, "on")])
+        with self.assertRaisesRegex(ValueError, "choose on, off"):
+            self.events("theme_extra = kittens\n" + fixture.DRY)
+
     def test_settings_for_the_whole_song_reach_every_mic_and_a_part_may_differ(self):
         text = ("theme = fighter\npanes = 2\ncallouts = off\npointer = on\nfx = shake 30%\nhits = off\n" + fixture.DRY +
                 "  hits = on\n  at bar 3\n    theme = classic\n    fx = echo + pixel 20%\n    look = homer\n    window = off\n"
@@ -187,6 +193,9 @@ class Screen(unittest.TestCase):
         for key in [row[0] for row in crowd.CALLS]:
             words, beats = crowd.pattern(key)
             self.assertTrue(words and all(0 <= a < b for _, a, b in words) and words[-1][1] < beats, key)
+        # Sparse crowd calls (e.g., one word every 2 beats) stay snappy (~1 beat max) instead of lingering across beats.
+        sparse = crowd.slots(". SHAMEKA! KEISHA! TARA!", 8)
+        self.assertTrue(all(b - a <= 1.0 for _, a, b in sparse))
         entry = dict(id="x", label="X", sourceBpm=120., fillLines=[10., 12., 14.], naturalBars=2, start=9.75, end=13.,
                      words=[["Go", 9.75, 10.], ["to", 10., 10.4], ["the", 11., 11.4], ["window", 12., 13.]])
         words, beats = crowd.from_library(entry)
@@ -452,7 +461,7 @@ class Performance(Singing):
     def test_plain_lyrics_give_empty_windows_away_too(self):
         desk = self.rehearse()
         stage = desk.stage
-        for shown, places in (([3], {3: (0, 0, 2)}), ([1, 3], {1: (0, 0, 2), 3: (0, 1, 2)}),
+        for shown, places in (([3], {3: (0, 0, 2)}), ([1, 3], {1: (0, 0, 1), 3: (1, 0, 1)}),
                               ([0, 1, 3], {0: (0, 0, 1), 1: (1, 0, 1), 3: (0, 1, 2)}),
                               ([0, 1, 2, 3], {0: (0, 0, 1), 1: (1, 0, 1), 2: (0, 1, 1), 3: (1, 1, 1)})):
             stage.show_panes(shown)

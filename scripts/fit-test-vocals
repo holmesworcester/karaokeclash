@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo=$(dirname "$(dirname "$(realpath "$0")")")
+config=${XDG_CONFIG_HOME:-$HOME/.config}/karaokeclash/runtime
+if [[ -z ${KARAOKE_RUNTIME:-} && -f $config ]]; then IFS= read -r KARAOKE_RUNTIME < "$config"; fi
+export PYTHONPATH="$repo/linux-four:${KARAOKE_RUNTIME:?Install the Linux desk runtime}/linux-four"
+export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
+exec /usr/bin/python3 "$repo/linux-four/timed_speech.py" "$@"

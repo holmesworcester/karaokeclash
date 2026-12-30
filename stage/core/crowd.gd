@@ -116,10 +116,10 @@ void fragment() {
 }
 """
 const FINE := 0.5       ## The letters' map, in points of the screen.
-const EARLY := 0.07     ## Seconds that an arrival takes. It is over on the beat.
-const APART := 0.07     ## Seconds between the first letter of a word and the last, where they come in turn.
-const LEAVE := 0.13
-const BRIEF := 0.35     ## Bars that a shout stays at least, if no other one pushes it out.
+const EARLY := 0.05     ## Seconds that an arrival takes. It is over on the beat.
+const APART := 0.06     ## Seconds between the first letter of a word and the last, where they come in turn.
+const LEAVE := 0.08
+const BRIEF := 0.22     ## Bars (~1 beat) that a shout stays at least, if no other one pushes it out.
 const LEAD := 0.92
 
 var stage: Node
@@ -163,7 +163,7 @@ func load_calls(message: Dictionary) -> void:
 		var said := []
 		for w in words:
 			said.append({text = str(w[0]), from = float(w[1]), to = float(w[2])})
-		calls.append({words = said, from = said[0].from, to = maxf(said[-1].to + 0.1, said[0].from + BRIEF)})
+		calls.append({words = said, from = said[0].from, to = maxf(said[-1].to + 0.02, said[0].from + BRIEF)})
 	for n in calls.size() - 1:
 		calls[n].to = minf(calls[n].to, calls[n + 1].from)
 	_learn()

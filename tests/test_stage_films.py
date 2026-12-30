@@ -230,6 +230,45 @@ class Menu(unittest.TestCase):
             self.assertEqual(sorted(first), sorted(everything))
             self.assertEqual([play(n) for n in songs], first, "A song has changed its theme")
 
+    def test_kitten_duet_is_opt_in_and_remembered(self):
+        show = self.show(stage_theme="kittens")
+        self.assertEqual((show.switch["title"], show.extra), ("Diamonds", False))
+        show.write_choice("theme_extra", "on")
+        self.assertTrue(show.extra)
+        self.assertFalse(self.show(**show.session).extra)
+        show.set_follow(False)
+        self.assertFalse(show.extra)
+        show.set_follow(True)
+        show.set_extra(False)
+        self.assertFalse(show.extra)
+        show.set_extra(True)
+        restored = self.show(**json.loads(json.dumps(show.session)))
+        self.assertTrue(restored.extra)
+        restored.set_extra(False)
+        self.assertFalse(self.show(**restored.session).extra)
+
+    def test_a_theme_may_have_a_switch_of_its_own_and_each_remembers_it(self):
+        with tempfile.TemporaryDirectory() as films, patch.dict(os.environ, KARAOKE_FILM_FOLDER=films):
+            for name in stage_footage.themes():
+                for kind in ("mp4", "json"):
+                    (Path(films) / f"{name}.{kind}").touch()
+            show = self.show(stage_theme="laserdisc")
+            self.assertEqual((show.switch["title"], show.extra), ("Petals", True))
+            show.set_extra(False)
+            self.assertFalse(show.extra)
+            saved = json.loads(json.dumps(show.session))
+            with patch.object(show, "start"):
+                show.choose("ducks")
+                self.assertEqual((show.switch, show.extra), (None, True))
+                show.write_choice("theme", "laserdisc")   # A song brings it back, and it is as it was left.
+                self.assertEqual((show.switch["title"], show.extra), ("Petals", False))
+            show = self.show(**saved)
+            self.assertFalse(show.extra)
+            show.set_extra(True)
+            self.assertEqual((show.extra, show.session["stage_off"]), (True, []))
+            for broken in (None, 7, "laserdisc", {"laserdisc": 1}, [["laserdisc"], 3]):
+                self.assertTrue(self.show(stage_theme="laserdisc", stage_off=broken).extra)
+
     def test_a_song_or_a_saved_choice_without_its_film_gets_the_plain_theme(self):
         name = stage_footage.themes()[0]
         with tempfile.TemporaryDirectory() as empty, patch.dict(os.environ, KARAOKE_FILM_FOLDER=empty):

@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Make "We Found Love (Meow Build)": the local recording with a meow build-up in front.
+
+Ten new bars of silence hold only the meows, doubling like a drum build. The record's first four bars
+then play twice, so that the room has eight bars to learn the riff's meow before it is tuned.
+The original recording is read and left alone. Run it again to rebuild in place.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+REPO = Path(__file__).resolve().parents[1]
+runtime = os.environ.get("KARAOKE_RUNTIME") or (Path.home() / ".config/karaokeclash/runtime").read_text().strip()
+sys.path[:0] = [str(REPO / "linux-four"), str(Path(runtime) / "linux-four")]
+
+import mido  # noqa: E402
+import numpy as np  # noqa: E402
+
+SOURCE = "Rihanna & Calvin Harris — We Found Love"
+TARGET = "Rihanna & Calvin Harris — We Found Love (Meow Build)"
+IDENT = "playlist-wfl-meow-build"
+RATE = 48000
+INTRO, REPEAT = 10, 4            # New bars in front, and how many of the record's play twice.
+ONE, TWO, FOUR, EIGHT = (0,), (0, 2), (0, 1, 2, 3), tuple(i / 2 for i in range(8))
+# For each new bar: the beats on which B, C and D meow.
+BUILD = [((2,), (), ()), ((0,), (), ()), (ONE, ONE, ()), (ONE, ONE, ONE),
+         (TWO, TWO, TWO), (TWO, TWO, TWO), (FOUR, FOUR, FOUR), (FOUR, FOUR, FOUR),
+         (EIGHT, EIGHT, EIGHT), (EIGHT, EIGHT, EIGHT)]
+# The riff's own rhythm, in beats: x..x..x..x..x.x. Everybody meows exactly this from then on.
+PULSE = (0, .75, 1.5, 2.25, 3, 3.5)
+# Its chords, F sharp with A sharp, then C sharp with F sharp: the low and the high note at each hit.
+LOW, HIGH = (66, 66, 61, 61, 61, 66), (70, 70, 66, 66, 66, 70)
+LEARN = 8                        # Bars on one note before the meows follow the melody.
+ALONE = (66, 70, 73)             # That one note, for B, C and D.
+JOINS = 4                        # A, the lead, meows from the fifth new bar until the tune comes.
+# Instruments only name the carrier tracks: nothing ever plays them.
+CARRIERS = [("meow b", 10), ("meow c", 8), ("meow d", 9)]
+
+
+def audio(path, *cut):
+    raw = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", *cut, "-i", str(path), "-ac", "2",
+                                   "-ar", str(RATE), "-f", "f32le", "-"])
+    return np.frombuffer(raw, "<f4").reshape(-1, 2).copy()
+
+
+def write(path, samples):
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "f32le", "-ar", str(RATE), "-ac", "2", "-i", "-",
+                    "-c:a", "wavpack", str(path)], input=np.clip(samples, -1, 1).astype("<f4").tobytes(), check=True)
+
+
+def steady_grid(backing, bpm):
+    """The record is a machine's: find its one bar length and first downbeat from where the riff hits."""
+    mono = backing.mean(axis=1)
+    hop = RATE // 200
+    loud = np.sqrt(np.maximum(0, np.add.reduceat(mono ** 2, np.arange(0, len(mono), hop))) / hop)
+    hits = np.maximum(0, np.diff(loud, prepend=0))
+    hits = np.maximum(hits, np.maximum(np.roll(hits, 1), np.roll(hits, -1)))
+    best = None
+    for length in 240 / bpm * np.linspace(.95, 1.05, 1001):
+        for phase in np.arange(0, length, .005):
+            starts = phase + length * np.arange(int((len(mono) / RATE - phase) / length) - 1)
+            at = ((starts[:, None] + np.array(PULSE) * length / 4) * 200).astype(int)
+            score = hits[at].mean()
+            if not best or score > best[0]:
+                best = score, float(length), float(phase)
+    return best[1], best[2]
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--library", type=Path, default=Path("/mnt/storage/holmes-karaoke/Karaoke"))
+    args.add_argument("--from-library", type=Path, help="where the original song is, if not --library")
+    opts = args.parse_args()
+    source = (opts.from_library or opts.library) / "Songs" / SOURCE
+    target = opts.library / "Songs" / TARGET
+
+    analysis = json.loads((source / "analysis.json").read_text())
+    info = json.loads((source / "song.json").read_text())
+    stems = {name: audio(source / f"{name}.wv") for name in ("backing", "drums", "guide", "bass")}
+    step, phase = steady_grid(stems["backing"], json.loads((source / "timing.json").read_text())["bpm"])
+    lead_in = INTRO * step - phase
+    # The record from `seam` back to `phase` plays again; everything after the seam moves along.
+    seam = phase + REPEAT * step
+    later = lead_in + REPEAT * step
+    seconds = float(info["seconds"]) + later
+    bars = [round(i * step, 4) for i in range(int(seconds / step) + 1)]
+
+    staging = target.with_name(f".{target.name}.new")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    silence = np.zeros((round(lead_in * RATE), 2), "<f4")
+    for name, samples in stems.items():
+        a, b = round(phase * RATE), round(seam * RATE)
+        first, again = samples[:b].copy(), samples[a:].copy()
+        # A few milliseconds of fade at the seam, so that it doesn't click.
+        ramp = np.linspace(0, 1, 240)[:, None]
+        first[-240:] *= ramp[::-1]
+        again[:240] *= ramp
+        stems[name] = np.concatenate([silence, first, again])
+
+    # Where the meows are, and on which notes, for each of the four mics.
+    riff = INTRO * step
+    tuned = riff + LEARN * step
+    meows = [[] for _ in CARRIERS]
+    lead = []
+    for bar, plan in enumerate(BUILD):
+        for number, beats in enumerate(plan):
+            meows[number] += [((bar + beat / 4) * step, ALONE[number]) for beat in beats]
+        if bar >= JOINS:
+            lead += [(bar + beat / 4) * step for beat in plan[0]]
+    for bar in range(INTRO, int(seconds / step)):
+        for hit, beat in enumerate(PULSE):
+            at = (bar + beat / 4) * step
+            notes = ALONE if at < tuned - .01 else (LOW[hit], HIGH[hit], LOW[hit] + 12)
+            for number, note in enumerate(notes):
+                meows[number].append((at, note))
+            if at < tuned - .01:
+                lead.append(at)
+    ends = lambda times: [min(t + min(.4, step / 4 * 1.7), n - .02) for t, n in zip(times, [*times[1:], times[-1] + 1])]
+
+    rows = analysis["rows"]
+    for lane in rows.values() if isinstance(rows, dict) else [rows]:
+        for _, times in lane:
+            times[:] = [[a + round(later * 1000), b + round(later * 1000)] for a, b in times]
+    if isinstance(rows, dict):
+        rows = rows.get(analysis["extraction"].get("lyricPart"), rows.get("lead"))
+    stops = ends(lead)
+    rows[:0] = [[["Meow"] * len(lead[i:i + 6]), [[round(a * 1000), round(b * 1000)] for a, b in zip(lead[i:i + 6], stops[i:i + 6])]]
+                for i in range(0, len(lead), 6)]
+    sample = audio(opts.library / "Songs" / "Kitten chorus — Meow" / "guide.wav", "-ss", "0.5", "-t", "0.244")
+    for a, b in zip(lead, stops):
+        piece = sample[:max(1, int((b - a) * RATE))].copy()
+        fade = min(480, len(piece))
+        piece[-fade:] *= np.linspace(1, 0, fade)[:, None]
+        first = int(a * RATE)
+        stems["guide"][first:first + len(piece)] += piece
+    for name, samples in stems.items():
+        write(staging / f"{name}.wv", samples)
+
+    analysis["downbeats"] = bars
+    grid = analysis["extraction"]["detectedGrid"]
+    grid["downbeats"] = bars
+    grid["beats"] = analysis["extraction"]["beats"] = [round(i * step / 4, 4) for i in range(int(seconds * 4 / step))]
+    grid.pop("beatsPerBar", None)
+    for region in analysis.get("lyricRegions") or []:
+        region["startMs"] += round(later * 1000)
+        region["endMs"] += round(later * 1000)
+    for key in ("leadPitch", "backingHarmonyByLead", "backingHarmonyMs", "harmonyExtraction"):
+        analysis.pop(key, None)
+    parts = analysis["extraction"]["parts"]
+    for name in list(parts):
+        if parts[name].get("midi"):
+            del parts[name]
+
+    # The record's notes, moved the same way, then the meow tracks.
+    original = mido.MidiFile(source / "backing-only.mid")
+    tempo = next((m.tempo for t in original.tracks for m in t if m.type == "set_tempo"), 500000)
+    per = original.ticks_per_beat
+    score = mido.MidiFile(ticks_per_beat=per)
+    score.tracks.append(mido.MidiTrack([mido.MetaMessage("set_tempo", tempo=tempo)]))
+
+    def track(name, channel, program, events):
+        out = mido.MidiTrack([mido.MetaMessage("track_name", name=name),
+                              mido.Message("program_change", channel=channel, program=program)])
+        last = 0
+        for seconds_, on, note, velocity in sorted(events, key=lambda e: (e[0], e[1])):
+            tick = round(mido.second2tick(seconds_, per, tempo))
+            out.append(mido.Message("note_on" if on else "note_off", channel=channel, note=note, velocity=velocity, time=tick - last))
+            last = tick
+        score.tracks.append(out)
+
+    for old in original.tracks:
+        at, held, notes, channel, program = 0, {}, [], None, 0
+        for message in mido.merge_tracks([original.tracks[0], old] if old is not original.tracks[0] else [old]):
+            at += mido.tick2second(message.time, per, tempo)
+            if message.type == "program_change":
+                channel, program = message.channel, message.program
+            elif message.type == "note_on" and message.velocity:
+                channel = message.channel
+                held[message.note] = at, message.velocity
+            elif message.type in ("note_on", "note_off") and message.note in held:
+                start, velocity = held.pop(message.note)
+                notes.append((start, at, message.note, velocity))
+        if not notes:
+            continue
+        events = []
+        for start, end, note, velocity in notes:
+            copies = [(start + lead_in, min(end, seam) + lead_in)] if start < seam else []
+            if start >= phase:
+                copies.append((start + later, end + later))
+            for a, b in copies:
+                events += [(a, 1, note, velocity), (b, 0, note, 0)]
+        track(old.name, channel, program, events)
+    for number, ((label, program), mine) in enumerate(zip(CARRIERS, meows)):
+        stops = ends([at for at, _ in mine])
+        track(label, 3 + number, program,
+              [e for (at, note), stop in zip(mine, stops) for e in ((at, 1, note, 100), (stop, 0, note, 0))])
+    score.save(staging / "backing-only.mid")
+
+    info.update(id=IDENT, title="We Found Love (Meow Build)", seconds=round(len(stems["backing"]) / RATE, 5),
+                backing="backing.wv", drums="drums.wv", guide="guide.wv", midi="backing-only.mid",
+                revision="1", mediaRevision="1")
+    (staging / "analysis.json").write_text(json.dumps(analysis, ensure_ascii=False))
+    (staging / "song.json").write_text(json.dumps(info, ensure_ascii=False, indent=2))
+    data = json.loads((source / "source.json").read_text())
+    data.update(seconds=info["seconds"])
+    data.pop("sha256", None)
+    (staging / "source.json").write_text(json.dumps(data, ensure_ascii=False))
+    shutil.rmtree(target, ignore_errors=True)
+    staging.rename(target)
+    print(f"{target}\nbar {step:.4f} s ({240 / step:.2f} BPM), first downbeat {phase:.2f} s; "
+          f"the record starts at bar {INTRO + 1} and the meows are tuned from bar {INTRO + LEARN + 1}")
+
+
+if __name__ == "__main__":
+    main()

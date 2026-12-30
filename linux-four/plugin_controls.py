@@ -1,6 +1,7 @@
 """Voice plug-ins. Any VST3 effect on this machine, Windows ones too, each in a process of its own.
 
 The engine never waits for one. A mic whose plug-in stalls or stops goes dry, and the desk starts it again."""
+import ctypes
 import math
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from dial import Dial
 
 
 PLUGIN_VOICE = -7
+MIDI_CHOIR = "Auto-Tune · Force MIDI × "
 STARTING, READY, STOPPED = 1, 2, 3
 RESTARTS = 3  # In a minute. One that keeps stopping stays off.
 
@@ -57,6 +59,7 @@ class PluginControls:
     def __init__(self, desk, lane):
         self.desk, self.lane = desk, lane
         self.name = self.cue = ""  # The one loaded, and the one the arrangement asks for.
+        self.score = None  # Ordinary playlist scores have no .oke cues.
         self.message = ""
         self.params, self.dials, self.by_slug = [], [], {}
         self.stops = []
@@ -73,13 +76,26 @@ class PluginControls:
     @property
     def notice(self):
         """For the status line, while a song or the mic wants this plug-in."""
-        return self.message if self.cue or self.strip["voice"] == PLUGIN_VOICE else ""
+        return self.message if self.cue or self.score or self.strip["voice"] == PLUGIN_VOICE else ""
+
+    def follow_score(self, anchor, slot, count):
+        """Use the currently selected MIDI track without changing the saved room or song voice."""
+        score = (anchor, slot, count) if count else None
+        if self.score == score:
+            return
+        self.score = score
+        if score:
+            # desk_export_notes writes start, end, pitch, lead, pan and velocity.
+            notes = ((ctypes.c_int * 6) * count)()
+            size = self.desk.audio.call("export_notes", anchor.encode(), slot,
+                                        ctypes.cast(notes, ctypes.POINTER(ctypes.c_int)), count)
+            self.select(MIDI_CHOIR + str(polyphony(notes[:min(count, size)])))
 
     def call(self, name, *args):
         return self.desk.audio.call("plugin" + name, self.lane, *args)
 
     def select(self, name):
-        if name == self.name:
+        if name == self.name and not (name.startswith(MIDI_CHOIR) and self.phase == "off"):
             return
         for dial in self.dials:
             if dial:
@@ -89,7 +105,9 @@ class PluginControls:
         self.start()
 
     def start(self):
-        path = installed().get(self.name)
+        path = antares_path() if self.name.startswith(MIDI_CHOIR) else installed().get(self.name)
+        if path and self.name.startswith(MIDI_CHOIR):
+            path = f"midi-choir:{self.name.split()[-1]}:{path}"
         if path and self.call("", os.fsencode(path), int(self.desk.offline)):
             self.phase = "starting"
             self.show(f"Starting {self.name}")
@@ -100,6 +118,8 @@ class PluginControls:
 
     def poll(self):
         """Run with the desk's tick. Finish a start, or notice a stop and begin again."""
+        if self.name.startswith(MIDI_CHOIR) and not (self.cue or self.score or self.desk.preparing_version):
+            self.select("")
         wanted = self.cue or self.strip["plugin"]
         if wanted != self.name and wanted and self.strip["voice"] == PLUGIN_VOICE:
             self.select(wanted)
@@ -129,8 +149,8 @@ class PluginControls:
             for i in range(self.call("_count")):
                 info = self.call("_info", i).contents
                 self.params.append(type(info).from_buffer_copy(info))
-            # A read-only one is a meter.
-            self.dials = [None if p.flags & 2 else self.dial(i, p) for i, p in enumerate(self.params)]
+            # A continuous read-only parameter is a meter; discrete ones (like Auto-Tune's Classic/Modern Algorithm) are mode switches.
+            self.dials = [None if (p.flags & 2) and p.steps == 0 else self.dial(i, p) for i, p in enumerate(self.params)]
         for i, dial in enumerate(self.dials):
             if dial:
                 self.call("_set", i, dial.get_value())
@@ -221,9 +241,65 @@ def wanted(events):
 
 def ready(desk, events):
     """Start what the cues need. False while one is still starting."""
-    panels = [desk.plugin_panels[lane] for lane in wanted(events)]
-    for lane, name in wanted(events).items():
+    names = wanted(events)
+    panels = [desk.plugin_panels[lane] for lane in names]
+    for lane, name in names.items():
         desk.plugin_panels[lane].cue = name
         desk.plugin_panels[lane].select(name)
         desk.plugin_panels[lane].poll()
+    for panel in panels:
+        if panel.name.startswith(MIDI_CHOIR) and panel.phase not in ("live", "starting"):
+            raise ValueError(panel.message or "Auto-Tune unavailable")
     return not any(panel.phase == "starting" for panel in panels)
+
+
+def polyphony(notes):
+    """Count overlapping distinct pitches. Two instruments in unison share one voice."""
+    from collections import Counter
+    held = Counter()
+    peak = 1
+    for _, delta, key in sorted((time, delta, pitch) for start, end, pitch, *_ in notes if end > start
+                                for time, delta in ((start, 1), (end, -1))):
+        held[key] += delta
+        if held[key] == 0:
+            del held[key]
+        peak = max(peak, len(held))
+    return peak
+
+
+def antares_path():
+    candidates = []
+    for name, path in installed().items():
+        key = slug(name).replace("_", "")
+        if is_windows(path) and re.fullmatch(r"autotune(advanced|pro)(x|[0-9]+)?", key):
+            candidates.append(("advanced" in key, name, path))
+    return max(candidates)[2] if candidates else None
+
+
+def performance_cues(desk, songs, events):
+    """Adapt a copy at playback, including implicit robot parts from older songs."""
+    if not getattr(desk, "force_midi", False):
+        return events
+    from oke_sounds import VOICES
+    carriers = {VOICES[k] for k in ("tal", "vocoder", "hold", "talkbox")}
+    explicit = {e["mic"] or 4 for e in events if "voice" in e.get("values", {}) and "until" not in e}
+    defaults = [dict(mic=s["builderMic"], time=0., values={"voice": VOICES["vocoder"]})
+                for s in songs.values() if not s["builderLead"] and s["builderMic"] not in explicit
+                and s.get("builderNotes") and not s.get("builderMicVoice")]
+    result = []
+    existing = wanted(events)
+    scores = {s["builderMic"]: s.get("builderNotes", ()) for s in songs.values()}
+    names = {}
+    for event in [*defaults, *events]:
+        values = event.get("values", {})
+        if values.get("voice") in carriers:
+            if (event["mic"] or 4) - 1 in existing:
+                raise ValueError("Force MIDI needs a free plug-in slot on this mic")
+            settings = {k: v for k, v in values.items() if not k.startswith("tal.")}
+            mic = event["mic"] or 4
+            if mic not in names:
+                names[mic] = MIDI_CHOIR + str(polyphony(scores.get(mic, ())))
+            settings.update(voice=PLUGIN_VOICE, plugin=names[mic], tal_source_level=0., vocal_mode="off")
+            event = dict(event, values=settings)
+        result.append(event)
+    return result

@@ -1,6 +1,8 @@
 status = review
 tags = continuous-mix, production, branching, party, holding-loops
 
+// In two-player mode every path uses Red for the featured instrument and Blue for the vocal.
+// The nodes carry the exceptions, so forks and holds use the same arrangements in either mode.
 // ============================================================================
 // PRODUCTION CONTINUOUS MIX PERFORMANCE GRAPH
 // ============================================================================

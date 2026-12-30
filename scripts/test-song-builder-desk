@@ -32,6 +32,10 @@ export KARAOKE_STATE="$work/session.json"
 export KARAOKE_SONG_BUILDER_DB="$work/versions.sqlite3" KARAOKE_MIDI_ZONE="$work/zone"
 export OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 case ${1:-} in
+    --soulx)
+        export KARAOKE_TEST_SOULX=1
+        suite=(test_timed_speech test_soulx_vocals)
+        evidence=build/evidence/soulx ;;
     --plugin-bridge)
         suite=(test_plugin_bridge)
         evidence=build/evidence/plugin-bridge ;;
@@ -39,7 +43,7 @@ case ${1:-} in
         suite=(test_recording_timing)
         evidence=build/evidence/recording-timing ;;
     --song-parts)
-        suite=(test_song_parts test_shared_parts test_word_effects test_voice_effects test_voice_plugins test_oke_bounce test_holding_loops test_oke_mix)
+        suite=(test_song_parts test_shared_parts test_word_effects test_voice_effects test_voice_plugins test_timed_speech test_soulx_vocals test_oke_bounce test_holding_loops test_oke_mix)
         evidence=build/evidence/song-parts ;;
     --vocal-leads)
         scripts/install-pitch-model
@@ -50,7 +54,7 @@ case ${1:-} in
         evidence=build/evidence/vocal-leads
         export KARAOKE_VOCAL_LEADS="$work/lead-charts" ;;
     *)
-        suite=(song_builder_desk_native_test test_song_parts test_shared_parts test_word_effects test_voice_effects test_voice_plugins test_oke_bounce test_holding_loops test_oke_mix song_voice_test test_audio_routing)
+        suite=(song_builder_desk_native_test test_song_parts test_shared_parts test_word_effects test_voice_effects test_voice_plugins test_timed_speech test_soulx_vocals test_oke_bounce test_holding_loops test_oke_mix song_voice_test test_audio_routing)
         evidence=build/evidence/song-builder ;;
 esac
 mkdir -p "$evidence"

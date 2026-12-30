@@ -15,6 +15,7 @@ import re
 import tempfile
 from typing import NamedTuple
 
+import oke_instruments
 import oke_sounds
 from lyric_censor import match_token
 from oke_sounds import normalized
@@ -59,6 +60,7 @@ class Loop:
     match: int = 1
     joined: list = field(default_factory=list)  # More quotes to sing in the same pass, as (phrase, match).
     place: str | None = None
+    each_attack: bool = False
     fade_bars: int = 0
     strike: tuple = ()
     decay: tuple = ()
@@ -256,6 +258,7 @@ def parse(text, *, directory=None):
     screen = {}  # Written once for the whole song, above the parts.
     lines = [line.rstrip() for line in text.splitlines()]
     extract_metadata(lines, consume=True)
+    inst_groups = oke_instruments.extract_instrument_blocks(lines)
     sounds = oke_sounds.definitions(lines, directory)
     choices = chant_list(lines, directory)
     for number, raw in enumerate(lines, 1):
@@ -269,6 +272,18 @@ def parse(text, *, directory=None):
                 if m[1] in charts:
                     raise ValueError(error + "Duplicate chart")
                 charts[m[1]] = m[2]
+            elif m := re.fullmatch(r'duo (drop|lead) ([BCD](?: \+ [BCD])*)', line):
+                duo = levels.setdefault("duo", {})
+                mics = ["ABCD".index(c) for c in m[2].split(" + ")]
+                if any(i in duo.get("drop", []) + duo.get("lead", []) for i in mics):
+                    raise ValueError(error + "Choose one duo role per mic")
+                duo.setdefault(m[1], []).extend(mics)
+            elif m := re.fullmatch(r'duo prefer ([BCD]) bars (\d+)\.\.(\d+)', line):
+                start, end = int(m[2]) - 1, int(m[3])
+                priorities = levels.setdefault("duo", {}).setdefault("prefer", [])
+                if not 0 <= start < end or any(a < end and start < b for a, b, _ in priorities):
+                    raise ValueError(error + "Expected non-overlapping duo bar ranges")
+                priorities.append([start, end, "ABCD".index(m[1])])
             elif m := re.fullmatch(r'([BCD]) loops \$(\w+)', line):
                 options = choices.pop(m[2], None)
                 if not options or any(p.choices for p in loops):
@@ -305,7 +320,7 @@ def parse(text, *, directory=None):
                 if names != ["full"]:
                     levels["leadParts"] = names
                 current = levels
-            elif m := re.fullmatch(r"(theme|panes|callouts|pointer|fx|hits) = (.+)", line):
+            elif m := re.fullmatch(r"(theme|theme_extra|panes|callouts|pointer|fx|hits) = (.+)", line):
                 if m[1] in screen:
                     raise ValueError(error + f"Choose one {m[1]} for the song")
                 screen[m[1]] = oke_sounds.read_value(m[1], m[2], number)
@@ -362,6 +377,19 @@ def parse(text, *, directory=None):
                 if m[4] is not None:
                     entry["label"] = m[4].strip()
                 levels.setdefault("holds", []).append(entry)
+                continue
+            if line == "section" or line.startswith("section "):
+                m = re.fullmatch(r'section (?:bars ([1-9]\d*)\.\.([1-9]\d*)|bar ([1-9]\d*))(?: "([^"]+)")?', line)
+                if not m or (m[4] is not None and not m[4].strip()):
+                    raise ValueError(error + 'Expected section bars A..B (with optional "label"), e.g. section bars 18..25 "Chorus"')
+                first_bar = int(m[1] or m[3])
+                last_bar = int(m[2] or m[3])
+                if first_bar > last_bar:
+                    raise ValueError(error + "Section start bar must not exceed end bar")
+                entry = dict(startBar=first_bar - 1, endBar=last_bar)
+                if m[4] is not None:
+                    entry["label"] = m[4].strip()
+                levels.setdefault("sections", []).append(entry)
                 continue
             if line in ("meter = 4/4", "meter = recorded"):
                 if "meter" in levels:
@@ -466,6 +494,8 @@ def parse(text, *, directory=None):
                 current.warp = line.split("= ", 1)[1]
             elif m := re.fullmatch(r'shift = (.+)', line):
                 current.shift = oke_fit.parse_shift(m[1])
+            elif line == "place = each attack":
+                current.each_attack = True
             elif m := re.fullmatch(r'place = "([^"]+)"', line):
                 current.place = m[1]
             elif m := re.fullmatch(r'max_stretch = (\d+(?:\.\d+)?)', line):
@@ -494,13 +524,29 @@ def parse(text, *, directory=None):
         raise ValueError("Unused chant choice")
     if not lead or any(not p.carriers for p in loops):
         raise ValueError("Expected A leads <title>.full and a carrier for each loop")
+    if duo := levels.get("duo"):
+        cast = {mic for p in loops for mic in (p.mic, p.partner)}
+        for singer in levels.get("singers", ()):
+            cast.update(song_parts.team(singer))
+        priority = {mic for _, _, mic in duo.get("prefer", ())}
+        extra = set(duo.get("drop", ())) | set(duo.get("lead", ()))
+        if not (priority | extra) <= cast or priority & extra:
+            raise ValueError("Choose declared backing mics for duo preferences and distinct lead or dropped mics")
+    if inst_groups:
+        levels["instrumentGroups"] = [g.to_dict() for g in inst_groups]
+        ms = levels.setdefault("micSettings", [])
+        if not ms or ms[0]["cue"] != "start":
+            ms.insert(0, dict(cue="start", line=0, targets={}))
+        ms[0]["targets"]["0"] = {"backing.instrument_groups": levels["instrumentGroups"], **ms[0]["targets"].get("0", {})}
     everyone(screen, loops, levels)
     for p in loops:
+        if p.each_attack and (p.partner or p.choices or p.joined or p.period != 0 or p.place or p.chant):
+            raise ValueError("place = each attack needs one word on one singer without a loop period")
         if p.joined and not p.place:
             raise ValueError("Say where joined quotes go, such as place = \"yuuu crank dat soul-ja boy\"")
         if p.place and (p.partner or p.choices or not p.period_beats):
             raise ValueError("place needs one singer and a loop with every, such as every 2 beats")
-        if p.place and (p.fit_off or p.align != "downbeat" or p.fit_period
+        if (p.place or p.each_attack) and (p.fit_off or p.align != "downbeat" or p.fit_period
                         or any(v is not None for v in (p.fit, p.shift, p.warp, p.articulation, p.max_stretch))):
             raise ValueError("place puts each word on an attack. Leave out fit, shift, warp, articulation and align")
     if "bass" in levels and ("full" in levels or "backing" in levels):
@@ -512,6 +558,11 @@ def parse(text, *, directory=None):
         for prior, current_hold in pairwise(levels["holds"]):
             if prior["endBar"] > current_hold["startBar"]:
                 raise ValueError("Holding patterns must not overlap")
+    if "sections" in levels:
+        levels["sections"].sort(key=lambda s: (s["startBar"], s["endBar"]))
+        for prior, cur_sec in pairwise(levels["sections"]):
+            if prior["endBar"] > cur_sec["startBar"]:
+                raise ValueError("Sections must not overlap")
     if any(p.fit_off and (p.fit_period or p.period is None or p.fit is not None) for p in loops):
         raise ValueError("fit off requires a loop without fit_period or fit percentage")
     return lead, charts, loops, levels
@@ -529,7 +580,8 @@ def everyone(screen, loops, levels):
     if not screen:
         return
     own = {**screen.get("fx", {}), **screen.get("hits", {})}
-    start(levels.setdefault("micSettings", []), [0], {**screen.get("theme", {}), **screen.get("panes", {}), **screen.get("callouts", {}), **screen.get("pointer", {}), **own})
+    shared = {k: v for setting in screen.values() for k, v in setting.items()}
+    start(levels.setdefault("micSettings", []), [0], shared)
     if own:
         for singer in levels.get("singers", ()):
             start(singer.setdefault("micSettings", []), song_parts.team(singer), own)
@@ -936,6 +988,8 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
                          editions or database_path().parent / "editions")
     elif levels.get("meter") == 4 or levels.get("instrumental"):
         raise ValueError("Meter and instrumental overrides require a playlist recording")
+    if any(end >= len(lead["bars"]) for _, end, _ in levels.get("duo", {}).get("prefer", ())):
+        raise ValueError("The requested duo bars are outside the recording")
     if "drums" not in lead["_stems"]:
         raise ValueError("The backing needs a percussion stem")
     repeat = levels.get("repeat")
@@ -997,7 +1051,9 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
             spans = [(max(a,lo),min(b,hi)) for a,b in spans if b>lo and a<hi]
         if not spans or not source["voices"]:
             raise ValueError(f"No playable bars or vocal lane for {loop.recording}")
-        if loop.choices:
+        if loop.each_attack:
+            placements = [(loop.mic, oke_fit.each_attack(section, lead, tracks, a, b), [(a, b)]) for a, b in spans]
+        elif loop.choices:
             if loop.align != "downbeat":
                 raise ValueError("Use align downbeat on a chant choice")
             for idx, chant in enumerate(loop.choices):
@@ -1048,7 +1104,7 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
                         raise
             if not placements and last_error is not None:
                 raise last_error
-        else:
+        elif not loop.each_attack:
             placements = ((mic, lane, spans) for mic, lane in lanes)
         placed = len(parts)
         for mic, lane, active in placements:
@@ -1061,9 +1117,11 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
                     or any(v < 0.9999 for _, v in loop.elide_by_bar)
                 )
                 part = dict(mic=mic, sourceSong=source["id"], section=lane["id"],
-                            startBar=first, endBar=end, repeat=loop.period is not None, rate=1,
+                            startBar=first, endBar=end, repeat=loop.period is not None and not loop.each_attack, rate=1,
                             mode="gated" if has_staccato else "hold",
                             instruments=[t["id"] for t in tracks], voice=source["voices"][0]["id"])
+                if loop.partner:
+                    part["duet"] = [loop.mic, loop.partner]
                 if loop.elide is not None:
                     part["elide"] = loop.elide
                 if loop.elide_by_bar:
@@ -1135,6 +1193,15 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
     if finished.disk and lead.get("playlist"):
         folder, item = finished.disk.get(lead["id"])
         lead["_stems"].setdefault("backing", str(folder / item["backing"]))
+        from backing_instruments import discover_folder_stems
+        inst_specs = discover_folder_stems(folder, item)
+        if inst_specs:
+            lead["instrumentMeta"] = [
+                dict(id=st["id"], label=st["label"], isDrums=st["isDrums"], role="inst:" + st["id"])
+                for st in inst_specs
+            ]
+            for st in inst_specs:
+                lead["_stems"]["inst:" + st["id"]] = st["path"]
     return draft, sources
 
 
@@ -1168,7 +1235,11 @@ def render_text(draft, sources, data, *, desk_render):
             print(f"Check {sources[key]['title']} at bar {bars[0]} in Beat review "
                   f"({len(bars)} uncertain bars in this performance).", file=sys.stderr)
         mix_guides(sources[draft["song"]], Path(folder))
-        prepare(sources[draft["song"]], draft["okeLevels"], data, Path(folder))
+        from two_player import return_media
+        lead = sources[draft["song"]]
+        returns = return_media(draft, lead)
+        prepare(lead, draft["okeLevels"], data, Path(folder))
+        lead["_stems"].update(returns)
         if "continuous" in draft["okeLevels"]:
             oke_sounds.follow_guide(draft, sources[draft["song"]])
         for source in sources.values():

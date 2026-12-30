@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from cowgirl_loops import BAR, DOWNBEAT, RATE, RECORDING, matched_chant, prepare
 from desk import Desk
 from desk_audio import DeskAudio
+from panes import assign
 import library
 
 
@@ -74,7 +75,7 @@ class CowgirlLoops(unittest.TestCase):
                 desk = Desk()
                 try:
                     self.assertEqual(list(desk.library.items), ["Cowgirl"])
-                    desk.cells[0][0].assign("Cowgirl")
+                    assign(desk, 0, "Cowgirl")
                     desk.install()
                     pane = desk.stage.panes[0]
                     for mode, bars, first_words in (("teaser", 4, ["Everything", "everything"]),

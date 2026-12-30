@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Keep the optional inference stack separate from the desktop interpreter.
+set -euo pipefail
+data=${KARAOKE_DATA:-/mnt/storage/holmes-karaoke}
+home=${KARAOKE_SOULX:-$data/private/linux-four/soulx}
+torch_python=${KARAOKE_TORCH_PYTHON:-$data/private/voice-transform/gpu/bin/python}
+source_revision=e7cb72478bfd7fa67156db53bfc9a691cfcab314
+model_revision=6a2191717ed90cc1e33e10a34f40b4f4952261a0
+sha=447eaf41f91a6b6659d55e9ec3c9b809221724fb8592aebaec35a23751a5b500
+if [[ ! -x $torch_python ]]; then
+    echo "Set KARAOKE_TORCH_PYTHON to the Python 3.12 interpreter with PyTorch and torchaudio" >&2
+    exit 1
+fi
+mkdir -p "$home"
+cd "$home"
+export XDG_CACHE_HOME="$home/cache" PIP_CACHE_DIR="$home/pip" UV_CACHE_DIR="$home/uv-cache"
+export PYTHONDONTWRITEBYTECODE=1
+if [[ -d /mnt/storage/holmes-tmp ]]; then export TMPDIR=/mnt/storage/holmes-tmp; fi
+if [[ ! -d src ]]; then
+    git init -q src
+    git -C src remote add origin https://github.com/Soul-AILab/SoulX-Singer.git
+fi
+if ! git -C src rev-parse --verify -q HEAD >/dev/null; then
+    git -C src fetch --depth 1 --filter=blob:none origin "$source_revision"
+    git -C src sparse-checkout set cli soulxsinger
+    git -C src checkout -q --detach "$source_revision"
+fi
+if [[ $(git -C src rev-parse HEAD) != "$source_revision" ]]; then
+    echo "Unexpected SoulX revision. Choose a separate KARAOKE_SOULX folder." >&2
+    exit 1
+fi
+if [[ ! -x tools/bin/uv ]]; then
+    /usr/bin/python3 -m pip install --target "$home/tools" uv==0.13.9
+fi
+if [[ ! -x env/bin/python ]]; then tools/bin/uv venv --python "$torch_python" env; fi
+site=$(env/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+"$torch_python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])' > "$site/rocm.pth"
+tools/bin/uv pip install --python env/bin/python numpy==1.26.4 scipy==1.15.3 transformers==4.41.2 \
+    omegaconf==2.3.0 mido==1.3.3 cmudict==1.1.3 psutil tqdm==4.67.1 einops==0.8.2 \
+    beartype==0.22.9 praat-parselmouth==0.4.7 librosa==0.11.0 numba==0.63.1
+tools/bin/uv pip install --python env/bin/python --no-deps accelerate==1.11.0 rotary-embedding-torch==0.8.9
+PYTHONPATH="$home/src" env/bin/python -c 'from cli.inference import SoulXSinger, DataProcessor'
+if [[ ! -f model.pt ]] || ! echo "$sha  model.pt" | sha256sum --check --status; then
+    curl -fsSL --retry 3 -C - "https://huggingface.co/Soul-AILab/SoulX-Singer/resolve/$model_revision/model.pt" -o model.pt.part
+    echo "$sha  model.pt.part" | sha256sum --check
+    mv model.pt.part model.pt
+fi
+echo "SoulX-Singer ready in $home"

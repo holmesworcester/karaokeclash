@@ -148,6 +148,7 @@ class SongLibrary(Playlist):
         for index, column in ((3, self.star_column), (4, self.tags_column)):
             column.connect("clicked", lambda col: (col.stop_emission_by_name("clicked"), self.sort_by(col)))
             column.set_sort_column_id(index)
+        self._set_header_tooltips(False)
         self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroll.set_overlay_scrolling(True)
         self.pack_start(self.header, False, False, 0)
@@ -172,7 +173,21 @@ class SongLibrary(Playlist):
                 self.clear_sort()
         self.title_column.set_title("Source" if enabled else "Song")
         self.artist_column.set_title("Arrangement" if enabled else "Artist")
+        self._set_header_tooltips(enabled)
         self.align_titles()
+
+    def _set_header_tooltips(self, arrangements):
+        tips = (
+            (self.star_column, "Sort by approved and starred arrangements"),
+            (self.title_column, "Sort by source song title" if arrangements else "Sort by song title"),
+            (self.artist_column, "Sort by arrangement name" if arrangements else "Sort by artist name"),
+            (self.tags_column, "Sort by arrangement tags"),
+            (self.bpm_column, "Sort by tempo (BPM)"),
+        )
+        for column, tip in tips:
+            button = column.get_button()
+            if button is not None:
+                button.set_tooltip_text(tip)
 
     def align_titles(self, *_):
         # Match header column widths cleanly in both Originals and Arrangements views
@@ -344,14 +359,15 @@ class SongLibrary(Playlist):
                 menu_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, margin=3)
                 items = []
                 if st in ("queued", "running"):
-                    items.append(("Cancel", "cancel"))
-                    items.append(("Restart", "retry"))
+                    items.append(("Cancel", "cancel", "Stop this queued or running import"))
+                    items.append(("Restart", "retry", "Restart this song import from the beginning"))
                 elif st in ("failed", "cancelled", "invalid"):
-                    items.append(("Restart", "retry"))
-                items.append(("Delete", "delete"))
-                for label, cmd in items:
+                    items.append(("Restart", "retry", "Restart this song import from the beginning"))
+                items.append(("Delete", "delete", "Remove this import request from the queue"))
+                for label, cmd, tip in items:
                     b = Gtk.Button(label=label)
                     b.set_name(f"library.request.{j.name.replace('-', '_')}.{cmd}")
+                    b.set_tooltip_text(tip)
                     b.get_style_context().add_class("chain-menu-item")
                     b.get_child().set_xalign(0)
                     def invoke(_, c=cmd):

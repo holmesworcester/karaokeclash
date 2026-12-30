@@ -41,7 +41,7 @@ def export_extraction(library, finished, row):
     analysis = files.read_json(src / "analysis.json")
     source = files.read_json(src / "source.json")
     for path in src.iterdir():
-        if path.suffix.lower() in (".wv", ".mid", ".flac", ".wav", ".m4a"):
+        if path.suffix.lower() in (".wv", ".mid", ".flac", ".wav", ".m4a", ".kfm", ".obp"):
             place(path, dest / path.name)
     place(src / "source.json", dest / "source.json")
     place(src / "analysis.json", dest / "analysis.json")
@@ -115,12 +115,27 @@ def export_editions(library, zone, ids, *, published=None):
             for sidecar in backing.parent.glob("backing*"):
                 if sidecar.suffix in (".mid", ".json", ".gz"):
                     place(sidecar, (dest / entry["bed"]).with_name(sidecar.name))
+            for kfm_name in ("melodic.kfm", "melodic.obp"):
+                kfm_src = backing.parent / kfm_name
+                if kfm_src.is_file():
+                    place(kfm_src, (dest / entry["bed"]).with_name(kfm_name))
+            ext_dir = backing.parent / "extraction"
+            if ext_dir.is_dir():
+                for ext_file in ext_dir.iterdir():
+                    if ext_file.suffix.lower() in (".wav", ".flac", ".wv", ".kfm", ".obp"):
+                        place(ext_file, (dest / entry["bed"]).parent / "extraction" / ext_file.name)
             entries.append(entry)
         if key in ids:
             score = load_song(zone, rec)
             score.pop("_soundfont", None)
             stems = score.pop("_stems")
             score["stems"] = {role:audio_file(Path(path)) for role,path in stems.items()}
+            for role, path in stems.items():
+                src_p = Path(path)
+                for ext in (".kfm", ".obp"):
+                    kfm_src = src_p.with_suffix(ext)
+                    if kfm_src.is_file():
+                        place(kfm_src, (dest / score["stems"][role]).with_suffix(ext))
             if "drums" in stems:
                 backing = Path(stems["drums"]).with_name("backing.wav")
                 if backing.is_file():

@@ -16,6 +16,7 @@ from carrier import read_score
 from desk import Desk
 from desk_audio import DeskAudio
 from hang_with_me_acoustic import BEAT, CUTS, EDITION, RATE, RECORDING, TITLE, instruments, prepare
+from panes import assign
 from playback import playback_files
 
 
@@ -91,7 +92,7 @@ class HangWithMeAcoustic(unittest.TestCase):
                 desk = Desk()
                 try:
                     self.assertEqual(list(desk.library.items), [full])
-                    desk.cells[0][0].assign(full)
+                    assign(desk, 0, full)
                     for role in ("teaser", "main", "full"):
                         desk.choose_loop(1, role)
                         desk.install()

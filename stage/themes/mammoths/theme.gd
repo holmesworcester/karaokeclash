@@ -3,6 +3,7 @@ extends "res://core/theme.gd"
 
 const Pieces := preload("res://themes/mammoths/pieces.gd")
 const Flyer := preload("res://themes/mammoths/flyer.gd")
+const Flight := preload("res://themes/mammoths/flight.gd")
 const Letters := preload("res://themes/mammoths/letters.gd")
 const TYPE := ["MammothParts", 1.06]     ## The lyrics' face, and its size next to Besley's: with ["BesleyBold", 1.0] all is as before.
 enum { PRESS, PHONOGRAPH, BOMBE, TREBUCHET }
@@ -28,9 +29,10 @@ var tour := 0.0                ## How far along the floor it stands,
 var goal := 0.0                ## where it goes, and
 var stay := 0.0                ## for how long.
 var late: Array[int] = []      ## Whose new machine waits for the end of a line.
-var gone: Array[Dictionary] = []       ## Mammoths above the clouds: {color, at} says when they come down.
+var flight := Flight.new()     ## Who is on the way up, and
+var gone: Array[Dictionary] = []       ## who is above the clouds: {color, at} says when they come down.
 var last := -1                 ## The window where the latest one came down.
-var flyers: Array[Dictionary] = []     ## Mammoths in sight: {lane, color, x, at, body}.
+var flyers: Array[Dictionary] = []     ## Mammoths on the way down: {lane, color, x, land, at, body}, places in points.
 var spin := 0.0
 var rate := IDLE
 
@@ -45,10 +47,16 @@ func _ready() -> void:
 	text.gap = 0.13
 	easel.layer = 3
 	add_child(easel)
+	flight.stage = stage
+	flight.hand = hand
+	flight.veil = _veil
+	flight.z_index = 1         # Over all the plates.
+	easel.add_child(flight)
 	words_on_top()
 
 ## Everybody has a machine of their own, and in a wide window a second one works beside it. The trebuchet stands at the
-## bottom right, because it throws off the screen. Somebody who sings alone has all four, on one long floor.
+## bottom left, with all of the screen above it, and the codebreaker at the bottom right. Somebody who sings alone has
+## all four, on one long floor.
 func arranged() -> void:
 	var before := {}
 	for i in plates:
@@ -64,13 +72,15 @@ func arranged() -> void:
 		return
 	var order := rects.keys()
 	order.sort_custom(func(a, b): return _place(a) < _place(b))
-	var free := [PRESS, PHONOGRAPH, BOMBE]
+	var left: float = order.map(func(i): return rects[i].position.x).min()
+	var thrower: int = order.filter(func(i): return rects[i].position.x < left + 1)[-1]
+	var free := [PRESS, PHONOGRAPH]
 	for i in order:
 		var whole: Rect2 = rects[i]
 		var many := 2 if whole.size.x > whole.size.y * 2.6 else 1
 		var mine := []
 		for n in many:
-			mine.append(TREBUCHET if i == order[-1] and n == many - 1 else free.pop_front())
+			mine.append(TREBUCHET if i == thrower and n == 0 else BOMBE if (i == order[-1] and n == many - 1) or free.is_empty() else free.pop_front())
 		if before.get(i) and mine[0] not in before[i] and stage.lanes[i].state == Lane.SING:
 			mine[0] = before[i][0]         # Nobody's machine changes in the middle of a line.
 			late.append(i)
@@ -89,7 +99,7 @@ func _travel(delta: float) -> void:
 	var lane: Lane = stage.lanes[alone]
 	stay += delta
 	var it: Control = _plate(alone, FLOOR[posmod(int(goal), 4)])
-	var free: bool = lane.state != Lane.SING and lane.to_go / stage.tempo > WALK + 0.8 and it.since > 1.2
+	var free: bool = lane.state != Lane.SING and not it.still and lane.to_go / stage.tempo > WALK + 0.8 and it.since > 1.2
 	var over: bool = it.hit >= 0 and it.hits[it.hit].last and it.since > 0.4 and it.since < 0.9
 	if goal == tour and ((free and stay > STAY) or (over and stay > PATIENCE)):
 		goal = tour + 1
@@ -120,6 +130,7 @@ func _plate(i: int, which: int) -> Control:
 func new_song() -> void:
 	gone.clear()
 	flyers.clear()
+	flight.forget()
 	for i in plates:
 		for it in plates[i]:
 			it.forget()
@@ -149,22 +160,33 @@ func tick(delta: float) -> void:
 				it.there = clouds[i][1]
 				it.spin = spin
 				it.rate = rate
-				it.flyers = flyers.filter(func(one): return one.lane == i)
+				it.flyers = flyers
+				it.chorus = rects.keys().filter(func(k): return k != i).map(func(k): return stage.lanes[k])
 				it.tick(delta)
-				if it.which == TREBUCHET and it.thrown:
-					it.thrown = false
-					gone.append({color = stage.lanes[i].color, at = stage.clock + randf_range(2.5, 5)})
+				if it.which == TREBUCHET and it.shot:
+					flight.launch(it.shot, it.on_screen(it.shot.at), it.unit, stage.lanes[i].color, it.late)
+					it.shot = null
+					gone.append({color = stage.lanes[i].color, at = stage.clock + randf_range(5, 8)})
+	flight.bar = 1 / stage.tempo
+	flight.tick(delta)
+
+## How far a spot on the screen lies behind the words of its window, 0 to 1.
+func _veil(spot: Vector2) -> float:
+	for i in rects:
+		if rects[i].has_point(spot) and clouds.has(i):
+			return plates[i][0].behind(spot)
+	return 0.0
 
 func landed(lane: Lane, mark: Dictionary) -> void:
 	for it in plates[lane.index]:
 		if it.visible:
 			it.landed(mark)
 
-## Whoever was thrown comes down again, behind some window: a new one each time, and one with a clear sky if there is one.
+## Whoever was thrown comes down again, in some window: a new one each time, and one with a clear sky if there is one.
 func _float(delta: float) -> void:
 	for it in flyers:
 		it.body.step(stage.clock - it.at, delta, stage.clock)
-	flyers = flyers.filter(func(it): return it.lane in rects and stage.clock - it.at < Flyer.LIFE)
+	flyers = flyers.filter(func(it): return it.lane in rects and stage.clock - it.at < it.body.life)
 	if gone.is_empty() or stage.clock < gone[0].at or flyers.size() >= 3:
 		return
 	var best := -1
@@ -181,8 +203,9 @@ func _float(delta: float) -> void:
 	if there.is_empty():
 		return
 	var it: Control = there.pick_random()
-	var x: float = (it.position.x - rects[best].position.x + it.sky.pick_random() * it.size.x) / rects[best].size.x
-	flyers.append({lane = best, color = gone.pop_front().color, x = x, at = stage.clock, body = Flyer.new()})
+	var x: float = it.position.x + it.sky.pick_random() * it.size.x
+	var land: float = it.ridge(x)
+	flyers.append({lane = best, color = gone.pop_front().color, x = x, land = land, at = stage.clock, body = Flyer.new(land / stage.size.y)})
 
 ## With more to read the view steps back, so that a mammoth in the air is still below the words. Plates in one window
 ## go together.

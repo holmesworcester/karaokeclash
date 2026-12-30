@@ -111,7 +111,15 @@ private:
             const float l = std::isfinite(left[i]) ? left[i] : 0.f;
             const float r = std::isfinite(right[i]) ? right[i] : 0.f;
             const float peak = loudest(l, r);
-            const float allowed = peak > ceiling ? ceiling / peak : 1.f;
+            // C1 parabolic soft knee across [0.85*ceiling, 1.15*ceiling] rounds gentle
+            // transient overshoots while still reaching exact ceiling for hard screams.
+            const float knee = .85f * ceiling;
+            float allowed = 1.f;
+            if (peak > knee && peak > 0.f) {
+                const float head = ceiling - knee;
+                const float t = std::min(1.f, (peak - knee) / (2.f * head));
+                allowed = (knee + head * t * (2.f - t)) / peak;
+            }
             limitGain = std::min(allowed, limitGain + limiterRelease * (1.f - limitGain));
             if (allowed == 1.f && limitGain > .9998f) limitGain = 1.f;
             if (muted) unmuteGain = 0;

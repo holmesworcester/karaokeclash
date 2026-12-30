@@ -1,0 +1,208 @@
+status = star
+tags = party, mashup, 90s, hip-hop
+
+// I Love You Always Forever x Freek-A-Leek — Real Fast Synth edition.
+//
+// Both Booty rhythm vocoder mics (Red B & Gold C) are driven directly by the song's REAL
+// "Fast synth" stem via RealInstrumentVocoder (pre-mute, post-XY-pad!), while "Fast synth"
+// is muted in the backing so the singers replace it — and dragging the inline Fast synth
+// XY pad (or the Backing Instruments Fast synth XY pad) morphs the vocoder carrier live!
+//
+// Singer assignments:
+//   Blue  (A): Donna Lewis opening lines, Verse 1, Chorus 1, Verse 2 -> then Petey Pablo from Chorus 2 through the end
+//   Red   (B): Real Fast Synth Booty vocoder (tight crisp attack, 1/2-note extra "booty" echo on Beat 4.5!)
+//   Gold  (C): Real Fast Synth Booty vocoder (lush held harmonic shimmer, 1/8. dotted-eighth ping-pong bounce!)
+//   Green (D): Joins Blue on Chorus 1, joins Blue on both Girl Names chants (with additional deep voice), and answers "How you like it, daddy?"
+
+panes = auto
+
+crowd ". SHAMEKA! KEISHA! TARA! SHONDA! SABRINA! CRYSTA! DARONDA! THERESA! FELICIA! TENISHA! SHA'VON! MONICA! MONIQUE! CHRISTINA! YOLANDA!" every 8 bars
+  during = bars 70..77, 90..101
+
+// Red (B): Crisp, rhythmic Real-Instrument Vocoder driven by the song's real "Fast synth" stem.
+sound RealFastSynthPluck
+  voice = real_vocoder
+  real_vocoder.stems = "Fast synth"
+  real_vocoder.wet = 100%
+  real_vocoder.richness = 72%
+  real_vocoder.hold = 55%
+  real_vocoder.clarity = 74%
+  real_vocoder.attack = 3ms
+  real_vocoder.release = 18ms
+  compressor.makeup = 8dB
+  highpass = 160Hz
+  filter.high = 7.2kHz
+  reverb = 10%
+
+// Single-repeat 1/2-note echo thrown on the 4th "booty" of every bar (Beat 2.5 -> Beat 4.5, right after "everywhere"!).
+sound ExtraBootyEcho
+  delay.time = 1/2
+  delay.mix = 52%
+  delay.feedback = 0%
+  delay.tone = 3.0kHz
+  delay.pan = 42%
+
+// Gold (C): Lush, sustained Real-Instrument Vocoder driven by the same real "Fast synth" stem + 1/8. ping-pong shimmer.
+sound RealFastSynthShimmer
+  voice = real_vocoder
+  real_vocoder.stems = "Fast synth"
+  real_vocoder.wet = 100%
+  real_vocoder.richness = 80%
+  real_vocoder.hold = 72%
+  real_vocoder.clarity = 68%
+  real_vocoder.attack = 4ms
+  real_vocoder.release = 28ms
+  compressor.makeup = 8dB
+  highpass = 160Hz
+  filter.high = 6.5kHz
+  delay = on
+  delay.time = 1/8.
+  delay.pingpong = on
+  delay.mix = 16%
+  delay.feedback = 18%
+  delay.lowpass = 3400Hz
+  delay.highpass = 240Hz
+  reverb = 14%
+
+sound DeepGirlNamesA
+  voice = plugin
+  plugin = "Auburn Sounds Graillon 3"
+  plugin.bypass = off
+  plugin.correction = off
+  plugin.fx_enabled = on
+  plugin.global_amount = 100%
+  plugin.dry_mix = 62%
+  plugin.wet_mix = 54%
+  plugin.formant = on
+  plugin.formant_shift = 24%
+  plugin.pitch_shift = 50%
+  plugin.ptm_enabled = on
+  plugin.ptm = 52%
+  plugin.1st_sub_5th_mix = 0%
+  plugin.1st_sub_oct_mix = 80%
+  plugin.2nd_sub_oct_mix = 0%
+  plugin.source = 0%
+  compressor.makeup = 6dB
+  double = 30%
+  filter.high = 7.5kHz
+  reverb = 15%
+  reverb.time = 0.85s
+  volume = -1.5dB
+  fx = big + shake 40%
+
+sound DeepGirlNamesD
+  voice = plugin
+  plugin = "Auburn Sounds Graillon 3"
+  plugin.bypass = off
+  plugin.correction = off
+  plugin.fx_enabled = on
+  plugin.global_amount = 100%
+  plugin.dry_mix = 60%
+  plugin.wet_mix = 50%
+  plugin.formant = on
+  plugin.formant_shift = 30%
+  plugin.pitch_shift = 50%
+  plugin.ptm_enabled = on
+  plugin.ptm = 48%
+  plugin.1st_sub_5th_mix = 0%
+  plugin.1st_sub_oct_mix = 72%
+  plugin.2nd_sub_oct_mix = 0%
+  plugin.source = 0%
+  compressor.makeup = 6dB
+  double = 20%
+  filter.high = 8.0kHz
+  reverb = 15%
+  reverb.time = 0.85s
+  volume = -2.5dB
+  fx = big + shake 40%
+
+A leads ILoveYouAlwaysForeverXFreekALeek.lead-a
+  tempo = original
+  drums = -6.5 dB
+  backing = full -6.5 dB
+  backing.mute = "Fast synth"
+  drums.mood = studio
+  compressor.makeup = 6dB
+  highpass = 100Hz
+  volume = -3dB
+  voice = autotune
+  retune = 35ms
+  reverb = 22%
+  reverb.time = 2.6s
+
+  at bar 38
+    double = 25%
+  at bar 46
+    double = off
+
+  at bar 62
+    autotune = off
+    reverb = 10%
+    reverb.time = 0.7s
+    double = off
+    volume = -2dB
+
+  on every "Shameka", "Keisha", "Tara", "Shonda", "Sabrina", "Crysta", "Daronda", "Theresa", "Felicia", "Tenisha", "Sha'von", "Monica", "Monique", "Christina", "Yolanda"
+    sound = DeepGirlNamesA
+
+// Red (B): Real Fast Synth Vocoder (crisp pluck) + Beat 4.5 extra "booty" echo.
+B sings ILoveYouAlwaysForeverXFreekALeek.booty
+  sound = RealFastSynthPluck
+  volume = -1.0dB
+  pan = -42%
+
+  on "booty" #4, "booty" #8, "booty" #12, "booty" #16, "booty" #20, "booty" #24, "booty" #28, "booty" #32, "booty" #36, "booty" #40, "booty" #44, "booty" #48, "booty" #52, "booty" #56, "booty" #60, "booty" #64, "booty" #68, "booty" #72, "booty" #76, "booty" #80, "booty" #84, "booty" #88, "booty" #92, "booty" #96, "booty" #100, "booty" #104, "booty" #108, "booty" #112, "booty" #116, "booty" #120, "booty" #124, "booty" #128, "booty" #132, "booty" #136, "booty" #140, "booty" #144, "booty" #148, "booty" #152, "booty" #156, "booty" #160, "booty" #164, "booty" #168, "booty" #172, "booty" #176, "booty" #180, "booty" #184, "booty" #188, "booty" #192, "booty" #196, "booty" #200, "booty" #204
+    sound = ExtraBootyEcho
+
+  at bar 22
+    volume = -3.0dB
+  at bar 38
+    volume = -2.0dB
+  at bar 46
+    volume = -3.0dB
+  at bar 62
+    volume = -4.0dB
+  at bar 86
+    volume = -3.5dB
+  at bar 90
+    volume = -3.0dB
+
+// Gold (C): Real Fast Synth Vocoder (shimmering sustain) + 1/8. dotted-eighth ping-pong bounce.
+C sings ILoveYouAlwaysForeverXFreekALeek.booty
+  sound = RealFastSynthShimmer
+  volume = 0.0dB
+  pan = 42%
+
+  at bar 22
+    volume = -2.0dB
+  at bar 38
+    volume = -1.0dB
+  at bar 46
+    volume = -2.0dB
+  at bar 62
+    volume = -3.0dB
+  at bar 86
+    volume = -2.5dB
+  at bar 90
+    volume = -2.0dB
+
+D sings ILoveYouAlwaysForeverXFreekALeek.lead-d
+  compressor.makeup = 6dB
+  highpass = 100Hz
+  volume = -4dB
+  pan = 18%
+  voice = autotune
+  retune = 35ms
+  reverb = 22%
+  reverb.time = 2.6s
+  double = 30%
+
+  at bar 68
+    autotune = off
+    reverb = 10%
+    reverb.time = 0.7s
+    double = off
+    volume = -5.0dB
+
+  on every "Shameka", "Keisha", "Tara", "Shonda", "Sabrina", "Crysta", "Daronda", "Theresa", "Felicia", "Tenisha", "Sha'von", "Monica", "Monique", "Christina", "Yolanda"
+    sound = DeepGirlNamesD

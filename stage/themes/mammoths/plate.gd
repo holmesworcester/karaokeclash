@@ -13,18 +13,19 @@ const PULL := 900.0           ## What falls, falls this fast: units in a second,
 const SOIL := 14.0            ## Where the shaft under the floor runs.
 const TOOTH := 8.72           ## From tooth to tooth, on every wheel and on the worm.
 const LEAD := TOOTH * 4       ## How far the worm goes in one turn.
-const LETTERS := 9.6          ## The height of a caption.
 const RANGE := 556.0          ## The hills repeat after this.
 const HAIR := 0.8             ## A mammoth's size on a plate: it fits under the words.
+const UP := 1.25              ## How long a hat stays in the air, in seconds.
 
 var which := 0                 ## Its number among the machines.
 var stage: Node
 var lane: Lane
-var hand: Font                 ## For captions,
+var chorus: Array = []         ## The lanes of the other singers.
+var hand: Font                 ## For the sign,
 var type                       ## and for the numbers on the dial.
 var rows := PackedVector4Array()       ## The middle of each row of words and half of its size, in the window's points, and
 var there := PackedFloat32Array([0, 0, 0, 0])      ## how much of it is there.
-var base := 1.0                ## A unit in points, seen from close by. Captions and hills keep to it.
+var base := 1.0                ## A unit in points, seen from close by. The hills keep to it.
 var unit := 1.0                ## The same from where we stand.
 var near := 1.0                ## 1 is close by. The more there is to read, the farther we step back.
 var bold := 0.0                ## How much of the machine stays in sight behind the words.
@@ -40,12 +41,12 @@ var glow := 0.0                ## Rises with a hit.
 var bloom := 0.0               ## So does this, but it stays for a while: good singing deepens the colors.
 var grown := 0                 ## Lines well sung.
 var home := 0.0                ## Where the plate stands on the long floor that they all share, in points.
-var flyers: Array = []         ## Who floats down behind this window, see theme.gd.
+var flyers: Array = []         ## Who floats down behind the windows, see theme.gd.
 var beast := Mammoth.new()
-var captions: Array = []
-var label := -237.0            ## Where a caption begins: not over a wheel on the shaft.
 var dial := Vector2(0, 0)      ## The foot of the dial.
 var crew: Array[Dictionary] = []
+var still := false             ## They all hold their breath.
+var hats := 99.0               ## Seconds since a blast took their hats.
 var hits: Array[Dictionary] = []   ## The words that strike: {at, line, last}, in bars.
 var since := 99.0              ## Seconds since the latest of them,
 var ahead := 99.0              ## and to the next.
@@ -62,6 +63,7 @@ var _sky: ShaderMaterial
 var _bits: Array[Dictionary] = []
 var _dial := 0.0
 var _wet := 0.0
+var _busy := 0.0               ## The crew's own clock: it stops while they are still.
 var _pen := Pieces.new()
 var _pencil := Pieces.new()
 var _distance := Pieces.new()
@@ -204,7 +206,11 @@ func _listen() -> void:
 
 ## How far a spot lies behind the words, for what is written on the picture. The shader has a finer one.
 func veil_at(spot: Vector2) -> float:
-	var at := _pencil.world * spot + position - window.position
+	return behind(on_screen(spot))
+
+## The same for a spot on the screen.
+func behind(spot: Vector2) -> float:
+	var at := spot - window.position
 	var most := 0.0
 	for k in 4:
 		if there[k] > 0:
@@ -249,14 +255,17 @@ static func mesh(turn: float, from: Vector2, r: float, to: Vector2, r2: float, t
 
 ## `home` is where one rests, `post` where one works, and `y` the floor there.
 func hire(home: float, post: float, rest: String, job: String, y := 0.0) -> void:
-	crew.append({x = home, home = home, post = post, rest = rest, job = job, y = y, way = 1.0, run = 0.0, late = 0.05 * crew.size(), seed = crew.size() * 1.7})
+	crew.append({x = home, home = home, post = post, rest = rest, job = job, y = y, way = 1.0, run = 0.0, moving = false, busy = false, late = 0.05 * crew.size(), seed = crew.size() * 1.7})
 
 func _walk_crew(delta: float) -> void:
+	if still:
+		return
+	_busy += delta
 	for it in crew:
 		var busy: bool = lane.heat > 0.3 + it.late or lane.count > 0
 		var goal: float = it.post if busy else it.home
 		if not busy and it.rest == "sweep":
-			goal += 16 * sin(stage.clock * 0.5 + it.seed)
+			goal += 16 * sin(_busy * 0.5 + it.seed)
 		var off: float = goal - it.x
 		var fast := 120.0 if busy else 46.0
 		it.moving = absf(off) > 1.5 and (busy or absf(off) > 6 or it.rest != "sweep")
@@ -272,12 +281,12 @@ func _walk_crew(delta: float) -> void:
 func _draw_crew(pen: Pieces) -> void:
 	for it in crew:
 		var frame := 0
-		var t: float = stage.clock + it.seed
+		var t: float = _busy + it.seed
 		var what: String = it.job if it.busy else it.rest
-		if it.moving:
+		if hats < UP:
+			frame = 24 + int(t * 4) % 2
+		elif it.moving:
 			frame = int(it.run / 3.4) % 8
-		elif hailing() > 0.5 and it.busy:
-			frame = 24 + int(t * 5) % 2
 		else:
 			match what:
 				"note": frame = 8 + [0, 0, 1, 0, 2, 1][int(t * 3) % 6]
@@ -286,10 +295,10 @@ func _draw_crew(pen: Pieces) -> void:
 				"ink": frame = 27 + int(t * 5) % 2 if it.busy and open() else 26
 				"pull": frame = 21 + (int(smoothstep(0.3, 0.0, since) * 2.9) if lane.heat > 0.9 else 0)
 		pen.crew(frame, Pieces.place(Vector2(it.x, it.y), 0, Vector2(it.way, 1)))
-
-## Above a half they take their hats off to a mammoth in the air.
-func hailing() -> float:
-	return 0.0
+		if hats < UP:                                # Every hat finds its own head again.
+			var u := hats / UP
+			var high: float = (74 + 26 * sin(it.seed * 3)) * 4 * u * (1 - u)
+			pen.put("hat", Pieces.place(Vector2(it.x + (18 * sin(PI * u) - 1.5) * it.way, it.y - 26 - high), TAU * u * it.way, Vector2.ONE * (1 + 1.1 * sin(PI * u))))
 
 ## Whether the crew can get at the type.
 func open() -> bool:
@@ -300,7 +309,6 @@ func open() -> bool:
 func _draw_table() -> void:
 	var pen := _pen
 	var along := (home + size.x / 2) / unit          # The ground and the shaft go on from window to window.
-	var close := pen.world
 	far_side(pen)
 	_draw_bits(pen, false)
 	near_side(pen)
@@ -311,10 +319,6 @@ func _draw_table() -> void:
 	over_soil(pen)
 	_draw_crew(pen)
 	_draw_dial(pen)
-	if captions:
-		pen.world = _view(1, SOIL).translated(-_table.position)
-		pen.slip(Vector2(_from(pen), SOIL + 0.6), pen.long(hand, _caption(), LETTERS) + 13)
-		pen.world = close
 
 func over_soil(_pen_: Pieces) -> void: pass
 
@@ -342,22 +346,28 @@ func skyline(x: float) -> float:
 func _draw_far() -> void:
 	_distance.on = _far
 	for it in flyers:
-		var x: float = (it.x * window.size.x - (position.x - window.position.x + size.x / 2)) / base
-		if absf(x) < size.x / 2 / base + 40:
-			it.body.draw_far(_distance, x, skyline(x), stage.clock - it.at)
+		var top := _afar(Vector2(it.x, -24.0 * stage.size.y / 1080))
+		var low := _afar(Vector2(it.x, it.land))
+		if absf(top.x) < size.x / 2 / base + 40 and low.y > -150:         # Under another window it goes on, behind that one.
+			it.body.draw_far(_distance, top.x, top.y, low.y, stage.clock - it.at)
+
+## A spot on the screen as one in the hills, and
+func _afar(spot: Vector2) -> Vector2:
+	return _distance.world.affine_inverse() * (spot - position - _far.position)
+
+## how far down the screen the ridge is at `x`, both in points.
+func ridge(x: float) -> float:
+	var it := _afar(Vector2(x, 0))
+	return (_distance.world * Vector2(it.x, skyline(it.x))).y + position.y + _far.position.y
+
+## A spot of the machine on the screen.
+func on_screen(spot: Vector2) -> Vector2:
+	return position + _pencil.world * spot
 
 func worm(pen: Pieces, from: float, to: float) -> void:
 	pen.tile("worm", from, to, SOIL, TOOTH * 12, -spin * LEAD, Pieces.lit(0.8 * glow))
 	for x in [from, to]:
 		pen.put("flange", Pieces.place(Vector2(x, SOIL)))
-
-## Where the caption begins: beside the wheels, and never out of the plate.
-func _from(pen: Pieces) -> float:
-	var wide := size.x / 2 / base
-	return maxf(10 - wide, minf(label * near, wide - 9 - 13 - pen.long(hand, _caption(), LETTERS)))
-
-func _caption() -> String:
-	return captions[int(stage.bar / 12) % captions.size()]
 
 func _draw_dial(pen: Pieces) -> void:
 	if _dial <= 0:
@@ -375,11 +385,6 @@ func _draw_dial(pen: Pieces) -> void:
 func _draw_notes() -> void:
 	var pen := _pencil
 	pencil(pen)
-	if captions:
-		var close := pen.world
-		pen.world = _view(1, SOIL)
-		pen.write(hand, _caption(), Vector2(_from(pen) + 6.5, SOIL + 3.6), LETTERS)
-		pen.world = close
 	if _dial > 0.5:
 		var foot: Vector2 = pen.world * (dial + Vector2(0, -52 * 0.86))
 		var r := 0.86 * unit

@@ -269,6 +269,75 @@ class StudioDrumsControlsTests(unittest.TestCase):
         dc.reset()
         self.assertEqual(dc.active_mood(), "studio")
 
+    def test_backing_chain_drums_controls_are_vertical_with_reset_button(self):
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+        from types import SimpleNamespace
+        from drum_controls import DrumControls
+        from device_chain import ChannelChain
+
+        class FakeAudio:
+            def call(self, name, *args):
+                return 0
+
+        class FakeDesk:
+            closed = False
+            session = {"chains": {"backing": [{"kind": "drums", "folded": False}]}}
+            midi_map = SimpleNamespace(register=lambda *_: None)
+            def save(self):
+                pass
+            def mic_defaults(self):
+                return {"ceiling_db": -1.0}
+
+        desk = FakeDesk()
+        desk.drums = DrumControls(FakeAudio(), desk.session, desk.save)
+        chain = ChannelChain(desk, "backing", None)
+
+        def collect(w, out):
+            out[w.get_name()] = w
+            if isinstance(w, Gtk.Container):
+                for c in w.get_children():
+                    collect(c, out)
+
+        ws = {}
+        collect(chain, ws)
+
+        # Every drum control group (kick, snare, hat, bus) must use a compact 2x2 grid (not a wide horizontal strip)
+        for slug in ("kick", "snare", "hat", "bus"):
+            grid = ws[f"drums.controls.{slug}"]
+            self.assertIsInstance(grid, Gtk.Grid)
+            self.assertIsNotNone(grid.get_child_at(0, 0))
+            self.assertIsNotNone(grid.get_child_at(0, 1))
+
+        # Explicit Reset button resets kit and all dials back to calibrated defaults
+        desk.drums.apply_mood("hiphop-808", enable=True)
+        desk.drums.controls["drums.glue"].set_value(88.0)
+        self.assertEqual(desk.drums.kit, 2)
+        self.assertIsNone(desk.drums.active_mood())
+
+        reset_btn = ws["drums.reset"]
+        self.assertEqual(reset_btn.get_label(), "Reset")
+        reset_btn.clicked()
+        self.assertEqual(desk.drums.kit, 0)
+        self.assertEqual(desk.drums.active_mood(), "studio")
+        self.assertAlmostEqual(desk.drums.controls["drums.glue"].get_value(), 30.0)
+
+        # Removing Studio Drums via × leaves the + add button present so it can be re-added!
+        ws["chain.backing.drums.remove"].clicked()
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        ws2 = {}
+        collect(chain, ws2)
+        self.assertNotIn("drums.reset", ws2)
+        self.assertIn("chain.backing.add", ws2)
+        chain._add_device("drums")
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        ws3 = {}
+        collect(chain, ws3)
+        self.assertIn("drums.reset", ws3)
+
 
 class StudioDrumsOkeGrammarAndCueTests(unittest.TestCase):
     """Verify `.oke` parsing of `drums.*` (kits, moods, knobs, bar cues) and live MicCues."""

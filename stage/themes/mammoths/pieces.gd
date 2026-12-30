@@ -85,19 +85,18 @@ func _row(points: PackedVector2Array, maps: PackedVector2Array, at: Vector2, way
 	maps.append(Vector2(right.x, v))
 
 ## A flat piece as a net of points, each moved by `push(point) -> Vector2`.
-func net(name_: String, where: Transform2D, rows: int, push: Callable, tint := NONE) -> void:
+func net(name_: String, where: Transform2D, rows: int, push: Callable, tint := NONE, across := 7) -> void:
 	var s: Array = _spots[name_]
 	var points := PackedVector2Array()
 	var maps := PackedVector2Array()
 	var whole := picture.get_size()
-	const ACROSS := 7
 	for r in rows:
-		for c in ACROSS:
-			var f := Vector2(c / (ACROSS - 1.0), r / (rows - 1.0))
+		for c in across:
+			var f := Vector2(c / (across - 1.0), r / (rows - 1.0))
 			var p := Vector2(s[4], s[5]) + f * Vector2(s[2], s[3]) / float(s[6])
 			points.append(p + push.call(p))
 			maps.append((Vector2(s[0], s[1]) + f * Vector2(s[2], s[3])) / whole)
-	_mesh(where, points, maps, rows, ACROSS, tint)
+	_mesh(where, points, maps, rows, across, tint)
 
 func _mesh(where: Transform2D, points: PackedVector2Array, maps: PackedVector2Array, rows: int, across: int, tint: Color) -> void:
 	var order := PackedInt32Array()

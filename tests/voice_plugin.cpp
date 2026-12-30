@@ -17,7 +17,7 @@ using namespace Steinberg;
 using namespace Steinberg::Vst;
 
 namespace {
-enum { amount, mode, left, right, fault, meter, source, wheel, space, note, total };
+enum { amount, mode, left, right, fault, meter, source, wheel, space, note, algorithm, total };
 struct Control { const char *name; int steps; double initial; int flags; const char *names[3]; };
 constexpr int automatic = ParameterInfo::kCanAutomate;
 const Control controls[total] = {
@@ -26,12 +26,16 @@ const Control controls[total] = {
     {"Level", 0, 1, automatic, {}},
     {"Level", 0, 1, automatic, {}},
     {"Fault", 2, 0, automatic | ParameterInfo::kIsList, {"None", "Stall", "Crash"}},
-    {"Meter", 0, 0, ParameterInfo::kIsReadOnly, {}},
+    // A continuous kIsReadOnly parameter with a non-zero default (like Auto-Tune's Pitch Tracking = 50%):
+    // hidden from dials, and the desk must leave its initial value intact instead of writing 0.
+    {"Meter", 0, .5, ParameterInfo::kIsReadOnly, {}},
     {"Source", 0, 0, automatic, {}},
     {"MIDI CC 1", 0, 0, automatic, {}},
     // Lists that don't say they are, and only ever describe their present setting.
     {"Space", 0, 0, automatic, {"Hall", "Great Plate", "Hydra"}},
     {"Allow C#", 0, 1, automatic, {"Off", "On", "On"}},
+    // A discrete kIsReadOnly mode switch (like Auto-Tune's Modern/Classic Algorithm).
+    {"Algorithm", 1, 0, ParameterInfo::kIsReadOnly, {"Modern", "Classic"}},
 };
 constexpr ParamID firstId = 40;
 void copy(String128 out, const std::string &text) {
@@ -107,37 +111,62 @@ struct Voice final : IComponent, IAudioProcessor, IEditController {
             if (e.type == Event::kNoteOffEvent) keys[e.noteOff.pitch] = false;
         }
         const int chosen = int(std::lround(value[mode] * 2));
+        if (const auto *target = std::getenv("TEST_MONO_TUNER")) {
+            int held = 0;
+            for (bool key : keys) held += key;
+            const bool advanced = std::strcmp(target, "MIDI Perform") == 0;
+            if (held > 1 || value[note] != (advanced ? 1 : 0) || value[space] != 0 || chosen != 2) return kResultFalse;
+        }
         for (int32 i = 0; i < d.numSamples; ++i) {
             float sung = 0;
             for (int k = 0; k < 128; ++k)
                 if (keys[k]) sung += .2f * float(std::sin(phase[k] += 2 * M_PI * 440 * std::pow(2, (k - 69) / 12.) / rate));
+            const float preserve = float(2 * value[meter]); // 1.0 when initial .5 is kept; 0 if overwritten to 0.
+            const float algo = value[algorithm] >= .5 ? .5f : 1.f;
             for (int c : {0, 1}) {
                 const float in = chosen == 0 ? d.inputs[0].channelBuffers32[c][i] : chosen == 1 ? d.inputs[1].channelBuffers32[c][i] : sung;
-                d.outputs[0].channelBuffers32[c][i] = in * float(value[amount] * value[left + c]);
+                d.outputs[0].channelBuffers32[c][i] = in * float(value[amount] * value[left + c]) * preserve * algo;
             }
         }
         return kResultOk;
     }
 
     tresult PLUGIN_API setComponentState(IBStream *) override { return kResultOk; }
-    int32 PLUGIN_API getParameterCount() override { return total; }
+    bool queried = false;
+    int32 PLUGIN_API getParameterCount() override {
+        // Model the initial empty list seen when several Advanced instances start together.
+        if (const auto *type = std::getenv("TEST_MONO_TUNER"); type && !queried && !std::strcmp(type, "MIDI Perform")) {
+            queried = true;
+            return 0;
+        }
+        return total;
+    }
     tresult PLUGIN_API getParameterInfo(int32 i, ParameterInfo &info) override {
         info = {};
         info.id = firstId + i;
         copy(info.title, controls[i].name);
+        if (const auto *target = std::getenv("TEST_MONO_TUNER")) {
+            if (i == mode) copy(info.title, target);
+            if (i == note) copy(info.title, "Retune Speed");
+            if (i == space) copy(info.title, "Octave Sync");
+        }
         info.stepCount = controls[i].steps;
         info.defaultNormalizedValue = controls[i].initial;
         info.flags = controls[i].flags;
         return kResultOk;
     }
     tresult PLUGIN_API getParamStringByValue(ParamID id, ParamValue v, String128 out) override {
+        if (const auto *target = std::getenv("TEST_MONO_TUNER"); target && id - firstId == note) {
+            copy(out, (v == 1) == (std::strcmp(target, "MIDI Perform") == 0) ? "0" : "400");
+            return kResultOk;
+        }
         const auto &control = controls[id - firstId];
-        if (id - firstId >= space) return copy(out, control.names[std::lround(value[id - firstId] * 2)]), kResultOk;
+        if (id - firstId == space || id - firstId == note) return copy(out, control.names[std::lround(value[id - firstId] * 2)]), kResultOk;
         copy(out, control.steps ? control.names[std::lround(v * control.steps)] : std::to_string(int(std::lround(v * 100))) + " %");
         return kResultOk;
     }
     tresult PLUGIN_API getParamValueByString(ParamID id, TChar *text, ParamValue &v) override {
-        if (id - firstId >= space) return kResultFalse;
+        if (id - firstId == space || id - firstId == note) return kResultFalse;
         std::string plain;
         for (; *text; ++text) plain += char(*text);
         char *end;

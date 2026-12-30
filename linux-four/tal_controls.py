@@ -3,6 +3,8 @@ import math
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 
 from dial import Dial
 
@@ -158,15 +160,7 @@ class TalControls:
 
     def select_instrument(self, path):
         """A local user selection is the only way to load executable plug-in code."""
-        module = path
-        if path and path.is_dir():
-            folder = path / "Contents/x86_64-linux"
-            module = folder / (path.stem + ".so")
-            if not module.is_file():
-                candidates = list(folder.glob("*.so"))
-                if len(candidates) != 1:
-                    raise ValueError("Choose a Linux x86-64 VST3 instrument bundle.")
-                module = candidates[0]
+        module = instrument_module(path)
         if not self.audio.call("instrument", self.lane, os.fsencode(module) if module else None):
             raise ValueError("Cannot load this instrument. Choose a MIDI VST3 synth with no audio inputs.")
         self.instrument = path
@@ -183,8 +177,40 @@ class TalControls:
             self.instrument_dials.append((title, dial))
 
 
-def installed_instruments():
-    """List bundles without loading them or running a plug-in scanner."""
+def instrument_module(path):
+    """The library inside a VST3 bundle, or the chosen library itself."""
+    if not path or not path.is_dir():
+        return path
+    folder = path / "Contents/x86_64-linux"
+    module = folder / (path.stem + ".so")
+    if module.is_file():
+        return module
+    candidates = list(folder.glob("*.so"))
+    if len(candidates) != 1:
+        raise ValueError("Choose a Linux x86-64 VST3 instrument bundle.")
+    return candidates[0]
+
+
+PROBE = "import ctypes,os,sys; sys.exit(not ctypes.CDLL(sys.argv[1]).desk_is_instrument(os.fsencode(sys.argv[2])))"
+_probed = {}  # One answer for each build of a plug-in.
+
+
+def is_instrument(engine, path):
+    """Whether the engine can play this bundle as a synth. Effects and broken plug-ins are not."""
+    try:
+        module = instrument_module(path)
+        key = engine, module, module.stat().st_mtime_ns
+        if key not in _probed:
+            _probed[key] = subprocess.run([sys.executable, "-c", PROBE, engine, module], timeout=10,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        return _probed[key]
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
+def installed_instruments(engine):
+    """List the synths, loading each plug-in only in a process of its own."""
     roots = (Path.home()/".vst3", Path("/usr/local/lib/vst3"), Path("/usr/lib/vst3"))
     return sorted((path for root in roots for path in root.rglob("*.vst3")
-                   if (path/"Contents/x86_64-linux").is_dir()), key=lambda p: p.stem.casefold())
+                   if (path/"Contents/x86_64-linux").is_dir() and is_instrument(engine, path)),
+                  key=lambda p: p.stem.casefold())

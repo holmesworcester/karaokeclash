@@ -1,0 +1,32 @@
+// Long Drive · Four singers
+// Select Force MIDI on the desk for the AutoTune balance.
+// Blue carries the lead. Red, Gold and Green sing the other parts.
+// The same score plays through Talk Box when Force MIDI is off.
+
+sound chops
+  voice = talkbox
+  compressor.ratio = 1:1
+  compressor.makeup = 0dB
+  volume = -3dB
+  reverb = 6%
+
+A leads playlist-skrillex-with-you-friends-long-drive-four-singers.full
+  tempo = original
+  backing = full 0 dB
+  voice = autotune
+  tune.follow = on
+  retune = 0ms
+  volume = -12dB
+  reverb = 6%
+
+B sings playlist-skrillex-with-you-friends-long-drive-four-singers.red
+  sound = chops
+  pan = 15%
+
+C sings playlist-skrillex-with-you-friends-long-drive-four-singers.gold
+  sound = chops
+  pan = -30%
+
+D sings playlist-skrillex-with-you-friends-long-drive-four-singers.green
+  sound = chops
+  pan = 30%

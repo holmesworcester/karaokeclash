@@ -6,6 +6,41 @@ A live karaoke set is rarely a rigid straight line. Different rooms warm up at d
 
 ---
 
+## Continuous Mix on the desk
+
+Open **Continuous Mix** in Arrangements with an empty queue to play the first named variation, `mainline_classic`, with automatic advance. Adding the graph during another set queues its chapters next and keeps your current advance setting. Each chapter links to its regular arrangement. The desk prepares the next one while the current one plays. **2 players** works across the whole queue, including a change during a hold.
+
+The playback choices below apply to every path through the graph. The [two-mic directives](PERFORMANCE-LANGUAGE.md#sing-with-two-mics) live only in the songs that need them. The graph keeps one set of transitions.
+
+| Song | Red | Blue |
+| --- | --- | --- |
+| Sweet Dreams | Alternate the opening arp with the pad and piano chant, including both warm-up holds | Enter after the warm-up |
+| Blue Monday | Open on synth, move to bass, feature the pad at 55–72 and 209–245 | Keep the long instrumental intro clear |
+| Around the World | Switch from mallets to the second chant while the riff rests | Pop lead |
+| Pesenka | Move from vibraphone to bass and strings at 21–44 and 75–85 | Cyrillic lead |
+| Can't Get You Out of My Head | Keep the bass pulse | Lead and hook |
+| Just Dance, Bodak Yellow, 9 to 5 | Keep the primary hook through the bridge and leave the extra response in the backing | Each original lead |
+| Rakata | Move from synth to guitar and bass at 37–57 | Original vocal |
+| Stronger | Rejoin both robots for the alternating lines and unisons | Main rap with the extra voice on the backing |
+| Doin' It Right × Beez | Rejoin the two robot parts | Take the guest verses between the main lines |
+| Country Grammar | Stay with the bass chant | Main rap |
+| Bitter Sweet Symphony | Carry the strings and leave the lower part on the backing | Original lead |
+| Wonderwall | Add the response over guitar and piano at 79–92 | Original lead |
+| We Found Love | Follow the synth, bass and returning synth | Switch to the guest passage, then back to Rihanna |
+| Somebody That I Used to Know | Hand off from guitar to the second chant at 52–76 | Both lead singers |
+| Teardrop | Hand off from harpsichord to the low piano during rests and at 72–80 | Original lead |
+| All of the Lights | Keep the horn riff | Trade the lead and rap, leaving the extra shouts on the backing |
+| Two Weeks | Feature the bass at 26–40 and 58–86 | Original lead |
+| Midnight Sun | Pick up the guitar and bass responses and keep them through bar 99 | Original lead |
+| Dreams | Feature the second chant at 37–55 and 90–112 | Original lead |
+| Baby | Switch from acoustic guitar to synth and bass at 26–42 | Lead and guest verse |
+
+For another path, choose a variation in the renderer. The two-player segment cache is separate from the four-mic one.
+
+```sh
+scripts/oke-mix examples/continuous-mix/continuous-mix.graph.oke build/duo-preview --mix --two-player --variation gotye_arena_epic
+```
+
 ## 1. Design Principles
 
 1. **Idiomatic `.oke` syntax.** Uses the same two-space indentation, `//` comments, top-level `status`/`tags`, `=` assignments, `->` transitions, `*` default markers (as in `? Harmony = on / off*`), and `import ... from "..."` declarations as single-song `.oke` files.

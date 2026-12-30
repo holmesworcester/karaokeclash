@@ -81,6 +81,25 @@ class SameSound(plugins.PluginDesk):
 
 
 @patch("plugin_controls.installed", return_value=WINDOWS)
+class Antares(plugins.PluginDesk):
+    @needs("AutoTune Advanced")
+    def test_force_midi_tunes_one_input_to_a_chord_then_a_single_note(self, _):
+        """Check audio. Advanced can load and report ready without processing any sound."""
+        self.room()
+        self.desk.force_midi_button.set_active(True)
+        self.open("B sings DuetFixture.robot\n  voice = vocoder\n" + plugins.CHAIN_OFF + DRY)
+        self.assertEqual(self.panel(0).phase, "live", self.panel(0).message)
+        singer = tone(plugins.hz(58), 7, 11)
+        out = self.play(singer, 7, 4, lane=0)[0]
+        for start, notes in ((1.3, (50, 57)), (2.3, (53,))):
+            dry = amplitude(out, 58, start, start + .5)
+            for note in notes:
+                self.assertGreater(amplitude(out, note, start, start + .5), max(.01, 4 * dry))
+        for released in (50, 57):
+            self.assertLess(amplitude(out, released, 2.3, 2.8), .005)
+
+
+@patch("plugin_controls.installed", return_value=WINDOWS)
 class Settings(plugins.PluginDesk):
     @needs(SUPERMASSIVE)
     def test_a_plugin_that_only_describes_its_present_setting_takes_its_own_words(self, _):
@@ -173,6 +192,17 @@ class Deadlines(unittest.TestCase):
         cls.evidence.mkdir(parents=True, exist_ok=True)
         subprocess.run(["g++", "-std=c++17", "-O2", f"-I{REPO / 'native'}", REPO / "tests/plugin_voice_bench.cpp",
                         REPO / "native/PluginVoice.cpp", "-lpthread", "-o", cls.evidence / "bench"], check=True)
+
+    @plugins.alone
+    @needs("AutoTune Advanced")
+    def test_a_nine_note_choir_keeps_up_at_the_sound_card_rate(self):
+        result = bench(f"midi-choir:9:{WINDOWS['AutoTune Advanced']}", 10, 1)
+        (self.evidence / "choir.json").write_text(json.dumps(result))
+        self.assertEqual(result.get("plugins"), 1, result)
+        self.assertGreater(result["peak"], .01)
+        self.assertGreater(result["wet"], .01)
+        self.assertLess(result["worst"], 5333)
+        self.assertLess(result["missed"], result["blocks"]/1000)
 
     @needs(TAL)
     def test_four_windows_plugins_never_hold_the_callback(self):

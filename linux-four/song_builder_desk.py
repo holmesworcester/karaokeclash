@@ -14,6 +14,7 @@ import numpy as np
 
 from clip_clock import bar_grid_bpm as version_bpm, native_grid
 import lead_pitch
+from repeat_fill import fill_repeats
 from recording_timing import attach
 from song_builder_audio import (carrier_tracks, chord_onsets, lead_lanes, compile_draft, render_preview, singer_cues,
                                 saved_lead_words, recorded_phrases, choose_chant, chant_passes, find_section)
@@ -179,7 +180,77 @@ def performance_passages(lead, sources, draft, *, chant_windows=None):
     def first_complete(items):
         return next((p for p in items if bars[p[0]] + p[2] >= 0 and bars[p[1]] <= seconds), items[0])
 
-    return spans(edges), spans(edges | passes), {mic: first_complete(opts) for mic, opts in checks.items()}
+    sec_list = spans(edges)
+    rep_list = spans(edges | passes)
+    explicit_sections = draft.get("okeLevels", {}).get("sections") or ()
+    if explicit_sections:
+        built = []
+        for item in explicit_sections:
+            a, b = item["startBar"], item["endBar"]
+            if not (0 <= a < b < len(bars)):
+                continue
+            start, end = max(0., bars[a]), min(seconds, bars[b])
+            if start >= end:
+                continue
+            active = [p for p in parts if p["startBar"] < b and p["endBar"] > a]
+            mics = tuple(sorted({p["mic"] for p in active}))
+            label = item.get("label") or f"Section bars {a+1}–{b}"
+            built.append(Passage(start, end, label, mics, a+1, b))
+        if built:
+            sec_list = built
+            if not rep_list:
+                rep_list = list(built)
+    elif not sec_list:
+        # Automatic fallback for full-song / multi-part `.oke` arrangements without short clip `parts`:
+        # derive non-overlapping loopable passages directly from `lead["sections"]` (song sections or part spans).
+        raw_secs = [s for s in (lead.get("sections") or ()) if isinstance(s, dict)]
+        song_secs = [s for s in raw_secs if not str(s.get("id") or "").startswith("part-")]
+        part_secs = [s for s in raw_secs if str(s.get("id") or "").startswith("part-")]
+        built = []
+        if song_secs:
+            seen_bounds = set()
+            ordered = sorted(song_secs, key=lambda s: (float(s.get("start", 0.)), float(s.get("end", 0.))))
+            for idx_s, s in enumerate(ordered):
+                s_start = max(0., float(s.get("start", 0.)))
+                s_end = min(seconds, float(s.get("end", 0.)))
+                if idx_s + 1 < len(ordered):
+                    nxt_start = max(0., float(ordered[idx_s + 1].get("start", s_end)))
+                    if nxt_start > s_start:
+                        s_end = min(s_end, nxt_start)
+                if s_end <= s_start or (round(s_start * 1000), round(s_end * 1000)) in seen_bounds:
+                    continue
+                seen_bounds.add((round(s_start * 1000), round(s_end * 1000)))
+                a = min(range(len(bars)), key=lambda i: abs(bars[i] - s_start)) if bars else 0
+                b = min(range(len(bars)), key=lambda i: abs(bars[i] - s_end)) if bars else 0
+                if b <= a and a + 1 < len(bars):
+                    b = a + 1
+                label = str(s.get("label") or f"Section {len(built) + 1}")
+                built.append(Passage(s_start, s_end, label, (), a + 1, max(a + 1, b)))
+        elif part_secs and bars:
+            p_edges = {0, len(bars) - 1}
+            for s in part_secs:
+                a, b = int(s.get("startBar", 0)), int(s.get("endBar", 0))
+                if 0 <= a < b < len(bars):
+                    p_edges.update((a, b))
+            for a, b in pairwise(sorted(p_edges)):
+                if not (0 <= a < b < len(bars)):
+                    continue
+                start, end = max(0., bars[a]), min(seconds, bars[b])
+                if end <= start:
+                    continue
+                active_labels = list(dict.fromkeys(
+                    str(s.get("label") or s.get("id") or "Part")
+                    for s in part_secs
+                    if int(s.get("startBar", 0)) <= a < int(s.get("endBar", 0))
+                ))
+                label = " + ".join(active_labels) if active_labels else f"Bars {a + 1}–{b}"
+                built.append(Passage(start, end, label, (), a + 1, b))
+        if built:
+            sec_list = built
+            if not rep_list:
+                rep_list = list(built)
+
+    return sec_list, rep_list, {mic: first_complete(opts) for mic, opts in checks.items()}
 
 
 def holding_passages(lead, sources, draft):
@@ -298,11 +369,19 @@ def mic_envelope(song, overrides=None):
     return points
 
 
-def prepare_version(path, version):
+def prepare_version(path, version, *, two_player=False, live_cues=None, repeat_fill=False):
     store = VersionStore(path, read_only=True)
     draft = store.read(version)
+    if live_cues is not None:
+        draft["micCues"] = live_cues
     sources = store.sources(version)
     lead = sources[draft['song']]
+    added = 0
+    if repeat_fill:
+        # Complete source lanes before applying the arrangement's mic assignments,
+        # phrase gates, holds and delays. Never fill the singer's own rests.
+        parts, added = fill_repeats(lead["parts"], lead["bars"], lead["seconds"])
+        lead = dict(lead, parts=parts)
     # The native delay repeats the rendered live singer. Only the direct score goes to its carrier.
     dry = dict(draft, parts=[dict(p, delay=None) for p in draft['parts']])
     score = compile_draft(lead, sources, dry)
@@ -318,6 +397,34 @@ def prepare_version(path, version):
         stems = lead["_stems"]
         bed_source = dict(lead, _stems={k: v for k, v in stems.items() if k in ("drums", "performance")})
     bed = _bed(path, bed_source)
+    from backing_instruments import (
+        _library_song_folder,
+        discover_folder_stems,
+        resolve_midi_for_song,
+        resolve_obp_for_song_stem,
+    )
+    lead_id = lead.get("id") or draft.get("song")
+    song_midi = resolve_midi_for_song(lead_id)
+    instrument_stems = []
+    for item in lead.get("instrumentMeta") or ():
+        role = item.get("role")
+        stem_path = lead.get("_stems", {}).get(role) if role else None
+        if stem_path and Path(stem_path).is_file():
+            is_drums = bool(item.get("isDrums", False))
+            obp = resolve_obp_for_song_stem(lead_id, str(item["id"]), stem_path, is_drums=is_drums)
+            instrument_stems.append(dict(
+                id=item["id"],
+                label=item["label"],
+                isDrums=is_drums,
+                gain=float(item.get("gain", 1.0)),
+                path=stem_path,
+                obp=obp,
+                midi=str(song_midi) if (not is_drums and song_midi is not None) else None,
+            ))
+    if len(instrument_stems) < 2:
+        folder = _library_song_folder(lead_id)
+        discovered = discover_folder_stems(folder) if folder is not None else []
+        instrument_stems = discovered if len(discovered) >= 2 else []
     songs = {}
     lead_slots = lead_lanes(draft)
     primary = dict(words=saved_lead_words(lead), backingHarmonyMs=lead.get("backingHarmonyMs", []),
@@ -350,6 +457,9 @@ def prepare_version(path, version):
         key = f'built-{version}-mic-{mic}'
         if mic == 0 and "leadLayout" not in draft:
             key = f"built-{version}-lead"
+        if added:
+            # Native builder scores are immutable and cached by key.
+            key += "-repeat-fill"
         title = f"{draft['name']} · {draft.get('micLabels', {}).get(str(mic)) or f'Mic {mic or 4}'}"
         notes = [[e['start'],e['end'],e['pitch'],e['previousPitch'],e['glideMs']/1000,e['velocity']/127]
                  for e in score['events'] if e['mic']==mic]
@@ -374,6 +484,7 @@ def prepare_version(path, version):
                           # On a built version "Full" is its lead + drums and "Stripped" its drums.
                           cuts=True, bed=bed, guide=None, start=0.,end=lead['seconds'],loop=False,
                           percussion=lead.get("percussion", ()),
+                          instrumentStems=instrument_stems,
                           bpm=bpm, beat_zero=bars[0],downbeats=bars,rows={'lead':_rows(words, mic, keep_lines=bool(draft.get('oke')))},
                           cue=[],key=timeline[0]['key'] if timeline else '',keyTimeline=timeline,scoreId=key,backingScoreId=key, builderVersion=version,
                           backingHarmonyMs=chart, leadPitch=sung,
@@ -390,6 +501,8 @@ def prepare_version(path, version):
             songs[key]["continuousGuide"] = lead["_stems"]["guide"]
         elif str(mic) in draft.get("partGuides", {}):
             songs[key]["continuousGuide"] = lead["_stems"][draft["partGuides"][str(mic)]]
+        if str(mic) in draft.get("partScoreGuides", {}):
+            songs[key]["scoreGuide"] = lead["_stems"][draft["partScoreGuides"][str(mic)]]
         if any(value is not None for value in blends):
             songs[key]["builderBlends"] = blends
             # An authored dry blend or voice preset needs its original engine.
@@ -464,6 +577,8 @@ def prepare_version(path, version):
                 options.setdefault(name, other)
             song["chants"] = options
     for item in songs.values():
+        if repeat_fill:
+            item["repeatAdded"] = added
         attach(item, lead.get("timing"), lead.get("tempoOriginal", False))
         if lead.get("tempoOriginal") and not lead.get("timing"):
             item["eighths"] = [bars[0], bars[0]+30/bpm]
@@ -484,6 +599,9 @@ def prepare_version(path, version):
     first["leadVocalEngine"] = draft.get("vocalEngine")
     first["builderVersionName"] = draft["name"]
     first["performanceControls"] = draft.get("performanceControls", [])
+    if two_player:
+        from two_player import project
+        return project(songs, draft, lead)
     return songs
 
 
@@ -576,6 +694,14 @@ def install_scores(audio, songs):
         if song.get("builderDips"):
             times = np.array(song["builderDips"], dtype=np.float64)
             audio.call('score_dips', key.encode(), times.ctypes.data_as(pointer), len(times))
+        guide_path = Path(song["scoreGuide"]) if song.get("scoreGuide") else (
+            Path(song["continuousGuide"]).with_suffix(".guide") if song.get("continuousGuide") else None
+        )
+        if guide_path and guide_path.is_file():
+            guide_data = np.fromfile(guide_path, dtype=np.float32)
+            if len(guide_data) >= 4 and len(guide_data) % 4 == 0:
+                audio.call('score_guide', key.encode(),
+                           guide_data.ctypes.data_as(C.POINTER(C.c_float)), len(guide_data) // 4)
         audio.backing_ids[key]=key
         audio.version_labels[key]={'all':'Built arrangement'}
 
@@ -605,8 +731,8 @@ def activate(desk, songs, *, playlist=False, play=False):
     desk.actions.clear()
     assign_singers(desk, songs)
     desk.refresh_lists()
-    for lane, mic in enumerate(desk.strips):
-        desk.slot_clock(lane + 1, mic["lyrics"])
+    for song in songs.values():
+        desk.slot_clock(song["builderMic"], song["id"])
     desk.tempo.set_value(next(iter(songs.values()))['bpm'])
     desk.active_source_slot = 1
     desk.apply_mutes()
@@ -627,6 +753,9 @@ def assign_singers(desk, songs, *, live=False, keep_mix=False):
     version = next(iter(songs.values()))
     desk.sections.reset(version)
     lead_mode = version["leadVocalMode"]
+    for strip in desk.strips:
+        if strip["lyrics"] not in desk.songs:
+            strip["lyrics"] = None
     for key, song in songs.items():
         lane = song["builderMic"] - 1
         voice = VOICE_IDS.get(song.get("builderMicVoice"), 0) if song["builderLead"] else 1

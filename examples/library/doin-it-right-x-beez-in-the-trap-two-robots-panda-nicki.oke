@@ -1,0 +1,45 @@
+status = draft
+tags = party, mashup
+
+// Four singers, one job each. A is Panda Bear, B and C are the robots, D has the whole rap, Nicki and 2 Chainz.
+A leads DoinItRightXBeezInTheTrap.panda
+  backing = full 0 dB
+  // Four open mics are loud together, so each one steps back a little.
+  volume = -3dB
+  // A wide hall behind Panda Bear on every word, as on the record.
+  reverb = 20%
+  reverb.time = 3.5s
+  // engine = rubberband here answers 22 ms sooner, but roughens some held words.
+
+// The robots take turns all the way through: B calls "Doing it right", C answers "Everybody will be dancing".
+B + C sing DoinItRightXBeezInTheTrap.robot
+  sound = "doin-it-right"
+  split = lines
+  volume = -3dB
+  // One on each side, so the rap has the middle.
+  B.pan = -40%
+  C.pan = 40%
+  // Step back in Nicki's verses, where the words matter most.
+  at bar 15
+    volume = -5dB
+  at bar 23
+    volume = -3dB
+  at bar 63
+    volume = -5dB
+  at bar 75
+    volume = -3dB
+
+D sings DoinItRightXBeezInTheTrap.nicki + DoinItRightXBeezInTheTrap.two-chainz
+  autotune = off
+  volume = -3.5dB
+  // The three verses come forward.
+  on "Man, I been did that" ... "with that bat"
+    volume = -0.5dB
+  on "Okay now Nicki" ... "5000"
+    volume = -0.5dB
+  on "Man, I'm out in Texas" ... "Staten Island"
+    volume = -0.5dB
+  // Two takes on the record, one on each side.
+  on every "Damn, damn" ... "life"
+    double = 100%
+    volume = -2.5dB

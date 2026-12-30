@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "linux-four"))
@@ -583,7 +584,9 @@ class TestRealLibraryContinuousMixPrototype(unittest.TestCase):
         import oke
         zone = oke_graph.DEFAULT_LIBRARY.parent / "tracks" / "midi-zone"
         p = ROOT / "examples" / "continuous-mix" / "13b-midnight-sun-closer.oke"
-        _draft, sources = oke.arrange(p.read_text(encoding="utf-8"), p.stem, zone, directory=p.parent)
+        # The test script keeps the desk's state private, and then the desk only opens a library it is given.
+        with patch.dict(os.environ, KARAOKE_LIBRARY=str(oke_graph.DEFAULT_LIBRARY)):
+            _draft, sources = oke.arrange(p.read_text(encoding="utf-8"), p.stem, zone, directory=p.parent)
         tw = sources["playlist-fka-twigs-two-weeks--cee78ab9ccfc16"]
         self.assertTrue(tw.get("okeLyricSource"))
         self.assertTrue(any("motherfucker" in s.get("text", "").lower() for s in tw.get("sections", ())))
