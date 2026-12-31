@@ -28,6 +28,8 @@ from song_builder_playlist import FinishedRecordings, PREFIX
 from song_builder import validate
 from song_builder_store import VersionStore, database_path
 import song_parts
+import meow_words
+import stem_fill
 from song_parts import cast, mix_guides
 
 
@@ -295,7 +297,7 @@ def parse(text, *, directory=None):
                     raise ValueError(error + "A duet needs two different performers")
                 current = Loop("ABCD".index(m[1]), m[3], m[4], None, partner="ABCD".index(m[2]))
                 loops.append(current)
-            elif m := re.fullmatch(rf'([BCD](?: \+ [BCD])?) loops? ({QUOTE}(?: \+ {QUOTE})*) in ([\w-]+)(?: every ([1-9]\d*) (bars?|beats?))?', line):
+            elif m := re.fullmatch(rf'([BCD](?: \+ [BCD])?) loops? ({QUOTE}(?: \+ {QUOTE})*) in ([\w-]+(?:\.[a-z][\w-]*)?)(?: every ([1-9]\d*) (bars?|beats?))?', line):
                 mics = ["ABCD".index(c) for c in m[1].split(" + ")]
                 if len(set(mics)) != len(mics):
                     raise ValueError(error + "A duet needs two different performers")
@@ -420,6 +422,18 @@ def parse(text, *, directory=None):
                 if "continuous" not in levels:
                     raise ValueError(error + "Specify the continuous guide first")
                 levels["interpolate"] = [m[1], int(m[2])]
+                continue
+            if m := re.fullmatch(r'meow bars ([1-9]\d*)\.\.([1-9]\d*)', line):
+                first, end = map(int, m.groups())
+                if first > end:
+                    raise ValueError(error + "Use meow bars A..B")
+                levels.setdefault("meows", []).append([first - 1, end])
+                continue
+            if m := re.fullmatch(r'fill bars ([1-9]\d*)\.\.([1-9]\d*) from bars ([1-9]\d*)\.\.([1-9]\d*)', line):
+                first, end, source, source_end = (int(n) for n in m.groups())
+                if first > end or source > source_end:
+                    raise ValueError(error + "Expected bar ranges such as fill bars 83..102 from bars 75..82")
+                levels.setdefault("fills", []).append([first - 1, end, source - 1, source_end])
                 continue
             m = re.fullmatch(r'(drums|bass|guide) (?:= )?([+-]?\d+(?:\.\d+)?) dB', line)
             if not m or m[1] in levels:
@@ -625,9 +639,11 @@ def phrase(source, loop, match=1, *, slot=None):
     words = sorted(source["leadWords"], key=lambda w: w["start"])
     tokens = [match_token(w["text"]) for w in words]
     edges = [[match_token(w) for w in edge.split()] for edge in loop.phrase.split("...")]
-    if len(edges) > 2 or not all(edges) or not all(all(edge) for edge in edges):
+    if loop.phrase.strip() != "..." and (len(edges) > 2 or not all(edges) or not all(all(edge) for edge in edges)):
         raise ValueError(f"Expected a phrase or a pair of endpoints in {loop.phrase!r}")
     at = 0
+    if loop.phrase.strip() == "...":  # Everything one named part sings.
+        start, at, edges = 0, len(words), []
     for index, edge in enumerate(edges):
         found = (i for i in range(at, len(tokens)) if tokens[i:i+len(edge)] == edge)
         pos = next(islice(found, match - 1 if index == 0 else 0, None), None)
@@ -1039,8 +1055,11 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
     warnings = defaultdict(set)
     blocks = []
     for loop_index, loop in enumerate(loops):
-        source = recording(loop.recording)
-        section = phrase(source, loop, loop.match, slot=loop_index)
+        title, _, part = loop.recording.partition(".")
+        source = recording(title)
+        # `Title.part` quotes one singer of a recording. The loop still plays that recording.
+        sung = dict(source, leadWords=finished.part(source["id"], part)["words"]) if part else source
+        section = phrase(sung, loop, loop.match, slot=loop_index)
         tracks = [track(k) for k in loop.carriers]
         excluded = [track(loop.rests)] if loop.rests else []
         spans = list(runs(lead["bars"], tracks, excluded))
@@ -1167,10 +1186,15 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
     for prior, current in pairwise(parts):
         if prior["mic"] == current["mic"] and prior["endBar"] == current["startBar"]:
             prior["stopOffset"] = current.get("pickup", 0.)
+    if ranges := levels.get("meows"):
+        grid = lead["bars"]
+        if any(end >= len(grid) for _, end in ranges):
+            raise ValueError("The meow bars run past the recording")
+        lead["leadWords"] = meow_words.meowed(lead["leadWords"], [(grid[a], grid[b]) for a, b in ranges])
     draft = dict(song=lead["id"], name=name, arrangement=lead["arrangement"], leadLayout="shared",
                  parts=parts, oke=text, okeLevels=levels, testLead=not levels.get("instrumental"),
                  # Singers on named parts use the harmony targets recorded with those parts.
-                 vocalMode="autoharmony" if roles else "off",
+                 vocalMode="autoharmony" if roles and lead.get("autoharmony", True) else "off",
                  sourceRevisions={k: s["revision"] for k, s in sources.items()}, **roles)
     if warnings:
         draft["timingWarnings"] = {key: sorted(bars) for key,bars in warnings.items()}
@@ -1238,6 +1262,10 @@ def render_text(draft, sources, data, *, desk_render):
         from two_player import return_media
         lead = sources[draft["song"]]
         returns = return_media(draft, lead)
+        if fills := draft["okeLevels"].get("fills"):
+            if any(max(end, source_end) >= len(lead["bars"]) for _, end, _, source_end in fills):
+                raise ValueError("The fill bars are outside the recording")
+            stem_fill.fill_stems(lead, fills, database_path().parent / "performance-audio" / "fills")
         prepare(lead, draft["okeLevels"], data, Path(folder))
         lead["_stems"].update(returns)
         if "continuous" in draft["okeLevels"]:

@@ -246,7 +246,13 @@ A chord holds until the track plays its next one, so words can ring over short s
 
 Some sounds, such as `"doin-it-right"`, hold a chord until the next one even where the part has rests. Write `elide` when a riff should stay choppy. It works on the part's own notes and on a carrier, and `elide at bar 33 = 100%` changes it from there. The rests are silent, so add a little `reverb` if they sound too bare.
 
-Every part comes from the recording A leads. To borrow words from a different song, write a loop. A mic that sings a natural part is reserved for the whole song. `lead` is the main singer and `harmony` is the harmony that follows them, unless the recording has a part with that exact name. Use a unique playlist title or the full `playlist-…` ID.
+Every part comes from the recording A leads. To borrow words from a different song, write a loop. A loop can quote one of that song's named parts, with `in Title.part`, and `"..."` takes everything the part sings:
+
+```oke
+C loops "..." in playlist-gotye-feat-kimbra-somebody-that-i-used-to-know--529d21be0a8631.gotye every 32 bars
+  carrier = "electric bass"
+```
+ A mic that sings a natural part is reserved for the whole song. `lead` is the main singer and `harmony` is the harmony that follows them, unless the recording has a part with that exact name. Use a unique playlist title or the full `playlist-…` ID.
 
 A take with named parts opens with **Autoharmony** on. Each singer is tuned to the song's key and gets the harmony that follows their own part. Giving the harmony to another singer leaves those targets in place, so turn **Harmony** off in the lead mic's **Autotune** box if you want only the live voice. See [three examples](examples/parts).
 
@@ -539,7 +545,7 @@ A render sounds like the desk with **Emulate studio mics** off, so the singers s
 
 ### Dress the singers' screen
 
-Use `theme_extra = on` or `theme_extra = off` to set the theme’s own switch for a performance. For example, `theme = kittens` with `theme_extra = on` opens **Kitten chorus** with **Diamonds** enabled. The song leaves your saved switch setting intact.
+Use `theme_extra = on` or `theme_extra = off` to set the theme’s own switch for a performance. For example, `theme = kittens` with `theme_extra = on` opens **Kitten chorus** with **Diamonds** enabled. The song leaves your saved switch setting intact. The kittens work on any song: leave `theme_extra` off and there are no diamonds. In a song where nobody sings "meow", they hop to the words.
 
 The [singers' screen](README.md#the-singers-screen) takes its theme and effects from the same file. Settings above the first singer are for the whole screen, or for every mic. Under a singer they are for that mic.
 
@@ -674,6 +680,8 @@ For a rhythm section alone, add `bass = -13 dB` next to `drums = -10 dB`. **Full
 
 The older Sweet Dreams file uses three optional instructions for a sparse drum stem and unreliable line edits. Its `backing bars` and `continuous guide` anchors still count from **zero**. Choose either a full accompaniment or selected backing bars.
 
+- `meow bars 75..88` writes every lead word that starts in those bars as a meow, the longer the word the longer the meow: `meow`, `meeooww`, `meeeeeooooowwwww`. Add `voice = autotune` and `tune.follow = on` there to sing them on the recorded notes.
+- `fill bars 83..102 from bars 75..82` plays the instrumental, drums and bass of the second range over the first, repeating as needed. Bar numbers count from one. It fills a break in the recording with that song's own beat.
 - `backing bars 121..128` crossfades to the original instrumental for those bars, inclusive. Bar numbers index the local recording’s grid starting at zero. This needs a synchronized `backing.wav` alongside the drums.
 - `continuous guide 149.690s at bar 121 to 195.670s at bar 145` pairs two times in the clean vocal with backing downbeats. Repeat this instruction for each continuous passage in an extended or rearranged edition. Each pair sets one tempo ratio. Only the last passage continues beyond its second anchor to the end. It reads `clean-vocal.wav` and `guide-timing.json` under `chants-lbd/sources/<Title_with_underscores>` in the data directory. Line breaks only control the display.
 - `interpolate cue "I travel" #3` gives the third matching line in the final passage the average word times of the matching lines on either side. All three lines must have identical words. This changes only the cue.

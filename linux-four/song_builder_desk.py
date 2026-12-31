@@ -15,6 +15,7 @@ import numpy as np
 from clip_clock import bar_grid_bpm as version_bpm, native_grid
 import lead_pitch
 from repeat_fill import fill_repeats
+import stem_fill
 from recording_timing import attach
 from song_builder_audio import (carrier_tracks, chord_onsets, lead_lanes, compile_draft, render_preview, singer_cues,
                                 saved_lead_words, recorded_phrases, choose_chant, chant_passes, find_section)
@@ -425,6 +426,11 @@ def prepare_version(path, version, *, two_player=False, live_cues=None, repeat_f
         folder = _library_song_folder(lead_id)
         discovered = discover_folder_stems(folder) if folder is not None else []
         instrument_stems = discovered if len(discovered) >= 2 else []
+    if fills := draft.get("okeLevels", {}).get("fills"):
+        # The stems that are played need the same gaps filled as the mix.
+        for spec in instrument_stems:
+            if spec["id"].casefold() in ("drums", "bass"):
+                spec["path"] = stem_fill.fill_file(spec["path"], lead["bars"], fills, path.parent / "performance-audio" / "fills")
     songs = {}
     lead_slots = lead_lanes(draft)
     primary = dict(words=saved_lead_words(lead), backingHarmonyMs=lead.get("backingHarmonyMs", []),

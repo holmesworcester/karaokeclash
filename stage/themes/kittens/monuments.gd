@@ -7,6 +7,14 @@ const FLOOR := -2.0            ## They stand on the horizon, behind the kittens'
 const SIZE := [1.2, 1.0, .95]
 var rng := RandomNumberGenerator.new()
 var things: Array[Node3D] = []
+var heads: Array[Node3D] = []  ## The stone kitties, one by one, and how each one stands.
+var stands: Array = []
+var platform: Node3D
+var karts: Array[Node3D] = []  ## Each one's four wheels.
+
+const ORDER := [0, 4, 1, 3, 2]  ## Who takes off first, ends before middle.
+const LIFT := 1.1
+const EVERY := 1.25            ## Bars between take-offs.
 
 func _init(world: Node3D) -> void:
 	rng.seed = 2001
@@ -245,10 +253,151 @@ func _cat() -> Node3D:
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 40
 	root.add_child(sun)
-	_put(root, _block(Vector3(17.5, 1.1, 2.6), .2, mossy), Vector3(0, -.35, 0))
+	platform = _put(root, _block(Vector3(17.5, 1.1, 2.6), .2, mossy), Vector3(0, -.35, 0))
 	for k in 5:
 		var it := _moai(stone, shade, red, pale, k == 2)
 		var size: float = [.8, .93, 1.12, .9, .83][k]
 		it.scale = Vector3.ONE * size
 		_put(root, it, Vector3((k - 2) * 3.35, 0, .4 if k == 2 else -.2 * absf(k - 2)), Vector3(0, -(k - 2) * .16 + rng.randf_range(-.06, .06), rng.randf_range(-.025, .025)))
+		heads.append(it)
+		karts.append(_put(it, _kart(), Vector3.ZERO))
+		stands.append([it.position, it.rotation, size])
 	return root
+
+## Four kart wheels, low on a stone kitty: the big pair behind, the small pair before, toed out to show their hubs.
+## They hang where the herd hides them, so they are seen when the kittens jump.
+func _kart() -> Node3D:
+	var root := Node3D.new()
+	root.visible = false
+	var rubber := _paint(Color(.02, .02, .03), .0)
+	var chrome := _paint(Color(.85, .87, .95), .25)
+	var yellow := _paint(Color(1, .72, .08), .5)
+	# Where, and how big.
+	for at in [[Vector3(1.3, .05, .8), .55], [Vector3(1.5, .15, -.55), .66]]:
+		for side in [-1.0, 1.0]:
+			var wheel := Node3D.new()
+			_put(root, wheel, at[0] * Vector3(side, 1, 1), Vector3(0, side * .6, 0))
+			var turning := Node3D.new()
+			wheel.add_child(turning)
+			var r: float = at[1]
+			_put(turning, _disc(r, .46, rubber), Vector3.ZERO, Vector3(0, 0, PI / 2))
+			_put(turning, _disc(r * .62, .5, chrome), Vector3.ZERO, Vector3(0, 0, PI / 2))
+			_put(turning, _disc(r * .2, .6, yellow), Vector3.ZERO, Vector3(0, 0, PI / 2))
+			for k in 3:
+				var spoke := BoxMesh.new()
+				spoke.size = Vector3(.54, r * 1.15, r * .13)
+				var it := MeshInstance3D.new()
+				it.mesh = spoke
+				it.material_override = yellow
+				_put(turning, it, Vector3.ZERO, Vector3(PI * k / 3, 0, 0))
+	return root
+
+## A little of its own light, so that the colors read against the dark.
+func _paint(color: Color, glow: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = .5
+	m.emission_enabled = glow > 0
+	m.emission = color
+	m.emission_energy_multiplier = glow
+	return m
+
+func _disc(radius: float, wide: float, material: Material) -> MeshInstance3D:
+	var disc := CylinderMesh.new()
+	disc.top_radius = radius
+	disc.bottom_radius = radius
+	disc.height = wide
+	disc.radial_segments = 24
+	var it := MeshInstance3D.new()
+	it.mesh = disc
+	it.material_override = material
+	return it
+
+## On the rainbow road they are karts: wheels on and turning, and no platform under them. `dancing` says
+## that `dance` has already placed the platform this frame.
+func drive(on: bool, dancing: bool, clock: float) -> void:
+	for kart in karts:
+		kart.visible = on
+		for wheel in kart.get_children():
+			wheel.get_child(0).rotation.x = clock * 9.0
+	if on:
+		platform.visible = false
+	elif not dancing:
+		platform.visible = true
+
+## When statue `k` leaves the ground.
+static func takeoff(k: int, blast: float) -> float:
+	return blast + ORDER.find(k) * EVERY
+
+## How far statue `k` has turned about itself: fast from `spin`, coming to rest facing front from `sway`.
+static func turned(bar: float, spin: float, sway: float) -> float:
+	if bar < spin:
+		return 0.0
+	var fast := func(at: float) -> float:
+		var u := at - spin
+		return TAU * 3.0 * (u - .25 * (1.0 - exp(-u * 4.0)))
+	if bar < sway:
+		return fast.call(bar)
+	var was: float = fast.call(sway)
+	var rest := ceilf(was / TAU + .25) * TAU
+	return lerpf(was, rest, sin(minf((bar - sway) / 1.0, 1.0) * PI / 2))
+
+## Where statue `k` is at `bar`, in the world: its foot, its turn, its size, and how hard it burns.
+## An empty list means it is standing at home.
+static func flight(k: int, bar: float, blast: float, finale: float, home: Vector3, size: float) -> Array:
+	if bar >= finale:
+		# Far off, each on its own loop, nose first.
+		var path := func(at: float) -> Vector3:
+			var b := at - finale
+			return Vector3(12.0 * sin(b * (.55 + .06 * k) + k * 1.9), 3.2 + 3.4 * sin(b * (.9 - .07 * k) + k * 2.6), -9.0 - .8 * k)
+		var here: Vector3 = path.call(bar)
+		var going: Vector3 = path.call(bar + .02) - here
+		var tilt := atan2(-going.x, going.y)
+		var scale_ := size * .52
+		return [here - Basis(Vector3.BACK, tilt) * Vector3(0, 3.0 * scale_, 0), Vector3(0, .35 * sin(bar * 2 + k), tilt), scale_, 1.0]
+	var u := bar - takeoff(k, blast)
+	if u < -.35:
+		return []
+	if u < 0:
+		# Engines lit, straining on the pad.
+		return [home + Vector3(sin(bar * 190) * .07, 0, 0), Vector3.ZERO, size, 1.0 + u / .35]
+	var lean := (k - 2) * .045 * u * u
+	return [home + Vector3(-lean * 3.0, 1.6 * u * u + .6 * u, 0), Vector3(0, 0, lean), size, 1.0]
+
+## Turn the statues, sway them, and fly them. Returns [k, foot, tilt, size, throttle] of each that burns.
+func dance(bar: float, spin: float, sway: float, blast: float, finale: float) -> Array:
+	var root := things[2]
+	var burning := []
+	if bar < spin:
+		platform.visible = true
+		for k in heads.size():
+			heads[k].position = stands[k][0]
+			heads[k].rotation = stands[k][1]
+			heads[k].scale = Vector3.ONE * stands[k][2]
+			heads[k].visible = true
+		return burning
+	root.visible = true
+	root.position = Vector3(0, FLOOR - 1.3 + LIFT * clampf(bar - spin, 0, 1), -1.5)  # Up, to be seen at it.
+	root.rotation = Vector3.ZERO
+	root.scale = Vector3.ONE * SIZE[2]
+	platform.visible = bar < finale
+	var turn := turned(bar, spin, sway)
+	var rock := .13 * sin((bar - sway) * PI) * clampf(bar - sway - .5, 0, 1)
+	for k in heads.size():
+		var home: Vector3 = stands[k][0]
+		var size: float = stands[k][2]
+		var world := root.position + home * SIZE[2]
+		var fly := flight(k, bar, blast, finale, world, size * SIZE[2])
+		var it := heads[k]
+		if fly.is_empty():
+			it.position = home
+			it.rotation = stands[k][1] + Vector3(0, turn, rock)
+			it.scale = Vector3.ONE * size
+			it.visible = true
+			continue
+		it.position = (fly[0] - root.position) / SIZE[2]
+		it.rotation = fly[1]
+		it.scale = Vector3.ONE * fly[2] / SIZE[2]
+		it.visible = fly[0].y < 16.0
+		burning.append([k, fly[0], fly[1].z, fly[2], fly[3]])
+	return burning

@@ -179,7 +179,8 @@ def lead_windows(songs, draft, lead, returns):
     duo = draft.get("okeLevels", {}).get("duo", {})
     slots = []
     for p in draft["parts"]:
-        if p["mic"] in duo.get("lead", ()):
+        # A lead mic's one-word chant on each attack is its riff, not a guest's verse.
+        if p["mic"] in duo.get("lead", ()) and "-attacks-" not in p["section"]:
             slots.append((max(0., lead["bars"][p["startBar"]] + p.get("pickup", 0)),
                           min(end, lead["bars"][p["endBar"]]), p["mic"]))
     occupied = list(slots)
@@ -211,6 +212,11 @@ def lead_windows(songs, draft, lead, returns):
             continue
         if a > cursor:
             windows.append((cursor, a, (0,)))
+        elif (a < cursor and windows and mic in duo.get("lead", ()) and windows[-1][2][0] in duo.get("lead", ())
+                and windows[-1][2] != (mic,)):
+            # The next guest's pickup takes over while the last one still holds a note.
+            windows[-1] = windows[-1][0], a, windows[-1][2]
+            cursor = a
         if b > cursor:
             windows.append((max(a, cursor), b, (mic,)))
             cursor = b

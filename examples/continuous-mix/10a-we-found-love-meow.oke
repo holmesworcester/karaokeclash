@@ -1,0 +1,294 @@
+status = star
+tags = continuous-mix, act-4, dance, climax, kittens, meow, mashup
+
+duo lead C + D
+
+// Act IV · Track 10A: We Found Love (Meow Build) x Somebody That I Used To Know
+// 130.43 BPM · Gb major · Kitten chorus meow build + beat-locked Kimbra/Gotye crossover!
+//
+// Who sings what:
+//   Blue   A   Meows up to the tune, then sings Rihanna. In the crossover, the backing voice:
+//              Kimbra's aahs and oohs all through the chorus, then the long "Somebody".
+//   Red    B   Kitten riff from start to finish of the crossover, plus the build, risers and drops.
+//   Gold   C   Kittens up to Gotye's pickup in bar 75, then Gotye (to bar 100), then kittens again.
+//   Green  D   Kittens, then Kimbra (bars 59..75), then back on the kittens while Gotye sings.
+//
+// Two mics meow at every moment of the crossover. The parts come from meow_duet_parts.py.
+theme = mochi
+theme_extra = on
+panes = auto
+callouts = off
+
+sound Vocoded
+  voice = tal
+  hold_notes = off
+  tal.wet = 80%
+  tal.source = 8%
+  tal.release = 18%
+  reverb = 28%
+  compressor.ratio = 4:1
+  compressor.makeup = 12dB
+
+// The riser: a tuned robot that scoops up into every note, in a bigger room.
+sound Scoop
+  voice = talkbox
+  talkbox.scoop = -3st
+  compressor.ratio = 1:1
+  compressor.makeup = 24dB
+  talkbox.dips = 0%
+  reverb = 45%
+
+// Kimbra / Gotye vocal treatment (+1st from Dm -> Ebm / Gb major).
+sound GotyeCrossover
+  voice = pitch
+  pitch.shift = +1st
+  pitch.wet = 100%
+  double = 30%
+  reverb = 26%
+  reverb.time = 2.6s
+  limiter = -6 dB
+  volume = +1 dB
+
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 1..18
+  sound = Vocoded
+  volume = +1 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 3..18
+  sound = Vocoded
+  volume = +1 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 4..18
+  sound = Vocoded
+  volume = +1 dB
+
+// Tuned: the same rhythm on the riff's notes. Quieter under the first verse, so the diamonds lead.
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 19..42
+  sound = Vocoded
+  volume = +0 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 19..19
+  sound = Vocoded
+  volume = +1 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 20..34
+  sound = Vocoded
+  volume = -6 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 35..42
+  sound = Vocoded
+  volume = -2 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 19..19
+  sound = Vocoded
+  volume = +1 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 20..34
+  sound = Vocoded
+  volume = -6 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 35..42
+  sound = Vocoded
+  volume = -2 dB
+
+// Riser 1.
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 43..50
+  sound = Scoop
+  volume = +6 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 43..50
+  sound = Scoop
+  volume = +6 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 43..50
+  sound = Scoop
+  volume = +6 dB
+
+// Drop 1, when the kittens fly (bars 51..58, handing straight to Kimbra at bar 59).
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 51..58
+  sound = Vocoded
+  volume = +1 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 51..58
+  sound = Vocoded
+  volume = +1 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 51..58
+  sound = Vocoded
+  volume = +1 dB
+
+// The crossover, bars 59..102. The riff never stops: two mics meow it at every moment.
+// Kimbra is Green (D) and Gotye is Gold (C). Whoever isn't singing a part is on the riff.
+
+// Red stays on the riff all the way through.
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 59..102
+  sound = Vocoded
+  volume = -6 dB
+
+// Kimbra's verse on Green, "Now and then I think of all the times you screwed me over"
+// to "somebody that you used to know". Gold covers the riff with Red.
+D loops "..." in playlist-gotye-feat-kimbra-somebody-that-i-used-to-know--529d21be0a8631.kimbra every 24 bars
+  carrier = "electric bass"
+  during = bars 59..75
+  align downbeat
+  warp = tempo
+  fit = 0%
+  shift = 0 beats
+  sound = GotyeCrossover
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 59..75
+  sound = Vocoded
+  volume = -6 dB
+
+// Gotye answers on Gold, the whole last chorus from "But you didn't have to cut me off",
+// on the record's own timing. Green drops back onto the riff.
+C loops "..." in playlist-gotye-feat-kimbra-somebody-that-i-used-to-know--529d21be0a8631.gotye every 32 bars
+  carrier = "electric bass"
+  during = bars 76..100
+  align downbeat
+  warp = tempo
+  fit = 0%
+  shift = 0 beats
+  sound = GotyeCrossover
+  // "so rough ... rough ... rough": an echo on every beat, dying away over about fourteen.
+  // The dog on the kitten screen barks along.
+  on "rough"
+    delay.time = 1/4
+    delay.feedback = 80%
+    delay.mix = 100%
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 76..102
+  sound = Vocoded
+  volume = -6 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 101..102
+  sound = Vocoded
+  volume = -6 dB
+
+// Final Riser (bars 103..110) — everybody scoops back up into the climax!
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 103..110
+  sound = Scoop
+  volume = +6 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 103..110
+  sound = Scoop
+  volume = +6 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 103..110
+  sound = Scoop
+  volume = +6 dB
+
+// Final Big Riff Drop (bars 111..126) — kittens fly again!
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 111..126
+  sound = Vocoded
+  volume = +1 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 111..126
+  sound = Vocoded
+  volume = +1 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 111..126
+  sound = Vocoded
+  volume = +1 dB
+
+crowd "Meow . Meow . Meow . Meow ."
+  during = bars 8..10
+
+A leads playlist-wfl-meow-build.blue
+  volume = -7 dB
+  midi = backing-only
+  drums = 0 dB
+  guide = -2 dB
+  backing bars 11..120
+  // One more round of the heavy beat, bars 75..82 again. The record's own drop, from its bar 83,
+  // then lands on the long "Somebody" at bar 91. Rihanna returns where she did.
+  fill bars 83..90 from bars 75..82
+  fill bars 91..100 from bars 83..92
+  reverb = 35%
+  at bar 19
+    reverb = 15%
+  // The crossover: Kimbra's aahs and oohs are sung as meows, and Blue is tuned to her very notes,
+  // until Rihanna comes back.
+  meow bars 75..88
+  at bar 75
+    voice = autotune
+    tune.follow = on
+  at bar 101
+    voice = dry

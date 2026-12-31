@@ -98,6 +98,22 @@ func launch() -> void:
 		c.face = signf(c.v.x + .001)
 		c.squash = -.4
 
+## A bark from `from`: the kittens near it bolt away, further and faster the louder it is (0..1).
+func scatter(from: Vector2, loud: float) -> void:
+	var reach := wide * loud * loud
+	for c in cats:
+		if c.born < 0 or absf(c.p.x - from.x) > reach:
+			continue
+		var away := signf(c.p.x - from.x)
+		if away == 0:
+			away = 1.0
+		c.mode = FLY
+		c.v = Vector2(away * rng.randf_range(.6, 1.7) * loud, -rng.randf_range(.7, 1.6) * loud - .2)
+		c.spin = away * rng.randf_range(1, 5) * loud
+		c.face = away
+		c.squash = -.3 * loud
+		c.mouth = .3
+
 ## `scene` is what the story asks for now: SIT, TAICHI or CIRCLE. Kittens in the air finish their flight first.
 func tick(dt: float, scene: int, bar: float, charge: float) -> void:
 	clock += dt

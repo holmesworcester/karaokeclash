@@ -5,12 +5,16 @@ const Diamonds := preload("res://themes/kittens/diamonds.gd")
 const Show := preload("res://themes/kittens/show.gd")
 const Monuments := preload("res://themes/kittens/monuments.gd")
 const Story := preload("res://themes/kittens/story.gd")
+const Exhaust := preload("res://themes/kittens/exhaust.gd")
 const POSES := ["sit", "meow", "wash", "stand", "trot", "crouch", "pounce", "tumble", "ginger", "reach", "tall", "back", "leap"]
 const SITTERS := ["sit", "ginger", "crouch", "sit", "trot", "ginger", "crouch", "sit", "reach"]
 const PULSE := [0.0, .75, 1.5, 2.25, 3.0, 3.5]  ## The riff's meows, in beats of a bar.
 const FORMS := ["stand", "wash", "tall", "reach"]        ## The tai chi, a pose every two beats.
 const LEAPS := [0, 2, 4, 6, 8, 12, 16]  ## Bars after the drop when they all go again.
 const RUNNERS := ["trot", "leap", "pounce", "leap"]
+const HAUL := 4.5         ## Bars the record cats take to cross. "number" is sung half way.
+const ZONES := .56        ## How far down the windows of several singers reach.
+const BARKS := 15.0       ## Beats from "rough" until the dog is gone.
 const CANDY := [Color(1, .25, .55), Color(1, .84, .1), Color(.2, .9, 1), Color(.55, 1, .35), Color(.78, .45, 1)]
 
 var art := "res://themes/kittens/cats"
@@ -30,10 +34,17 @@ var last_bar := -INF
 var launched := -INF
 var juice := 0.0
 var rng := RandomNumberGenerator.new()
+var crate := _prop("crate")
+var dog := _prop("dog")
+var jaw := _prop("jaw")
+var echo := -1            ## The last beat of the dog's barking that the kittens have heard.
 var monuments: Monuments
+var exhaust: Exhaust
+var road := 0.0           ## How much of the rainbow road is showing; on it, the stone kitties have wheels.
 var gems: Control        ## The stones, through their own shader,
 var flare: Control       ## and the light that spills off them.
 var sparks: Array = []   ## Where the big stones are this frame: place, radius, turn.
+var shown: Array[int] = []  ## The mics with a window of words.
 
 const BACK := """shader_type canvas_item;
 render_mode unshaded;
@@ -247,6 +258,7 @@ func _ready() -> void:
 	gems.material = gem
 	front = sheet(4, _draw_front)
 	flare = sheet(4, _draw_flare, true)
+	exhaust = Exhaust.new(self)
 	monuments = Monuments.new(flat_world(0, 14))
 
 func new_song() -> void:
@@ -259,6 +271,15 @@ func new_song() -> void:
 	last_bar = -INF
 	launched = -INF
 	juice = 0.0
+	shown = []
+	echo = -1
+	if show:
+		show = null
+
+static func _prop(name_: String) -> Texture2D:
+	var image := Image.load_from_file(ProjectSettings.globalize_path("res://themes/kittens/props/%s.png" % name_))
+	image.generate_mipmaps()
+	return ImageTexture.create_from_image(image)
 
 ## A sprinkle that follows the lead's voice; the big stones are the show.
 static func _fountain() -> Diamonds:
@@ -271,8 +292,12 @@ func title_card() -> float:
 	return 0.0 if stage.bar > minf(story.first, 1e9) - 1.0 else super()
 
 func plan(cast: Array[int], size: Vector2) -> Dictionary:
-	# One screen, whoever sings: the words are the lead's.
-	return {} if cast.is_empty() else {_lead(): Rect2(Vector2.ZERO, size)}
+	# One screen of kittens. Words are one lyric box, or a window for each singer in a crossover.
+	if cast.is_empty():
+		return {}
+	if shown.size() > 1:
+		return super(shown, Vector2(size.x, size.y * ZONES))  # The kittens keep the rest.
+	return {shown[0] if shown else _lead(): Rect2(Vector2.ZERO, size)}
 
 func _lead() -> int:
 	var lead: int = stage.pointer.ranks.find_custom(func(rank): return int(rank) == 0)
@@ -280,15 +305,19 @@ func _lead() -> int:
 
 func _box(i: int) -> Rect2:
 	var r: Rect2 = rects[i]
+	if rects.size() > 1:
+		return Rect2(r.position + r.size * Vector2(.05, .08), r.size * Vector2(.9, .84))
 	return Rect2(r.position + r.size * Vector2(.06, .05), r.size * Vector2(.88, .34))
 
 func tick(delta: float) -> void:
 	super(delta)
 	var bar: float = stage.bar
 	var wide: float = stage.size.x / stage.size.y
-	if not rects.is_empty() and not rects.has(_lead()):
+	var singers := Story.windows(stage.lanes, _lead(), bar)
+	if singers != shown:
+		shown = singers
 		arrange()
-	story.read(stage.lanes)
+	story.read(stage.lanes, _lead())
 	if not show or bar < last_bar - .25 or bar > last_bar + 4:
 		show = Show.new(wide)
 		bits.clear()
@@ -317,6 +346,11 @@ func tick(delta: float) -> void:
 		_burst(Vector2(wide / 2, .7), 220 if first else 70, 1.7 if first else 1.2)
 		if first:
 			_shout("MEOW!!!", Vector2(wide / 2, .52), .36, 1.6)
+	var barked := _dog_beats(bar)
+	if barked >= 0 and floori(barked) != echo and moving:
+		# The first barks send everybody flying. Later ones, further off, only startle them.
+		show.scatter(_dog_at(barked)[0], 1.0 - barked / BARKS)
+	echo = floori(barked) if barked >= 0 else -1
 	show.tick(dt if moving else 0.0, scene, bar, charge)
 
 	var want := 0.0
@@ -334,7 +368,11 @@ func tick(delta: float) -> void:
 		wild = 1.0 if bar >= story.drop else .25 + .6 * clampf((bar - story.build) / (story.drop - story.build), 0, 1)
 	# The sky changes with the story: northern lights to gather under, the rainbow road once the dust settles.
 	var aurora := smoothstep(story.alive - .25, story.alive + .75, bar) * (1.0 - smoothstep(story.chorus - .5, story.chorus, bar)) if story.alive < INF else 0.0
-	var road := smoothstep(story.drop + 7.5, story.drop + 8.0, bar) * (1.0 - smoothstep(story.drop + 23.0, story.drop + 24.0, bar)) if story.drop < INF else 0.0
+	# A crossover stays on the road until its last riser.
+	var road_ends := story.blast if story.blast < INF else story.drop + 24
+	road = smoothstep(story.drop + 7.5, story.drop + 8.0, bar) * (1.0 - smoothstep(road_ends - 1.0, road_ends, bar)) if story.drop < INF else 0.0
+	if bar >= story.blast:
+		wild = .2 + .25 * clampf((bar - story.blast) / 8.0, 0, 1) if bar < story.finale else .6
 	floor_look.set_shader_parameter("aurora", aurora)
 	floor_look.set_shader_parameter("road", road)
 	floor_look.set_shader_parameter("wild", wild * (1.0 - road * .7))
@@ -377,12 +415,69 @@ func tick(delta: float) -> void:
 	gems.material.set_shader_parameter("t", stage.clock)
 	flare.queue_redraw()
 	var up := [0.0, 0.0, 0.0]
-	if story.alive < INF:
+	if stage.extra and story.alive < INF:
 		# The stones take their time.
 		up[0] = clampf((bar - story.alive) / 13.0, 0, 1) * (1 - smoothstep(story.build - 1, story.build, bar))
 		up[1] = smoothstep(story.build + 2, story.drop, bar) * (1 - smoothstep(story.drop + 7, story.drop + 8, bar))
-		up[2] = smoothstep(story.drop + 8, story.drop + 11, bar) * (1 - smoothstep(story.drop + 23, story.drop + 24, bar))
+		up[2] = smoothstep(story.drop + 8, story.drop + 11, bar)
+		if story.spin == INF:
+			up[2] *= 1 - smoothstep(story.drop + 23, story.drop + 24, bar)
 	monuments.pose(up, bar, stage.clock, stage.thump)
+	_rockets(bar)
+	monuments.drive(road > .5, story.spin < INF, stage.clock)
+
+## The statues' own act in a crossover, with fire and smoke behind those that fly.
+func _rockets(bar: float) -> void:
+	var jets := []
+	var smoke := []
+	if stage.extra and story.spin < INF:
+		var eye: Camera3D = monuments.things[2].get_parent().get_meta("eye")
+		var unit: float = stage.size.y / 1080.0
+		for it in monuments.dance(bar, story.spin, story.sway, story.blast, story.finale):
+			var k: int = it[0]
+			var foot: Vector3 = it[1]
+			var tilt: float = it[2]
+			var size: float = it[3]
+			var color: Color = stage.lanes[k % 4].color
+			var at := eye.unproject_position(foot)
+			var along := (eye.unproject_position(foot - Basis(Vector3.BACK, tilt) * Vector3.UP) - at).normalized()
+			var wide := eye.unproject_position(foot + Vector3(2.3 * size, 0, 0)).distance_to(at)
+			if it[4] > 0 and at.y > -wide * 2:
+				jets.append([at, along, wide * (1.25 if bar >= story.finale else 1.0), it[4], color])
+			elif it[4] > 0:
+				jets.append([at, along, wide, 0.0, color])
+			_plume(smoke, k, bar, eye, color, unit)
+	exhaust.show_(jets, smoke, stage.clock)
+
+## Smoke where statue `k` has been, older puffs bigger and fainter.
+func _plume(smoke: Array, k: int, bar: float, eye: Camera3D, color: Color, unit: float) -> void:
+	var far := bar >= story.finale
+	var from := story.finale if far else Monuments.takeoff(k, story.blast) - .35
+	var home: Vector3 = monuments.things[2].position + monuments.stands[k][0] * Monuments.SIZE[2]
+	var size: float = monuments.stands[k][2] * Monuments.SIZE[2]
+	var step_ := .06 if far else .05
+	var many := 34 if far else 70
+	var newest := floorf(bar / step_) * step_
+	for n in range(many, -1, -1):
+		var when := newest - n * step_
+		if when < from:
+			continue
+		var fly := Monuments.flight(k, when, story.blast, story.finale, home, size)
+		if fly.is_empty():
+			continue
+		var age := bar - when
+		var seed_ := when * 97.0 + k * 13.0
+		var foot: Vector3 = fly[0] - Basis(Vector3.BACK, fly[1].z) * Vector3(0, 2.2 * float(fly[2]), 0)
+		if not far:
+			# On the pad it rolls out sideways, as a launch's cloud does.
+			foot.x += sin(seed_) * minf(age, 2.5) * (1.6 if when - from < .7 else .25)
+			foot.y += minf(age, 2.0) * .15
+		var at := eye.unproject_position(foot)
+		var grow: float = (34.0 + 90.0 * minf(age, 2.0)) * unit * (.6 if far else 1.0) * (1.0 + .3 * sin(seed_ * 1.7))
+		var fade := (1.0 - float(n) / (many + 1)) * (.8 if far else .9)
+		var tinted := Color(.86, .86, .92).lerp(color, .62 * exp(-age * (1.6 if far else 2.5)) + .14)
+		tinted.a = fade * minf(1.0, age * 8 + .3)
+		smoke.append([at, grow, tinted, seed_])
 
 ## A film or a seek may start in the middle: bring in everybody who has already meowed.
 func _join(bar: float) -> void:
@@ -425,7 +520,7 @@ func _hear_meows(bar: float) -> void:
 			if loudest < 0:
 				loudest = i
 				room = seconds
-	if loudest < 0 or stage.crowd.call != null:
+	if loudest < 0 or stage.crowd.call != null or story.plain or shown.size() > 1:
 		return
 	var wide: float = show.wide
 	var n: int = count[loudest]
@@ -448,6 +543,8 @@ func team_of(lane: int) -> int:
 
 ## The bars in which the screen teaches the riff's meow: before the words, and again from the drop.
 func _learning(bar: float) -> bool:
+	if story.plain:
+		return false
 	return (bar >= story.riff and bar < story.riff + 8) or (bar >= story.drop + 2 and bar < story.drop + 10)
 
 func _shout(text_: String, at: Vector2, size: float, life: float, alone := false) -> void:
@@ -508,7 +605,8 @@ func _draw_herd(canvas: Control) -> void:
 			var x: float = foot.x + wrap
 			if wrap != 0.0 and not (flying and x > -size.x / 2 and x < stage.size.x + size.x / 2):
 				continue
-			canvas.draw_set_transform(Vector2(x, foot.y) + pivot, c.angle, scale)
+			var place := Transform2D(c.angle, scale, 0.0, Vector2(x, foot.y) + pivot)
+			canvas.draw_set_transform_matrix(place)
 			canvas.draw_texture_rect(picture, Rect2(Vector2(-size.x / 2, -size.y) - pivot, size), false)
 	canvas.draw_set_transform(Vector2.ZERO)
 
@@ -519,7 +617,8 @@ func _draw_front(canvas: Control) -> void:
 	var bar: float = stage.bar
 	if bar >= story.gems - 4:
 		var W: float = stage.size.x
-		var dark := Color(.05, 0, .1, .62)
+		# Lighter once the rockets are up, so that their fire shows behind the words.
+		var dark := Color(.05, 0, .1, .62 - .45 * clampf(bar - story.blast + 1, 0, 1))
 		var clear := Color(.05, 0, .1, 0)
 		canvas.draw_polygon(PackedVector2Array([Vector2.ZERO, Vector2(W, 0), Vector2(W, h * .24), Vector2(0, h * .24)]), PackedColorArray([dark, dark, dark, dark]))
 		canvas.draw_polygon(PackedVector2Array([Vector2(0, h * .24), Vector2(W, h * .24), Vector2(W, h * .42), Vector2(0, h * .42)]), PackedColorArray([dark, dark, clear, clear]))
@@ -690,6 +789,73 @@ func _draw_gags(canvas: Control, bar: float, h: float) -> void:
 			canvas.draw_circle(at, h * .038, CANDY[k % CANDY.size()])
 			for n in 3:
 				canvas.draw_arc(at, h * .026, k + n * 1.1, k + n * 1.1 + 2.4, 12, Color(1, 1, 1, .7), 2.5, true)
+	# "records ... number": two cats haul a crate of records across, setting off well before "number".
+	var number := story.coming("number", bar - HAUL)
+	if number < INF and _near("records", number):
+		var age := bar - (number - HAUL * .5)
+		if age >= 0 and age < HAUL:
+			_draw_record_cats(canvas, age / HAUL, bar, W, h)
+	_draw_dog(canvas, bar, h)
+
+func _near(word: String, bar: float) -> bool:
+	var at := story.coming(word, bar - 2)
+	return at <= bar + 2
+
+## Two cats walking across the floor with a milk crate of records between them. Nobody says a word.
+func _draw_record_cats(canvas: Control, u: float, bar: float, W: float, h: float) -> void:
+	var fade := smoothstep(0.0, .04, u) * (1.0 - smoothstep(.95, 1.0, u))
+	var cx := lerpf(-h * .5, W + h * .5, u)
+	var base_y := h * .99
+	var step_ := bar * TAU * 2
+	var bob := [absf(sin(step_)) * h * .022, absf(cos(step_)) * h * .022]
+	# A spotlight's worth of shade, so that the haulers stand out from the herd.
+	for k in 5:
+		canvas.draw_set_transform(Vector2(cx, base_y - h * .26), 0.0, Vector2(1.0, .66))
+		canvas.draw_circle(Vector2.ZERO, h * (.60 - .045 * k), Color(.05, 0, .12, .17 * fade))
+	canvas.draw_set_transform(Vector2.ZERO)
+	# The crate, held between them, and in front of each a hauler.
+	var wide := h * .56
+	var crate_size := Vector2(wide, wide * crate.get_height() / crate.get_width())
+	canvas.draw_set_transform(Vector2(cx, base_y - h * .11 - (bob[0] + bob[1]) * .4), .035 * sin(step_))
+	canvas.draw_texture_rect(crate, Rect2(Vector2(-crate_size.x * .5, -crate_size.y), crate_size), false, Color(1, 1, 1, fade))
+	for k in 2:
+		var picture: Texture2D = _picture("trot", k)
+		var size := Vector2(picture.get_width(), picture.get_height()) * (h * .36 / picture.get_height())
+		canvas.draw_set_transform(Vector2(cx + h * (-.33 if k == 0 else .33), base_y - bob[k]), .07 * sin(step_ + k * PI))
+		canvas.draw_texture_rect(picture, Rect2(Vector2(-size.x * .5, -size.y), size), false, Color(1, 1, 1, fade))
+	canvas.draw_set_transform(Vector2.ZERO)
+
+## How long the dog has been at it, in beats since "rough" was sung, or -1 when there is no dog.
+func _dog_beats(bar: float) -> float:
+	var at := story.coming("rough", bar - BARKS / 4.0)
+	var beats := (bar - at) * 4.0 if at <= bar else -1.0
+	return beats if beats >= 1.0 and beats < BARKS else -1.0
+
+## Where the dog is and how big: it floats across, away into the distance.
+func _dog_at(beats: float) -> Array:
+	var u := (beats - 1.0) / (BARKS - 1.0)
+	var far := 1.0 - pow(1.0 - u, 1.7)
+	var wide: float = stage.size.x / stage.size.y
+	var at := Vector2(lerpf(wide * .2, wide * .8, u), lerpf(.77, .66, u) + .015 * sin(u * 17.0))
+	return [at, lerpf(.44, .05, far), 1.0 - smoothstep(.86, 1.0, u)]
+
+## A dog's head barks on every beat of the echo, getting smaller as the echo fades.
+func _draw_dog(canvas: Control, bar: float, h: float) -> void:
+	var beats := _dog_beats(bar)
+	if beats < 0:
+		return
+	var placed := _dog_at(beats)
+	var at: Vector2 = placed[0] * h
+	var tall: float = placed[1] * h
+	var fade: float = placed[2]
+	var within := fposmod(beats, 1.0)
+	var open := sin(PI * clampf(within / .55, 0.0, 1.0))
+	var size := Vector2(tall * dog.get_width() / dog.get_height(), tall)
+	var tint := Color(1, 1, 1, fade)
+	canvas.draw_set_transform(at, .09 * sin(beats * PI * .5), Vector2.ONE * (1.0 + .06 * open))
+	canvas.draw_texture_rect(jaw, Rect2(-size / 2 + Vector2(0, tall * (-.17 + .2 * open)), size), false, tint)
+	canvas.draw_texture_rect(dog, Rect2(-size / 2, size), false, tint)
+	canvas.draw_set_transform(Vector2.ZERO)
 
 func _star(canvas: Control, at: Vector2, r: float, color: Color, points: int, waist: float, turn: float) -> void:
 	if r < 1.0 or color.a < .02:

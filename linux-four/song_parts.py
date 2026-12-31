@@ -107,8 +107,9 @@ def resolve(data, clock, stems, folder, name):
         if audio_path and Path(audio_path).with_suffix(".guide").is_file() else None
     )
     return dict(id=ident, primary=ident == lead, label=part.get("label", name),
+                autoharmony=part.get("autoharmony", True),
                 words=words, backingHarmonyMs=chart,
-                backing=part.get("backing"),
+                backing=part.get("backing"), leadPitch=part.get("leadPitch"),
                 audio=audio_path, guide=guide_path)
 
 
@@ -247,6 +248,9 @@ def cast(finished, song, lead_parts, singers, track):
         part = take(0, lead_parts, "guide")
         if not part["primary"]:
             song.pop("leadPitch", None)  # It was measured on the lead singer.
+        if part.get("leadPitch"):
+            song["leadPitch"] = part["leadPitch"]  # Or on this part's own vocal.
+        song["autoharmony"] = part["autoharmony"]
         song.update(leadWords=part["words"], leadSingers=part["singers"], backingHarmonyMs=part["backingHarmonyMs"])
     for singer in singers:
         names, stem = singer["parts"], "part-" + "-".join(singer["parts"])
