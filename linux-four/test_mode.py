@@ -19,10 +19,13 @@ class TestMode:
         self.messages = [""] * 4
         self.active = [False] * 4
         self.start_when_ready = False
+        self.all_sticky = bool(desk.session.get("test_vocals_sticky", False))
+        self._sticky_applied = None
         self.all_button = Gtk.ToggleButton(label="Test vocals")
         self.all_button.set_name("transport.test_vocals")
-        self.all_button.set_tooltip_text("Play the assigned test singers together. Use the mic faders and mutes to mix them.")
-        self.all_button.set_sensitive(False)
+        self.all_button.set_tooltip_text("Play the assigned test singers together across songs. Use the mic faders and mutes to mix them.")
+        self.all_button.set_sensitive(self.all_sticky)
+        self.all_button.set_active(self.all_sticky)
         self.all_button.connect("toggled", self.toggle_all)
         self.updating = False
         self.assigned = []
@@ -72,14 +75,39 @@ class TestMode:
             return song["id"]
         return None
 
+    def set_sticky(self, enabled):
+        enabled = bool(enabled)
+        if not enabled:
+            self._sticky_applied = None
+        if self.all_sticky == enabled:
+            return
+        self.all_sticky = enabled
+        self.desk.session["test_vocals_sticky"] = enabled
+        self.desk.save()
+
+    def apply_sticky(self):
+        """Re-apply the sticky all-test-vocals toggle after a song or layout change."""
+        if not self.all_sticky:
+            return
+        self._sticky_applied = None
+        self.refresh()
+
     def toggle_all(self, button):
         if self.updating:
             return
         enabled = button.get_active()
-        if enabled and (not self.assigned or not self.desk.open_audio()):
+        if enabled and self.assigned and not self.desk.open_audio():
             button.set_active(False)
             return
-        self.set_inputs([enabled and i in self.assigned for i in range(4)])
+        self.set_sticky(enabled)
+        self._sticky_applied = (
+            (id(self.desk.backing), self.desk.active_mics)
+            if enabled and self.desk.backing is not None else None
+        )
+        self.set_inputs(
+            [enabled and i in self.assigned for i in range(4)],
+            start=None if enabled and self.assigned else False,
+        )
 
     def set_inputs(self, inputs, *, start=None):
         """Switch the input mask atomically."""
@@ -138,11 +166,23 @@ class TestMode:
             enabled = bool(name) and d.ready if self.active[lane] else d.mic_connected(lane) or d.overdub.playing(lane)
             worker_requests.append((voice, d.session.get("gpu_hops", 4), self.active[lane])
                                    if enabled and voice >= 3 else None)
+        if self.all_sticky:
+            token = (id(d.backing), d.active_mics) if d.backing is not None else None
+            if token is not None and token != self._sticky_applied:
+                self._sticky_applied = token
+                wanted_mask = [i in self.assigned for i in range(4)]
+                if wanted_mask != self.active:
+                    self.set_inputs(wanted_mask, start=False)
+                    return
         self.updating = True
         try:
-            self.all_button.set_sensitive(bool(self.assigned) or any(self.active))
-            self.all_button.set_active(any(self.active))
-            self.all_button.set_inconsistent(any(self.active) and not all(self.active[i] for i in self.assigned))
+            self.all_button.set_sensitive(bool(self.assigned) or any(self.active) or self.all_sticky)
+            self.all_button.set_active(self.all_sticky or any(self.active))
+            self.all_button.set_inconsistent(
+                (self.all_sticky or any(self.active))
+                and bool(self.assigned)
+                and not all(self.active[i] for i in self.assigned)
+            )
         finally:
             self.updating = False
         d.sync_character_workers(worker_requests)

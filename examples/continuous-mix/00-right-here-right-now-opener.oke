@@ -1,0 +1,78 @@
+status = star
+tags = continuous-mix, act-1, opener, build, technologic
+
+// Act I · Track 00 (Opener): Right Here, Right Now (Fatboy Slim) — Technologic Build into Sweet Dreams!
+// 125.0 BPM · A minor · Exact 125.0 BPM lock into Sweet Dreams!
+//
+// Intro (bars 2..33): three singers chant Technologic in relay:
+//   Red    B   "Trash it, change it, mail, upgrade it"   on the fast arp, even bars
+//   Gold   C   "Charge it, point it, zoom it, press it"  on the fast arp, odd bars
+//   Green  D   "Buy it, use it, break it, fix it"        half speed, held on the chord notes (harp)
+// Bars 34..40: "Right here, right now" crowd chant through the first big rising build (bars 37..40).
+// Ends cleanly at bar 40 (77.08s — exact downbeat of bar 41, right when the big beat would drop in)
+// so the Continuous Mix slams straight into Sweet Dreams at the exact same 125.0 BPM!
+
+B loops "trash it" ... "upgrade it" in technologic-cd4715 every 2 bars
+  carrier = "violin" + "flute" + "synth lead"
+  during = bars 2..33
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+  elide = 100%
+  vocoder.glide = 0 ms
+  tal.portamento = 0%
+  tal.transpose = -1
+  tal.source = 0%
+  tal.saw = 68%
+  tal.pulse = 45%
+  tal.harmonics = 42%
+  tal.ess = 62%
+  tal.release = 6%
+  B.pan = -35%
+  reverb = 16%
+
+C loops "charge it" ... "press it" in technologic-cd4715 every 2 bars
+  carrier = "violin" + "flute" + "synth lead"
+  during = bars 3..33
+  align downbeat
+  overflow = fit_period
+  wet = 100%
+  elide = 100%
+  vocoder.glide = 0 ms
+  tal.portamento = 0%
+  tal.transpose = -1
+  tal.source = 0%
+  tal.saw = 68%
+  tal.pulse = 45%
+  tal.harmonics = 42%
+  tal.ess = 62%
+  tal.release = 6%
+  C.pan = 35%
+  reverb = 16%
+
+D loops "buy it" ... "fix it" in technologic-cd4715 every 2 bars
+  chant = "Technologic" every 2 bars at 0.5x
+  carrier = "harp"
+  during = bars 2..33
+  wet = 100%
+  elide = 100%
+  hold_notes = on
+  vocoder.glide = 0 ms
+  tal.portamento = 0%
+  tal.source = 0%
+  tal.saw = 62%
+  tal.harmonics = 32%
+  tal.ess = 54%
+  reverb = 28%
+  reverb.time = 2.4s
+
+crowd "Right here Right now" every 1 bar
+  during = bars 34..40
+
+A leads playlist-fatboy-slim-right-here-right-now--948c46d9959a5c.full
+  drums = -8 dB
+  guide = -5 dB
+  tune.follow = on
+  end at bar 40
+  at bar 34
+    voice = dry

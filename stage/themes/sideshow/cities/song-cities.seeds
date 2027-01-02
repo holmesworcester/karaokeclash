@@ -1,0 +1,17 @@
+[
+{"name":"Paris","square":"Place du Trocadéro","at":[48.8626,2.2873],"landmarks":["Eiffel Tower","Arc de Triomphe"]},
+{"name":"London","square":"Parliament Square","at":[51.5006,-0.1268],"landmarks":["Big Ben","London Eye","Westminster Abbey"],"notes":"Red phone boxes and a red double-decker bus near the ring."},
+{"name":"Los Angeles","square":"Hollywood and Highland","at":[34.1016,-118.3387],"landmarks":["Hollywood Sign","TCL Chinese Theatre","Capitol Records Building"],"notes":"Palm trees. The sign's letters stand on a hill.","slug":"los-angeles"},
+{"name":"Chicago","square":"Pioneer Court","at":[41.8899,-87.6232],"landmarks":["Willis Tower","Wrigley Building","Chicago Theatre","Cloud Gate"]},
+{"name":"Tokyo","square":"Shibuya Crossing","at":[35.6595,139.7005],"landmarks":["Tokyo Tower","Shibuya 109","Shibuya Crossing"],"notes":"Set crossing to true. Video screens all round, and signs in Japanese are welcome if the font has them; else English."},
+{"name":"Baghdad","square":"Tahrir Square","at":[33.3254,44.4180],"landmarks":["Al-Shaheed Monument","Freedom Monument Baghdad","Kadhimiya Mosque"],"notes":"Date palms. Show it as the beautiful city it is: no war imagery.","slug":"baghdad"},
+{"name":"New York","square":"Times Square","at":[40.7580,-73.9855],"landmarks":["Empire State Building","One Times Square","Statue of Liberty"],"slug":"new-york","notes":"Times Square is screens everywhere."},
+{"name":"Moscow","square":"Red Square","at":[55.7539,37.6208],"landmarks":["Saint Basil's Cathedral","Spasskaya Tower","GUM department store Moscow"]},
+{"name":"Memphis","square":"Beale Street","at":[35.1394,-90.0517],"landmarks":["Memphis Pyramid","Hernando de Soto Bridge","Beale Street"],"notes":"Neon blues-club signs and a giant guitar."},
+{"name":"Cape Town","square":"Grand Parade","at":[-33.9251,18.4237],"landmarks":["Table Mountain","Cape Town City Hall","Bo-Kaap"],"slug":"cape-town","notes":"Table Mountain's flat top is what everybody knows; put the City Hall clock tower in front of it."},
+{"name":"Dallas","square":"Ferris Plaza","at":[32.7757,-96.8072],"landmarks":["Reunion Tower","Bank of America Plaza Dallas","Magnolia Hotel Pegasus"],"notes":"Stay away from Dealey Plaza. The green outline of the tallest tower and the red flying horse."},
+{"name":"Amsterdam","square":"Dam Square","at":[52.3731,4.8926],"landmarks":["Royal Palace of Amsterdam","Canal houses","Windmill"],"notes":"Gabled canal houses, a canal with a lit arched bridge, bicycles."},
+{"name":"Boston","square":"Copley Square","at":[42.3500,-71.0760],"landmarks":["200 Clarendon Street","Trinity Church Boston","Citgo sign"]},
+{"name":"Berlin","square":"Pariser Platz","at":[52.5163,13.3791],"landmarks":["Brandenburg Gate","Fernsehturm Berlin","Reichstag building"]},
+{"name":"San Francisco","square":"Union Square","at":[37.7880,-122.4075],"landmarks":["Golden Gate Bridge","Transamerica Pyramid","Painted Ladies","San Francisco cable cars"],"slug":"san-francisco","notes":"Add the aliases frisco and san fran."}
+]

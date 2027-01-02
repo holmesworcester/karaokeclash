@@ -1,0 +1,108 @@
+status = review
+tags = continuous-mix, act-3, 90s, classic, singalong, causal-808, fm-organ
+
+// Act III · Track 9: Wonderwall (Oasis) — Causal 808 + FM Organ Bass + Syncopated Tambourine
+// 88.2 BPM · A major (EXACT key and near-exact tempo lock to Bitter Sweet Symphony 85.7 BPM!)
+//
+// Opens at bar 5 straight out of Bitter Sweet Symphony: four bars of the record's own guitar with Red's Beez
+// chant on top. "Today" and the Causal 808 come in at bar 9. The chant goes on for one more pass and stops
+// before the pass that leads to "Backbeat" (approved #t08 v7a).
+// The backing is `playlist-oasis-wonderwall-causal-808`, built by `scripts/build-wonderwall-causal-808`:
+//   - Causal 808 (guitar.wv) : User's 328-hit causal vocal echo arrangement + Kanye Distorted Choir FX (76% bandpass grit @ 2.5kHz, -Oct+5th tuned choir, 1/4 decaying delay @ 50%, 1.9s hall)
+//   - FM Organ Bass (bass.wv): Zero-Bend 16' + 8' + 5-1/3' FM Organ Bass locked to Oasis's measured bassline (±4.3¢)
+//   - FM Pad (other.wv)      : DX7 FM Pad + airy >420 Hz upper vocal shimmer
+//   - Kick + Tamb (drums.wv) : Steady sharp kick + Wonderwall's measured 16-step syncopated tambourine (Bar 13+)
+//
+// Editable live from the Operator Desk's Causal 808 Studio popup (toolbar 808 grid icon).
+//
+// What the 808 is for: it plays the words of whoever is singing tonight, like drum samples on the kicks. A word can
+// only come back after it has been sung, and its echo starts on the word itself. It is not a recording of the record's
+// singer. The guitar.wv above still is one, so it has to go once the desk plays the 808 live (branch live-808).
+
+// The guitar opens the song alone with the chant, so it starts twice as loud.
+instrument band = all
+  volume = 200%
+
+B loops "bitches ain't shit" ... "be-beez in the trap, I beez in the trap, be-beez in the trap" in playlist-nicki-minaj-feat-2-chainz-beez-in-the-trap--eeb80d617765e5 every 4 bars
+  carrier = "acoustic guitar"
+  during = bars 5..12
+  align downbeat
+  shift = +2 beats
+  warp = tempo
+  overflow = fit_period
+  elide = 86%
+  hold_notes = on
+  strike = +2.5 dB over 120 ms
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.sync = off
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.release = 38%
+  tal.source = 6%
+  tal.sub = 0%
+  tal.pulse = 52%
+  tal.saw = 48%
+  tal.noise = 14%
+  tal.harmonics = 8%
+  tal.ess = 54%
+  tal.output = 15%
+  tal.chorus = 58%
+  tal.eq[1] = -0.85
+  tal.eq[2] = -0.45
+  tal.eq[3] = +0.25
+  tal.eq[4] = +0.42
+  tal.eq[5] = +0.35
+  tal.eq[7] = +0.55
+  tal.eq[8] = +0.76
+  tal.eq[9] = +0.82
+  tal.eq[10] = +0.62
+  tal.eq[11] = +0.35
+  compressor.threshold = -18 dB
+  compressor.makeup = 10 dB
+  limiter = -3 dB
+  volume = +6 dB
+  reverb = 20%
+  wet = 100%
+
+  // Once "Today" starts the chant steps back and to the left, and stops before "Backbeat".
+  at bar 5
+    volume = -2 dB
+    pan = -30%
+    filter.low = 220Hz
+
+A leads playlist-oasis-wonderwall-causal-808.full
+  start at bar 5
+  meter = 4/4
+  drums = 0 dB
+  backing = full 0 dB
+  guide = -1 dB
+  voice = dry
+  reverb = 20%
+  reverb.time = 2.2s
+
+  // Big room chorus lift — leaves verses crisp so the Causal 808 echoes shine through.
+  on every "Because maybe"
+    double = 48%
+    reverb = 32%
+  on every "I said maybe"
+    double = 54%
+    reverb = 35%
+  on every "You're my wonderwall"
+    double = 64%
+    reverb = 40%
+    reverb.time = 3.0s
+    delay.time = 1/4
+    delay.feedback = 28%
+    delay.mix = 20%
+    delay.tone = 2.4kHz
+
+  at bar 9
+    backing.band.gain = 0 dB
+
+  // Liam rests for the last bar before "Backbeat". The band fills it.
+  at bar 16
+    backing.band.gain = +6 dB
+  at bar 17
+    backing.band.gain = 0 dB

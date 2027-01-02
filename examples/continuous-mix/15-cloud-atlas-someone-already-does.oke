@@ -1,0 +1,32 @@
+status = star
+tags = continuous-mix, closer, film, bilingual, laserdisc
+
+// Epilogue / Closer: Cloud Atlas (2012) — Someone Already Does
+// Bilingual EN/ZH retro laserdisc dialogue (4 unnamed mics, cherry blossom petals on),
+// with Mic D closing line: "We gon' make it through" right after "Someone already does."!
+
+theme = laserdisc
+theme_extra = on
+callouts = off
+pointer = off
+panes = 4
+
+A leads playlist-cloud-atlas-2012-someone-already-does.full
+  tempo = original
+  drums = +3 dB
+  backing = full +3 dB
+  guide = -60 dB
+  voice = dry
+  volume = -9 dB
+
+B sings playlist-cloud-atlas-2012-someone-already-does.b
+  voice = dry
+  volume = -9 dB
+
+C sings playlist-cloud-atlas-2012-someone-already-does.c
+  voice = dry
+  volume = -9 dB
+
+D sings playlist-cloud-atlas-2012-someone-already-does.d
+  voice = dry
+  volume = -3 dB

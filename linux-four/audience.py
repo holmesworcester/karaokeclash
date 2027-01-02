@@ -4,6 +4,7 @@ from clip_clock import ClipClock, grid_position
 import bisect
 import heapq
 import math
+import os
 from typing import NamedTuple
 import cairo
 import gi
@@ -858,15 +859,17 @@ class Pane(Gtk.DrawingArea):
             else:
                 _, ready, swept = colours.get(role, ("", LYRIC_READY, LYRIC_SWEPT))
             top = first_y + slot * line_height
-            key = (tuple(words), width, line_height, shared_size)
+            shadow = shadow_row_for(song, role, spans)
+            primary_h = line_height * 0.62 if shadow else line_height
+            key = (tuple(words), width, primary_h, shared_size)
             if key not in self.cache:
                 if len(self.cache) >= 32:
                     self.cache.clear()
-                layout = fit(ctx, words, width - 2 * margin, line_height, shared_size)
+                layout = fit(ctx, words, width - 2 * margin, primary_h, shared_size)
                 self.cache[key] = layout, word_boxes(layout, words)
             layout, boxes = self.cache[key]
             _, h = layout.get_pixel_size()
-            y = top + (line_height - h) / 2
+            y = top + (primary_h - h) / 2
             ctx.push_group()
             ctx.set_source_rgb(*rgb(ready))
             ctx.paint()
@@ -875,9 +878,9 @@ class Pane(Gtk.DrawingArea):
                     continue
                 fraction = 1 if row_ms >= end else (row_ms - start) / (end - start)
                 remaining = fraction * sum(abs(w) for _, _, w, _ in runs)
-                for x, top, w, height in runs:
+                for x, rtop, w, rheight in runs:
                     filled = min(remaining, abs(w))
-                    ctx.rectangle(margin + x, y + top, filled if w >= 0 else -filled, height)
+                    ctx.rectangle(margin + x, y + rtop, filled if w >= 0 else -filled, rheight)
                     remaining -= filled
             ctx.set_source_rgb(*rgb(swept))
             ctx.fill()
@@ -890,7 +893,58 @@ class Pane(Gtk.DrawingArea):
             ctx.stroke_preserve()
             ctx.set_source(fill)
             ctx.fill()
+            if shadow:
+                s_words, s_spans = shadow
+                s_height = max(1, line_height - primary_h)
+                s_size = max(1, round(shared_size * 0.62))
+                s_key = ("shadow", tuple(s_words), width, s_height, s_size)
+                if s_key not in self.cache:
+                    if len(self.cache) >= 32:
+                        self.cache.clear()
+                    s_layout = fit(ctx, s_words, width - 2 * margin, s_height, s_size)
+                    self.cache[s_key] = s_layout, word_boxes(s_layout, s_words)
+                s_layout, s_boxes = self.cache[s_key]
+                _, sh = s_layout.get_pixel_size()
+                sy = top + primary_h + (s_height - sh) / 2
+                ctx.push_group()
+                ctx.set_source_rgba(*rgb(ready), 0.82)
+                ctx.paint()
+                for runs, (start, end) in zip(s_boxes, s_spans):
+                    if row_ms < start:
+                        continue
+                    fraction = 1 if row_ms >= end else (row_ms - start) / (end - start)
+                    remaining = fraction * sum(abs(w) for _, _, w, _ in runs)
+                    for x, rtop, w, rheight in runs:
+                        filled = min(remaining, abs(w))
+                        ctx.rectangle(margin + x, sy + rtop, filled if w >= 0 else -filled, rheight)
+                        remaining -= filled
+                ctx.set_source_rgba(*rgb(swept), 0.88)
+                ctx.fill()
+                s_fill = ctx.pop_group()
+                ctx.move_to(margin, sy)
+                PangoCairo.layout_path(ctx, s_layout)
+                ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+                ctx.set_line_width(max(1.2, s_layout.get_font_description().get_size() / Pango.SCALE * 0.10))
+                ctx.set_source_rgba(0, 0, 0, 0.82)
+                ctx.stroke_preserve()
+                ctx.set_source(s_fill)
+                ctx.fill()
         return False
+
+
+def shadow_row_for(song, role, spans):
+    """Return the paired secondary-language (words, spans) matching role and timestamp span."""
+    if not song or not spans:
+        return None
+    shadow = song.get("shadowRows")
+    if not isinstance(shadow, dict):
+        return None
+    candidates = shadow.get(role) or []
+    start, end = spans[0][0], spans[-1][1]
+    for s_words, s_spans in candidates:
+        if s_words and s_spans and s_spans[0][0] == start and s_spans[-1][1] == end:
+            return s_words, s_spans
+    return None
 
 
 class BackingPane(Pane):
@@ -940,9 +994,24 @@ class BackingPane(Pane):
 
 
 class Audience(Gtk.Window):
-    def __init__(self, desk):
+    def __init__(self, desk, display_name=None):
         super().__init__(title="Audience · Karaoke Playground 4")
-        self.set_default_size(1100, 730)
+        self.display_name = None
+        self.external_display = None
+        wanted = display_name if display_name is not None else os.environ.get("KARAOKE_AUDIENCE_DISPLAY")
+        if wanted:
+            target = Gdk.Display.open(wanted)
+            if target is not None:
+                self.display_name = wanted
+                self.external_display = target
+                self.set_screen(target.get_default_screen())
+                self.set_decorated(False)
+                rect = self._external_geometry()
+                self.set_default_size(rect.width, rect.height)
+            else:
+                self.set_default_size(1100, 730)
+        else:
+            self.set_default_size(1100, 730)
         grid = Gtk.Grid(
             column_homogeneous=True,
             row_homogeneous=True,
@@ -1007,7 +1076,26 @@ class Audience(Gtk.Window):
     def plain(self):
         return self.views.get_visible_child_name() != "game"
 
+    def _external_geometry(self):
+        if self.external_display.get_n_monitors() > 0:
+            return self.external_display.get_monitor(0).get_geometry()
+        screen = self.external_display.get_default_screen()
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = 0, 0, screen.get_width(), screen.get_height()
+        return rect
+
+    def fill_external_display(self):
+        if self.external_display is None:
+            return
+        rect = self._external_geometry()
+        self.move(rect.x, rect.y)
+        self.resize(rect.width, rect.height)
+        self.full = True
+
     def toggle(self):
+        if self.external_display is not None:
+            self.fill_external_display()
+            return True
         self.full = not self.full
         if self.full:
             self.fullscreen()

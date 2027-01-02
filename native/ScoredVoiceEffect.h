@@ -70,7 +70,28 @@ private:
             lastAttack=attack; lastRelease=release;
         }
     }
+    // limitVoice bends every sample over .8 on its own, so a synth that arrives hotter than that is
+    // overdriven before the compressor or the fader can turn it down.
+    std::atomic<unsigned> voiced{0}, bent{0};
+    std::atomic<float> hottest{0};
+    void meter(const float *x, unsigned n) {
+        unsigned sounding=0, over=0;
+        float peak=0;
+        for (unsigned i=0;i<n;++i) {
+            const float size=std::abs(x[i]);
+            sounding+=size>.01f; over+=size>.8f; peak=std::max(peak,size);
+        }
+        voiced.fetch_add(sounding,std::memory_order_relaxed);
+        bent.fetch_add(over,std::memory_order_relaxed);
+        if (peak>hottest.load(std::memory_order_relaxed)) hottest.store(peak,std::memory_order_relaxed);
+    }
 public:
+    // Share of sounding samples that were bent, and the highest peak, since the last call.
+    void readMeter(float &share, float &peak) {
+        const unsigned total=voiced.exchange(0), over=bent.exchange(0);
+        share=total ? float(over)/total : 0.f;
+        peak=hottest.exchange(0);
+    }
     ScoredVst &talPlugin() { return tal; }
     bool prepareBuilderPlugin(bool vstHarmony) {
         if (!vstHarmony) return builder.prepareTal();
@@ -137,6 +158,7 @@ public:
             notes.silent=!notes.count && score.resting(now);
             talk.process(signal+at,signal+at,side+at,std::min(stride,n-at),notes,dials,roomFloor);
         }
+        meter(signal,n);
         for (unsigned i=0;i<n;++i) signal[i]=limitVoice(signal[i]);
     }
 
@@ -348,8 +370,10 @@ public:
         }
         if (mode==talVocoder) {
             if (tal.render(normalized.data(),wet.data(),n,voiceSide,synth)) {
+                for (unsigned i=0;i<n;++i) signal[i]=wetGain[i]*wet[i]+wetBass[i];
+                meter(signal,n);
                 for (unsigned i=0;i<n;++i) {
-                    signal[i]=limitVoice(wetGain[i]*wet[i]+wetBass[i]);
+                    signal[i]=limitVoice(signal[i]);
                     if (score.stereo)
                         voiceSide[i]+=talStereo.shape(wet[i],panReference[i],sideDifference[i]);
                     voiceSide[i]*=wetGain[i];

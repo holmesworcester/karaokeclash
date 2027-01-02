@@ -1,10 +1,11 @@
-"""Record a song one mic at a time.
+"""Record a song in layers, one mic at a time or several together.
 
-An armed mic records. The other mics play back what they recorded earlier, through their live effects.
-Recordings lie over each other as on tape: a new one replaces the part of the song it covers. The files
-belong to takes.py, which never deletes them, so taking a recording away only takes it out of the part.
+Every armed mic records. The other mics play back what they recorded earlier, through their live effects.
+Each play to pause is stored as a recording of its own. None ever covers or changes another: a mic plays its
+newest, with any others that were sung elsewhere in the song, and its menu chooses among all of them.
 """
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import json
 import subprocess
 import wave
@@ -14,9 +15,9 @@ import numpy as np
 
 from audience import MIC_NAMES
 from audio import SP
-from mic_fader import MIC_BUTTON, adding_to_group
+from mic_fader import MIC_BUTTON
 from routing import context_key, touch_context
-from takes import BEAT, RATE, change_parts, read_parts, take_name
+from takes import BEAT, RATE, choose, read_parts, recordings, take_name
 
 EDGE = 240  # 5 ms, so a recording that starts or stops mid-word doesn't click.
 
@@ -42,17 +43,31 @@ def at_tempo(audio, speed):
     return out
 
 
+def describe(recording):
+    """When a recording was made, where in the song it starts and how long it is."""
+    started = datetime.fromisoformat(recording[0]["started"])
+    day = "" if started.date() == datetime.now().date() else f"{started:%b} {started.day}, "
+    start, length = (f"{round(s) // 60}:{round(s) % 60:02d}" for s in (recording[0]["position"], sum(t["seconds"] for t in recording)))
+    return f"{day}{started:%H:%M:%S} · from {start}, {length} long"
+
+
 def part(folder, name, takes):
-    """One mic's recordings laid over each other: 16-bit sound, its step a frame and its level. None without any."""
-    pieces = []
+    """What one mic plays back, each take in its place: 16-bit sound, its step a frame and its level. None without any."""
+    pieces, last = [], None
     for take in takes:
         try:
-            path = json.loads((folder / take / "take.json").read_text())["path"]
-            audio = samples(folder / take / (name + ".wav"))
+            info = json.loads((folder / take / "take.json").read_text())
+            path, audio = info["path"], samples(folder / take / (name + ".wav"))
         except (OSError, EOFError, KeyError, ValueError, wave.Error):
             continue  # Moved or thrown away by hand. The others still play.
         ends = [frame for frame, _, _ in path[1:]] + [len(audio)]
-        pieces += [(beat, tempo, audio[frame:end]) for (frame, beat, tempo), end in zip(path, ends) if end > frame]
+        new = [(beat, tempo, audio[frame:end]) for (frame, beat, tempo), end in zip(path, ends) if end > frame]
+        if new and pieces and last and info.get("continues") == last and new[0][1] == pieces[-1][1]:
+            # The singer never stopped, so there is no edge to blend.
+            beat, tempo, sung = pieces.pop()
+            new[0] = beat, tempo, np.concatenate((sung, new[0][2]))
+        pieces += new
+        last = take
     if not pieces:
         return None
     tempo = pieces[-1][1]
@@ -115,7 +130,7 @@ class Overdub:
         self.arms, self.plays = [], []
         for lane, name in enumerate(MIC_NAMES):
             arm = mic_button(f"mic.{lane + 1}.arm", f"{name} mic · Record arm",
-                             f"Record the {name} mic. Hold Ctrl or Shift to arm more than one.", draw_dot,
+                             f"Record the {name} mic. Arm as many mics as are singing.", draw_dot,
                              "button:checked {background: #e0282f; color: white; border-color: #6d1013;}"
                              "button:checked:hover {background: #f0454b;}")
             play = mic_button(f"mic.{lane + 1}.recording", f"{name} mic · Play its recording", "", draw_play,
@@ -157,10 +172,6 @@ class Overdub:
         self.updating = True
         try:
             if button.get_active():
-                if not adding_to_group():
-                    for other in self.arms:
-                        if other is not button:
-                            other.set_active(False)
                 self.desk.test.buttons[lane].set_active(False)
                 # The mics already recorded play along.
                 for i, name in enumerate(MIC_NAMES):
@@ -174,15 +185,20 @@ class Overdub:
     def play(self, button, lane):
         if self.updating:
             return
-        self.want[lane] = button.get_active()
+        self.want[lane] = False
         if button.get_active():
-            self.updating = True
-            try:
-                self.arms[lane].set_active(False)
-            finally:
-                self.updating = False
-            self.desk.test.buttons[lane].set_active(False)
+            self.play_lane(lane)
         self.refresh()
+
+    def play_lane(self, lane):
+        """The recording takes the place of the live mic and of a test vocal."""
+        self.want[lane] = True
+        self.updating = True
+        try:
+            self.arms[lane].set_active(False)
+        finally:
+            self.updating = False
+        self.desk.test.buttons[lane].set_active(False)
 
     def test_started(self, lane):
         """A test vocal takes the place of the recording and of the live mic."""
@@ -202,8 +218,10 @@ class Overdub:
                 for lane, name in enumerate(MIC_NAMES):
                     if self.parts.get(name) != before.get(name):
                         self.want[lane] = True
-            if d.takes.quiet:
-                d.info = "Nothing reached the " + " and ".join(d.takes.quiet) + " mic, so that part hasn't changed"
+            if quiet := d.takes.quiet:
+                d.info = "Nothing reached the " + (
+                    f"{quiet[0]} mic, so that part hasn't changed" if len(quiet) == 1 else
+                    f"{', '.join(quiet[:-1])} and {quiet[-1]} mics, so those parts haven't changed")
         for lane, name in enumerate(MIC_NAMES):
             self.load(lane, name)
         playing = [self.playing(i) for i in range(4)]
@@ -245,7 +263,8 @@ class Overdub:
                 takes = self.parts.get(name, ())
                 button.set_sensitive(bool(takes))
                 button.set_active(playing[lane])
-                tip = f"Play what the {name} mic recorded in this song" if takes else f"The {name} mic has no recording in this song"
+                tip = (f"Play what the {name} mic recorded in this song. Right-click to choose which recording" if takes
+                       else f"The {name} mic has no recording to play in this song")
                 if button.get_tooltip_text() != tip:
                     button.set_tooltip_text(tip)
         finally:
@@ -254,37 +273,50 @@ class Overdub:
             self.shown = left_out
             self.desk.mic_mix.apply_mix()
 
-    def undo(self, lane, everything=False):
-        """Take the newest recording, or all of them, out of this mic's part. The files stay in Takes."""
-        name = MIC_NAMES[lane]
-
-        def change(parts):
-            parts[name] = [] if everything else parts.get(name, [])[:-1]
-
-        change_parts(self.folder, change)
+    def pick(self, lane, take, on):
+        """Play this recording, or leave it out. Nothing stored changes."""
+        choose(self.folder, MIC_NAMES[lane], take, on)
         self.parts = read_parts(self.folder)
+        if on:
+            self.play_lane(lane)
         self.refresh()
 
     def add_menu(self, button, lane):
+        """Every recording this mic has in this song, newest first. The lit ones play."""
         def opened(x, y):
-            if not self.parts.get(MIC_NAMES[lane]):
+            name = MIC_NAMES[lane]
+            stored = recordings(self.folder, name)[::-1] if self.folder else []
+            if not stored:
                 return False
             menu = button.menu = Gtk.Popover.new(button)
             menu.get_style_context().add_class("chain-pop")
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, margin=3)
-            for ident, label, everything, tip in (
-                ("undo", "Undo last recording", False, "Remove the newest take from this mic's part (files stay in Takes)"),
-                ("clear", "Start this mic over", True, "Clear all takes from this mic's part (files stay in Takes)"),
-            ):
-                item = Gtk.Button(label=label)
-                item.set_name(f"mic.{lane + 1}.recording.{ident}")
-                item.set_tooltip_text(tip)
+            items = []
+
+            def show():
+                playing = self.parts.get(name, ())
+                for item, handler, take in items:
+                    with item.handler_block(handler):
+                        item.set_active(take in playing)
+
+            def picked(item, take):
+                self.pick(lane, take, item.get_active())
+                show()
+
+            for recording in stored:
+                take = recording[0]["take"]
+                item = Gtk.ToggleButton(label=describe(recording))
+                item.set_name(f"mic.{lane + 1}.recording.{take}")
+                item.set_tooltip_text("Play this recording. Any other that covers the same passage stops playing, and stays stored")
                 item.get_style_context().add_class("chain-menu-item")
                 item.get_child().set_xalign(0)
-                item.connect("clicked", lambda _, all=everything: (menu.popdown(), self.undo(lane, all)))
+                items.append((item, item.connect("toggled", picked, take), take))
                 box.pack_start(item, False, False, 0)
-            menu.add(box)
-            box.show_all()
+            show()
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=320)
+            scroll.add(box)
+            menu.add(scroll)
+            scroll.show_all()
             menu.popup()
             return True
 

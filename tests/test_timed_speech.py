@@ -39,6 +39,19 @@ class Timing(unittest.TestCase):
                 np.testing.assert_array_equal(pcm[start:start+len(samples)], samples)
                 self.assertFalse(pcm[start+len(samples):start+12000].any())
 
+    def test_a_song_that_ends_early_cuts_the_loop_it_is_in_and_drops_later_ones(self):
+        samples = (12000 * np.sin(np.arange(24000) * 2*np.pi*330/48000)).astype("<i2")
+        with tempfile.TemporaryDirectory() as work:
+            guide = Path(work) / "chant.wav"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "1",
+                            "-i", "-", str(guide)], input=samples.tobytes(), check=True)
+            # `end at bar` leaves passes that cross the end and passes wholly after it.
+            phrases = [(guide, 0., .5, t, t+.5, t, t+.5) for t in (0., .5, 1.)]
+            pcm = test_singing.recorded_vocal(dict(end=.75, recordedPhrases=phrases), None)
+        self.assertEqual(len(pcm), 36000)
+        np.testing.assert_array_equal(pcm[:24000], samples)
+        np.testing.assert_array_equal(pcm[24000:], samples[:12000])
+
     def test_remove_bias_before_the_singers_are_added_together(self):
         # Pushed through the old 12 dB make-up, four biased holds can use the
         # entire master ceiling even in the absence of a musical signal.

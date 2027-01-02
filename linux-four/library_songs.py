@@ -2,7 +2,7 @@
 import math
 import re
 
-from karaoke_files import files, local, read_json, stamp
+from karaoke_files import files, local, read_json, stamp, stamped_files
 
 
 def media(folder, name):
@@ -22,7 +22,7 @@ class SongFolders:
         self.ready = False
 
     def signature(self):
-        return [(path, stamp(path)) for path in files(self.songs, (".json",".mid",".wav",".wv",".flac"))]
+        return list(stamped_files(self.songs, (".json",".mid",".wav",".wv",".flac")))
 
     def refresh(self):
         items, errors, cache = {}, {}, {}

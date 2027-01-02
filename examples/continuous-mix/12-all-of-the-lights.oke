@@ -7,31 +7,27 @@ duo drop D
 // 71.0 BPM · Bb minor · Seamless half-time arena segue out of Teardrop (76.9 BPM)!
 // Built directly on Holmes's production 4-singer "All Of The Lights — Crank That horns.oke".
 //
+// Red sings one chant all the way through: the real “Yuuu crank dat Soulja Boy, now watch me”, on the real horns (approved 2027-01-01).
+//
 // Who sings what (zero collisions across all 4 mics):
 //   Blue   A   Rihanna's hooks, group, Fergie's rap (with held "time" loop!), final whoa-ohs
-//   Red    B   HornRobot carrying the brass riff with Soulja Boy Crank That
+//   Red    B   Real-horn robot: one straight Crank That chant
 //   Gold   C   Kanye's verses, Kid Cudi (panned throws), Elton John's answers
 //   Green  D   Rough driven title shouts & wide choir
 
-B sings AllOfTheLights.robot
-  volume = -13.5dB
-  at "soulja boy" #7
-    volume = -15.5dB
-  at "yuuu" #11
-    volume = -14dB
-  on "watch me crank it" #1, "watch me crank dat soulja boy" #1, "watch me crank dat soulja boy" #3
-    volume = -8.5dB
-  at "yuuu" #55
-    volume = -10.5dB
-  on "yuuu" #55 ... "boy"
-    volume = -21.5dB
-  sound = HornRobot
+B sings AllOfTheLights.hook
+  volume = -3.0dB
+  sound = RealHornVocoder
 
 A leads AllOfTheLights.rihanna + AllOfTheLights.group + AllOfTheLights.fergie + AllOfTheLights.whoa
   drums = -8 dB
   backing = full -8 dB
   volume = -9.5dB
   voice = dry
+  engine = tunelet
+  tune.follow = off
+  tune.notes = Bb C Db Eb F Gb Ab
+  retune = 35ms
   on every "turn up the lights" ... "all of the lights"
     voice = autotune
     double = 45%
@@ -48,6 +44,9 @@ A leads AllOfTheLights.rihanna + AllOfTheLights.group + AllOfTheLights.fergie + 
   on every "if you want it" ... "of your life"
     voice = autotune
     double = 48%
+  // Fergie spoken/rapped section stays dry (autotune = off); key-scale autotune ONLY on sung ending!
+  on every "we going all the way this time"
+    voice = autotune
   on "my mind"
     delay.time = 1/8
     delay.mix = 60%
@@ -69,11 +68,16 @@ A leads AllOfTheLights.rihanna + AllOfTheLights.group + AllOfTheLights.fergie + 
     delay.mix = 30%
     delay.feedback = 0%
   on every "whoa-oh" ... "oh"
+    voice = autotune
     double = 35%
 
 C sings AllOfTheLights.kanye + AllOfTheLights.cudi + AllOfTheLights.answer
   volume = -10.5dB
   voice = dry
+  engine = tunelet
+  tune.follow = off
+  tune.notes = Bb C Db Eb F Gb Ab
+  retune = 35ms
   reverb = 15%
   on "n_____"
     delay.time = 1/8
@@ -101,11 +105,16 @@ C sings AllOfTheLights.kanye + AllOfTheLights.cudi + AllOfTheLights.answer
   on "should" #2
     delay.mix = 95%
   on every "I tried to tell you" ... "I could say"
+    voice = autotune
     double = 45%
 
 D sings AllOfTheLights.shouts + AllOfTheLights.choir
   volume = -6.5dB
   voice = dry
+  engine = tunelet
+  tune.follow = off
+  tune.notes = Bb C Db Eb F Gb Ab
+  retune = 35ms
   double = 40%
   reverb = 15%
   on "all of the lights", "all of the lights" #2, "all of the lights" #10, "all of the lights" #14
@@ -129,33 +138,28 @@ D sings AllOfTheLights.shouts + AllOfTheLights.choir
     volume = -9.5dB
     double = 65%
   on every "we going all the way this time"
+    voice = autotune
     delay.time = 1/8
     delay.mix = 24%
     delay.feedback = 33%
+  on every "turn up the lights" ... "all of the lights"
+    voice = autotune
 
-sound HornRobot
-  voice = tal
-  tal.carrier = 74.3%
-  tal.release = 0%
-  tal.ess = 85.9%
-  tal.harmonics = 21.1%
-  tal.mod = 48.6%
-  tal.noise = 22.9%
-  tal.sync = on
-  tal.pulse = 36.1%
-  tal.saw_fine = +1.000
-  tal.saw_tune = 45.7%
-  tal.saw = 57.8%
-  tal.eq[1] = +0.186
-  tal.eq[2] = -0.386
-  tal.eq[3] = +0.100
-  tal.eq[6] = +0.272
-  tal.eq[8] = +1.000
-  tal.eq[9] = +1.000
-  tal.eq[10] = +1.000
-  tal.eq[11] = +1.000
-  tal.output = 47.1%
-  tal.wet = 50%
-  tal.source = 55%
-  hold_notes = off
-  vocoder.glide = 0ms
+sound RealHornVocoder
+  voice = real_vocoder
+  real_vocoder.stems = other
+  real_vocoder.wet = 100%
+  real_vocoder.richness = 90%
+  real_vocoder.hold = 78%
+  real_vocoder.clarity = 84%
+  real_vocoder.attack = 3 ms
+  real_vocoder.release = 22 ms
+  drive = 3.5 dB
+  filter.presence = 4.5 dB
+  compressor.ratio = 2:1
+  compressor.makeup = 10 dB
+  limiter = -2 dB
+  double = 24%
+  reverb = 18%
+  reverb.time = 1.4s
+  reverb.low_cut = 300Hz

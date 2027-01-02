@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""Build 'Oasis — Wonderwall (Causal 808)' (`playlist-oasis-wonderwall-causal-808`).
+
+Packages the Causal 808 + Zero-Bend FM Organ Bass + DX7 FM Pad + Syncopated
+Wonderwall Tambourine arrangement as a full multi-stem Karaoke Playground 4
+library song sample-locked to `Oasis — Wonderwall` (`bars[9] = 22.260s`).
+
+Stem layout (ZERO lead vocal bleed in `backing.wv`; `guide.wv` carries lead):
+  - drums.wv   : steady sharp kick + Wonderwall's measured 16-step tambourine (Bar 13+)
+  - bass.wv    : Zero-Bend 16' + 8' + 5-1/3' FM Organ Bass (audio-verified to ±4.3¢)
+  - guitar.wv  : User's Causal 808 vocal echo hits (+ extended Chorus 3 & outro) + 1.9s hall
+  - other.wv   : DX7 FM Pad + airy >420 Hz upper vocal shimmer
+  - backing.wv : soft-limited sum of drums + bass + guitar + other
+  - guide.wv   : copied verbatim from `Oasis — Wonderwall/guide.wv`
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import struct
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+from scipy.io import wavfile
+from scipy.signal import butter, fftconvolve, sosfiltfilt
+
+SR = 48000
+ROOT = Path("/mnt/storage/holmes-karaoke")
+SONGS = ROOT / "Karaoke/Songs"
+SRC_SONG = SONGS / "Oasis — Wonderwall"
+DST_WEB = ROOT / "tracks/wonderwall-full-edm"
+MANIFEST_808 = ROOT / "tracks/wonderwall-808/manifest.json"
+CACHE_DIR = Path("/mnt/storage/holmes-tmp/wonderwall-allvoice")
+BUILD_TMP = Path("/mnt/storage/holmes-tmp/wonderwall-causal-808-build")
+
+FOLDER_NAME = "Oasis — Wonderwall (Causal 808)"
+SONG_ID = "playlist-oasis-wonderwall-causal-808"
+
+
+def read_audio_f32(path: Path) -> np.ndarray:
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-ac", "2", "-ar", str(SR), "-f", "f32le", "-"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    return np.frombuffer(raw, dtype="<f4").reshape(-1, 2).astype(np.float32, copy=True)
+
+
+def read_wav_f32(path: Path) -> np.ndarray:
+    raw = path.read_bytes()
+    pos = 12
+    ch = 2
+    while pos < len(raw):
+        cid = raw[pos : pos + 4]
+        csz = struct.unpack_from("<I", raw, pos + 4)[0]
+        if cid == b"fmt ":
+            _, ch, _sr = struct.unpack_from("<HHI", raw, pos + 8)
+        elif cid == b"data":
+            arr = np.frombuffer(raw, dtype="<f4", count=csz // 4, offset=pos + 8)
+            return arr.reshape(-1, ch).astype(np.float32, copy=True)
+        pos += 8 + csz + (csz & 1)
+    raise ValueError(f"No WAV data chunk in {path}")
+
+
+def read_stem_fallback(wav_path: Path, mp3_path: Path) -> np.ndarray:
+    if wav_path.is_file():
+        return read_wav_f32(wav_path)
+    return read_audio_f32(mp3_path)
+
+
+def bp(x: np.ndarray, lo: float, hi: float, order: int = 2) -> np.ndarray:
+    return sosfiltfilt(butter(order, [lo, hi], btype="bandpass", fs=SR, output="sos"), x, axis=0).astype(np.float32)
+
+
+def hp(x: np.ndarray, freq: float, order: int = 2) -> np.ndarray:
+    return sosfiltfilt(butter(order, freq, btype="highpass", fs=SR, output="sos"), x, axis=0).astype(np.float32)
+
+
+def lp(x: np.ndarray, freq: float, order: int = 2) -> np.ndarray:
+    return sosfiltfilt(butter(order, freq, btype="lowpass", fs=SR, output="sos"), x, axis=0).astype(np.float32)
+
+
+def fade_clip(x: np.ndarray, fi_ms: float = 12.0, fo_ms: float = 75.0) -> np.ndarray:
+    y = x.copy()
+    fi = min(int(fi_ms * SR / 1000.0), len(y) // 4)
+    fo = min(int(fo_ms * SR / 1000.0), len(y) // 3)
+    if fi > 1:
+        y[:fi] *= np.sin(np.linspace(0, np.pi / 2, fi, dtype=np.float32))
+    if fo > 1:
+        y[-fo:] *= np.maximum(0.0, np.cos(np.linspace(0, np.pi / 2, fo, dtype=np.float32)))
+    return y
+
+
+def kanye_grit(mono: np.ndarray, drive: float = 4.6) -> np.ndarray:
+    x = bp(mono, 320.0, 3600.0, 2)
+    rms = float(np.sqrt(np.mean(x**2))) + 1e-6
+    x = x / (rms * 3.8)
+    y = np.tanh(x * drive + 0.14 * x * x)
+    y = lp(y, 2850.0, 2)
+    y_rms = float(np.sqrt(np.mean(y**2))) + 1e-6
+    return (y * (rms / y_rms) * 0.80).astype(np.float32)
+
+
+def add_stereo(buf: np.ndarray, seg_mono: np.ndarray, t_sec: float, gain: float = 1.0, pan: float = 0.0, haas_ms: float = 0.0) -> None:
+    i0 = int(round(t_sec * SR))
+    if i0 >= len(buf) or i0 + len(seg_mono) <= 0:
+        return
+    ang = (pan + 1.0) * 0.25 * np.pi
+    gL, gR = float(np.cos(ang) * gain), float(np.sin(ang) * gain)
+    h_samp = int(round(abs(haas_ms) * SR / 1000.0))
+    for ch, (gg, shift) in enumerate([(gL, 0 if haas_ms >= 0 else h_samp), (gR, h_samp if haas_ms >= 0 else 0)]):
+        s0 = i0 + shift
+        src_start = max(0, -s0)
+        dst_start = max(0, s0)
+        count = min(len(seg_mono) - src_start, len(buf) - dst_start)
+        if count > 0:
+            buf[dst_start : dst_start + count, ch] += seg_mono[src_start : src_start + count] * gg
+
+
+def soft_limit(x: np.ndarray, ceiling: float = 0.92) -> np.ndarray:
+    thresh = ceiling * 0.84
+    mag = np.max(np.abs(x), axis=1, keepdims=True)
+    over = mag > thresh
+    if not np.any(over):
+        return x.astype(np.float32)
+    y = x.astype(np.float64, copy=True)
+    excess = (mag[over] - thresh) / (ceiling - thresh)
+    scaled = thresh + (ceiling - thresh) * np.tanh(excess)
+    gain = np.ones_like(mag, dtype=np.float64)
+    gain[over] = scaled / (mag[over] + 1e-12)
+    return (y * gain).astype(np.float32)
+
+
+def rms_db(x: np.ndarray) -> float:
+    return float(10.0 * np.log10(np.mean(x.astype(np.float64) ** 2) + 1e-12))
+
+
+def write_wv(dest: Path, arr: np.ndarray, stem_name: str) -> None:
+    BUILD_TMP.mkdir(parents=True, exist_ok=True)
+    wav_p = BUILD_TMP / f"ww808-{stem_name}.wav"
+    wavfile.write(wav_p, SR, arr.astype(np.float32))
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-i", str(wav_p), "-c:a", "wavpack", str(dest)],
+        check=True,
+    )
+    wav_p.unlink(missing_ok=True)
+
+
+def _rubberband_shift_mono(mono: np.ndarray, semitones: float) -> np.ndarray:
+    """Formant-preserving pitch shift via ffmpeg rubberband (keeps exact duration & vocal timbre!)."""
+    if abs(semitones) < 0.01 or len(mono) < 256:
+        return mono.astype(np.float32, copy=True)
+    ratio = float(2.0 ** (semitones / 12.0))
+    raw = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-",
+            "-af", f"rubberband=pitch={ratio:.6f}:formant=preserved:pitchq=quality:window=short",
+            "-f", "f32le", "-",
+        ],
+        input=mono.astype("<f4").tobytes(),
+        capture_output=True,
+        check=True,
+    ).stdout
+    y = np.frombuffer(raw, dtype="<f4").astype(np.float32, copy=True)
+    if len(y) > len(mono):
+        y = y[: len(mono)]
+    elif len(y) < len(mono):
+        y = np.pad(y, (0, len(mono) - len(y)))
+    return y
+
+
+def _chord_harmony_spec(chord: str, fx: dict) -> list[tuple[float, float, float, float, float]]:
+    """Return [(semitones, gain, pan, hp_hz, lp_hz)] strictly non-dissonant with the chord & singer."""
+    mode = str(fx.get("harmonyMode", "off"))
+    hmix = float(fx.get("harmonyMix", 0)) / 100.0
+    tune = float(fx.get("tuneAmt", 0)) / 100.0
+    if mode == "off" or hmix <= 0.01:
+        return []
+    scale = hmix * (0.45 + 0.55 * tune)
+    ch_low = (chord or "").lower()
+    is_sus = "sus" in ch_low
+    is_min = ("m" in ch_low) and ("maj" not in ch_low)
+    third_st = 5.0 if is_sus else (3.0 if is_min else 4.0)
+
+    if mode == "safe_5th_oct":
+        return [
+            (7.0, 0.42 * scale, -0.58, 280.0, 6200.0),
+            (12.0, 0.28 * scale, +0.62, 460.0, 7500.0),
+        ]
+    if mode == "chord_choir":
+        return [
+            (third_st, 0.44 * scale, -0.64, 260.0, 5600.0),
+            (7.0, 0.40 * scale, +0.64, 260.0, 6200.0),
+            (12.0, 0.22 * scale, 0.00, 520.0, 7500.0),
+        ]
+    if mode == "low_oct_5th":
+        return [
+            (-12.0, 0.46 * scale, -0.30, 110.0, 1650.0),
+            (7.0, 0.36 * scale, +0.55, 280.0, 5400.0),
+        ]
+    if mode == "airy_shimmer":
+        return [
+            (7.0, 0.36 * scale, -0.72, 460.0, 8200.0),
+            (12.0, 0.42 * scale, +0.72, 560.0, 9000.0),
+        ]
+    return []
+
+
+def apply_backing_vocal_fx(buf: np.ndarray, fx: dict, bpm: float = 88.24) -> np.ndarray:
+    """Apply Distortion, Vocal Polish (Air+Clarity+Glue Comp), Stereo Decaying Delay, and Wet/Dry Mix."""
+    if not fx:
+        return buf
+    n = len(buf)
+    mix = max(0.0, min(1.0, float(fx.get("echoMix", 72)) / 100.0))
+    dist = max(0.0, min(100.0, float(fx.get("dist", 0))))
+    dist_tone = max(900.0, min(8500.0, float(fx.get("distTone", 4200))))
+    polish = max(0.0, min(1.0, float(fx.get("polish", 0)) / 100.0))
+    delay_div = float(fx.get("delayDiv", 0))
+    delay_decay = max(0.0, min(0.82, float(fx.get("delayDecay", 0)) / 100.0))
+    delay_mix = max(0.0, min(1.0, float(fx.get("delayMix", 0)) / 100.0))
+
+    wet = buf.astype(np.float32, copy=True)
+
+    # 1. Continuous Distortion / Warm Grit + Tone LPF
+    if dist > 1.0:
+        rms = float(np.sqrt(np.mean(wet**2))) + 1e-6
+        k = 1.0 + (dist / 100.0) * 8.5
+        norm = wet / (rms * 3.5)
+        shaped = np.tanh(norm * k + 0.14 * (dist / 100.0) * norm * norm)
+        shaped = lp(shaped, dist_tone, 2)
+        s_rms = float(np.sqrt(np.mean(shaped**2))) + 1e-6
+        wet = (shaped * (rms / s_rms)).astype(np.float32)
+
+    # 2. Vocal Polish: 2.8 kHz presence + 7.5 kHz studio air shelf + smooth soft-knee glue comp
+    if polish > 0.02:
+        pres = bp(wet, 2100.0, 3900.0, 2)
+        air = hp(wet, 6500.0, 2)
+        wet = wet + pres * (0.28 * polish) + air * (0.55 * polish)
+        # Smooth vocal glue compression (RMS envelope follower)
+        rms_g = float(np.sqrt(np.mean(wet**2))) + 1e-6
+        comp_k = 1.0 + 1.8 * polish
+        wet = np.tanh(wet / (rms_g * 4.5) * comp_k) * (rms_g * 4.5 / np.tanh(comp_k))
+
+    # 3. Tempo-Synced Stereo Ping-Pong Feedback Delay with Warm Analog Decay LPF
+    if delay_div > 0 and delay_mix > 0.01:
+        beat_s = 60.0 / max(50.0, bpm)
+        dL = int(round(min(1.85, max(0.06, beat_s * delay_div)) * SR))
+        dR = int(round(min(1.92, max(0.065, beat_s * delay_div * 1.032)) * SR))
+        d_acc = np.zeros_like(wet)
+        tap = wet.copy()
+        fb = max(0.05, delay_decay)
+        gain_tap = 1.0
+        for step_k in range(1, 7):
+            gain_tap *= fb if step_k > 1 else 1.0
+            if gain_tap < 0.025:
+                break
+            tap = lp(tap, max(1600.0, 3200.0 - step_k * 260.0), 2)
+            offL = dL * step_k
+            offR = dR * step_k
+            if offL < n:
+                # Ping-pong cross-feed across taps for wide studio decay
+                src_ch = 0 if step_k % 2 == 1 else 1
+                d_acc[offL:, 0] += tap[: n - offL, src_ch] * (gain_tap * 0.85)
+            if offR < n:
+                src_ch = 1 if step_k % 2 == 1 else 0
+                d_acc[offR:, 1] += tap[: n - offR, src_ch] * (gain_tap * 0.85)
+        wet = wet + d_acc * (delay_mix * 0.78)
+
+    return (buf * (1.0 - mix * 0.72) + wet * (mix * 1.08)).astype(np.float32)
+
+
+def render_causal_808_echoes(cfg: dict, lead_mono: np.ndarray, beats: list[float], n_samples: int, extend_outro: bool = True, beat_chords: list[str] | None = None, fx_override: dict | None = None) -> np.ndarray:
+    def step_time(sf: float) -> float:
+        if sf <= 0:
+            return beats[0]
+        i0 = int(np.floor(sf))
+        frac = sf - i0
+        if i0 >= len(beats) - 1:
+            return beats[-1] + (sf - (len(beats) - 1)) * 0.69
+        return beats[i0] + frac * (beats[i0 + 1] - beats[i0])
+
+    kn = cfg.get("knobs", {})
+    pre_s = float(kn.get("preRollMs", 2)) / 1000.0
+    lanes_by_id = {l["id"]: l for l in cfg.get("lanes", [])}
+
+    clip_cache: dict[str, np.ndarray] = {}
+    for l in cfg.get("lanes", []):
+        off = max(0, int((float(l["t0"]) - 0.014) * SR))
+        sd = max(int(0.08 * SR), int(float(l["dur"]) * SR))
+        seg = lead_mono[off : min(n_samples, off + sd)].copy()
+        if len(seg) < 64:
+            clip_cache[l["id"]] = np.zeros(64, dtype=np.float32)
+            continue
+        seg = fade_clip(seg, 12.0, min(75.0, float(l["dur"]) * 350.0))
+        rms = float(np.sqrt(np.mean(seg**2))) + 1e-6
+        seg *= min(2.6, max(0.65, 0.21 / rms))
+        clip_cache[l["id"]] = hp(seg, 135.0, 2)
+
+    kanye_cache: dict[str, np.ndarray] = {}
+    shift_cache: dict[tuple[str, float], np.ndarray] = {}
+    fx = fx_override if fx_override is not None else (cfg.get("fx") or {})
+
+    def get_shifted(lane_id: str, seg: np.ndarray, st: float, hp_hz: float, lp_hz: float) -> np.ndarray:
+        key = (lane_id, round(st, 2))
+        if key not in shift_cache:
+            y = _rubberband_shift_mono(seg, st)
+            if hp_hz > 80.0:
+                y = hp(y, hp_hz, 2)
+            if lp_hz < 12000.0:
+                y = lp(y, lp_hz, 2)
+            shift_cache[key] = y
+        return shift_cache[key]
+
+    def chord_at_step(sf: float) -> str:
+        if not beat_chords:
+            return "A"
+        idx = max(0, min(len(beat_chords) - 1, int(round(sf))))
+        return beat_chords[idx]
+
+    hit_list = list(cfg.get("hits", []))
+
+    if extend_outro:
+        # Only auto-extend Chorus 3 & wind-down if user hasn't already painted steps >= 230
+        max_step = max((float(h.get("step", 0)) for h in hit_list), default=0.0)
+        if max_step < 232.0:
+            for s in range(230, 266):
+                if "feels-the" in lanes_by_id:
+                    hit_list.append({"laneId": "feels-the", "step": s, "vel": 0.42 if s < 258 else 0.36})
+                if "fire-in-your" in lanes_by_id:
+                    hit_list.append({"laneId": "fire-in-your", "step": s, "vel": 0.42 if s < 254 else 0.34})
+                if 238 <= s < 262 and "c-92-92" in lanes_by_id:
+                    hit_list.append({"laneId": "c-92-92", "step": s, "vel": 0.44 if s < 254 else 0.34})
+            for s in range(266, 286, 2):
+                fade = max(0.24, 0.50 - 0.03 * ((s - 266) // 2))
+                if "feels-the" in lanes_by_id:
+                    hit_list.append({"laneId": "feels-the", "step": s, "vel": fade})
+                if s % 4 == 2 and "c-92-92" in lanes_by_id:
+                    hit_list.append({"laneId": "c-92-92", "step": s, "vel": fade * 0.9})
+
+    buf = np.zeros((n_samples, 2), dtype=np.float32)
+    # 1. Origin chorus echoes (k=0)
+    for l in cfg.get("lanes", []):
+        if l.get("muted") or not l.get("originEcho"):
+            continue
+        seg = clip_cache[l["id"]]
+        tone = "wide" if l.get("tone") == "clean" else l.get("tone", "wide")
+        if tone == "kanye":
+            if l["id"] not in kanye_cache:
+                kanye_cache[l["id"]] = kanye_grit(seg)
+            add_stereo(buf, kanye_cache[l["id"]], float(l["t0"]) + 0.012, gain=0.90 * 0.86, pan=0.0, haas_ms=0.0)
+        else:
+            add_stereo(buf, seg, float(l["t0"]) + 0.012, gain=0.90 * 0.74 * 0.86, pan=0.0, haas_ms=13.0)
+
+    # 2. Placed Causal 808 hits (+ optional non-dissonant chord/harmony auto-tune voices!)
+    for h in hit_list:
+        l = lanes_by_id.get(h["laneId"])
+        if not l or l.get("muted"):
+            continue
+        seg = clip_cache[l["id"]]
+        sf = float(h["step"])
+        t = step_time(sf) + pre_s
+        vel = float(h.get("vel", 0.90))
+        tone = l.get("tone", "clean")
+        if tone == "kanye":
+            if l["id"] not in kanye_cache:
+                kanye_cache[l["id"]] = kanye_grit(seg)
+            add_stereo(buf, kanye_cache[l["id"]], t, gain=vel * 0.86, pan=0.0, haas_ms=0.0)
+        elif tone == "wide":
+            add_stereo(buf, seg, t, gain=vel * 0.74 * 0.86, pan=0.0, haas_ms=13.0)
+        else:
+            add_stereo(buf, seg, t, gain=vel * 0.86, pan=0.0, haas_ms=0.0)
+
+        # Layer formant-preserved chord-locked harmony voices behind the echo
+        h_specs = _chord_harmony_spec(chord_at_step(sf), fx)
+        for st, hgain, hpan, hhp, hlp in h_specs:
+            hseg = get_shifted(l["id"], seg, st, hhp, hlp)
+            add_stereo(buf, hseg, t + 0.008, gain=vel * 0.86 * hgain, pan=hpan, haas_ms=9.0 if hpan >= 0 else -9.0)
+
+    # Apply Backing Vocals FX Chain (Distortion, Vocal Polish, Tempo-Synced Decaying Delay, Mix)
+    if fx:
+        buf = apply_backing_vocal_fx(buf, fx, bpm=88.24)
+
+    # 3. 1.9s stereo hall reverb matching the browser studio
+    ir_len = int(1.9 * SR)
+    rt = np.arange(ir_len, dtype=np.float32) / SR
+    rng = np.random.default_rng(77)
+    ir = bp(
+        np.column_stack((
+            rng.standard_normal(ir_len) * np.exp(-3.3 * rt) * (1.0 - np.exp(-rt / 0.014)),
+            rng.standard_normal(ir_len) * np.exp(-3.1 * rt) * (1.0 - np.exp(-rt / 0.016)),
+        )).astype(np.float32),
+        180.0,
+        4200.0,
+        2,
+    )
+    ir /= np.sqrt(np.sum(ir**2, axis=0)) + 1e-9
+
+    echo_gain = float(kn.get("echo", 39)) / 100.0
+    space_gain = float(kn.get("space", 22)) / 100.0
+    e_scaled = buf * echo_gain
+    rev = np.column_stack((
+        fftconvolve(e_scaled[:, 0], ir[:, 0], mode="full")[:n_samples],
+        fftconvolve(e_scaled[:, 1], ir[:, 1], mode="full")[:n_samples],
+    )).astype(np.float32) * space_gain
+    return e_scaled + rev
+
+
+OPENING_GUITAR_DB = 5.5  # As loud as the band that takes over at bar 9
+
+
+def opening_guitar(n_full: int, bars: list[float]) -> np.ndarray:
+    """The record's own guitar for bars 5 to 8, so the song can open four bars before "Today"."""
+    a, b = (int(round(bars[bar] * SR)) for bar in (5, 9))
+    out = np.zeros((n_full, 2), dtype=np.float32)
+    out[a:b] = read_audio_f32(SRC_SONG / "guitar.wv")[a:b] * 10 ** (OPENING_GUITAR_DB / 20)
+    edge = int(0.006 * SR)
+    ramp = np.linspace(0.0, 1.0, edge, dtype=np.float32)[:, None]
+    out[a : a + edge] *= ramp
+    out[b - edge : b] *= ramp[::-1]
+    return soft_limit(out)
+
+
+def place_in_full_timeline(seg: np.ndarray, n_full: int, offset: int, loop_tail_bars: tuple[float, float] | None = None, end_fade_s: float = 244.5) -> np.ndarray:
+    """Place a SONG_T0-aligned stem into the full 258.78s Wonderwall timeline."""
+    out = np.zeros((n_full, 2), dtype=np.float32)
+    n_copy = min(len(seg), n_full - offset)
+    out[offset : offset + n_copy] = seg[:n_copy]
+
+    # Smoothly extend harmonic/ambient stems across bars 84..94 (outro tail) instead of hard-cutting at 222.5s
+    if loop_tail_bars is not None:
+        bar_a, bar_b = loop_tail_bars
+        src_a = int(round(bar_a * SR))
+        src_b = int(round(bar_b * SR))
+        loop_len = src_b - src_a
+        if loop_len > SR and src_b <= offset + n_copy:
+            tile = out[src_a:src_b].copy()
+            cf = min(int(0.06 * SR), loop_len // 6)
+            cursor = offset + n_copy - cf
+            end_i = min(n_full, int(round(end_fade_s * SR)))
+            while cursor < end_i:
+                chunk = min(loop_len, end_i - cursor)
+                if chunk <= cf:
+                    break
+                piece = tile[:chunk].copy()
+                if cf > 1:
+                    ramp = np.linspace(0.0, 1.0, cf, dtype=np.float32)[:, None]
+                    out[cursor : cursor + cf] *= 1.0 - ramp
+                    piece[:cf] *= ramp
+                out[cursor : cursor + chunk] += piece
+                cursor += chunk - cf
+            # Gentle linear-cosine wind-down from 224.0s to end_fade_s
+            fade_start = min(end_i, int(round(224.0 * SR)))
+            if end_i > fade_start + SR:
+                f_len = end_i - fade_start
+                env = np.maximum(0.0, np.cos(np.linspace(0.0, np.pi / 2, f_len, dtype=np.float32)))[:, None] ** 1.4
+                out[fade_start:end_i] *= env
+            out[end_i:] = 0.0
+    else:
+        # Clean 1.2s tail fade at end of seg
+        tail_end = offset + n_copy
+        f_len = min(int(1.2 * SR), n_copy)
+        if f_len > 1:
+            out[tail_end - f_len : tail_end] *= np.linspace(1.0, 0.0, f_len, dtype=np.float32)[:, None]
+
+    return out
+
+
+def build(arrangement_path: Path, update_web: bool = False) -> Path:
+    cfg = json.loads(arrangement_path.read_text(encoding="utf-8"))
+    kn = cfg.get("knobs", {})
+    manifest = json.loads(MANIFEST_808.read_text(encoding="utf-8"))
+    beats = [float(b["t"]) for b in manifest["beats"]]
+    beat_chords = [str(b.get("chord", "A")) for b in manifest["beats"]]
+
+    timing = json.loads((SRC_SONG / "timing.json").read_text(encoding="utf-8"))
+    bars = [float(b) for b in timing["bars"]]
+    song_t0 = bars[9]
+    song_t1 = min(bars[85], 222.5)
+    offset = int(round(song_t0 * SR))
+    n_seg = int((song_t1 - song_t0) * SR)
+
+    guide_full = read_audio_f32(SRC_SONG / "guide.wv")
+    n_full = len(guide_full)
+
+    # Lead vocal mono used ONLY to slice the user's Causal 808 vocal echoes (never mixed raw into backing.wv!)
+    if (CACHE_DIR / "_lead_mono.wav").is_file():
+        lead_full = read_wav_f32(CACHE_DIR / "_lead_mono.wav")[:, 0]
+    else:
+        lead_full = guide_full.mean(axis=1)
+    lead_seg = lead_full[offset : offset + n_seg].copy()
+
+    # Load verified v8 stems + Wonderwall's measured syncopated tambourine
+    kick_raw = read_stem_fallback(CACHE_DIR / "_808_kick.wav", DST_WEB / "stem-kick.mp3")[:n_seg]
+    tamb_raw = read_stem_fallback(CACHE_DIR / "_tamb2_stem-tambourine.mp3.wav", DST_WEB / "stem-tambourine.mp3")[:n_seg]
+    fm_full = read_stem_fallback(CACHE_DIR / "_edm8_stem-fm-pad.mp3.wav", DST_WEB / "stem-fm-pad.mp3")[:n_seg]
+    fm_org = read_stem_fallback(CACHE_DIR / "_edm8_stem-fm-organ-bass.mp3.wav", DST_WEB / "stem-fm-organ-bass.mp3")[:n_seg]
+    acc_hi = read_stem_fallback(CACHE_DIR / "_edm8_stem-acc.mp3.wav", DST_WEB / "stem-acc.mp3")[:n_seg]
+    fm_pad_only = fm_full - fm_org
+
+    # Render user's Causal 808 vocal echoes (+ extended Chorus 3 & wind-down) + FX + 1.9s hall reverb
+    echo_seg = render_causal_808_echoes(cfg, lead_seg, beats, n_seg, extend_outro=True, beat_chords=beat_chords)
+
+    # Apply exact user mixer balances
+    drums_seg = kick_raw * (float(kn.get("kick", 38)) / 100.0) + tamb_raw * 0.46
+    bass_seg = fm_org * (float(kn.get("fmSub", 88)) / 100.0) * 0.88
+    other_seg = (
+        fm_pad_only * (float(kn.get("fmPad", 56)) / 100.0) * 0.95
+        + acc_hi * (float(kn.get("acc", 28)) / 100.0) * 0.90
+    )
+    guitar_seg = echo_seg * (1.18 if cfg.get("fx") else 1.0)
+
+    # Place into full 258.78s timeline sample-locked to Oasis — Wonderwall!
+    # Loop last 2-bar Chorus/Outro cycle (bars 79..81 = 211.12s..216.64s) for warm outro decay through bar 93!
+    tail_bars = (bars[79], bars[81])
+    drums_full = place_in_full_timeline(drums_seg, n_full, offset, loop_tail_bars=None)
+    bass_full = place_in_full_timeline(bass_seg, n_full, offset, loop_tail_bars=tail_bars, end_fade_s=244.5)
+    other_full = place_in_full_timeline(other_seg, n_full, offset, loop_tail_bars=tail_bars, end_fade_s=245.0)
+    guitar_full = place_in_full_timeline(guitar_seg, n_full, offset, loop_tail_bars=None)
+    guitar_full += opening_guitar(n_full, bars)
+
+    # Subtle 2-bar FM Pad swell on bars 7..8 (16.76s..22.26s) if anyone scrubs before bar 9
+    swell_a = int(round(bars[7] * SR))
+    swell_b = offset
+    swell_n = swell_b - swell_a
+    if swell_n > SR and offset + swell_n <= len(other_full):
+        ramp = np.sin(np.linspace(0.0, np.pi / 2, swell_n, dtype=np.float32))[:, None] ** 1.5
+        other_full[swell_a:swell_b] = other_full[offset : offset + swell_n] * ramp * 0.42
+
+    backing_full = soft_limit(drums_full + bass_full + other_full + guitar_full, ceiling=0.92)
+    drums_full = soft_limit(drums_full, ceiling=0.92)
+    bass_full = soft_limit(bass_full, ceiling=0.92)
+    other_full = soft_limit(other_full, ceiling=0.92)
+    guitar_full = soft_limit(guitar_full, ceiling=0.92)
+
+    # Diagnostics
+    s_v2 = slice(int(bars[18] * SR), int(bars[24] * SR))
+    s_ch = slice(int(bars[61] * SR), int(bars[69] * SR))
+    print(f"Chorus RMS | backing={rms_db(backing_full[s_ch]):.1f} dB | drums={rms_db(drums_full[s_ch]):.1f} dB | bass={rms_db(bass_full[s_ch]):.1f} dB | 808={rms_db(guitar_full[s_ch]):.1f} dB | pad={rms_db(other_full[s_ch]):.1f} dB")
+    print(f"Verse2 RMS | backing={rms_db(backing_full[s_v2]):.1f} dB | drums={rms_db(drums_full[s_v2]):.1f} dB | bass={rms_db(bass_full[s_v2]):.1f} dB | 808={rms_db(guitar_full[s_v2]):.1f} dB")
+
+    out = SONGS / FOLDER_NAME
+    tmp = SONGS / f".{FOLDER_NAME}.next"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True, exist_ok=True)
+
+    write_wv(tmp / "backing.wv", backing_full, "backing")
+    write_wv(tmp / "drums.wv", drums_full, "drums")
+    write_wv(tmp / "bass.wv", bass_full, "bass")
+    write_wv(tmp / "guitar.wv", guitar_full, "guitar")
+    write_wv(tmp / "other.wv", other_full, "other")
+
+    # Copy guide vocal, MIDI, timing, and arrangement metadata verbatim
+    for fname in (
+        "guide.wv",
+        "all-parts.mid",
+        "backing-only.mid",
+        "vocals.mid",
+        "timing.json",
+        "dettato-percussion.mid",
+        "dettato-raw.mid",
+        "dettato-track-1.mid",
+        "dettato-track-2.mid",
+        "dettato-track-3.mid",
+        "dettato-track-4.mid",
+        "dettato-track-5.mid",
+    ):
+        src_f = SRC_SONG / fname
+        if src_f.is_file():
+            shutil.copy2(src_f, tmp / fname)
+
+    shutil.copy2(arrangement_path, tmp / "causal-808.json")
+
+    # Update analysis.json with exact stem labels for the desk's Backing Instruments strip
+    analysis = json.loads((SRC_SONG / "analysis.json").read_text(encoding="utf-8"))
+    analysis["title"] = "Wonderwall (Causal 808)"
+    analysis["artist"] = "Oasis"
+    ext = analysis.setdefault("extraction", {})
+    ext["plan"] = "causal-808-fm-organ-v1"
+    parts = ext.setdefault("parts", {})
+    parts.pop("piano", None)
+    parts.pop("recorded-lead", None)
+    parts["backing"] = {
+        "label": "Backing",
+        "role": "accompaniment",
+        "audio": "backing.wv",
+        "audioSource": "Causal 808 + FM Organ Bass + DX7 Pad + Wonderwall Tambourine",
+    }
+    if "percussion" in parts:
+        parts["percussion"]["label"] = "Kick + Tamb"
+        parts["percussion"]["audio"] = "drums.wv"
+        parts["percussion"]["audioSource"] = "Steady Kick + Measured Wonderwall Tambourine"
+    parts["bass"] = {
+        "label": "FM Organ Bass",
+        "role": "instrument",
+        "audio": "bass.wv",
+        "audioSource": "Zero-Bend 16'+8'+5-1/3' FM Organ Bass",
+    }
+    parts["guitar"] = {
+        "label": "Causal 808",
+        "role": "instrument",
+        "audio": "guitar.wv",
+        "audioSource": "User Causal 808 Vocal Echoes + 1.9s Hall",
+    }
+    parts["other"] = {
+        "label": "FM Pad",
+        "role": "instrument",
+        "audio": "other.wv",
+        "audioSource": "DX7 FM Pad + Airy Upper Vocal Shimmer",
+    }
+    (tmp / "analysis.json").write_text(json.dumps(analysis, ensure_ascii=False), encoding="utf-8")
+
+    stamp = f"{time.time_ns()}-causal808"
+    song_meta = {
+        "id": SONG_ID,
+        "title": "Wonderwall (Causal 808)",
+        "artist": "Oasis",
+        "chant": False,
+        "seconds": round(n_full / SR, 5),
+        "analysis": "analysis.json",
+        "backing": "backing.wv",
+        "drums": "drums.wv",
+        "guide": "guide.wv",
+        "midi": "all-parts.mid",
+        "causal808": "causal-808.json",
+        "revision": stamp,
+        "mediaRevision": stamp,
+    }
+    (tmp / "song.json").write_text(json.dumps(song_meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    if out.exists():
+        shutil.rmtree(out)
+    tmp.rename(out)
+    print(f"Packaged: {out} ({n_full / SR:.2f}s, id={SONG_ID}, {len(cfg.get('hits', []))} user hits)")
+
+    if update_web and DST_WEB.is_dir():
+        lead_808 = read_stem_fallback(CACHE_DIR / "_808_lead.wav", DST_WEB / "stem-lead.mp3")[:n_seg]
+        echo_exact = render_causal_808_echoes(cfg, lead_seg, beats, n_seg, extend_outro=False, beat_chords=beat_chords)
+        for fname, e_buf in (
+            ("user-master-exact.mp3", echo_exact),
+            ("user-master-extended-outro.mp3", echo_seg),
+        ):
+            mix = lead_808 * (float(kn.get("lead", 77)) / 100.0) + drums_seg + bass_seg + other_seg + e_buf
+            out_web = soft_limit(mix, ceiling=0.94)
+            wav_w = BUILD_TMP / f"web-{fname}.wav"
+            wavfile.write(wav_w, SR, out_web)
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-i", str(wav_w), "-c:a", "libmp3lame", "-b:a", "192k", str(DST_WEB / fname)],
+                check=True,
+            )
+            wav_w.unlink(missing_ok=True)
+            print(f"Updated web master: {DST_WEB / fname}")
+
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Package Wonderwall (Causal 808) into the Karaoke Playground 4 library.")
+    ap.add_argument(
+        "--arrangement",
+        type=Path,
+        default=DST_WEB / "user-master-arrangement.json",
+        help="Path to the Causal 808 arrangement JSON exported from the studio.",
+    )
+    ap.add_argument(
+        "--update-web",
+        action="store_true",
+        help="Also re-render user-master-exact.mp3 and user-master-extended-outro.mp3 in tracks/wonderwall-full-edm/.",
+    )
+    args = ap.parse_args()
+    build(args.arrangement, update_web=args.update_web)
+
+
+if __name__ == "__main__":
+    main()

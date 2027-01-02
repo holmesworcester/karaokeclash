@@ -14,6 +14,8 @@ duo prefer C bars 84..99
 //   Gold   C   Window/Wall call on electric bass + electric guitar through the big choruses.
 //   Green  D   Window/Wall answer.
 
+lead = chart "midnight-sun-synth-lead"
+
 list CloserChants
   "Higher than a motherfucker" #2 ... "lover" in playlist-fka-twigs-two-weeks--cee78ab9ccfc16 fills 4 bars
   "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
@@ -21,7 +23,7 @@ list CloserChants
 ? Chant = CloserChants
 
 B loops $Chant
-  carrier = "synth lead"
+  carrier = lead
   align downbeat
   overflow = fit_period
   hold_notes = off

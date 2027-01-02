@@ -52,10 +52,14 @@ def load_mic_defaults(state_path=None):
                 merged[key] = value
     gains = merged.get("gain_db")
     gains = gains if isinstance(gains, list) and len(gains) == 4 else [0] * 4
+    # One gate for every mic, or a list of four: a line input hears the room far quieter than a preamp does.
+    gates = merged.get("gate_db")
+    gates = gates if isinstance(gates, list) and len(gates) == 4 else [gates] * 4
     result = {
         "gain_db": [_num(value, *GAIN, 0) for value in gains],
         "ceiling_db": _num(merged.get("ceiling_db"), -24, -1, -1),
-        "gate_db": _num(merged.get("gate_db"), *_DYN_BOUNDS["gate_db"]),
+        "master_volume": _num(merged.get("master_volume"), 0, 100, 100),
+        "gate_db": [_num(value, *_DYN_BOUNDS["gate_db"]) for value in gates],
         "limiter_db": _num(merged.get("limiter_db"), *_DYN_BOUNDS["limiter_db"]),
         "compressor": {
             "enabled": comp.get("enabled", True) is not False,

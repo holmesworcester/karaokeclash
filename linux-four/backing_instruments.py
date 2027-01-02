@@ -6,14 +6,18 @@ compiled `.oke` takes, and drives the native engine's clickless stem mute mask.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
 from pathlib import Path
+import threading
+import wave
 
 import numpy as np
 
 from audio import decode
+_AUDIO_DECODE = decode
 from stem_wavetable import (
     CURATED_PRESET_BY_ID,
     DIRECT_PARAM_DEFAULTS,
@@ -31,6 +35,7 @@ from stem_wavetable import (
 )
 
 _SONG_FOLDER_INDEX: dict[str, Path] | None = None
+_SONG_FOLDER_LOCK = threading.Lock()
 
 
 def _library_song_folder(song_id: str | None) -> Path | None:
@@ -38,31 +43,35 @@ def _library_song_folder(song_id: str | None) -> Path | None:
     global _SONG_FOLDER_INDEX
     if not song_id:
         return None
-    if _SONG_FOLDER_INDEX is None:
-        index: dict[str, Path] = {}
-        data = Path(os.environ.get("KARAOKE_DATA", "/mnt/storage/holmes-karaoke"))
-        roots = (
-            data / "Karaoke" / "Songs",
-            data / "private" / "linux-four" / "songs",
-        )
-        for root in roots:
-            if not root.is_dir():
-                continue
-            for d in sorted(root.iterdir()):
-                if not d.is_dir():
-                    continue
-                sj = d / "song.json"
-                if sj.is_file():
-                    try:
-                        meta = json.loads(sj.read_text(encoding="utf-8"))
-                        sid = meta.get("id")
-                        if sid:
-                            index.setdefault(str(sid), d)
-                    except (OSError, ValueError):
-                        pass
-                index.setdefault(d.name, d)
-        _SONG_FOLDER_INDEX = index
-    return _SONG_FOLDER_INDEX.get(str(song_id))
+    index = _SONG_FOLDER_INDEX
+    if index is None:
+        with _SONG_FOLDER_LOCK:
+            index = _SONG_FOLDER_INDEX
+            if index is None:
+                index = {}
+                data = Path(os.environ.get("KARAOKE_DATA", "/mnt/storage/holmes-karaoke"))
+                roots = (
+                    Path(os.environ.get("KARAOKE_LIBRARY") or data / "Karaoke") / "Songs",
+                    data / "private" / "linux-four" / "songs",
+                )
+                for root in roots:
+                    if not root.is_dir():
+                        continue
+                    for d in sorted(root.iterdir()):
+                        if not d.is_dir():
+                            continue
+                        sj = d / "song.json"
+                        if sj.is_file():
+                            try:
+                                meta = json.loads(sj.read_text(encoding="utf-8"))
+                                sid = meta.get("id")
+                                if sid:
+                                    index.setdefault(str(sid), d)
+                            except (OSError, ValueError):
+                                pass
+                        index.setdefault(d.name, d)
+                _SONG_FOLDER_INDEX = index
+    return index.get(str(song_id))
 
 
 def resolve_obp_for_song_stem(
@@ -206,7 +215,7 @@ DEFAULT_LABELS = {
     "piano": "Piano",
     "other": "Other",
 }
-AUDIO_EXTS = (".wv", ".flac", ".wav")
+AUDIO_EXTS = (".wv", ".flac", ".wav", ".opus")
 
 
 def normalize_name(name: str) -> str:
@@ -276,6 +285,9 @@ def discover_folder_stems(folder: Path, info: dict | None = None) -> list[dict]:
                 obp=str(obp) if obp is not None else None,
                 midi=midi_str if not is_drums else None,
             ))
+
+        if not any(spec["id"] in ("guitar", "piano", "other") for spec in specs) and _find_stem_file(folder, "backing"):
+            specs = []  # Drums and bass alone would leave the rest of the band out.
 
     # Fallback for 2-stem songs (backing + drums) that have an Option-B `melodic.kfm` (or legacy `.obp`) or MIDI!
     if len(specs) < 2:
@@ -367,20 +379,32 @@ def returned_stems(song, bed, loaded):
     return loaded
 
 
+def _decode_stereo_fast(path: Path) -> np.ndarray:
+    """Read 48 kHz stereo PCM16 .wav directly without spawning ffmpeg; fall back to decode() otherwise."""
+    if decode is _AUDIO_DECODE and path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(path), "rb") as w:
+                if w.getnchannels() == 2 and w.getsampwidth() == 2 and w.getframerate() == 48000 and w.getcomptype() == "NONE":
+                    raw = w.readframes(w.getnframes())
+                    return np.frombuffer(raw, dtype="<i2")
+        except (OSError, wave.Error):
+            pass
+    return decode(path, 2)
+
+
 def load_backing_with_stems(song: dict, path: Path, *, stripped: bool = False):
-    """Decode backing `bed` plus any separated instrument stems (off the GTK thread)."""
-    bed = decode(path, 2)
+    """Decode backing `bed` plus any separated instrument stems in parallel (off the GTK thread)."""
     if stripped:
-        return bed, []
+        return _decode_stereo_fast(path), []
     specs = song_stem_specs(song)
-    loaded = []
-    for spec in specs:
+    if any(not Path(spec["path"]).is_file() for spec in specs):
+        return _decode_stereo_fast(path), []
+
+    def _decode_stem(spec):
         stem_path = Path(spec["path"])
-        if not stem_path.is_file():
-            return bed, []
-        pcm = decode(stem_path, 2)
+        pcm = _decode_stereo_fast(stem_path)
         if spec.get("subtractDrums"):
-            d_pcm = decode(Path(spec["subtractDrums"]), 2)
+            d_pcm = _decode_stereo_fast(Path(spec["subtractDrums"]))
             n = min(len(pcm), len(d_pcm))
             diff = pcm[:n].astype(np.int32) - d_pcm[:n].astype(np.int32)
             pcm = np.ascontiguousarray(np.clip(diff, -32768, 32767), dtype=np.int16)
@@ -391,12 +415,21 @@ def load_backing_with_stems(song: dict, path: Path, *, stripped: bool = False):
             cand = find_kfm_for_stem(stem_path)
             if cand is not None:
                 obp = str(cand)
+        if obp:
+            fast_obp_profile(obp)
         meta = dict(
             id=spec["id"], label=spec["label"],
             isDrums=bool(spec.get("isDrums", False)),
             obp=obp,
         )
-        loaded.append((meta, pcm))
+        return meta, pcm
+
+    workers = min(6, 1 + len(specs))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="stem-decode") as ex:
+        bed_fut = ex.submit(_decode_stereo_fast, path)
+        stem_futs = [ex.submit(_decode_stem, spec) for spec in specs]
+        bed = bed_fut.result()
+        loaded = [fut.result() for fut in stem_futs]
     return bed, returned_stems(song, bed, loaded)
 
 

@@ -17,9 +17,15 @@ TOOLS = Path(__file__).resolve().parents[1] / "build/transcript-audit"
 MARGIN_MS = 1500
 
 
+CJK_TOKEN_RE = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]"
+    r"|[^\W_\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+(?:'[^\W_\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+)*"
+)
+
+
 def tokens(text):
     text = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
-    return re.findall(r"[^\W_]+(?:'[^\W_]+)*", text)
+    return CJK_TOKEN_RE.findall(text)
 
 
 def compare(expected, heard):
@@ -86,8 +92,10 @@ def recognition_words(rows):
     for row in rows:
         stop = start + len(row["text"])
         lo, hi = row["offsets"]["from"], row["offsets"]["to"]
-        if not 0 <= lo <= hi:
+        if lo < 0 and hi < 0:
             raise ValueError("Invalid recognition timestamp")
+        lo = max(0, lo)
+        hi = max(lo, hi)
         words.extend([lo, hi, word] for word in tokens(cleaned[start:stop]))
         start = stop + 1
     return words

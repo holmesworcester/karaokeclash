@@ -5,9 +5,10 @@ import re
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo
 
 from clip_clock import recording_bpm
+import desk_cues
 import karaoke_files as files
 from lyric_censor import censor_text
-from oke_library import ComposeCatalog, original_lines
+from oke_library import ComposeCatalog
 from oke_live import LiveEdits
 from oke_merge import merge_oke_texts
 from routing import SONG
@@ -182,6 +183,44 @@ def _draw_check(ctx, w, h):
     ctx.stroke()
 
 
+def _draw_cue_in_icon(ctx, w, h):
+    """Arrow entering a vertical bar (->|): Cue-In section icon (no text)."""
+    ctx.set_source_rgb(0x6E / 255, 0xE7 / 255, 0xB7 / 255)
+    ctx.set_line_width(1.5)
+    ctx.set_line_cap(1)
+    ctx.set_line_join(1)
+    mid = h * 0.5
+    # Horizontal arrow pointing right into vertical gate bar
+    ctx.move_to(1.5, mid)
+    ctx.line_to(w - 4.5, mid)
+    ctx.move_to(w - 7.5, mid - 3.0)
+    ctx.line_to(w - 4.5, mid)
+    ctx.line_to(w - 7.5, mid + 3.0)
+    # Right vertical bar
+    ctx.move_to(w - 2.0, 2.0)
+    ctx.line_to(w - 2.0, h - 2.0)
+    ctx.stroke()
+
+
+def _draw_cue_out_icon(ctx, w, h):
+    """Arrow exiting from a vertical bar (|->): Cue-Out section icon (no text)."""
+    ctx.set_source_rgb(0xF4 / 255, 0xB4 / 255, 0x6D / 255)
+    ctx.set_line_width(1.5)
+    ctx.set_line_cap(1)
+    ctx.set_line_join(1)
+    mid = h * 0.5
+    # Left vertical bar
+    ctx.move_to(2.0, 2.0)
+    ctx.line_to(2.0, h - 2.0)
+    # Horizontal arrow exiting to the right
+    ctx.move_to(4.5, mid)
+    ctx.line_to(w - 1.5, mid)
+    ctx.move_to(w - 4.5, mid - 3.0)
+    ctx.line_to(w - 1.5, mid)
+    ctx.line_to(w - 4.5, mid + 3.0)
+    ctx.stroke()
+
+
 class OkeComposeView(Gtk.Box):
     """Browse recordings and arrangements alongside a playlist of separate .oke arrangements."""
 
@@ -217,14 +256,19 @@ class OkeComposeView(Gtk.Box):
         self._flash_id = None
         self._row_widgets = {}
         self._rebuilding_playlist = False
+        self._cue_in_buttons = []   # list of (cue_dict, Gtk.ToggleButton)
+        self._cue_out_buttons = []  # list of (cue_dict, Gtk.ToggleButton)
+        self._syncing_cues = False
+        self._cue_sig = None
 
         # -------- Column 1: Searchable Originals / Arrangements library --------
         col1 = desk.library
         col1.get_style_context().add_class("compose-col")
         col1.get_style_context().add_class("compose-library")
         col1.scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.AUTOMATIC)
-        col1.scroll.set_min_content_width(200)
-        col1.search.set_placeholder_text("")
+        col1.scroll.set_min_content_width(220)
+        col1.search.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, None)
+        col1.search.set_placeholder_text("🔍")
         col1.rows.set_filter_func(self._matches)
         col1.search.connect("changed", self._filtered)
         col1.enqueue = self.add_next_entry
@@ -237,11 +281,11 @@ class OkeComposeView(Gtk.Box):
             buttons.get_style_context().add_class("view-switch")
             self.originals_btn = _icon_button(
                 "library.originals", "Originals", _record, toggle=True,
-                tooltip="Originals — Browse original song recordings in the library",
+                tooltip="Originals — List the songs as they were recorded",
             )
             self.arrangements_btn = _icon_button(
                 "library.arrangements", "Arrangements", _tracks, toggle=True,
-                tooltip="Arrangements — Browse saved .oke arrangements in the library",
+                tooltip="Arrangements — List your own saved versions and mixes",
             )
             self.originals_btn.set_active(True)
             for mode, btn in enumerate((self.originals_btn, self.arrangements_btn)):
@@ -252,7 +296,7 @@ class OkeComposeView(Gtk.Box):
             add_song = Gtk.MenuButton()
             add_song.set_name("library.import")
             add_song.get_accessible().set_name("Add song")
-            add_song.set_tooltip_text("Add song — Import a new song, link, or local audio file")
+            add_song.set_tooltip_text("Add song — Bring in a new song by name, link, or audio file")
             add_song.get_style_context().add_class("lib-add-btn")
             add_song.add(Gtk.Label(label="+"))
             pop = Gtk.Popover.new(add_song)
@@ -281,37 +325,7 @@ class OkeComposeView(Gtk.Box):
 
         col1.browse_song = browse
 
-        # -------- Column 2: Read-only raw .oke / timed lyrics inspector --------
-        col2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        col2.get_style_context().add_class("compose-col")
-        bar2_ev = Gtk.EventBox()
-        bar2_ev.set_tooltip_text("Drag into playlist or editor")
-        bar2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        bar2.get_style_context().add_class("col-bar")
-        self.inspect_title = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
-        self.inspect_title.get_style_context().add_class("col-title")
-        bar2.pack_start(self.inspect_title, True, True, 6)
-        self.related = Gtk.Button()
-        self.related.set_name("compose.related")
-        self.related.set_tooltip_text("Show arrangements that use this recording")
-        self.related.set_no_show_all(True)
-        self.related.get_style_context().add_class("col-btn")
-        self.related.connect("clicked", lambda *_: self.switch(True, related=self.selected_key))
-        bar2.pack_end(self.related, False, False, 0)
-        bar2_ev.add(bar2)
-        bar2_ev.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, DRAG_TARGETS, Gdk.DragAction.COPY)
-        bar2_ev.connect("drag-data-get", self._drag_current_song)
-        col2.pack_start(bar2_ev, False, False, 0)
-
-        self.oke_view_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.oke_view_box.set_name("compose.song_oke")
-        self.oke_view_box.get_style_context().add_class("oke-readonly")
-        scroll2 = self.preview_scroll = Gtk.ScrolledWindow()
-        scroll2.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroll2.add(self.oke_view_box)
-        col2.pack_start(scroll2, True, True, 0)
-
-        # -------- Column 3: Playlist of separate arrangements + scoped inline .oke editor --------
+        # -------- Column 2 (Right): Playlist of separate arrangements + inline .oke drawer & cue bars --------
         col3 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         col3.get_style_context().add_class("compose-col")
         bar3 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
@@ -325,7 +339,7 @@ class OkeComposeView(Gtk.Box):
         self.piece_name.connect("key-press-event", self._intercept_tab)
         self.new_btn = _icon_button(
             "compose.new", "New", _draw_new_icon,
-            tooltip="New — Start a blank .oke arrangement in the editor",
+            tooltip="New — Stop the music and start an empty mix",
         )
         self.new_btn.connect("clicked", self._new_piece)
         self.save_btn = _icon_button("compose.save", "Save", _draw_save_icon)
@@ -378,12 +392,19 @@ class OkeComposeView(Gtk.Box):
         self.editor_stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.editor_stage.get_style_context().add_class("pl-drawer")
 
+        # Top flush Cue-In row (above the .oke text, icon-denoted, no text label, wraps to 1-2 rows)
+        self.cue_in_bar, self.cue_in_flow = self._make_cue_row(
+            "compose.cue_in_row", "cue-row-in", _draw_cue_in_icon,
+            "Cue-In points — Choose where this song enters (seeks immediately while playing)",
+        )
+        self.editor_stage.pack_start(self.cue_in_bar, False, False, 0)
+
         stage_row = self._stage_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         stage_row.get_style_context().add_class("oke-stage")
 
         self.gutter = Gtk.DrawingArea()
         self.gutter.set_name("compose.playhead_gutter")
-        self.gutter.set_size_request(36, -1)
+        self.gutter.set_size_request(38, -1)
         self.gutter.get_style_context().add_class("oke-gutter")
         self.gutter.set_tooltip_text("Playhead · Click or drag to scrub")
         self.gutter.add_events(
@@ -434,6 +455,13 @@ class OkeComposeView(Gtk.Box):
         self.editor_stage.pack_start(stage_row, True, True, 0)
         self.editor_stage.pack_start(self.live.status, False, False, 3)
 
+        # Bottom flush Cue-Out row (below the .oke text expansion area, icon-denoted, no text label)
+        self.cue_out_bar, self.cue_out_flow = self._make_cue_row(
+            "compose.cue_out_row", "cue-row-out", _draw_cue_out_icon,
+            "Cue-Out points — Click to arm exit at that bar (Skip exits on the next cue out)",
+        )
+        self.editor_stage.pack_start(self.cue_out_bar, False, False, 0)
+
         # Right pane body: either full-height scratch editor (when playlist empty or New) or scrollable playlist
         self.right_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.playlist_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -455,20 +483,230 @@ class OkeComposeView(Gtk.Box):
         self.right_body.pack_start(self.playlist_scroll, True, True, 0)
         col3.pack_start(self.right_body, True, True, 0)
 
-        panes_right = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        panes_right.pack1(col2, True, False)
-        panes_right.pack2(col3, True, True)
         panes_all = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         panes_all.pack1(col1, True, False)
-        panes_all.pack2(panes_right, True, False)
-        self._panes = (panes_all, panes_right)
-        self._last_widths = [0, 0]
+        panes_all.pack2(col3, True, True)
+        self._panes = (panes_all,)
+        self._last_widths = [0]
         panes_all.connect("size-allocate", self._fit_left)
-        panes_right.connect("size-allocate", self._fit_right)
         self.pack_start(panes_all, True, True, 0)
 
         desk.playlist.on_change = self._on_playlist_change
         self.render_playlist()
+
+    # ---------------- Flush Cue-In / Cue-Out button rows ----------------
+
+    def _make_cue_row(self, name, extra_class, draw_icon_fn, tooltip):
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.set_name(name)
+        row.set_no_show_all(True)
+        sc = row.get_style_context()
+        sc.add_class("cue-row")
+        sc.add_class(extra_class)
+
+        icon = Gtk.DrawingArea(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        icon.set_size_request(14, 14)
+        icon.set_tooltip_text(tooltip)
+        icon.connect("draw", lambda w, c: (draw_icon_fn(c, w.get_allocated_width(), w.get_allocated_height()), False)[1])
+        icon.show()
+        row.pack_start(icon, False, False, 2)
+
+        flow = Gtk.FlowBox()
+        flow.set_name(f"{name}.flow")
+        flow.get_style_context().add_class("cue-flow")
+        flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        flow.set_homogeneous(False)
+        flow.set_row_spacing(3)
+        flow.set_column_spacing(4)
+        flow.set_min_children_per_line(1)
+        flow.set_max_children_per_line(16)
+        flow.set_activate_on_single_click(False)
+        flow.show()
+        row.pack_start(flow, True, True, 0)
+        return row, flow
+
+    def _cue_target_item(self):
+        pl = self.desk.playlist
+        if self._expanded_id:
+            item = pl.item_by_id(self._expanded_id)
+            if item:
+                return item
+        if self._focused_id:
+            item = pl.item_by_id(self._focused_id)
+            if item:
+                return item
+        return pl.current
+
+    def _refresh_cue_bars(self, *, force=False):
+        item = self._cue_target_item()
+        if not item or self._scratch:
+            self._cue_sig = None
+            self._cue_in_buttons.clear()
+            self._cue_out_buttons.clear()
+            self.cue_in_bar.hide()
+            self.cue_out_bar.hide()
+            return
+        sig = (
+            item.get("id"),
+            item.get("song"),
+            item.get("piece"),
+            self._entry_text(item),
+        )
+        if not force and sig == self._cue_sig:
+            self._update_cue_states()
+            return
+        self._cue_sig = sig
+
+        cues = desk_cues.resolve_item_cues(self.desk, item)
+        cue_ins = cues["cue_ins"]
+        cue_outs = cues["cue_outs"]
+
+        for flow, store in ((self.cue_in_flow, self._cue_in_buttons), (self.cue_out_flow, self._cue_out_buttons)):
+            store.clear()
+            for child in list(flow.get_children()):
+                child.destroy()
+
+        for k, cue in enumerate(cue_ins):
+            label = desk_cues.short_cue_label(cue, "in")
+            btn = Gtk.ToggleButton(label=label)
+            btn.set_name(f"compose.cue_in.{k}")
+            btn.set_tooltip_text(desk_cues.cue_tooltip(cue, "in"))
+            sc = btn.get_style_context()
+            sc.add_class("cue-btn")
+            sc.add_class("cue-in")
+            if cue.get("auto"):
+                sc.add_class("cue-auto")
+            btn.connect("toggled", self._on_cue_in_toggled, item["id"], cue)
+            btn.show()
+            self.cue_in_flow.add(btn)
+            self._cue_in_buttons.append((cue, btn))
+
+        for k, cue in enumerate(cue_outs):
+            label = desk_cues.short_cue_label(cue, "out")
+            btn = Gtk.ToggleButton(label=label)
+            btn.set_name(f"compose.cue_out.{k}")
+            btn.set_tooltip_text(desk_cues.cue_tooltip(cue, "out"))
+            sc = btn.get_style_context()
+            sc.add_class("cue-btn")
+            sc.add_class("cue-out")
+            if cue.get("auto"):
+                sc.add_class("cue-auto")
+            btn.connect("toggled", self._on_cue_out_toggled, item["id"], cue)
+            btn.show()
+            self.cue_out_flow.add(btn)
+            self._cue_out_buttons.append((cue, btn))
+
+        if cue_ins:
+            self.cue_in_bar.show()
+        else:
+            self.cue_in_bar.hide()
+        if cue_outs:
+            self.cue_out_bar.show()
+        else:
+            self.cue_out_bar.hide()
+        self._update_cue_states()
+
+    def _on_cue_in_toggled(self, btn, item_id, cue):
+        if self._syncing_cues:
+            return
+        item = self.desk.playlist.item_by_id(item_id)
+        if not item:
+            return
+        if not btn.get_active():
+            # Keep the clicked IN selected if clicked again while active, and seek to it if playing
+            self._syncing_cues = True
+            try:
+                btn.set_active(True)
+            finally:
+                self._syncing_cues = False
+        bar = int(cue.get("bar") or 1)
+        item["cueInBar"] = bar
+        item["cueInSec"] = cue.get("time_sec")
+        self.desk.save()
+        # If this item is currently active on the desk, seek straight to this Cue-In bar
+        cur = self.desk.playlist.current
+        if cur and cur.get("id") == item_id and getattr(self.desk, "ready", False):
+            pos = desk_cues.cue_target_seconds(self.desk, self.desk.backing, cue)
+            self.desk.seek_to(pos)
+            self.sync_playhead()
+        else:
+            self._update_cue_states()
+
+    def _on_cue_out_toggled(self, btn, item_id, cue):
+        if self._syncing_cues:
+            return
+        pl = self.desk.playlist
+        item = pl.item_by_id(item_id)
+        if not item:
+            return
+        bar = int(cue.get("bar") or 1)
+        cur = pl.current
+        is_current = bool(cur and cur.get("id") == item_id)
+        if not btn.get_active():
+            item.pop("cueOutBar", None)
+            if is_current and pl.armed_cue_out and pl.armed_cue_out.get("item_id") == item_id:
+                pl.cancel_cue_out()
+            self.desk.save()
+            self._update_cue_states()
+            return
+        item["cueOutBar"] = bar
+        self.desk.save()
+        if is_current and getattr(self.desk, "ready", False) and self.desk.audio.call("playing") and pl.next_item:
+            pl.arm_cue_out(cue)
+        self._update_cue_states()
+
+    def _update_cue_states(self):
+        item = self._cue_target_item()
+        if not item or (not self._cue_in_buttons and not self._cue_out_buttons):
+            return
+        pl = self.desk.playlist
+        cur = pl.current
+        is_current = bool(cur and cur.get("id") == item.get("id") and getattr(self.desk, "ready", False))
+        cur_bar = desk_cues.current_song_bar(self.desk) if is_current else 0.0
+        cur_sec = float(self.desk.playhead_position()) if is_current else 0.0
+
+        selected_in = item.get("cueInBar")
+        if selected_in is None and self._cue_in_buttons:
+            selected_in = self._cue_in_buttons[0][0].get("bar")
+
+        armed = pl.armed_cue_out if (is_current and pl.armed_cue_out and pl.armed_cue_out.get("item_id") == item.get("id")) else None
+        selected_out = armed.get("bar") if armed else item.get("cueOutBar")
+        next_out = desk_cues.next_upcoming_cue_out(
+            [c for c, _ in self._cue_out_buttons], cur_bar, cur_sec, selected_bar=selected_out
+        ) if is_current else None
+        next_out_bar = int(next_out["bar"]) if (next_out and next_out.get("bar") is not None) else None
+
+        self._syncing_cues = True
+        try:
+            for cue, btn in self._cue_in_buttons:
+                bar = int(cue["bar"]) if cue.get("bar") is not None else None
+                past = is_current and desk_cues.cue_is_past(cue, cur_bar, cur_sec, kind="in")
+                sc = btn.get_style_context()
+                if past:
+                    sc.add_class("cue-past")
+                else:
+                    sc.remove_class("cue-past")
+                want_active = (selected_in is not None and bar is not None and bar == int(selected_in))
+                if btn.get_active() != want_active:
+                    btn.set_active(want_active)
+
+            for cue, btn in self._cue_out_buttons:
+                bar = int(cue["bar"]) if cue.get("bar") is not None else None
+                past = is_current and desk_cues.cue_is_past(cue, cur_bar, cur_sec, kind="out")
+                sc = btn.get_style_context()
+                if past:
+                    sc.add_class("cue-past")
+                else:
+                    sc.remove_class("cue-past")
+                if not past and next_out_bar is not None and bar is not None and bar == next_out_bar:
+                    sc.add_class("cue-next")
+                else:
+                    sc.remove_class("cue-next")
+                want_active = (selected_out is not None and bar is not None and bar == int(selected_out) and not past)
+                if btn.get_active() != want_active:
+                    btn.set_active(want_active)
+        finally:
+            self._syncing_cues = False
 
     # ---------------- Playlist helpers & rendering ----------------
 
@@ -525,6 +763,51 @@ class OkeComposeView(Gtk.Box):
         if saved is not None:
             return item["pieceText"] != saved
         return piece is None and bool(item.get("merged"))
+
+    def _entry_needs_compile(self, item):
+        """Return True only when the row has no compiled version matching its text.
+
+        External edits to the backing .oke file on disk make _entry_dirty True
+        (the row differs from disk), but do NOT invalidate the row's own already
+        compiled version snapshot — double-clicking it should play instantly
+        instead of showing "Preparing arrangement…" on every click.
+        """
+        import oke
+        text = self._entry_text(item)
+        if not text.strip():
+            return False
+        version = item.get("version")
+        if version:
+            details_map = getattr(self.desk.versions, "details", None) or {}
+            details = details_map.get(version)
+            if details is not None:
+                built_text = details.get("text")
+                if built_text is not None:
+                    try:
+                        return oke.strip_metadata(built_text) != oke.strip_metadata(text)
+                    except ValueError:
+                        return built_text != text
+                return self._entry_dirty(item)
+            if not details_map:
+                return self._entry_dirty(item)
+            return True
+        piece = item.get("piece")
+        work = self.catalog.works.get(piece) if piece else None
+        if work and work.get("version"):
+            work_text = work.get("text") or ""
+            try:
+                same = oke.strip_metadata(work_text) == oke.strip_metadata(text)
+            except ValueError:
+                same = work_text == text
+            if same:
+                item["version"] = work["version"]
+                return False
+        return bool(
+            item.get("piece") is not None
+            or item.get("merged")
+            or item.get("graphMeta")
+            or self._entry_dirty(item)
+        )
 
     def _build_playlist_item_for_key(self, key):
         d = self.desk
@@ -712,18 +995,31 @@ class OkeComposeView(Gtk.Box):
         return False
 
     def render_playlist(self):
+        entries = self.desk.playlist.entries
+        cur_id = (self.desk.playlist.current or {}).get("id")
+        sig = (
+            bool(self._scratch),
+            cur_id,
+            self._expanded_id,
+            self._flash_id,
+            frozenset(self._checked),
+            tuple((e["id"], self._entry_display(e), self._entry_dirty(e)) for e in entries),
+        )
+        if sig == getattr(self, "_last_playlist_sig", None) and (not entries or self._row_widgets):
+            return
+        self._last_playlist_sig = sig
         self._detach_editor_stage()
         for child in list(self.playlist_box.get_children()):
             child.destroy()
         self._row_widgets.clear()
         self._update_selection_bar()
 
-        entries = self.desk.playlist.entries
         if not entries or self._scratch:
             self.playlist_scroll.hide()
             self._stage_row.set_size_request(-1, -1)
             self.right_body.pack_start(self.editor_stage, True, True, 0)
             self.editor_stage.show_all()
+            self._refresh_cue_bars()
             if not self.live.status.get_text():
                 self.live.status.hide()
             return
@@ -915,6 +1211,7 @@ class OkeComposeView(Gtk.Box):
             self._row_widgets[item_id] = dict(card=card, title=title_lbl, sub=sub_lbl, dirty=dirty_dot)
 
         self.playlist_box.show_all()
+        self._refresh_cue_bars()
         if not self.live.status.get_text():
             self.live.status.hide()
 
@@ -1104,12 +1401,7 @@ class OkeComposeView(Gtk.Box):
     def _fit_left(self, widget, rect):
         if rect.width != self._last_widths[0] and rect.width > 120:
             self._last_widths[0] = rect.width
-            widget.set_position(max(220, round(rect.width * 0.27)))
-
-    def _fit_right(self, widget, rect):
-        if rect.width != self._last_widths[1] and rect.width > 120:
-            self._last_widths[1] = rect.width
-            widget.set_position(max(185, round(rect.width * 0.30)))
+            widget.set_position(max(260, round(rect.width * 0.34)))
 
     def editor_text(self):
         buf = self.editor.get_buffer()
@@ -1237,7 +1529,9 @@ class OkeComposeView(Gtk.Box):
                 self.desk.info = ""
             self.live.changed()
         self.desk.save()
+        self._refresh_cue_bars()
         self.gutter.queue_draw()
+        self._update_cue_states()
 
     def _new_piece(self, *_):
         if self.desk.preparing_version is not None:
@@ -1431,20 +1725,20 @@ class OkeComposeView(Gtk.Box):
             return False
         self._next_offset = 0
         self._scratch = False
-        text = self._entry_text(item)
-        needs_compile = (
-            not item.get("version")
-            and bool(text.strip())
-            and (item.get("piece") is not None or item.get("merged") or self._entry_dirty(item))
-        ) or self._entry_dirty(item)
-        if needs_compile:
-            if d.audio.call("playing"):
-                d.play_pause()
-            self._focus_entry(item_id)
-            self._loaded_text = None
-            return self.play_edits(replace_id=item_id)
-        d.playlist.activate(item_id, True)
-        return True
+        if not self._entry_needs_compile(item):
+            d.playlist.activate(item_id, True)
+            return True
+        # An uncached arrangement row (not an in-editor edit over an already built
+        # version) activates through the playlist so it promotes any in-flight
+        # background compile instead of starting a duplicate play_edits() job.
+        if d.playlist.needs_arrange(item):
+            d.playlist.activate(item_id, True)
+            return True
+        if d.audio.call("playing"):
+            d.play_pause()
+        self._focus_entry(item_id)
+        self._loaded_text = None
+        return self.play_edits(replace_id=item_id)
 
     def open_entry(self, key):
         """Perform a specific recording or arrangement immediately."""
@@ -1643,6 +1937,7 @@ class OkeComposeView(Gtk.Box):
                 buf.apply_tag(self._tag_line, ls, le)
 
         self.gutter.queue_draw()
+        self._update_cue_states()
 
     def _scrub_from_gutter(self, y):
         dur = getattr(self.desk, "duration", 0) or 0
@@ -1690,7 +1985,7 @@ class OkeComposeView(Gtk.Box):
         buf = self.editor.get_buffer()
         line_count = buf.get_line_count()
         scale = getattr(self.desk, "text_scale", 1.0)
-        font = Pango.FontDescription.from_string(f"DejaVu Sans Mono {7.5 * scale:.2f}")
+        font = Pango.FontDescription.from_string(f"DejaVu Sans Mono {9.0 * scale:.2f}")
         layout = widget.create_pango_layout("")
         layout.set_font_description(font)
 
@@ -1743,13 +2038,11 @@ class OkeComposeView(Gtk.Box):
                 ctx.fill()
         return False
 
-    # ---------------- Column 2 Inspector ----------------
+    # ---------------- Library selection tracking ----------------
 
     def show_song(self, key):
         if key and key != self.selected_key:
             self.selected_key = key
-            self.preview_scroll.get_vadjustment().set_value(0)
-            self.render_song_inspector()
 
     def refresh(self):
         lib = self.desk.library
@@ -1758,84 +2051,6 @@ class OkeComposeView(Gtk.Box):
             row = next((r for r in self.song_list.get_children()
                         if hasattr(r, "key") and r.get_child_visible()), None)
         self.selected_key = row.key if row else None
-        self.render_song_inspector()
-
-    def _drag_current_song(self, _w, _ctx, sel, _info, _time):
-        if self.selected_key:
-            payload = self.catalog.text(self.selected_key)
-            sel.set(sel.get_target(), 8, payload.encode("utf-8"))
-
-    def render_song_inspector(self):
-        for child in self.oke_view_box.get_children():
-            child.destroy()
-        self.related.hide()
-        key = self.selected_key
-        if not key:
-            self.inspect_title.set_text("")
-            return
-
-        if key in self.desk.broken_songs:
-            self.inspect_title.set_text(self.desk.broken_songs[key]["artist"])
-        elif key in self.catalog.works:
-            work = self.catalog.works[key]
-            self.inspect_title.set_text(work["title"])
-            try:
-                for block in song_to_oke_blocks(self.desk, key):
-                    self._preview_block(_markup_oke_block(block), block)
-            except (OSError, KeyError, ValueError) as exc:
-                self.desk.info = f"Could not read arrangement · {exc}"
-        elif key in self.desk.songs:
-            song = self.desk.songs[key]
-            self.inspect_title.set_text(" · ".join(filter(None, (song["title"], song.get("artist")))))
-            count = len(self.catalog.using[key])
-            if count:
-                self.related.set_label(f"{count} ↗")
-                self.related.set_tooltip_text(f"Show arrangements using this recording ({count})")
-                self.related.show()
-            label = self.catalog.label(key)
-            lines = list(original_lines(self.desk, key))
-            if not lines:
-                self._preview_block("Instrumental", self.catalog.text(key))
-            for stamp, lyric, text in lines:
-                color = "#d6dad8" if lyric else "#f4b46d"
-                markup = (f'<span foreground="#929b99">{stamp}</span>  '
-                          f'<span foreground="{color}">{GLib.markup_escape_text(text)}</span>')
-                self._preview_block(markup, self._quote(text, label) if lyric else
-                                    f"// {stamp} · {text} in {label}")
-        path = self.catalog.works.get(key, {}).get("path")
-        self.inspect_title.set_tooltip_text(str(path) if path else self.inspect_title.get_text())
-        self.oke_view_box.show_all()
-
-    @staticmethod
-    def _quote(text, label):
-        words = text.replace('"', '').strip()
-        return f'"{words}" in {label}'
-
-    def _preview_block(self, markup, payload):
-        ev = Gtk.EventBox()
-        ev.get_style_context().add_class("oke-block")
-        ev.set_tooltip_text("Drag into editor · Double-click to insert")
-        ev.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK
-                      | Gdk.EventMask.BUTTON_PRESS_MASK)
-        lbl = Gtk.Label(xalign=0)
-        lbl.set_markup(markup)
-        lbl.set_line_wrap(True)
-        lbl.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        lbl.set_max_width_chars(1)
-        lbl.set_can_focus(False)
-        lbl.get_style_context().add_class("oke-block-text")
-        ev.add(lbl)
-        ev.connect("enter-notify-event", lambda w, _e: w.get_style_context().add_class("hovered") or False)
-        ev.connect("leave-notify-event", lambda w, _e: w.get_style_context().remove_class("hovered") or False)
-        ev.connect("button-press-event", lambda _w, e: (self.insert_snippet(payload) or True)
-                   if e.button == 1 and e.type == Gdk.EventType.DOUBLE_BUTTON_PRESS else False)
-        ev.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, DRAG_TARGETS, Gdk.DragAction.COPY)
-
-        def drag(_w, _ctx, sel, _info, _time):
-            sel.set(sel.get_target(), 8, payload.encode("utf-8"))
-
-        ev.connect("drag-data-get", drag)
-        self.oke_view_box.pack_start(ev, False, False, 0)
 
     def _on_editor_drag_motion(self, widget, ctx, _x, _y, time_):
         widget.get_style_context().add_class("drop-target")

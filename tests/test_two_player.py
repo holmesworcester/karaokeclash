@@ -198,15 +198,17 @@ class TwoPlayer(unittest.TestCase):
         visited = set()
         for variation in graph.variations:
             entries = catalog.mix_entries("mix", variation)
-            self.assertEqual(entries[0]["graphMeta"]["nodeId"], "sweet_dreams")
+            self.assertEqual(entries[0]["graphMeta"]["nodeId"], graph.start)
             for item in entries:
                 self.assertEqual(item["pieceText"], catalog.works[item["piece"]]["text"])
                 visited.add(item["piece"])
-        self.assertEqual(visited, set(catalog.works) - {"mix"})
+        graph_pieces = {Path(n.use).name for n in graph.nodes.values()}
+        self.assertTrue(visited <= graph_pieces)
+        self.assertEqual(len(visited), len(graph_pieces))
 
     def test_every_continuous_mix_node_parses_and_preferences_name_real_parts(self):
         pieces = sorted((Path(__file__).resolve().parents[1] / "examples/continuous-mix").glob("[0-9]*.oke"))
-        self.assertGreaterEqual(len(pieces), 22)
+        self.assertGreaterEqual(len(pieces), 21)
         for piece in pieces:
             with self.subTest(piece=piece.name):
                 oke.parse(piece.read_text(), directory=piece.parent)

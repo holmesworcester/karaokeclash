@@ -214,3 +214,73 @@ class VocalToggle(unittest.TestCase):
         audio.call("master", -6, 1)
         self.assertLess(spectrum().max(), .001)
         self.assertTrue(audio.call("playing"))
+
+    def test_backing_waveform_button_is_sticky_across_songs(self):
+        """Toggling the Backing audio wave button (all test vocals) stays on across song changes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def wav(name, data):
+                path = root / (name + ".wav")
+                with wave.open(str(path), "wb") as file:
+                    file.setparams((1, 2, 48000, 0, "NONE", ""))
+                    file.writeframes(data.astype("<i2").tobytes())
+                return path
+
+            bed = wav("backing", np.zeros(48000))
+            rows = {"lead": [(["la"], [(0, 500)])]}
+            songs = {}
+            for name, hz in (("song_a", 300), ("song_b", 700), ("instrumental", 0)):
+                guide = wav(name, 1200 * np.sin(2*np.pi*hz*np.arange(48000)/48000)) if hz else None
+                songs[name] = dict(
+                    id=name, title=name, label=name, track=name, start=0,
+                    end=1, loop=True, bpm=120, guide=guide, rows=rows if hz else {},
+                )
+            with patch("desk.catalog", return_value=songs), patch("desk.STATE", root / "session"), \
+                    patch("desk.playback_files", return_value=(bed, bed)), patch.object(DeskAudio, "resources"):
+                desk = Desk()
+                self.addCleanup(desk.window.destroy)
+                self.addCleanup(desk.close)
+                desk.open_audio = lambda: True
+
+                desk.playlist.enqueue("song_a")
+                desk.playlist.enqueue("instrumental")
+                desk.playlist.enqueue("song_b")
+                desk.playlist.activate(desk.playlist.entries[0]["id"], False)
+                desk.install()
+                desk.test.refresh()
+                self.assertFalse(desk.backing_test_all.get_active())
+                self.assertEqual(desk.test.active, [False, False, False, False])
+
+                # Turn ON the Backing audio wave button -> sticky across song switches
+                desk.backing_test_all.clicked()
+                self.assertTrue(desk.test.all_sticky)
+                self.assertTrue(desk.backing_test_all.get_active())
+                self.assertEqual(desk.test.active, [True, True, True, True])
+                self.assertTrue(desk.session.get("test_vocals_sticky"))
+
+                # Switching to an instrumental track keeps the toggle lit and sticky
+                desk.playlist.activate(desk.playlist.entries[1]["id"], False)
+                desk.install()
+                desk.test.refresh()
+                self.assertTrue(desk.test.all_sticky)
+                self.assertTrue(desk.backing_test_all.get_active())
+                self.assertEqual(desk.test.active, [False, False, False, False])
+
+                # Switching to another vocal song automatically re-enables all assigned test vocals
+                desk.playlist.activate(desk.playlist.entries[2]["id"], False)
+                desk.install()
+                desk.test.refresh()
+                self.assertTrue(desk.test.all_sticky)
+                self.assertTrue(desk.backing_test_all.get_active())
+                self.assertEqual(desk.test.active, [True, True, True, True])
+
+                # Turning it OFF clears sticky and stays OFF on the next song
+                desk.backing_test_all.clicked()
+                self.assertFalse(desk.test.all_sticky)
+                self.assertFalse(desk.backing_test_all.get_active())
+                self.assertEqual(desk.test.active, [False, False, False, False])
+                desk.playlist.activate(desk.playlist.entries[0]["id"], False)
+                desk.install()
+                desk.test.refresh()
+                self.assertFalse(desk.backing_test_all.get_active())
+                self.assertEqual(desk.test.active, [False, False, False, False])

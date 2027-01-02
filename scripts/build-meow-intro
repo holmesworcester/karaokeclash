@@ -32,10 +32,25 @@ BUILD = [((2,), (), ()), ((0,), (), ()), (ONE, ONE, ()), (ONE, ONE, ONE),
          (EIGHT, EIGHT, EIGHT), (EIGHT, EIGHT, EIGHT)]
 # The riff's own rhythm, in beats: x..x..x..x..x.x. Everybody meows exactly this from then on.
 PULSE = (0, .75, 1.5, 2.25, 3, 3.5)
-# Its chords, F sharp with A sharp, then C sharp with F sharp: the low and the high note at each hit.
-LOW, HIGH = (66, 66, 61, 61, 61, 66), (70, 70, 66, 66, 66, 70)
-LEARN = 8                        # Bars on one note before the meows follow the melody.
+# Sheet-music & real-audio-verified (B, C, D) pitches per 1-indexed Meow Build bar & 0..5 hit index.
+# Symmetric 3+3 chord changes (hits 0..2 vs hits 3..5):
+#   - Intro & Verse 1 (bars 15..26 = OrigB 1..12): F#4 top pedal on B, rising A#3->C#4 on C, F#5 sparkle on D.
+#   - Pre-Chorus / Chorus / Drop / Finale (bars 27+ = OrigB 13+, right at "a-LIVE!" of "What it takes to come alive"):
+#     Exact 2-bar Calvin Harris progression D#m -> B | F# -> G#m11:
+#       B = iconic top hook (A#4 -> F#4 | C#5 -> D#5)
+#       C = inner chord harmony (F#4 -> B3 | A#4 -> F#4)
+#       D = big pumping low-octave MeowBass (D#3 -> B2 | F#2 -> G#2, with tal.sub supplying D#2->B1|F#1->G#1!)
+LEARN = 4                        # 4 untuned intro bars (b11..14) -> 4 FULL tuned bars (b15..18) before Rihanna at b19!
 ALONE = (66, 70, 73)             # That one note, for B, C and D.
+
+
+def riff_notes(bar_1idx, hit_idx):
+    first_half = hit_idx < 3
+    if bar_1idx <= 26:
+        return (66, 58, 78) if first_half else (66, 61, 78)
+    if bar_1idx % 2 == 1:
+        return (70, 66, 51) if first_half else (66, 59, 47)
+    return (73, 70, 42) if first_half else (75, 66, 44)
 JOINS = 4                        # A, the lead, meows from the fifth new bar until the tune comes.
 # Instruments only name the carrier tracks: nothing ever plays them.
 CARRIERS = [("meow b", 10), ("meow c", 8), ("meow d", 9)]
@@ -115,7 +130,7 @@ def main():
     for bar in range(INTRO, int(seconds / step)):
         for hit, beat in enumerate(PULSE):
             at = (bar + beat / 4) * step
-            notes = ALONE if at < tuned - .01 else (LOW[hit], HIGH[hit], LOW[hit] + 12)
+            notes = ALONE if at < tuned - .01 else riff_notes(bar + 1, hit)
             for number, note in enumerate(notes):
                 meows[number].append((at, note))
             if at < tuned - .01:

@@ -222,6 +222,45 @@ class DeskChainsAndCompose(unittest.TestCase):
         saved = json.loads(state.read_text())
         self.assertEqual([saved[k] for k in ("stage_theme", "stage_panes", "stage_callouts", "stage_pointer", "stage_off")], ["robots", "4", "off", "on", ["robots"]])
 
+    def test_theme_optional_effects_toggle_and_persistence(self):
+        desk, state = self._make_desk()
+        show, block = desk.stage_show, desk.chains_view.main_screen
+        self.assertIsNone(block.theme_fx.get_parent())
+        self.assertIsNone(block.theme_fx_toggle.get_parent())
+        with patch.object(show, "start"):
+            show.choose("robots")
+        pump(.2)
+        # Single optional effect (like laserdisc's Gravity Blast alongside Petals) renders as a direct 1-click toggle pill.
+        robots = next(theme for theme in show.themes if theme["name"] == "robots")
+        robots["switch"] = dict(title="Petals", about="Loose petals")
+        robots["effects"] = [dict(key="blast", title="Gravity Blast", about="Cloud Atlas spherical shockwaves")]
+        show.changed()
+        pump(.2)
+        self.assertIsNotNone(block.theme_fx_toggle.get_parent())
+        self.assertIsNone(block.theme_fx.get_parent())
+        self.assertTrue(block.theme_fx_toggle.get_mapped())
+        self.assertEqual((block.theme_fx_toggle.get_label(), block.theme_fx_toggle.get_active()), ("Gravity Blast", False))
+        self.assertLessEqual(desk.window.get_preferred_width()[0], 1024)
+        block.theme_fx_toggle.set_active(True)
+        pump(.1)
+        self.assertEqual(show.active_theme_effects, ["blast"])
+        with patch.object(show, "start"):
+            show.choose("casino")
+            pump(.1)
+            self.assertIsNone(block.theme_fx_toggle.get_parent())
+            show.choose("robots")
+            pump(.1)
+        self.assertIsNotNone(block.theme_fx_toggle.get_parent())
+        self.assertTrue(block.theme_fx_toggle.get_active())
+        self.assertEqual(show.active_theme_effects, ["blast"])
+        desk.flush()
+        saved = json.loads(state.read_text())
+        self.assertEqual(saved["stage_theme_fx"], {"robots": ["blast"]})
+        show.clear_theme_effects()
+        pump(.1)
+        self.assertEqual(show.active_theme_effects, [])
+        self.assertFalse(block.theme_fx_toggle.get_active())
+
     def test_top_bar_icons_tooltips_no_hamburger_no_bpm_and_tab_switching(self):
         desk, _ = self._make_desk()
         # No hamburger menu; controls & BPM live in the pinned top-right corner bar (zero global top bar).
@@ -250,6 +289,13 @@ class DeskChainsAndCompose(unittest.TestCase):
         # No "BPM" text label, no "Mute all", no "All mics", no legacy mic_setups windows, no hidden widgets.
         labels = [w.get_text() for w in walk(desk.corner_tools) if isinstance(w, Gtk.Label)]
         self.assertNotIn("BPM", labels)
+        # The mode toggles are icons that light up when selected, and Fill repeats is gone.
+        self.assertFalse(hasattr(desk, "repeat_button"))
+        for button, name in ((desk.duo_button, "2 players"), (desk.force_midi_button, "Force MIDI")):
+            self.assertIsNone(button.get_label())
+            self.assertIsInstance(button.get_child(), Gtk.DrawingArea)
+            self.assertEqual(button.get_accessible().get_name(), name)
+            self.assertTrue(button.get_style_context().has_class("mode-btn"))
         for removed in (
             "_aux_window", "take_controls", "quant", "room_back", "room_forward",
             "all_mics", "all_mics_button", "mic_setups", "mute", "check",
@@ -1195,10 +1241,11 @@ class DeskChainsAndCompose(unittest.TestCase):
         order_desc = [r.key for r in comp.song_list.get_children() if hasattr(r, "key") and r.get_child_visible()]
         self.assertEqual(order_desc, ["blue", "doin"])
 
-        # A recording previews all its timed lyrics and inserts only a lead reference.
+        # Selecting a recording tracks selected_key without a separate middle .oke inspector column,
+        # and dragging a song from the library inserts its lead reference directly into the editor.
         comp.show_song("doin")
-        lines = [c.get_child().get_text() for c in comp.oke_view_box.get_children()]
-        self.assertEqual(lines, ["0:00  If you do it right", "0:02  let it go all night"])
+        self.assertEqual(comp.selected_key, "doin")
+        self.assertFalse(hasattr(comp, "oke_view_box"))
         blocks = song_to_oke_blocks(desk, "doin")
         self.assertEqual(blocks, ["A leads DoinItRight.full"])
         from test_desk_playlist import drag
@@ -1208,9 +1255,6 @@ class DeskChainsAndCompose(unittest.TestCase):
         drag(point(desk.library.items["doin"].get_child(), 26, 8), point(comp.editor, 45, 50))
         pump(0.08)
         self.assertEqual(comp.editor_text(), "A leads DoinItRight.full\n")
-        drag(point(comp.oke_view_box.get_children()[0], 56, 6), point(comp.editor, 48, 90))
-        pump(0.08)
-        self.assertEqual(comp.editor_text(), 'A leads DoinItRight.full\n\n"If you do it right" in DoinItRight\n')
         comp.editor.get_buffer().set_text(blocks[0] + "\n")
         comp.sync_playhead()
         self.assertTrue(comp.gutter.get_mapped())
@@ -1967,6 +2011,45 @@ class DeskChainsAndCompose(unittest.TestCase):
         pump(0.05)
         self.assertNotIn(duet_id, [e["id"] for e in desk.playlist.entries])
         self.assertEqual(len(desk.playlist.entries), 3)
+
+    def test_hovering_each_top_button_shows_what_it_does_in_plain_words(self):
+        """Point at every button along the top, in both views, and read the tip that GTK really puts up."""
+        desk, _ = self._make_desk()
+        desk.set_screen("compose")
+        pump(0.2)
+
+        def shown():
+            return [label.get_text() for top in Gtk.Window.list_toplevels()
+                    if top.get_type_hint() == Gdk.WindowTypeHint.TOOLTIP and top.get_visible()
+                    for label in walk(top) if isinstance(label, Gtk.Label) and label.get_visible()]
+
+        comp = desk.compose_view
+        corner = [w for w in walk(desk.corner_tools) if isinstance(w, Gtk.Button)]
+        library = [comp.originals_btn, comp.arrangements_btn, comp.add_song_btn]
+        transport = [desk.playlist.controls["previous"], desk.play, desk.playlist.controls["next"]]
+        self.assertGreaterEqual(len(corner), 14)
+        jargon = ("gpu", "vst", "sequencer", "binding", "cue out", "buffer", "stereo", "passage", "panes")
+        seen = {}
+        for button in (*corner, *library, *transport, comp.new_btn, comp.save_btn):
+            if button is comp.new_btn:  # The tests' small screen has room for these two only without the library.
+                desk.library.hide()
+                pump(0.2)
+            name, tip = button.get_name(), button.get_tooltip_text()
+            self.assertTrue(button.get_mapped(), name)
+            pointer("mousemove", *point(desk.window, 700, 560))
+            pump(0.05)
+            pointer("mousemove", *point(button, button.get_allocated_width() // 2, button.get_allocated_height() // 2))
+            until = time.monotonic() + 3
+            while tip not in shown() and time.monotonic() < until:
+                pump(0.05)
+            self.assertIn(tip, shown(), name)
+            self.assertFalse([word for word in jargon if word in tip.lower()], tip)
+            seen.setdefault(tip, []).append(name)
+        # No two buttons share an explanation.
+        self.assertEqual({tip: names for tip, names in seen.items() if len(names) > 1}, {})
+        for button in (b for b in corner if b not in desk.tempo.arrows):
+            title, _, what = button.get_tooltip_text().partition(" — ")
+            self.assertTrue(title and len(what.split()) >= 5, button.get_tooltip_text())
 
     def test_every_button_has_explanatory_hover_tooltip_across_views_and_voice_modes(self):
         from device_chain import (

@@ -61,7 +61,7 @@ class Tap:
         self.script.close()
 
 
-def draw(stem, output, size=(1920, 1080), theme=None, seconds=None, witness=None, callouts=None, pointer=None):
+def draw(stem, output, size=(1920, 1080), theme=None, seconds=None, witness=None, callouts=None, pointer=None, theme_fx=None):
     """Draw a recorded performance with one theme. `witness` is a file for what could be read in each frame."""
     from stage_show import PROJECT, godot, presents_from_gpu
     env = dict(os.environ)
@@ -79,6 +79,9 @@ def draw(stem, output, size=(1920, 1080), theme=None, seconds=None, witness=None
         command += ["--", f"--film={stem}"] + ([f"--theme={theme}"] if theme else []) + ([f"--witness={witness}"] if witness else [])
         command += [f"--callouts={callouts}"] if callouts else []
         command += [f"--pointer={pointer}"] if pointer else []
+        if theme_fx is not None:
+            joined = ",".join(theme_fx) if isinstance(theme_fx, (list, tuple, set)) else str(theme_fx)
+            command += [f"--theme-fx={joined}"]
         done = subprocess.run(command, env=env, capture_output=True, text=True)
     noise = [line for line in (done.stdout + done.stderr).splitlines() if "ERROR" in line or "error" in line.lower()]
     if done.returncode or noise:
@@ -93,6 +96,7 @@ def main():
     parser.add_argument("--theme", action="append", default=[], help="draw this theme; repeat it for more")
     parser.add_argument("--callouts", choices=("auto", "on", "off"), help="praise and cue words, instead of what the song says")
     parser.add_argument("--pointer", choices=("auto", "on", "off"), help="the hand that follows the words, instead of what the song says")
+    parser.add_argument("--theme-fx", help="comma-separated optional theme effects to enable (e.g. blast,well)")
     parser.add_argument("--size", default="1920x1080")
     parser.add_argument("--record-only", action="store_true", help="keep the performance and draw nothing")
     args = parser.parse_args()
@@ -112,7 +116,8 @@ def main():
         film = args.output / f"{theme}.mp4"
         with tempfile.TemporaryDirectory(prefix="film-stage-") as work:
             raw = Path(work) / "film.avi"
-            draw(stem, raw, size, theme, callouts=args.callouts, pointer=args.pointer)
+            draw(stem, raw, size, theme, callouts=args.callouts, pointer=args.pointer,
+                 theme_fx=args.theme_fx.split(",") if args.theme_fx is not None else None)
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-i", str(args.output / "full.wav"), "-map", "0:v", "-map", "1:a",
                             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
                             "-shortest", "-movflags", "+faststart", str(film)], check=True)

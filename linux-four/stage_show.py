@@ -28,6 +28,7 @@ from crowd import Crowd
 from stage_effects import AUTO_PANES, CALLOUTS, PANES, POINTER, theme_info
 from stage_pages import Page, Windows, family, on_room
 from stage_study import Studies
+from singer_photos import DEFAULT_PORT, PhotoServer
 
 REPO = Path(__file__).resolve().parents[1]
 PROJECT = REPO / "stage"
@@ -87,6 +88,11 @@ class StageShow:
         for key in ("stage_off", "stage_on"):
             names = self.session.get(key)
             self.session[key] = sorted({name for name in names if isinstance(name, str)}) if isinstance(names, list) else []
+        raw_fx = self.session.get("stage_theme_fx")
+        self.session["stage_theme_fx"] = (
+            {k: sorted({e for e in v if isinstance(e, str)}) for k, v in raw_fx.items() if isinstance(k, str) and isinstance(v, list)}
+            if isinstance(raw_fx, dict) else {}
+        )
         self.written = {}     # What the song's .oke asks of the whole screen.
         self.playing = None   # The recording it asked for.
         self.deck, self.dealt = [], {}  # Surprise us: the themes still to come, and what each song has got.
@@ -100,6 +106,7 @@ class StageShow:
         self.folder = None
         self.wanted = self.live = False
         self.status, self.stats = "", {}
+        self.reports = deque(maxlen=120)  # Frame counts the session log has not read yet.
         self.failures = deque(maxlen=self.RESTARTS)
         self.sent = {}
         self.preview = self.pixels = None
@@ -108,6 +115,20 @@ class StageShow:
         self.listeners = []
         self.seen = None
         self.unseen = []      # Themes that Random has still to show.
+        self.photos_server = self._start_photos_server()
+
+    def _start_photos_server(self):
+        """Start the singer-photos PWA endpoint alongside the desk unless disabled or already running."""
+        if os.environ.get("KARAOKE_PHOTOS_AUTOSTART", "1") == "0":
+            return None
+        host = os.environ.get("KARAOKE_PHOTOS_HOST", "127.0.0.1")
+        try:
+            port = int(os.environ.get("KARAOKE_PHOTOS_PORT", str(DEFAULT_PORT)))
+            server = PhotoServer(host=host, port=port)
+            server.start()
+            return server
+        except OSError:
+            return None
 
     # Choosing what the room sees.
 
@@ -150,6 +171,70 @@ class StageShow:
         if (self.switch or {}).get("opt_in"):
             return self.scene() in self.session["stage_on"]
         return self.scene() not in self.session["stage_off"]
+
+    @property
+    def theme_effects(self):
+        """Optional effects declared in the active theme's theme.json, as a list of {key, title, about}."""
+        now = self.scene()
+        raw = next((theme.get("effects") for theme in self.themes if theme["name"] == now), None)
+        if not isinstance(raw, list):
+            return []
+        return [item for item in raw if isinstance(item, dict) and isinstance(item.get("key"), str) and item["key"]]
+
+    @property
+    def active_theme_effects(self):
+        """Enabled optional effect keys for the theme on the screen, in theme.json order."""
+        effects = self.theme_effects
+        if not effects:
+            return []
+        order = [item["key"] for item in effects]
+        valid = set(order)
+        if self.follows and "theme_fx" in self.written:
+            chosen = self.written["theme_fx"]
+            if isinstance(chosen, str):
+                chosen = [] if chosen == "off" else [part.strip() for part in chosen.split("+") if part.strip()]
+            picked = set(chosen) & valid if isinstance(chosen, (list, tuple, set)) else set()
+            return [key for key in order if key in picked]
+        now = self.scene()
+        saved = self.session["stage_theme_fx"].get(now)
+        if saved is None:
+            return [item["key"] for item in effects if item.get("default")]
+        picked = set(saved) & valid
+        return [key for key in order if key in picked]
+
+    def set_theme_effect(self, key, on):
+        self.written.pop("theme_fx", None)
+        effects = self.theme_effects
+        valid = {item["key"] for item in effects}
+        if key not in valid:
+            return
+        now = self.scene()
+        current = set(self.active_theme_effects)
+        if on:
+            current.add(key)
+        else:
+            current.discard(key)
+        defaults = {item["key"] for item in effects if item.get("default")}
+        if current == defaults:
+            self.session["stage_theme_fx"].pop(now, None)
+        else:
+            self.session["stage_theme_fx"][now] = sorted(current)
+        self.desk.save()
+        self.changed()
+
+    def clear_theme_effects(self):
+        self.written.pop("theme_fx", None)
+        effects = self.theme_effects
+        if not effects:
+            return
+        now = self.scene()
+        defaults = {item["key"] for item in effects if item.get("default")}
+        if not defaults:
+            self.session["stage_theme_fx"].pop(now, None)
+        else:
+            self.session["stage_theme_fx"][now] = []
+        self.desk.save()
+        self.changed()
 
     def set_extra(self, on):
         self.written.pop("theme_extra", None)
@@ -209,6 +294,7 @@ class StageShow:
     def choose(self, name):
         written = self.written.pop("theme", None)
         self.written.pop("theme_extra", None)
+        self.written.pop("theme_fx", None)
         if name == self.theme and not written:
             return
         self.session["stage_theme"] = name
@@ -264,10 +350,15 @@ class StageShow:
         socket = self.desk.stage.game
         self.desk.stage.realize()
         socket.realize()
+        target_display = getattr(self.desk.stage, "display_name", None)
         env = dict(os.environ)
-        if not presents_from_gpu():
+        if target_display:
+            env["DISPLAY"] = target_display
+        if not presents_from_gpu(target_display):
             # Render on the GPU anyway and copy finished frames to this display.
             env["MESA_VK_WSI_DEBUG"] = "sw"
+        else:
+            env.pop("MESA_VK_WSI_DEBUG", None)
         size = self.desk.stage.get_size()
         command = ["nice", "-n", "4", str(binary), "--path", str(PROJECT), "--audio-driver", "Dummy",
                    "--resolution", f"{max(320, size[0])}x{max(180, size[1])}",
@@ -327,6 +418,7 @@ class StageShow:
             self.changed()
         elif kind == "stats":
             self.stats = message
+            self.reports.append(message)
         elif kind == "error":
             self.status = str(message.get("text", ""))
         elif kind == "fullscreen":
@@ -382,6 +474,9 @@ class StageShow:
                 process.wait()
 
     def close(self):
+        if self.photos_server is not None:
+            self.photos_server.stop()
+            self.photos_server = None
         self.studies.close()
         self.stop()
 
@@ -444,7 +539,8 @@ class StageShow:
         self.send_changed("song", dict(
             t="song", id=str(song.get("id", "")), title=title, artist=str(song.get("artist") or ""), names=list(MIC_NAMES),
             colors=COLORS))
-        self.send_changed("theme", dict(t="theme", name=self.scene(), callouts=self.callouts, pointer=self.pointer, extra=self.extra))
+        self.send_changed("theme", dict(t="theme", name=self.scene(), callouts=self.callouts, pointer=self.pointer,
+                                        extra=self.extra, theme_fx=self.active_theme_effects))
         if self.scene() != self.seen:   # Also when a song has brought its own theme.
             self.seen = self.scene()
             self.changed()

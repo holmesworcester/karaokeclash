@@ -1,0 +1,17 @@
+status = star
+tags = continuous-mix, closer, black, announcement
+
+// Final Screen: Pure black background with normal karaoke letters:
+// "This is the last song, no mics, thank you so much!"
+
+theme = black
+callouts = off
+pointer = off
+panes = 1
+
+A leads playlist-closing-card-this-is-the-last-song.full
+  tempo = original
+  drums = 0 dB
+  backing = full 0 dB
+  guide = -60 dB
+  voice = dry

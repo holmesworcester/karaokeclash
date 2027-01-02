@@ -118,7 +118,7 @@ class MidiMap:
         self.toggle = Gtk.ToggleButton()
         self.toggle.set_name("desk.midi_map")
         self.toggle.get_accessible().set_name("MIDI map")
-        self.toggle.set_tooltip_text("MIDI map — Learn and edit hardware controller bindings for desk controls")
+        self.toggle.set_tooltip_text("MIDI map — Connect a MIDI controller. Click something on the desk, then move the knob or press the key that should control it")
         icon = Gtk.DrawingArea(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         icon.set_size_request(21, 13)
         def draw_keyboard(widget, ctx):

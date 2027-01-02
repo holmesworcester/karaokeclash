@@ -28,7 +28,7 @@ AUTO_PANES = "auto"
 PANES = (AUTO_PANES, "1", "2", "3", "4")
 CALLOUTS = POINTER = ("auto", "on", "off")  # Praise and cue words, and the hand. Auto leaves it to the theme.
 REST = {**{f"fx.{key}": 0 for key in NAMES}, HITS: 100, WINDOW: 100, "look": "auto"}
-SCREEN = ("theme", "panes", "callouts", "pointer", "theme_extra")  # One for everybody, whichever part it is written under.
+SCREEN = ("theme", "panes", "callouts", "pointer", "theme_extra", "theme_fx")  # One for everybody, whichever part it is written under.
 KEYS = {"fx", "look", "hits", "window", *SCREEN, *(f"fx.{key}" for key in NAMES)}
 
 
@@ -38,6 +38,19 @@ def owns(key):
 
 def theme_names():
     return [path.parent.name for path in sorted(THEMES.glob("*/theme.json"))]
+
+
+def theme_effect_keys():
+    found = set()
+    for path in sorted(THEMES.glob("*/theme.json")):
+        try:
+            info = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for item in info.get("effects") or ():
+            if isinstance(item, dict) and isinstance(item.get("key"), str) and item["key"]:
+                found.add(item["key"])
+    return sorted(found)
 
 
 def amount(text):
@@ -59,6 +72,16 @@ def assignment(key, value):
                 raise ValueError("choose off or one or more of " + " + ".join(NAMES))
             chain["fx." + match[1]] = amount(match[2] or "on")
         return chain
+    if key == "theme_fx":
+        valid = theme_effect_keys()
+        picked = []
+        for item in [] if value.strip() == "off" else value.split("+"):
+            name = item.strip()
+            if name not in valid:
+                raise ValueError("choose off or one or more of " + " + ".join(valid))
+            if name not in picked:
+                picked.append(name)
+        return {"theme_fx": picked}
     if key in ("hits", "window"):
         if value not in ("on", "off"):
             raise ValueError("choose on or off")

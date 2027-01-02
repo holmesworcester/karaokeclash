@@ -70,7 +70,7 @@ def recalculate_cues(parsed, version):
 
 
 def build(text, title, directory, previous, version, recording, path, stripped, chant, testing, cancel,
-          two_player=False, repeat_fill=False):
+          two_player=False):
     """Worker only. Finish all fallible recording work before touching the desk."""
     parsed = oke.parse(text, directory=directory)
     try:
@@ -99,7 +99,7 @@ def build(text, title, directory, previous, version, recording, path, stripped, 
     take = oke.render_text(draft, sources, data, desk_render=True)
     if cancel.is_set():
         return None
-    songs = builder.prepare_version(builder.database_path(), take["id"], two_player=two_player, repeat_fill=repeat_fill)
+    songs = builder.prepare_version(builder.database_path(), take["id"], two_player=two_player)
     first = next(iter(songs.values()))
     target = playback_files(first)[stripped]
     bed, loaded_stems = load_backing_with_stems(first, target, stripped=stripped) if target != path or two_player else (None, None)
@@ -189,7 +189,7 @@ class LiveEdits:
             testing = (True,) * 4
         job = self.job = self.pool.submit(
             build, text, title, v.catalog.directory(v._piece), v._loaded_text, v._version, recording,
-            active_path, d.selected_mix[2].startswith("stripped"), chant, testing, cancel, d.two_player, d.repeat_fill)
+            active_path, d.selected_mix[2].startswith("stripped"), chant, testing, cancel, d.two_player)
 
         def ready():
             if d.closed or self.job is not job:

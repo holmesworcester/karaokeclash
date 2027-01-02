@@ -13,6 +13,9 @@ duo drop C + D
 //   Gold   C   Window/Wall brass punches over the trumpet hits.
 //   Green  D   Answers Gold on the brass stabs.
 
+keys = chart "9-to-5-piano"
+brass = chart "9-to-5-trumpet"
+
 list BridgeChants
   "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
   "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
@@ -20,7 +23,7 @@ list BridgeChants
 ? Chant = BridgeChants
 
 B loops $Chant
-  carrier = "piano" + "electric bass"
+  carrier = keys + "electric bass"
   align downbeat
   overflow = fit_period
   strike = +4 dB over 160 ms
@@ -29,7 +32,7 @@ B loops $Chant
   wet = 100%
 
 C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
-  carrier = "trumpet"
+  carrier = brass
   during = bars 4..79
   align "window" + "wall" every 2 beats
   elide = 60%

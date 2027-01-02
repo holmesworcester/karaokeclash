@@ -17,6 +17,11 @@ export PATH="$HOME/.local/bin:$PATH"
 if [[ -z ${TMPDIR:-} && -d /mnt/storage/holmes-tmp ]]; then
     export TMPDIR=/mnt/storage/holmes-tmp
 fi
+# Chrome Remote Desktop gives its session a private sound server without the
+# audio interface. Use the computer's own, where the mics and speakers are.
+if [[ ${PIPEWIRE_REMOTE:-} == crd_audio* ]]; then
+    unset PIPEWIRE_REMOTE
+fi
 launch=(/usr/bin/python3 "$checkout/preview.py" "$runtime" "$@")
 if command -v pw-jack >/dev/null; then
     exec pw-jack "${launch[@]}"

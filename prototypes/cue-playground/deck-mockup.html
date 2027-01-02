@@ -1,0 +1,793 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Karaoke Playground 4 — Operator Desk + Visual Playlist Cue Mockup</title>
+  <style>
+    :root {
+      --base: #333637;
+      --pane: #292c2d;
+      --head: #3b3f40;
+      --line: #4d5254;
+      --ink: #f0eeea;
+      --dim: #aeb4b2;
+      --accent: #f4b46d;
+      --green: #3ee68a;
+      --cyan: #3fd8f4;
+      --coral: #ff6e7f;
+      --purple: #b88cff;
+      --blue-mic: #24578a;
+      --red-mic: #8f2d36;
+      --gold-mic: #8e6c24;
+      --green-mic: #266b46;
+      --unit: 52px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; min-height: 100%;
+      background: #1d1f20; color: var(--ink);
+      font: 14px/1.3 'Inter', 'Barlow', system-ui, -apple-system, sans-serif;
+      color-scheme: dark;
+    }
+    button, select, input { font: inherit; color: inherit; }
+    button { cursor: pointer; border: 0; background: transparent; }
+
+    /* Top Desk Transport Bar (authentic layout-a.html aesthetic) */
+    .transport {
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      min-height: 52px; padding: 6px 14px;
+      background: #222425; border-bottom: 1px solid #111314;
+      position: sticky; top: 0; z-index: 20;
+    }
+    .transport-keys { display: flex; gap: 2px; }
+    .transport-keys button {
+      min-width: 36px; height: 36px; border-radius: 4px;
+      color: var(--dim); background: #2d3031; font-size: 15px;
+    }
+    .transport-keys button:hover { background: #3f4445; color: var(--ink); }
+    .transport-keys .play-btn { color: var(--accent); font-size: 18px; width: 42px; }
+    .now-block { display: flex; flex-direction: column; min-width: 190px; max-width: 280px; }
+    .now-title { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .now-meta { font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+    .seek-wrap { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 3px; }
+    .seek-canvas-box {
+      position: relative; height: 32px; background: #1a1c1d;
+      border: 1px solid #3c4042; border-radius: 3px; cursor: pointer; overflow: hidden;
+    }
+    .seek-canvas-box canvas { width: 100%; height: 100%; display: block; }
+    .transport-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn-skip {
+      padding: 7px 12px; border-radius: 4px; font-weight: 700; font-size: 12px;
+      background: #473726; border: 1px solid var(--accent); color: var(--accent);
+    }
+    .btn-skip:hover { background: #5c462f; }
+    .btn-skip.armed { background: var(--accent); color: #1d1f20; }
+    .sel-dark {
+      background: #2d3031; border: 1px solid #4d5254; border-radius: 4px;
+      padding: 6px 8px; font-size: 12px; color: var(--ink);
+    }
+    .nav-link {
+      text-decoration: none; font-size: 12px; font-weight: 600;
+      padding: 6px 10px; border-radius: 4px;
+      background: #2d3031; border: 1px solid #4d5254; color: var(--cyan);
+    }
+    .nav-link:hover { background: #3b4143; }
+
+    /* Main 4-Pane Operator Desk Grid */
+    .browser {
+      display: grid;
+      grid-template-columns: minmax(210px, 21fr) minmax(420px, 44fr) minmax(270px, 24fr) minmax(136px, 11fr);
+      gap: 2px; background: #151718; border-bottom: 2px solid #151718;
+      min-height: 540px;
+    }
+    .pane { background: var(--pane); display: flex; flex-direction: column; min-width: 0; }
+    .pane-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      background: var(--head); min-height: 36px; padding: 0 11px;
+      font-weight: 600; font-size: 12.5px; letter-spacing: .02em; border-bottom: 1px solid #202324;
+    }
+    .pane-head .sub { color: var(--dim); font-weight: 500; font-size: 11px; }
+    .pane-scroll { flex: 1; overflow-y: auto; max-height: 560px; scrollbar-width: thin; }
+
+    /* Left Pane: Library + Quick Cue-In Audit */
+    .lib-search {
+      width: 100%; background: #232627; border: 0; border-bottom: 1px solid #3c4042;
+      padding: 8px 11px; font-size: 12.5px; color: var(--ink);
+    }
+    .lib-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 10px; border-bottom: 1px solid #323638; cursor: pointer;
+    }
+    .lib-row:hover { background: #363b3d; }
+    .lib-row.active { background: #3d4547; border-left: 3px solid var(--accent); }
+    .lib-name { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .lib-meta { font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+    .in-chip {
+      font-size: 10.5px; font-weight: 700; padding: 2px 6px; border-radius: 3px;
+      background: rgba(62, 230, 138, 0.14); border: 1px solid rgba(62, 230, 138, 0.45);
+      color: var(--green); white-space: nowrap; flex: none;
+    }
+
+    /* Center Pane: VISUAL PLAYLIST QUEUE WITH INLINE TIMELINES & TRANSITION BRIDGES */
+    .vp-list { padding: 8px 10px; display: flex; flex-direction: column; gap: 0; }
+    .vp-card {
+      background: #232627; border: 1px solid #3b3f41; border-radius: 6px;
+      padding: 8px 10px; transition: border-color .15s, background .15s; cursor: pointer;
+    }
+    .vp-card:hover { border-color: #5b6265; }
+    .vp-card.playing { background: #2b3133; border-color: var(--accent); box-shadow: 0 0 0 1px rgba(244, 180, 109, 0.35); }
+    .vp-card.selected { border-color: var(--cyan); }
+    .vp-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+    .vp-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .vp-idx { font-size: 11px; font-weight: 700; color: var(--dim); width: 18px; text-align: center; }
+    .vp-card.playing .vp-idx { color: var(--accent); }
+    .vp-title { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .vp-badges { display: flex; align-items: center; gap: 5px; flex: none; }
+    .pill-mini {
+      font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 3px;
+      background: #33383a; color: var(--dim); font-variant-numeric: tabular-nums;
+    }
+    .pill-mini.green { background: rgba(62, 230, 138, 0.14); color: var(--green); border: 1px solid rgba(62, 230, 138, 0.35); }
+    .pill-mini.amber { background: rgba(244, 180, 109, 0.14); color: var(--accent); border: 1px solid rgba(244, 180, 109, 0.4); }
+    .pill-mini.cyan { background: rgba(63, 216, 244, 0.14); color: var(--cyan); border: 1px solid rgba(63, 216, 244, 0.35); }
+
+    /* Visual timeline strip inside each playlist row */
+    .vp-strip-wrap {
+      position: relative; height: 28px; background: #181a1b;
+      border-radius: 4px; border: 1px solid #34383a; overflow: hidden;
+    }
+    .vp-strip-wrap canvas { width: 100%; height: 100%; display: block; }
+    .vp-gates-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      margin-top: 5px; flex-wrap: wrap;
+    }
+    .gate-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+    .gate-chip {
+      font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: 3px;
+      background: #2f3335; border: 1px solid #454a4d; color: var(--dim);
+    }
+    .gate-chip:hover { border-color: var(--accent); color: var(--ink); }
+    .gate-chip.in-gate { border-color: rgba(62, 230, 138, 0.5); color: var(--green); background: rgba(62, 230, 138, 0.10); }
+    .gate-chip.armed { background: var(--accent); color: #1a1c1d; border-color: var(--accent); font-weight: 700; }
+
+    /* Transition Connector Bridge between Song A and Song B */
+    .vp-bridge {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      margin: 0 18px; padding: 5px 10px;
+      border-left: 2px dashed #52585b; background: rgba(255,255,255,0.02);
+      font-size: 11px; color: var(--dim);
+    }
+    .bridge-style {
+      background: #2b3032; border: 1px solid #4a5154; border-radius: 3px;
+      padding: 2px 6px; font-size: 11px; color: var(--cyan); font-weight: 600;
+    }
+    .bridge-btn {
+      margin-left: auto; font-size: 10.5px; font-weight: 700; padding: 2px 8px;
+      border-radius: 3px; background: #363c3e; color: var(--ink); border: 1px solid #535a5e;
+    }
+    .bridge-btn:hover { background: var(--cyan); color: #161819; border-color: var(--cyan); }
+
+    /* Right Pane: Cue-In & Cue-Out Inspector */
+    .insp-body { padding: 10px; display: flex; flex-direction: column; gap: 12px; }
+    .insp-sec { background: #232627; border: 1px solid #393d3f; border-radius: 5px; padding: 9px 10px; }
+    .insp-sec h3 {
+      margin: 0 0 7px 0; font-size: 11.5px; text-transform: uppercase;
+      letter-spacing: .06em; color: var(--dim); display: flex; justify-content: space-between;
+    }
+    .insp-list { display: flex; flex-direction: column; gap: 5px; }
+    .cue-opt {
+      display: flex; flex-direction: column; gap: 2px; text-align: left;
+      padding: 6px 8px; border-radius: 4px; background: #2c3032; border: 1px solid #3f4548;
+    }
+    .cue-opt:hover { border-color: #6a7377; }
+    .cue-opt.in-active { border-color: var(--green); background: rgba(62, 230, 138, 0.12); }
+    .cue-opt.out-active { border-color: var(--accent); background: rgba(244, 180, 109, 0.14); }
+    .cue-opt-top { display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 12px; }
+    .cue-opt-sub { font-size: 11px; color: var(--dim); }
+
+    /* Far Right Pane: 4 Color Mic Faders (layout-a.html) */
+    .faders { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; background: #191b1c; }
+    .fader {
+      display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+      padding: 10px 2px 8px; min-width: 0;
+    }
+    .fader.blue { background: var(--blue-mic); }
+    .fader.red { background: var(--red-mic); }
+    .fader.gold { background: var(--gold-mic); }
+    .fader.green { background: var(--green-mic); }
+    .fader-lbl { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; color: rgba(255,255,255,0.92); }
+    .fader-role { font-size: 9.5px; color: rgba(255,255,255,0.72); text-align: center; }
+    .fader input[type="range"] {
+      writing-mode: vertical-lr; direction: rtl; width: 22px; flex: 1; margin: 10px 0;
+      accent-color: #f0eeea; cursor: ns-resize;
+    }
+    .fader output { font: 10.5px/1.2 monospace; background: rgba(0,0,0,0.35); padding: 2px 4px; border-radius: 2px; }
+
+    /* Bottom Operator Knob Bank */
+    .bank {
+      display: grid; grid-template-columns: 120px 1fr;
+      background: var(--base); padding: 14px 16px; gap: 16px;
+    }
+    .bank-left {
+      border-right: 1px solid #4c5153; padding-right: 12px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+    }
+    .bank-right { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; }
+    .knob-card { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 72px; }
+    .knob-ring {
+      width: var(--unit); height: var(--unit); border-radius: 50%; position: relative;
+      background: conic-gradient(from 225deg, #8ec4c4 0 var(--deg, 170deg), #212425 var(--deg, 170deg) 270deg, transparent 270deg);
+      display: grid; place-items: center;
+    }
+    .knob-ring::after {
+      content: ""; width: 72%; height: 72%; border-radius: 50%; background: #272a2b;
+      border: 1px solid #3c4042;
+    }
+    .knob-cap { font-size: 11px; color: var(--ink); font-weight: 600; text-align: center; }
+    .knob-val { font: 10.5px/1.1 monospace; color: var(--dim); }
+
+    .legend-bar {
+      display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+      padding: 6px 12px; background: #202223; border-bottom: 1px solid #34383a; font-size: 11px; color: var(--dim);
+    }
+    .leg-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+
+    @media (max-width: 1050px) {
+      .browser { grid-template-columns: 1fr 1fr; }
+      .faders { grid-column: 1 / -1; min-height: 150px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="transport">
+    <div class="transport-keys">
+      <button id="btn-prev" title="Previous song">│◀</button>
+      <button id="btn-play" class="play-btn" title="Play / Pause">▶</button>
+      <button id="btn-next" title="Next song">▶│</button>
+    </div>
+    <div class="now-block">
+      <div id="now-title" class="now-title">Loading Continuous Mix…</div>
+      <div id="now-meta" class="now-meta">—</div>
+    </div>
+    <div class="seek-wrap">
+      <div id="main-seek-box" class="seek-canvas-box" title="Click to seek · Green = Cue-In · Amber = Cue-Out gates">
+        <canvas id="main-seek-canvas" width="900" height="64"></canvas>
+      </div>
+    </div>
+    <div class="transport-actions">
+      <button id="btn-arm-skip" class="btn-skip" title="Arm rotation at the next Cue-Out gate">⏭ Skip at Next Out</button>
+      <select id="sel-set" class="sel-dark" title="Playlist"></select>
+      <select id="sel-strategy" class="sel-dark" title="Cue strategy"></select>
+      <a class="nav-link" href="./">← Cue Playground</a>
+    </div>
+  </header>
+
+  <div class="legend-bar">
+    <span><strong>Operator Desk + Visual Playlist Mockup</strong></span>
+    <span><i class="leg-dot" style="background:#3ee68a"></i>Cue-In barline (entry + runway)</span>
+    <span><i class="leg-dot" style="background:#f4b46d"></i>Armed Cue-Out gate</span>
+    <span><i class="leg-dot" style="background:#3fd8f4"></i>Active vocoded chant / arp</span>
+    <span><i class="leg-dot" style="background:#ff6e7f"></i>Lead vocals</span>
+    <span style="margin-left:auto">Click any green <b>IN</b> chip, amber <b>OUT</b> gate, or <b>Audition Seam</b> button to hear it live.</span>
+  </div>
+
+  <main class="browser">
+    <!-- Pane 1: Library + All Cue-Ins at a glance -->
+    <section class="pane">
+      <div class="pane-head">
+        <span>All Songs · Cue-In Audit</span>
+        <span id="lib-count" class="sub">—</span>
+      </div>
+      <input id="lib-filter" class="lib-search" type="search" placeholder="Filter songs & review Cue-Ins…">
+      <div id="lib-list" class="pane-scroll"></div>
+    </section>
+
+    <!-- Pane 2: Visual Playlist Queue with inline bar-strips & transition bridges -->
+    <section class="pane">
+      <div class="pane-head">
+        <span id="queue-title">Visual Playlist · Mainline Classic</span>
+        <span class="sub">Green = IN · Amber = OUT gates · Dashed = Transition seam</span>
+      </div>
+      <div id="vp-list" class="pane-scroll vp-list"></div>
+    </section>
+
+    <!-- Pane 3: Selected Song Cue-In & Cue-Out Inspector -->
+    <section class="pane">
+      <div class="pane-head">
+        <span id="insp-title">Cue-In & Out Inspector</span>
+        <span id="insp-sub" class="sub">—</span>
+      </div>
+      <div id="insp-body" class="pane-scroll insp-body"></div>
+    </section>
+
+    <!-- Pane 4: 4-Mic Desk Faders -->
+    <aside class="faders" aria-label="Microphone faders">
+      <div class="fader blue">
+        <span class="fader-lbl">BLUE A</span>
+        <input type="range" min="0" max="100" value="88" oninput="this.nextElementSibling.textContent=this.value+'%'">
+        <output>88%</output>
+        <span class="fader-role">Lead</span>
+      </div>
+      <div class="fader red">
+        <span class="fader-lbl">RED B</span>
+        <input type="range" min="0" max="100" value="82" oninput="this.nextElementSibling.textContent=this.value+'%'">
+        <output>82%</output>
+        <span class="fader-role">Arp / Chant</span>
+      </div>
+      <div class="fader gold">
+        <span class="fader-lbl">GOLD C</span>
+        <input type="range" min="0" max="100" value="76" oninput="this.nextElementSibling.textContent=this.value+'%'">
+        <output>76%</output>
+        <span class="fader-role">Chant 2</span>
+      </div>
+      <div class="fader green">
+        <span class="fader-lbl">GREEN D</span>
+        <input type="range" min="0" max="100" value="80" oninput="this.nextElementSibling.textContent=this.value+'%'">
+        <output>80%</output>
+        <span class="fader-role">Duet / Fill</span>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Bottom Operator Knob Bank -->
+  <section class="bank" aria-label="Transition & desk controls">
+    <div class="bank-left">
+      <div class="knob-card">
+        <div class="knob-ring" style="--deg:195deg"></div>
+        <div class="knob-cap">Master Out</div>
+        <div class="knob-val">-1.0 dB</div>
+      </div>
+    </div>
+    <div class="bank-right">
+      <div class="knob-card">
+        <div class="knob-ring" style="--deg:135deg"></div>
+        <div class="knob-cap">DJ Filter</div>
+        <div class="knob-val">Center</div>
+      </div>
+      <div class="knob-card">
+        <div class="knob-ring" style="--deg:180deg"></div>
+        <div class="knob-cap">Backing Fade</div>
+        <div class="knob-val">4 bars</div>
+      </div>
+      <div class="knob-card">
+        <div class="knob-ring" style="--deg:215deg"></div>
+        <div class="knob-cap">Arp Continuity</div>
+        <div class="knob-val">Locked</div>
+      </div>
+      <div class="knob-card">
+        <div class="knob-ring" style="--deg:160deg"></div>
+        <div class="knob-cap">Call-In Level</div>
+        <div class="knob-val">Dry 95%</div>
+      </div>
+      <div class="knob-card">
+        <div class="knob-ring" style="--deg:210deg"></div>
+        <div class="knob-cap">FX / Horn / Bomb</div>
+        <div class="knob-val">Ready</div>
+      </div>
+      <div class="knob-card">
+        <div class="knob-ring" style="--deg:150deg"></div>
+        <div class="knob-cap">Auto-Rotate</div>
+        <div class="knob-val" id="knob-auto-val">Armed</div>
+      </div>
+    </div>
+  </section>
+
+  <audio id="aud-main" preload="metadata"></audio>
+  <script>
+  (() => {
+    const state = {
+      data: null,
+      setId: "mainline_classic",
+      strategyId: "chant_bridge",
+      playingIdx: 0,
+      selectedIdx: 0,
+      armedOutByPair: {},   // pairKey -> barNum
+      chosenInByPair: {},   // pairKey -> barNum
+      styleByPair: {},      // pairKey -> styleId
+      skipArmed: false,
+      playing: false,
+    };
+
+    const aud = document.getElementById("aud-main");
+    const $ = (id) => document.getElementById(id);
+
+    function fmt(sec) {
+      if (!Number.isFinite(sec) || sec < 0) return "0:00";
+      const s = Math.floor(sec);
+      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    }
+
+    function curSet() {
+      return state.data.sets.find((s) => s.id === state.setId) || state.data.sets[0];
+    }
+
+    function planFor(srcId, dstId) {
+      const byS = state.data.plans[state.strategyId] || {};
+      return byS[`${srcId}->${dstId}`] || null;
+    }
+
+    function selectedInFor(idx) {
+      const nodes = curSet().nodes;
+      const nid = nodes[idx];
+      const prevId = idx > 0 ? nodes[idx - 1] : null;
+      const pairKey = prevId ? `${prevId}->${nid}` : `START->${nid}`;
+      const plan = prevId ? planFor(prevId, nid) : null;
+      const alts = plan ? [plan.cue_in, ...(plan.cue_in_alts || [])] : ((state.data.standalone_ins[state.strategyId] || {})[nid] || []);
+      const picked = state.chosenInByPair[pairKey];
+      const found = picked != null ? alts.find((c) => c.bar === picked) : null;
+      return { cue: found || alts[0] || { bar: 1, time_sec: 0, runway_bars: 0, section_label: "Intro", reason: "Start" }, alts, pairKey };
+    }
+
+    function selectedOutFor(idx) {
+      const nodes = curSet().nodes;
+      const srcId = nodes[idx];
+      const dstId = nodes[(idx + 1) % nodes.length];
+      const pairKey = `${srcId}->${dstId}`;
+      const plan = planFor(srcId, dstId);
+      const outs = plan ? [...plan.cue_outs, ...(plan.silence_out ? [plan.silence_out] : [])] : [];
+      const picked = state.armedOutByPair[pairKey];
+      const found = picked != null ? outs.find((c) => c.bar === picked) : null;
+      const def = plan ? outs.find((c) => c.slot === plan.default_out_slot) : null;
+      return { cue: found || def || outs[0] || null, outs, plan, pairKey, dstId };
+    }
+
+    function drawMiniStrip(canvas, track, inBar, outs, armedOutBar, playheadSec) {
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width, H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = "#17191a";
+      ctx.fillRect(0, 0, W, H);
+      const dur = Math.max(1, track.duration);
+      const bars = track.bars || [];
+
+      for (const b of bars) {
+        const x0 = (b.t0 / dur) * W;
+        const bw = Math.max(1.2, ((b.t1 - b.t0) / dur) * W - 0.5);
+        // Backing energy base
+        const bkH = Math.max(2, b.bk * (H * 0.55));
+        ctx.fillStyle = "#363c3f";
+        ctx.fillRect(x0, H - bkH, bw, bkH);
+        // Chant / arp cyan band
+        if (b.ch >= 0.16) {
+          const chH = Math.max(2, b.ch * (H * 0.35));
+          ctx.fillStyle = "rgba(63, 216, 244, 0.55)";
+          ctx.fillRect(x0, H - chH, bw, chH);
+        }
+        // Lead vocal coral top ribbon
+        if (b.ld >= 0.18) {
+          const ldH = Math.max(2, b.ld * (H * 0.30));
+          ctx.fillStyle = "rgba(255, 110, 127, 0.72)";
+          ctx.fillRect(x0, 2, bw, ldH);
+        }
+      }
+
+      // Shade pre-Cue-In dimmed region
+      const inObj = bars.find((b) => b.b === inBar);
+      if (inObj) {
+        const ix = (inObj.t0 / dur) * W;
+        if (ix > 1) {
+          ctx.fillStyle = "rgba(0, 0, 0, 0.52)";
+          ctx.fillRect(0, 0, ix, H);
+        }
+        ctx.strokeStyle = "#3ee68a";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.moveTo(ix, 0); ctx.lineTo(ix, H); ctx.stroke();
+      }
+
+      // Draw Cue-Out gates
+      for (const o of outs || []) {
+        const ox = (o.time_sec / dur) * W;
+        const isArmed = o.bar === armedOutBar;
+        ctx.strokeStyle = isArmed ? "#f4b46d" : "rgba(244, 180, 109, 0.45)";
+        ctx.lineWidth = isArmed ? 2.5 : 1.2;
+        ctx.beginPath(); ctx.moveTo(ox, 0); ctx.lineTo(ox, H); ctx.stroke();
+      }
+
+      // Playhead
+      if (playheadSec != null && playheadSec >= 0) {
+        const px = (playheadSec / dur) * W;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, H); ctx.stroke();
+      }
+    }
+
+    function playAt(idx, sec) {
+      state.playingIdx = idx;
+      state.selectedIdx = idx;
+      const nid = curSet().nodes[idx];
+      const tr = state.data.tracks[nid];
+      const url = new URL(tr.audio, window.location.href).href;
+      if (aud.src !== url) aud.src = url;
+      const seekNow = () => {
+        try { aud.currentTime = Math.max(0, Math.min(tr.duration - 0.5, sec)); } catch (_) {}
+        aud.play().then(() => { state.playing = true; renderAll(); }).catch(() => {});
+      };
+      if (aud.readyState >= 1) seekNow();
+      else aud.addEventListener("loadedmetadata", seekNow, { once: true });
+      renderAll();
+    }
+
+    function auditionTransition(idx) {
+      const { cue: outCue } = selectedOutFor(idx);
+      const nid = curSet().nodes[idx];
+      const tr = state.data.tracks[nid];
+      const beat = 60 / Math.max(40, tr.bpm || 120);
+      const startSec = outCue ? Math.max(0, outCue.time_sec - 12 * beat) : 0;
+      state.skipArmed = true;
+      playAt(idx, startSec);
+    }
+
+    function renderLibrary() {
+      const q = ($("lib-filter").value || "").trim().toLowerCase();
+      const box = $("lib-list");
+      const allTracks = Object.values(state.data.tracks);
+      const filtered = allTracks.filter((t) => !q || t.title.toLowerCase().includes(q) || t.id.includes(q));
+      $("lib-count").textContent = `${filtered.length} songs`;
+      box.innerHTML = "";
+      for (const tr of filtered) {
+        const ins = (state.data.standalone_ins[state.strategyId] || {})[tr.id] || [];
+        const cIn = ins[0];
+        const row = document.createElement("div");
+        row.className = "lib-row" + (curSet().nodes[state.selectedIdx] === tr.id ? " active" : "");
+        row.innerHTML = `
+          <div style="min-width:0">
+            <div class="lib-name">${tr.title}</div>
+            <div class="lib-meta">${tr.bpm} BPM · ${tr.key || "?"} (${tr.camelot}) · ${fmt(tr.duration)}</div>
+          </div>
+          <span class="in-chip" title="Primary Cue-In · ${cIn ? cIn.reason : ''}">IN b${cIn ? cIn.bar : 1} · ${cIn ? cIn.runway_bars : 0}b</span>
+        `;
+        row.onclick = () => {
+          const pos = curSet().nodes.indexOf(tr.id);
+          if (pos >= 0) {
+            state.selectedIdx = pos;
+            renderAll();
+          } else {
+            // Audition standalone from its Cue-In
+            const url = new URL(tr.audio, window.location.href).href;
+            if (aud.src !== url) aud.src = url;
+            const go = () => { aud.currentTime = cIn ? cIn.time_sec : 0; aud.play().catch(() => {}); };
+            if (aud.readyState >= 1) go(); else aud.addEventListener("loadedmetadata", go, { once: true });
+          }
+        };
+        box.appendChild(row);
+      }
+    }
+
+    function renderPlaylist() {
+      const cset = curSet();
+      $("queue-title").textContent = `Visual Playlist · ${cset.name}`;
+      const list = $("vp-list");
+      list.innerHTML = "";
+      const nodes = cset.nodes;
+      nodes.forEach((nid, idx) => {
+        const tr = state.data.tracks[nid];
+        const { cue: inCue } = selectedInFor(idx);
+        const { cue: outCue, outs, plan, pairKey, dstId } = selectedOutFor(idx);
+        const isPlay = idx === state.playingIdx;
+        const isSel = idx === state.selectedIdx;
+
+        const card = document.createElement("div");
+        card.className = "vp-card" + (isPlay ? " playing" : "") + (isSel && !isPlay ? " selected" : "");
+        card.innerHTML = `
+          <div class="vp-top">
+            <div class="vp-left">
+              <span class="vp-idx">${isPlay ? "▶" : (idx + 1)}</span>
+              <span class="vp-title">${tr.title}</span>
+            </div>
+            <div class="vp-badges">
+              <span class="pill-mini green">IN b${inCue.bar} (${inCue.runway_bars}b)</span>
+              <span class="pill-mini">${tr.bpm} BPM</span>
+              <span class="pill-mini">${tr.camelot}</span>
+            </div>
+          </div>
+          <div class="vp-strip-wrap"><canvas width="640" height="56"></canvas></div>
+          <div class="vp-gates-row">
+            <div class="gate-chips"></div>
+            <span class="pill-mini">${fmt(tr.duration)}</span>
+          </div>
+        `;
+        const cvs = card.querySelector("canvas");
+        drawMiniStrip(cvs, tr, inCue.bar, outs, outCue ? outCue.bar : null, isPlay ? aud.currentTime : null);
+
+        const chips = card.querySelector(".gate-chips");
+        const inBtn = document.createElement("button");
+        inBtn.className = "gate-chip in-gate";
+        inBtn.textContent = `▶ IN b${inCue.bar}`;
+        inBtn.title = `Start at Cue-In b${inCue.bar} (${inCue.section_label} · ${inCue.reason})`;
+        inBtn.onclick = (e) => { e.stopPropagation(); playAt(idx, inCue.time_sec); };
+        chips.appendChild(inBtn);
+
+        for (const o of outs) {
+          const ob = document.createElement("button");
+          ob.className = "gate-chip" + (outCue && o.bar === outCue.bar ? " armed" : "");
+          ob.textContent = `${o.slot} b${o.bar}`;
+          ob.title = `${o.section_label} · ${o.reason}`;
+          ob.onclick = (e) => {
+            e.stopPropagation();
+            state.armedOutByPair[pairKey] = o.bar;
+            state.selectedIdx = idx;
+            renderAll();
+          };
+          chips.appendChild(ob);
+        }
+
+        card.onclick = () => { state.selectedIdx = idx; renderAll(); };
+        list.appendChild(card);
+
+        // Transition bridge connector between idx and idx+1
+        if (idx < nodes.length - 1 && plan) {
+          const styleId = state.styleByPair[pairKey] || plan.recommended_style;
+          const styleObj = state.data.styles.find((s) => s.id === styleId) || { name: styleId };
+          const trNext = state.data.tracks[dstId];
+          const nextIn = selectedInFor(idx + 1).cue;
+          const bridge = document.createElement("div");
+          bridge.className = "vp-bridge";
+          bridge.innerHTML = `
+            <span>OUT b${outCue ? outCue.bar : "?"} → IN b${nextIn.bar} (${trNext.title.split("—")[0].trim()})</span>
+            <select class="bridge-style" title="Transition style"></select>
+            <span>${plan.bpm_pct != null ? (plan.bpm_pct === 0 ? "BPM lock" : `Δ${plan.bpm_pct}% BPM`) : ""} · ${plan.key_relation}</span>
+            <button class="bridge-btn">▶ Audition Seam</button>
+          `;
+          const sel = bridge.querySelector("select");
+          for (const st of state.data.styles) {
+            const opt = document.createElement("option");
+            opt.value = st.id; opt.textContent = st.name;
+            if (st.id === styleId) opt.selected = true;
+            sel.appendChild(opt);
+          }
+          sel.onchange = () => { state.styleByPair[pairKey] = sel.value; renderInspector(); };
+          bridge.querySelector("button").onclick = () => auditionTransition(idx);
+          list.appendChild(bridge);
+        }
+      });
+    }
+
+    function renderInspector() {
+      const idx = state.selectedIdx;
+      const nid = curSet().nodes[idx];
+      const tr = state.data.tracks[nid];
+      const { cue: inCue, alts: inAlts, pairKey: inKey } = selectedInFor(idx);
+      const { cue: outCue, outs, plan, pairKey: outKey, dstId } = selectedOutFor(idx);
+      $("insp-title").textContent = tr.title.split("—")[0].trim();
+      $("insp-sub").textContent = `${tr.bpm} BPM · ${tr.key || "?"} (${tr.camelot})`;
+
+      const body = $("insp-body");
+      body.innerHTML = "";
+
+      // Section 1: Cue-In Review & Selection
+      const secIn = document.createElement("div");
+      secIn.className = "insp-sec";
+      secIn.innerHTML = `<h3><span>Cue-In Points (Entry)</span><span style="color:var(--green)">IN b${inCue.bar} · ${inCue.runway_bars}b runway</span></h3><div class="insp-list"></div>`;
+      const inList = secIn.querySelector(".insp-list");
+      for (const c of inAlts) {
+        const b = document.createElement("button");
+        b.className = "cue-opt" + (c.bar === inCue.bar ? " in-active" : "");
+        b.innerHTML = `
+          <div class="cue-opt-top"><span>Bar ${c.bar} · ${c.section_label}</span><span>${fmt(c.time_sec)} · ${c.runway_bars}b runway</span></div>
+          <div class="cue-opt-sub">${c.reason || "Entry"}</div>
+        `;
+        b.onclick = () => {
+          state.chosenInByPair[inKey] = c.bar;
+          playAt(idx, c.time_sec);
+        };
+        inList.appendChild(b);
+      }
+      body.appendChild(secIn);
+
+      // Section 2: Cue-Out Ladder
+      const secOut = document.createElement("div");
+      secOut.className = "insp-sec";
+      secOut.innerHTML = `<h3><span>Cue-Out Gates → ${state.data.tracks[dstId].title.split("—")[0].trim()}</span><span style="color:var(--accent)">Armed b${outCue ? outCue.bar : "?"}</span></h3><div class="insp-list"></div>`;
+      const outList = secOut.querySelector(".insp-list");
+      for (const o of outs) {
+        const b = document.createElement("button");
+        b.className = "cue-opt" + (outCue && o.bar === outCue.bar ? " out-active" : "");
+        b.innerHTML = `
+          <div class="cue-opt-top"><span>${o.slot.toUpperCase()} · Bar ${o.bar} (${o.section_label})</span><span>${fmt(o.time_sec)} · VC ${o.vocal_continuity}</span></div>
+          <div class="cue-opt-sub">${o.reason}</div>
+        `;
+        b.onclick = () => {
+          state.armedOutByPair[outKey] = o.bar;
+          const beat = 60 / Math.max(40, tr.bpm || 120);
+          playAt(idx, Math.max(0, o.time_sec - 8 * beat));
+        };
+        outList.appendChild(b);
+      }
+      body.appendChild(secOut);
+    }
+
+    function renderTransport() {
+      const idx = state.playingIdx;
+      const nid = curSet().nodes[idx];
+      const tr = state.data.tracks[nid];
+      const { cue: inCue } = selectedInFor(idx);
+      const { cue: outCue, outs } = selectedOutFor(idx);
+      $("now-title").textContent = tr.title;
+      const curBar = tr.bars.find((b) => aud.currentTime >= b.t0 && aud.currentTime < b.t1);
+      $("now-meta").textContent = `${fmt(aud.currentTime)} / ${fmt(tr.duration)} · Bar ${curBar ? curBar.b : inCue.bar} · IN b${inCue.bar} · OUT b${outCue ? outCue.bar : "—"}`;
+      $("btn-play").textContent = aud.paused ? "▶" : "Ⅱ";
+      $("btn-arm-skip").classList.toggle("armed", state.skipArmed);
+      $("knob-auto-val").textContent = state.skipArmed ? "ARMED!" : "Ready";
+      drawMiniStrip($("main-seek-canvas"), tr, inCue.bar, outs, outCue ? outCue.bar : null, aud.currentTime);
+    }
+
+    function renderAll() {
+      renderLibrary();
+      renderPlaylist();
+      renderInspector();
+      renderTransport();
+    }
+
+    // Auto-advance at armed Cue-Out when Skip is armed
+    setInterval(() => {
+      if (!state.data || aud.paused) return;
+      renderTransport();
+      const idx = state.playingIdx;
+      const { cue: outCue } = selectedOutFor(idx);
+      if (state.skipArmed && outCue && aud.currentTime >= outCue.time_sec - 0.04) {
+        state.skipArmed = false;
+        const nextIdx = (idx + 1) % curSet().nodes.length;
+        const nextIn = selectedInFor(nextIdx).cue;
+        playAt(nextIdx, nextIn.time_sec);
+      }
+    }, 80);
+
+    $("btn-play").onclick = () => {
+      if (!aud.src) {
+        const inCue = selectedInFor(state.playingIdx).cue;
+        playAt(state.playingIdx, inCue.time_sec);
+      } else if (aud.paused) {
+        aud.play().catch(() => {});
+      } else {
+        aud.pause();
+      }
+      renderTransport();
+    };
+    $("btn-prev").onclick = () => {
+      const n = curSet().nodes.length;
+      const ni = (state.playingIdx - 1 + n) % n;
+      playAt(ni, selectedInFor(ni).cue.time_sec);
+    };
+    $("btn-next").onclick = () => {
+      const ni = (state.playingIdx + 1) % curSet().nodes.length;
+      playAt(ni, selectedInFor(ni).cue.time_sec);
+    };
+    $("btn-arm-skip").onclick = () => {
+      state.skipArmed = !state.skipArmed;
+      renderTransport();
+    };
+    $("main-seek-box").onclick = (e) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const tr = state.data.tracks[curSet().nodes[state.playingIdx]];
+      playAt(state.playingIdx, frac * tr.duration);
+    };
+    $("lib-filter").oninput = renderLibrary;
+
+    fetch("data/playground.json?v=" + Date.now())
+      .then((r) => r.json())
+      .then((data) => {
+        state.data = data;
+        const sSet = $("sel-set");
+        for (const s of data.sets) {
+          const o = document.createElement("option");
+          o.value = s.id; o.textContent = s.name;
+          sSet.appendChild(o);
+        }
+        sSet.onchange = () => { state.setId = sSet.value; state.playingIdx = 0; state.selectedIdx = 0; renderAll(); };
+
+        const sStrat = $("sel-strategy");
+        for (const st of data.strategies) {
+          const o = document.createElement("option");
+          o.value = st.id; o.textContent = st.name;
+          sStrat.appendChild(o);
+        }
+        sStrat.onchange = () => { state.strategyId = sStrat.value; renderAll(); };
+        renderAll();
+      });
+  })();
+  </script>
+</body>
+</html>

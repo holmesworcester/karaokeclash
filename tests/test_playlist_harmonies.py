@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +17,7 @@ import fake_tracker
 import playlist_harmonies as harmony
 from harmony_word_alignment import word_pairs
 from import_queue import read, save
+from published_clock import UNANSWERED
 from song_builder_audio import vocal_score
 
 
@@ -408,7 +410,34 @@ class PlaylistHarmonies(unittest.TestCase):
                 )
                 tracker = fake_tracker.install(root)
                 stack.enter_context(patch.dict(os.environ, tracker))
-                worker.attempt(row, item)
+
+                def turn(minutes):
+                    """One pass of the importer's loop, so long after the start."""
+                    now = start + 60 * minutes
+                    with patch("time.time", lambda: now):
+                        for song, entry in worker.available({row: item}, set()):
+                            try:
+                                worker.attempt(song, entry)
+                            except worker.LyricsPending as error:
+                                worker.failed_attempt(song, entry, error)
+
+                # The lyric website is down for an hour. The desk copies a song once, when it is
+                # finished, so this one must wait, and not be given up after three tries.
+                start = time.time()
+                review = dict(status=UNANSWERED, reason="the website is down")
+
+                def unreachable(folder):
+                    published(folder)
+                    save(folder / "published-clock-review.json", review)
+
+                with patch.object(worker, "playlist_check", side_effect=unreachable) as tries:
+                    for minutes in range(0, 60, 3):
+                        turn(minutes)
+                        self.assertFalse((job / "complete.json").exists())
+                    self.assertEqual(tries.call_count, 10)
+                self.assertEqual(len(read(job / "error.json")), 1)
+                save(job / "published-clock-review.json", dict(status="aligned"))
+                turn(66)
                 a = read(job / "analysis.json")
                 self.assertNotIn("leadPitch", a)
                 self.assertEqual(Path(tracker["TRACKED"]).read_text(), "")
@@ -422,6 +451,14 @@ class PlaylistHarmonies(unittest.TestCase):
                     {"source": "timed sheet"},
                 )
                 self.assertTrue(worker.verified(row, item))
+                # Its words are checked again during another outage: it is open again.
+                finished = read(job / "complete.json")
+                save(job / "complete.json", dict(finished, lyrics="Whisper word-timing estimates", wordCount=1))
+                self.assertTrue(worker.verified(row, item))
+                save(job / "published-clock-review.json", review)
+                self.assertFalse(worker.verified(row, item))
+                save(job / "published-clock-review.json", dict(status="aligned"))
+                save(job / "complete.json", finished)
                 self.assertTrue((job / "vocals.mid").is_file())
                 self.assertTrue((job / "all-parts.mid").is_file())
                 # The same recording with a singer on it.

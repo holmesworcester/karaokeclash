@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
+import backing_instruments
 from backing_instruments import BackingInstruments, discover_folder_stems
 from desk_audio import DeskAudio, FP
 import oke_sounds
@@ -44,6 +48,111 @@ def _band_rms(sig: np.ndarray, lo_hz: float, hi_hz: float, sr: int = SR) -> floa
 def _to_i16_stereo(mono: np.ndarray) -> np.ndarray:
     st = np.column_stack((mono, mono))
     return np.ascontiguousarray(np.clip(st, -1.0, 1.0) * 32767.0, dtype=np.int16).reshape(-1)
+
+
+class LibraryFolder(unittest.TestCase):
+    def test_instruments_come_from_the_chosen_library(self):
+        with tempfile.TemporaryDirectory() as root:
+            song = Path(root) / "Songs/Private copy"
+            song.mkdir(parents=True)
+            (song / "song.json").write_text(json.dumps({"id": "playlist-oasis-wonderwall-causal-808"}))
+            with patch.dict(os.environ, KARAOKE_LIBRARY=root), patch.object(backing_instruments, "_SONG_FOLDER_INDEX", None):
+                self.assertEqual(backing_instruments._library_song_folder("playlist-oasis-wonderwall-causal-808"), song)
+
+
+def stem_song(root):
+    """A library with one four-bar song. Each of its instruments is a tone of its own, so a filter can tell them apart."""
+    import subprocess
+    from performance_midi import write_parts
+
+    lib = root / "Karaoke"
+    song_dir = lib / "Songs" / "SynthTest — Stem Song"
+    song_dir.mkdir(parents=True)
+    (lib / "Arrangements").mkdir(parents=True)
+    (lib / "History").mkdir(parents=True)
+    (lib / "Scores").mkdir(parents=True)
+    (lib / "Scores" / "soundfont.sf2").write_bytes(b"RIFF")
+
+    dur = 8.0  # 4 bars at 120 BPM (2.0 s/bar)
+    n = int(dur * SR)
+    t = np.arange(n, dtype=np.float64) / SR
+    drums = (0.14 * np.sin(2.0 * np.pi * 2400.0 * t)).astype(np.float32)
+    bass = (0.14 * np.sin(2.0 * np.pi * 95.0 * t)).astype(np.float32)
+    fast_synth = (0.18 * np.sin(2.0 * np.pi * 1250.0 * t)).astype(np.float32)
+    piano = (0.14 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+    held = (0.14 * np.sin(2.0 * np.pi * 700.0 * t)).astype(np.float32)
+    backing = np.clip(drums + bass + fast_synth + piano + held, -0.99, 0.99)
+    guide = (0.12 * np.sin(2.0 * np.pi * 330.0 * t)).astype(np.float32)
+
+    def save_wv(mono, path):
+        st = np.column_stack((mono, mono))
+        pcm = np.rint(np.clip(st, -0.999, 0.999) * 32767.0).astype("<i2").tobytes()
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-y",
+            "-f", "s16le", "-ar", str(SR), "-ac", "2", "-i", "-",
+            "-c:a", "wavpack", str(path),
+        ], input=pcm, check=True)
+
+    for name, arr in (
+        ("drums.wv", drums), ("bass.wv", bass), ("guitar.wv", fast_synth),
+        ("piano.wv", piano), ("other.wv", held), ("backing.wv", backing), ("guide.wv", guide),
+    ):
+        save_wv(arr, song_dir / name)
+
+    write_parts(song_dir / "all-parts.mid", "Stem Song", [
+        ("Lead", 80, 0, [[500, 1500, 60, 100], [2500, 3500, 64, 100]]),
+    ], dur, 120.0)
+    (song_dir / "analysis.json").write_text(json.dumps({
+        "title": "Stem Song",
+        "artist": "SynthTest",
+        "bpm": 120.0,
+        "meter": 4,
+        "downbeats": [0.0, 2.0, 4.0, 6.0, 8.0],
+        "rows": [[["hello", "world"], [[500, 1200], [2500, 3200]]]],
+        "extraction": {"parts": {
+            "percussion": {"label": "Percussion", "role": "percussion", "audio": "drums.wv"},
+            "backing": {"label": "Backing", "role": "accompaniment", "audio": "backing.wv"},
+            "vocals": {"label": "Lead", "role": "mixed-vocals", "audio": "guide.wv"},
+        }},
+    }), encoding="utf-8")
+    (song_dir / "song.json").write_text(json.dumps({
+        "id": "playlist-synthtest-stem-song",
+        "title": "Stem Song",
+        "artist": "SynthTest",
+        "chant": False,
+        "seconds": dur,
+        "analysis": "analysis.json",
+        "backing": "backing.wv",
+        "drums": "drums.wv",
+        "guide": "guide.wv",
+        "midi": "all-parts.mid",
+        "stemLabels": {"guitar": "Fast synth", "other": "Held synths"},
+        "revision": "1",
+        "mediaRevision": "1",
+    }), encoding="utf-8")
+    return lib, song_dir
+
+
+def bounced_backing(lib, root, text, name, bars=(2, 3)):
+    """What the desk's own engine plays as the backing of a chart, one level for each instrument."""
+    import os
+    from unittest.mock import patch
+    from scipy.io import wavfile
+    import oke_bounce
+
+    chart = lib / "Arrangements" / f"{name}.oke"
+    chart.write_text(text, encoding="utf-8")
+    out = root / name
+    with patch.dict(os.environ, KARAOKE_LIBRARY=str(lib), KARAOKE_BOUNCE_CACHE=str(root / "cache")), \
+         patch("desk.STATE", root / "room.json"):
+        oke_bounce.bounce(chart, out, bars=bars)
+    rate, take = wavfile.read(out / "backing.wav")
+    take = take[int(.2 * rate):int(1.8 * rate), 0]
+    return {name: _band_rms(take, *band) for name, band in TONES.items()}
+
+
+# The instruments of `stem_song` and where each one sounds, in Hz.
+TONES = {"drums": (2350, 2450), "bass": (75, 115), "guitar": (1200, 1300), "piano": (410, 470), "other": (670, 730)}
 
 
 class BackingInstrumentsNativeTests(unittest.TestCase):
@@ -292,80 +401,96 @@ class BackingInstrumentsOkeGrammarTests(unittest.TestCase):
                 1, {}, [0],
             )
 
+    def test_robots_replace_only_what_they_sing_in_the_running_order(self):
+        """What the robots sing comes out of the record. Its bassline and piano always stay."""
+        import oke
+        folder = Path(__file__).resolve().parents[1] / "examples" / "continuous-mix"
+        robots_have = {
+            "01-sweet-dreams-milkshake-warmup.oke": {"start": {"guitar", "other"}, "at bar 122": set(),
+                                                     "at bar 130": {"guitar", "other"}},
+            "02-blue-monday-technologic.oke": {"start": {"guitar", "other"}},
+            "03a-around-the-world-bright.oke": {"start": {"other"}},
+            # The record's strings come back for the last bar, which hands over to Wonderwall.
+            "08-bitter-sweet-symphony.oke": {"start": {"other"}, "at bar 85": set()},
+        }
+        for name, expected in robots_have.items():
+            with self.subTest(name):
+                levels = oke.parse((folder / name).read_text(encoding="utf-8"), directory=folder)[3]
+                muted = {cue["cue"]: set(target["backing.muted"]) for cue in levels["micSettings"]
+                         for target in cue["targets"].values() if "backing.muted" in target}
+                self.assertEqual(muted, expected)
+                self.assertFalse(set().union(*muted.values()) & {"bass", "piano"})
+                # A mute has nothing to act on unless the record plays in full under it.
+                self.assertIn("full", levels)
+
+    def test_a_chart_that_asks_for_drums_gets_only_drums(self):
+        with tempfile.TemporaryDirectory(prefix="test-backing-inst-") as td:
+            lib, _ = stem_song(Path(td))
+            heard = bounced_backing(lib, Path(td), "A leads StemSong.full\n  drums = -3 dB\n", "drums only")
+        self.assertGreater(heard.pop("drums"), .03)
+        self.assertLess(max(heard.values()), .001, heard)
+
+    def test_a_song_with_only_drums_and_bass_apart_still_plays_the_rest_of_its_band(self):
+        with tempfile.TemporaryDirectory(prefix="test-backing-inst-") as td:
+            lib, song = stem_song(Path(td))
+            for name in ("guitar", "piano", "other"):
+                (song / f"{name}.wv").unlink()
+            heard = bounced_backing(lib, Path(td), "A leads StemSong.full\n  drums = 0 dB\n  backing = full 0 dB\n", "riff")
+        self.assertGreater(min(heard.values()), .03, heard)
+
+    def test_an_older_song_folder_can_mute_one_instrument(self):
+        """Sweet Dreams and Bitter Sweet Symphony keep a finished score instead of an analysis to build one from."""
+        with tempfile.TemporaryDirectory(prefix="test-backing-inst-") as td:
+            lib, song = stem_song(Path(td))
+            words = [["hello", .5, 1.2], ["world", 2.5, 3.2]]
+            track = dict(channel=0, program=80, bank=0, notes=[[.5, 1.5, 60, 100], [2.5, 3.5, 64, 100]])
+            (song / "score.json").write_text(json.dumps(dict(
+                id="studio-stem-song", title="Stem Song", artist="SynthTest", bars=[0., 2., 4., 6., 8.], firstBar=0,
+                seconds=8., bpm=120., cutStart=0, key="studio-stem-song", asset="stem", patterns=[], percussion=[],
+                arrangement="dettato", arrangements=[dict(id="dettato", label="Dettato")],
+                parts=[dict(track, id="stem:1", label="Lead")], voices=[dict(track, id="stem:2", label="Voices")],
+                sections=[dict(id="all", label="All", startBar=0, endBar=4, start=0., end=8., words=words,
+                               text="hello world")],
+                words=words, backingHarmonyMs=[],
+                stems={name: f"{name}.wv" for name in ("guide", "drums", "backing")})), encoding="utf-8")
+            (song / "analysis.json").unlink()
+            (song / "song.json").write_text(json.dumps(dict(
+                id="studio-stem-song", key="studio-stem-song", title="Stem Song", artist="SynthTest", seconds=8.,
+                score="score.json", revision="1", mediaRevision="1",
+                editions=[dict(id="studio-stem-song", guide="guide.wv", bed="backing.wv", drums="drums.wv")])),
+                encoding="utf-8")
+            heard = bounced_backing(lib, Path(td), "A leads StemSong.full\n  drums = 0 dB\n  backing = full 0 dB\n"
+                                    "  backing.mute = other\n", "older")
+        self.assertLess(heard.pop("other"), .001)
+        self.assertGreater(min(heard.values()), .03, heard)
+
+    def test_a_part_that_brings_its_own_backing_is_not_overruled_by_the_separate_instruments(self):
+        """Stronger's robot is taken out of its own backing. The separate instruments still hold the record's robot."""
+        with tempfile.TemporaryDirectory(prefix="test-backing-inst-") as td:
+            lib, song = stem_song(Path(td))
+            (song / "parts").mkdir()
+            (song / "source.json").write_text(json.dumps(dict(seconds=8., sha256="stem")), encoding="utf-8")
+            shutil.copyfile(song / "drums.wv", song / "parts" / "robot-backing.wv")
+            shutil.copyfile(song / "guide.wv", song / "parts" / "robot.wv")
+            (song / "parts" / "parts.json").write_text(json.dumps(dict(sha256="stem", parts=dict(
+                singer=dict(role="lead-vocal", label="Singer", audio="robot.wv",
+                            rows=[[["hello"], [[500, 1200]]], [["world"], [[2500, 3200]]]]),
+                robot=dict(role="backing-vocal", label="Robot", audio="robot.wv", backing="robot-backing.wv",
+                           notesMs=[[500, 1200, 60], [2500, 3200, 64]],
+                           rows=[[["hello"], [[500, 1200]]], [["world"], [[2500, 3200]]]])))), encoding="utf-8")
+            heard = bounced_backing(lib, Path(td), "A leads StemSong.singer\n  drums = 0 dB\n  backing = full 0 dB\n"
+                                    "B sings StemSong.robot\n", "own backing")
+        self.assertGreater(heard.pop("drums"), .03)
+        self.assertLess(max(heard.values()), .001, heard)
+
     def test_bounce_oke_mutes_requested_instrument_stem_and_keeps_others(self):
         import os
-        import subprocess
         from scipy.io import wavfile
-        from performance_midi import write_parts
         import oke_bounce
 
         with tempfile.TemporaryDirectory(prefix="test-backing-inst-") as td:
             root = Path(td)
-            lib = root / "Karaoke"
-            song_dir = lib / "Songs" / "SynthTest — Stem Song"
-            song_dir.mkdir(parents=True)
-            (lib / "Arrangements").mkdir(parents=True)
-            (lib / "History").mkdir(parents=True)
-            (lib / "Scores").mkdir(parents=True)
-            (lib / "Scores" / "soundfont.sf2").write_bytes(b"RIFF")
-
-            dur = 8.0  # 4 bars at 120 BPM (2.0 s/bar)
-            n = int(dur * SR)
-            t = np.arange(n, dtype=np.float64) / SR
-            drums = (0.14 * np.sin(2.0 * np.pi * 2400.0 * t)).astype(np.float32)
-            bass = (0.14 * np.sin(2.0 * np.pi * 95.0 * t)).astype(np.float32)
-            fast_synth = (0.18 * np.sin(2.0 * np.pi * 1250.0 * t)).astype(np.float32)
-            piano = (0.14 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
-            held = (0.14 * np.sin(2.0 * np.pi * 700.0 * t)).astype(np.float32)
-            backing = np.clip(drums + bass + fast_synth + piano + held, -0.99, 0.99)
-            guide = (0.12 * np.sin(2.0 * np.pi * 330.0 * t)).astype(np.float32)
-
-            def save_wv(mono, path):
-                st = np.column_stack((mono, mono))
-                pcm = np.rint(np.clip(st, -0.999, 0.999) * 32767.0).astype("<i2").tobytes()
-                subprocess.run([
-                    "ffmpeg", "-nostdin", "-v", "error", "-y",
-                    "-f", "s16le", "-ar", str(SR), "-ac", "2", "-i", "-",
-                    "-c:a", "wavpack", str(path),
-                ], input=pcm, check=True)
-
-            for name, arr in (
-                ("drums.wv", drums), ("bass.wv", bass), ("guitar.wv", fast_synth),
-                ("piano.wv", piano), ("other.wv", held), ("backing.wv", backing), ("guide.wv", guide),
-            ):
-                save_wv(arr, song_dir / name)
-
-            write_parts(song_dir / "all-parts.mid", "Stem Song", [
-                ("Lead", 80, 0, [[500, 1500, 60, 100], [2500, 3500, 64, 100]]),
-            ], dur, 120.0)
-            (song_dir / "analysis.json").write_text(json.dumps({
-                "title": "Stem Song",
-                "artist": "SynthTest",
-                "bpm": 120.0,
-                "meter": 4,
-                "downbeats": [0.0, 2.0, 4.0, 6.0, 8.0],
-                "rows": [[["hello", "world"], [[500, 1200], [2500, 3200]]]],
-                "extraction": {"parts": {
-                    "percussion": {"label": "Percussion", "role": "percussion", "audio": "drums.wv"},
-                    "backing": {"label": "Backing", "role": "accompaniment", "audio": "backing.wv"},
-                    "vocals": {"label": "Lead", "role": "mixed-vocals", "audio": "guide.wv"},
-                }},
-            }), encoding="utf-8")
-            (song_dir / "song.json").write_text(json.dumps({
-                "id": "playlist-synthtest-stem-song",
-                "title": "Stem Song",
-                "artist": "SynthTest",
-                "chant": False,
-                "seconds": dur,
-                "analysis": "analysis.json",
-                "backing": "backing.wv",
-                "drums": "drums.wv",
-                "guide": "guide.wv",
-                "midi": "all-parts.mid",
-                "stemLabels": {"guitar": "Fast synth", "other": "Held synths"},
-                "revision": "1",
-                "mediaRevision": "1",
-            }), encoding="utf-8")
+            lib, song_dir = stem_song(root)
 
             oke_all = lib / "Arrangements" / "Stem Song — All.oke"
             oke_all.write_text(
@@ -411,6 +536,61 @@ class BackingInstrumentsOkeGrammarTests(unittest.TestCase):
             for lo, hi in ((75, 115), (410, 470), (670, 730), (2350, 2450)):
                 self.assertGreater(_band_rms(mid_m, lo, hi), 0.03)
                 self.assertAlmostEqual(_band_rms(mid_m, lo, hi), _band_rms(mid_a, lo, hi), delta=0.01)
+
+    def test_load_backing_with_stems_decodes_bed_and_stems_in_parallel(self):
+        import threading
+        import time
+        from unittest.mock import patch
+        import wave
+        import backing_instruments as bi
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            samples = np.zeros((4800, 2), dtype="<i2")
+            paths = {}
+            for idx, name in enumerate(("backing", "drums", "bass", "guitar", "piano")):
+                p = root / f"{name}.wav"
+                arr = samples.copy()
+                arr[:] = (idx + 1) * 1000
+                with wave.open(str(p), "wb") as wav:
+                    wav.setparams((2, 2, SR, 0, "NONE", ""))
+                    wav.writeframes(arr.tobytes())
+                paths[name] = p
+
+            song = dict(
+                id="parallel-test",
+                instrumentStems=[
+                    dict(id=role, label=role.title(), path=str(paths[role]), isDrums=(role == "drums"), gain=1.0)
+                    for role in ("drums", "bass", "guitar", "piano")
+                ],
+            )
+            lock = threading.Lock()
+            in_flight = 0
+            max_in_flight = 0
+            real_decode = bi.decode
+
+            def slow_decode(path, channels, **kwargs):
+                nonlocal in_flight, max_in_flight
+                with lock:
+                    in_flight += 1
+                    max_in_flight = max(max_in_flight, in_flight)
+                try:
+                    time.sleep(0.12)
+                    return real_decode(path, channels, **kwargs)
+                finally:
+                    with lock:
+                        in_flight -= 1
+
+            with patch.object(bi, "decode", side_effect=slow_decode):
+                t0 = time.monotonic()
+                bed, loaded = bi.load_backing_with_stems(song, paths["backing"], stripped=False)
+                elapsed = time.monotonic() - t0
+
+            self.assertGreaterEqual(max_in_flight, 3, f"Expected parallel stem decode, peak concurrency={max_in_flight}")
+            self.assertLess(elapsed, 0.45, f"Parallel decode took too long: {elapsed:.2f}s")
+            self.assertEqual([m["id"] for m, _ in loaded], ["drums", "bass", "guitar", "piano"])
+            self.assertEqual(int(bed[0]), 1000)
+            self.assertEqual([int(pcm[0]) for _, pcm in loaded], [2000, 3000, 4000, 5000])
 
 
 if __name__ == "__main__":

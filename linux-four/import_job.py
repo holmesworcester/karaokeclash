@@ -144,7 +144,7 @@ Work only in this private job. For title resolution, return the requested record
 When a recording is present, run the desk's scripted_song.analyze_song(job, recording, request, seconds, print)
 as the baseline, using the desk's Python module directory {Path(__file__).resolve().parent}, its configured runtime,
 and this job's request.json and detected-bars.json. Get seconds from import_job.duration(recording).
-Inspect or correct only the passages and stem roles that need custom attention. Keep the audio on the same
+Inspect or correct only the passages and stem roles that need custom attention. Check `sheet-music.json` (from `sheet_music.ingest_sheet_music`) for companion `.mxl`/`.musicxml`/`.mid`/`.chords.txt` sheet music, Songsterr instrumentation references, and Dettato harmonic-dissonance flags; verify chord tracks against `backing.wav` before keeping auto-transcribed chords. Keep the audio on the same
 recording clock, preserve the raw extraction and accepted downbeats, and describe any corrections in review.
 For a documented change in the grid, save the complete corrected array in analysis.downbeats with gridReview.
 Review verse, pre-chorus, chorus, bridge, intro and outro boundaries where present. Preserve the section loop scheme.
@@ -531,7 +531,22 @@ def publish(job, recording, imports, bars, sections=False, *, request=None):
         regions = full.get("extraction", {}).get("regions")
         if regions is None:
             regions = [dict(r, estimated=True) for r in inferred_regions(meta["rows"], bar_ms, "")]
+            if not any(r.get("kind") == "chorus" for r in regions) and meta.get("rows"):
+                from chorus_detect import inferred_chorus_regions
+                detected = inferred_chorus_regions(
+                    dict(title=meta.get("title", ""), bpm=full["bpm"],
+                         downbeats=meta.get("downbeats", []), rows=meta["rows"])
+                )
+                if detected:
+                    regions = detected
         full["lyricRegions"] = list(labeled_regions(regions))
+        if meta.get("downbeats") and meta.get("rows"):
+            from desk_cues import suggest_chorus_cues_oke
+            auto_cues = suggest_chorus_cues_oke(
+                dict(full, downbeats=meta["downbeats"], rows=meta["rows"])
+            )
+            if auto_cues:
+                full["autoCuesOke"] = auto_cues
         stage("Comparing sung words with independent local speech recognition")
         audit = audit_transcript(full, job, job / "transcript-observations", original_sources=True)
         guide = next(source for source in audit["sources"] if source["audio"] == "guide.wav")

@@ -175,8 +175,8 @@ class Films(Singing):
                 sheet.setdefault("lines", m["lines"]) if m["lane"] == LEAD and m["lines"] else None
                 # The others come in a little after the beat, each one later, as singers do.
                 late = .03 * ((m["lane"] - LEAD) % 4)
-                lines = [[role, [[w[0], w[1] + late, w[2] + late, *w[3:]] for w in words], row, at, until + late]
-                         for role, words, row, at, until in sheet.get("lines", [])]
+                lines = [[role, [[w[0], w[1] + late, w[2] + late, *w[3:]] for w in words], row, at, until + late, *more]
+                         for role, words, row, at, until, *more in sheet.get("lines", [])]
                 return dict(m, lines=lines if m["lane"] in windows else [], rows=max(2, m["rows"]))
             if m["t"] == "panes":
                 return dict(m, show=windows)
@@ -203,7 +203,7 @@ class Films(Singing):
                 lines = sheet.get("lines", [])
 
                 def said(word):
-                    return [[role, [[word, *w[1:]] for w in words], row, at, until] for role, words, row, at, until in lines]
+                    return [[role, [[word, *w[1:]] for w in words], row, at, until, *more] for role, words, row, at, until, *more in lines]
                 if m["lane"] == LEAD:
                     return dict(m, lines=said("diamonds") if gems else m["lines"])
                 return dict(m, lines=said("meow") if meows and m["lane"] == (LEAD + 1) % 4 else [])
@@ -239,11 +239,14 @@ class Films(Singing):
                 self.keep(theme, a[at], b[at], c[at])
                 self.assertGreater(changed(b, c, *BURST), .02, "The words don't show")
                 answer = changed(a, b, *BURST)
-                if theme == "classic":  # An ordinary karaoke machine gives nothing away.
+                if theme in ("classic", "black", "slideshow"):  # An ordinary karaoke machine gives nothing away.
                     self.assertLess(answer, .005)
                 else:
                     self.assertGreater(answer, .02, "A landed word looks the same as silence")
-                self.assertGreater(changed(b, np.roll(b, 6, axis=0), 1, 5), .002, "The picture stands still")
+                if theme == "black":
+                    self.assertLess(c[at].max(), 8, "There is something behind the words")
+                else:
+                    self.assertGreater(changed(b, np.roll(b, 6, axis=0), 1, 5), .002, "The picture stands still")
                 self.assertGreater(b[at].std(), 8, "The picture is blank")
                 self.read(sung, theme)
 
@@ -271,7 +274,7 @@ class Films(Singing):
 
         def low(m):  # The line stands in the lowest row, which a page that loads from the top reaches last.
             if m["t"] == "page":
-                return dict(m, rows=2, lines=[[role, words, 1, at, until] for role, words, _, at, until in m["lines"]])
+                return dict(m, rows=2, lines=[[role, words, 1, at, until, *more] for role, words, _, at, until, *more in m["lines"]])
             return dict(m, show=[0, 1, 2, 3]) if m["t"] == "panes" else m
         settled, _ = self.record("settled", np.zeros(16*fixture.RATE, "f4"), low)
         said = [json.loads(line) for line in settled.with_suffix(".jsonl").read_text(encoding="utf-8").splitlines()]
@@ -302,7 +305,7 @@ class Films(Singing):
         quiet, calls = np.zeros(16*fixture.RATE, "f4"), [[["Hey!", .75, .95]], [["Come", 1.5, 1.62], ["on!", 1.75, 1.95]]]
         stems = [self.record(name, quiet, lambda m, calls=said: dict(m, calls=calls) if m["t"] == "crowd" else m)[0]
                  for name, said in (("hushed", []), ("chanted", calls))]
-        bar, middle = 2., np.s_[HIGH//4:HIGH*3//4, WIDE//4:WIDE*3//4]
+        bar = 2.
         shades = {}
         for theme, (without, chanted) in self.films(stems, [theme["name"] for theme in every_theme()]):
             notes = [readable.notes(self.root / f"{stem.name}-{theme}.log") for stem in stems]
@@ -310,6 +313,12 @@ class Films(Singing):
 
             def when(at):
                 return next(n for n in range(begins, len(notes[1])) if notes[1][n]["bar"] >= at)
+
+            # A shout that drives goes along the foot of the screen, so as to leave the singers be, and is smaller.
+            chant = Path(__file__).resolve().parents[1] / "stage/themes" / theme / "chant.gd"
+            drives = chant.exists() and 'MOVE := "drive"' in chant.read_text()
+            middle = np.s_[HIGH//2:, :] if drives else np.s_[HIGH//4:HIGH*3//4, WIDE//4:WIDE*3//4]
+            least_wide, least_tall = (.2, .17) if drives else (.3, .2)
 
             def ink(n):
                 return np.abs(without[n][middle].astype("i2") - chanted[n][middle]).max(axis=2) > 24
@@ -320,8 +329,8 @@ class Films(Singing):
                     shout = notes[1][n]["shout"]
                     _, _, wide, tall = shout["box"]
                     self.assertEqual(shout["solid"], 1, "It is late")
-                    self.assertGreater(wide, .3 * WIDE)
-                    self.assertGreater(tall, .2 * HIGH)
+                    self.assertGreater(wide, least_wide * WIDE)
+                    self.assertGreater(tall, least_tall * HIGH)
                     self.assertGreater(ink(n).mean(), .15, "It is small or thin")
                     # It has arrived on the beat: a moment later the letters are still in the same place.
                     self.assertLess(np.abs(np.subtract(shout["now"], notes[1][n+6]["shout"]["now"])).max(), .2 * tall, "It is still on its way")
@@ -339,6 +348,139 @@ class Films(Singing):
             for b, other in shades.items():
                 if a < b:
                     self.assertLess(float(np.minimum(one / one.sum(), other / other.sum()).sum()), .92, f"The chant looks the same in {a} and {b}")
+
+    def test_the_shout_in_the_yard_drives_in_under_the_words_and_off_again(self):
+        self.open(fixture.DRY)
+        said = {"truck": [[["Hey!", .75, .95]]],
+                "convoy": [[["Put", .75, .85], ["your", .87, .97], ["hands", 1.0, 1.1], ["up!", 1.12, 1.3]]]}
+        for name, calls in said.items():
+            stem = self.record(name, np.zeros(8*fixture.RATE, "f4"), lambda m, calls=calls: dict(m, calls=calls) if m["t"] == "crowd" else m)[0]
+            last, over = calls[0][-1][1], calls[0][-1][2]
+            for theme, (film,) in self.films([stem], ["yard"]):
+                notes = readable.notes(self.root / f"{stem.name}-{theme}.log")
+                shouted = [(n, frame["shout"], frame["bar"], frame["lines"]) for n, frame in enumerate(notes) if frame["shout"]]
+                held = [it for it in shouted if last + .03 <= it[2] < over]
+                going = [(shout["now"][0] + shout["now"][2]) / 2 for _, shout, bar, _ in shouted if bar >= over + .03]
+                self.keep(f"yard-{name}", film[held[0][0]], film[held[-1][0]], film[shouted[-4][0]])
+                with self.subTest(name):
+                    middles = [(shout["now"][0] + shout["now"][2]) / 2 for _, shout, _, _ in held]
+                    self.assertLess(max(abs(x - WIDE/2) for x in middles), .09 * WIDE, "It is not in the middle while it is shouted")
+                    self.assertLess(middles[-1], middles[0], "It creeps forward")
+                    for _, shout, _, lines in held:
+                        _, top, _, bottom = shout["now"]
+                        self.assertGreater(top, HIGH/2, "It drives over the singers")
+                        self.assertLessEqual(bottom, HIGH)
+                    self.assertEqual(going, sorted(going, reverse=True), "It leaves forward")
+                    self.assertLess(going[-1], .15 * WIDE, "It has not driven off")
+
+    def test_the_yards_tornado_comes_only_for_a_hot_singer_and_only_now_and_then(self):
+        """Its own script, run by the game screen's engine, with a hand on the bar and on the streak."""
+        root = Path(__file__).resolve().parents[1]
+        script = self.root / "twister_check.gd"
+        script.write_text("""extends SceneTree
+func _init() -> void:
+	var twister = load("res://themes/yard/twister.gd").new()
+	var lane := {streak = 0}
+	var stage := {bar = 0.0, lanes = [lane, {streak = 0}, {streak = 0}, {streak = 0}]}
+	var seen := []
+	for step in [[1.0, 5], [2.0, 6], [3.0, 9], [6.9, 12], [7.5, 12], [16.0, 20], [17.5, 20], [18.0, 0]]:
+		stage.bar = step[0]
+		lane.streak = step[1]
+		twister.watch(stage)
+		seen.append([twister.through(stage, 0) > 0.0, twister.since[0], twister.through(stage, 1)])
+	print("TWIST ", JSON.stringify(seen))
+	quit()
+""")
+        run = subprocess.run([os.environ["KARAOKE_GODOT"], "--headless", "--path", str(root / "stage"), "--script", str(script)],
+                             capture_output=True, text=True, timeout=60)
+        said = [line for line in run.stdout.splitlines() if line.startswith("TWIST ")]
+        self.assertTrue(said, run.stdout + run.stderr)
+        up, since, other = zip(*json.loads(said[0][6:]))
+        #                      cold, touching down, up, up, gone, resting, touching down, up with the streak broken
+        self.assertEqual(list(up), [False, False, True, True, False, False, False, True])
+        self.assertEqual(since[-1], 17.5, "One that is up stays up when the streak breaks")
+        self.assertEqual(set(other), {0}, "A cold singer raises none")
+
+    def test_the_more_words_a_singer_lands_in_the_yard_the_more_boys_come(self):
+        """Its own script, run by the game screen's engine, with a hand on the bar and on the words."""
+        root = Path(__file__).resolve().parents[1]
+        script = self.root / "men_check.gd"
+        script.write_text("""extends SceneTree
+func _init() -> void:
+	var men = load("res://themes/yard/men.gd").new()
+	var stage := {bar = 0.0}
+	var counts := []
+	var count := func() -> void: counts.append(men.out.map(func(it): return it.size()))
+	for tick in 161:   # 20 bars: mic 1 lands two words a bar, mic 2 one every other bar, the rest none.
+		stage.bar = tick / 8.0
+		if tick % 4 == 0 and tick > 0:
+			men.word(0)
+		if tick % 16 == 0 and tick > 0:
+			men.word(1)
+		men.gather(stage)
+		if tick == 0:   # From the left, the right, and the whole of a row: who may come from where.
+			counts.append([men.entry(Rect2(0, 0, 960, 540), 1920, 1), men.entry(Rect2(960, 0, 960, 540), 1920, -1),
+				men.entry(Rect2(0, 540, 1920, 540), 1920, 1), men.entry(Rect2(0, 540, 1920, 540), 1920, -1)])
+		if tick == 8 or tick == 160:
+			count.call()
+	for n in 30:   # A burst of words: they still set out one after another.
+		men.word(2)
+	stage.bar = 20.125
+	men.gather(stage)
+	count.call()
+	stage.bar = 2.0   # Back to the start of the part.
+	men.gather(stage)
+	count.call()
+	print("MEN ", JSON.stringify(counts))
+	quit()
+""")
+        run = subprocess.run([os.environ["KARAOKE_GODOT"], "--headless", "--path", str(root / "stage"), "--script", str(script)],
+                             capture_output=True, text=True, timeout=60)
+        said = [line for line in run.stdout.splitlines() if line.startswith("MEN ")]
+        self.assertTrue(said, run.stdout + run.stderr)
+        ways, first, later, burst, again = json.loads(said[0][4:])
+        self.assertEqual(ways, [-1, 1, 1, -1], "Somebody walks in from the middle of the screen")
+        self.assertEqual(first, [0, 0, 0, 0], "The blender is not alone at first")
+        many, few, none, also = later
+        self.assertEqual((many, few), (17, 7), "Words do not bring them")
+        self.assertEqual((none, also), (4, 4), "With nobody singing only a few happen by")
+        self.assertLessEqual(burst[2] - none, 1, "They all set out at once")
+        self.assertEqual(again, [0, 0, 0, 0])
+
+    def test_the_yards_lightning_strikes_rarely_and_shows_the_bones_for_a_second(self):
+        """Ten minutes of the game screen's clock, a sixtieth of a second at a time."""
+        root = Path(__file__).resolve().parents[1]
+        script = self.root / "zap_check.gd"
+        script.write_text("""extends SceneTree
+func _init() -> void:
+	var zap = load("res://themes/yard/zap.gd")
+	var strikes := []
+	var was := false
+	var shown := 0
+	var switches := 0
+	for tick in 36000:
+		var clock := tick / 60.0
+		var on: bool = zap.ago(clock) < zap.LASTS
+		if on and not was:
+			strikes.append(clock)
+		was = on
+		if zap.bones(clock) != zap.bones(clock - 1.0 / 60.0):
+			switches += 1
+		shown += int(zap.bones(clock))
+	print("ZAP ", JSON.stringify([strikes, shown / 60.0, switches]))
+	quit()
+""")
+        run = subprocess.run([os.environ["KARAOKE_GODOT"], "--headless", "--path", str(root / "stage"), "--script", str(script)],
+                             capture_output=True, text=True, timeout=60)
+        said = [line for line in run.stdout.splitlines() if line.startswith("ZAP ")]
+        self.assertTrue(said, run.stdout + run.stderr)
+        strikes, shown, switches = json.loads(said[0][4:])
+        gaps = np.diff(strikes)
+        self.assertGreater(strikes[0], 15, "It strikes as the song starts")
+        self.assertGreater(gaps.min(), 35, "Too often")
+        self.assertLess(gaps.max(), 120, "Too seldom to be seen in a song")
+        self.assertAlmostEqual(shown / len(strikes), .95, delta=.1, msg="About a second of bones each time")
+        self.assertLessEqual(switches, 4 * len(strikes), "It flickers")
 
     def test_the_lyrics_can_be_read_through_the_shout_of_the_terminal(self):
         """The crowd's words in the realtmux theme are signs in cells. Between their strokes the lyrics are still there."""
@@ -537,7 +679,7 @@ class Films(Singing):
                 # It goes straight from line to line, not by way of the window's edge.
                 first = min(word[0] for frame in notes for line in frame["lines"] if line["lane"] == LEAD for word in line["words"])
                 self.assertFalse([frame["bar"] for frame in notes if frame["bar"] > first and frame["hand"]["goal"].startswith("edge")])
-                followed, clicks, counted = 0, set(), set()
+                followed, crossing, clicks, counted = 0, 0, set(), set()
                 for frame in notes:
                     hand = frame["hand"]
                     clicks.add(hand["clicked"])
@@ -552,15 +694,26 @@ class Films(Singing):
                         counted.update(dot[0] for dot in line["dots"] if notes[0]["bar"] < dot[0] < notes[-1]["bar"] - .1)
                         starts = [word[0] for word in line["words"]]
                         if starts[0] <= frame["bar"] <= starts[-1]:
-                            # Within a letter of the light, and right below the letters over it.
+                            # Within a letter of the light, and right below the letters over it. It is under the row that
+                            # is sung, and on its way to the next row of a wrapped line only just before that one starts.
                             followed += 1
-                            self.assertLess(abs(hand["tip"][0] - line["light"][0]), .7 * line["px"], (frame["bar"], hand))
+                            self.assertRegex(hand["goal"], rf"^{line['id']}/\d+$", (frame["bar"], hand))
+                            row = int(hand["goal"].split("/")[1])
+                            sung = max(word[4] for word in line["words"] if word[0] <= frame["bar"])
+                            self.assertIn(row, (sung, sung + 1))
+                            if row > sung:
+                                self.assertLess(min(word[0] for word in line["words"] if word[4] == row) - frame["bar"], .3)
+                            if row and hand["moving"]:
+                                crossing += 1
+                                continue
+                            self.assertLess(abs(hand["tip"][0] - line["light"][row]), .7 * line["px"], (frame["bar"], hand))
                             self.assertGreater(hand["parts"][1][3] - hand["tip"][1], 12 * hand["big"], "Only a fingertip shows")
-                            over = [d for a, _, c, d in line["ink"] if a <= hand["tip"][0] <= c]
+                            over = [d for a, b, c, d in line["ink"] if a <= hand["tip"][0] <= c and b < hand["tip"][1]]
                             if over and not hand["moving"]:
                                 self.assertLess(0, hand["tip"][1] - max(over))
                                 self.assertLess(hand["tip"][1] - max(over), .7 * line["px"])
-                self.assertGreater(followed, 60)
+                self.assertGreater(followed - crossing, 60)
+                self.assertLess(crossing, .7 * stage_film.FPS, "It is too long on its way to the next row")
                 # Nobody sang, so it clicked the count and nothing else.
                 self.assertEqual(len(clicks - {-9}), len(counted))
 
@@ -641,7 +794,7 @@ class Films(Singing):
             if m["t"] != "page":
                 return m
             shift = lambda w: [w[0], w[1] + .7, w[2] + .7, *w[3:]]  # noqa: E731
-            return dict(m, lines=[[role, list(map(shift, words)), row, at, until + .7] for role, words, row, at, until in m["lines"]])
+            return dict(m, lines=[[role, list(map(shift, words)), row, at, until + .7, *more] for role, words, row, at, until, *more in m["lines"]])
         stem, _ = self.record("callouts", fixture.sung(), later)
         themes = {theme["name"]: theme.get("callouts", False) for theme in every_theme()}
 
@@ -797,6 +950,42 @@ class Films(Singing):
         # The petals fly from the words. With the switch off there are none, and nothing else has changed.
         self.assertGreater(changed(with_petals, film, *BURST), .004, "No petals")
         self.assertLess(changed(with_petals, film, 0, 1), .001, "The switch changes more than the petals")
+
+    def test_the_laserdisc_gravity_blast_reacts_to_bass_and_stays_calm_in_silence(self):
+        """Gravity Blast stays calm in silence, warps the video fabric into spherical shockwaves on bass hits, and is off by default."""
+        self.open(fixture.DRY)
+        stem, _ = self.record("disc-blast", fixture.sung(), lambda m: dict(m, extra=False) if m["t"] == "theme" else m)
+        # Inject realistic bass hits into the recorded feed after 1.2s while keeping the first second quiet.
+        raw_feed = bytearray(stem.with_suffix(".feed").read_bytes())
+        frame_size = stage_film.FRAME
+        count = len(raw_feed) // frame_size
+        import struct
+        for n in range(count):
+            t = n / stage_film.FPS
+            if t < 1.2:
+                bass, mid, treb, all_e = 0.0, 0.0, 0.0, 0.0
+            else:
+                phase = (t - 1.2) % 0.50
+                bass = 0.92 * math.exp(-phase * 10.0) if phase < 0.25 else 0.14
+                mid = 0.40
+                treb = 0.35
+                all_e = bass
+            struct.pack_into("<4f", raw_feed, n * frame_size + 56, bass, mid, treb, all_e)
+        stem.with_suffix(".feed").write_bytes(raw_feed)
+
+        def render(item):
+            label, fx_arg = item
+            out = self.root / f"{stem.name}-{label}.avi"
+            stage_film.draw(stem, out, (WIDE, HIGH), "laserdisc", SECONDS, theme_fx=fx_arg)
+            return label, frames(out)
+
+        with ThreadPoolExecutor(WORKERS) as pool:
+            rendered = dict(pool.map(render, (("base", ""), ("blast", "blast"))))
+
+        base, blasted = rendered["base"], rendered["blast"]
+        self.keep("laserdisc-gravity-blast", base[round(2.5 * stage_film.FPS)], blasted[round(2.5 * stage_film.FPS)])
+        self.assertLess(changed(blasted, base, 0.0, 1.0), 0.002, "Gravity Blast should stay calm in silence")
+        self.assertGreater(changed(blasted, base, 1.2, 4.6), 0.025, "Gravity Blast should visibly warp video on bass")
 
     def test_the_commercial_the_crowd_and_every_effect_change_the_picture(self):
         self.open(fixture.DRY)

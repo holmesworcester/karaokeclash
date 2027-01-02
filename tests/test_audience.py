@@ -728,5 +728,123 @@ class LaunchWarnings(unittest.TestCase):
         self.assertIn("Sing · lead Alpha", self.frame(0.4)[0])
 
 
+class ExternalAudienceDisplay(unittest.TestCase):
+    def test_audience_opens_fullscreen_on_external_x_display(self):
+        import json
+        import os
+        import shutil
+        import subprocess
+        import sys as _sys
+
+        xvfb = shutil.which("Xvfb")
+        if not xvfb:
+            self.skipTest("Xvfb not installed")
+        read_fd, write_fd = os.pipe()
+        os.set_inheritable(write_fd, True)
+        proc = subprocess.Popen(
+            [xvfb, "-displayfd", str(write_fd), "-screen", "0", "1280x720x24", "-nolisten", "tcp"],
+            pass_fds=(write_fd,),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        os.close(write_fd)
+        try:
+            raw = b""
+            while not raw.endswith(b"\n"):
+                chunk = os.read(read_fd, 64)
+                if not chunk:
+                    break
+                raw += chunk
+            os.close(read_fd)
+            display_num = f":{raw.decode().strip()}"
+            self.assertNotEqual(display_num, ":", "Xvfb did not report a display number")
+            probe = (
+                "import json, sys; from types import SimpleNamespace; "
+                "from audience import Audience, Gdk; "
+                "desk = SimpleNamespace(songs={}, backing=None, strips=[{'lyrics': None}]*4, elapsed=lambda: 0.0); "
+                "stage = Audience(desk); "
+                "stage.show_all(); stage.fill_external_display(); "
+                "out = {'display_name': stage.display_name, "
+                "'same_display': stage.get_display() == Gdk.Display.get_default(), "
+                "'decorated': stage.get_decorated(), "
+                "'size': list(stage.get_size()), "
+                "'full': stage.full, "
+                "'toggle': stage.toggle(), "
+                "'still_full': stage.full}; "
+                "stage.destroy(); print(json.dumps(out))"
+            )
+            env = dict(os.environ, KARAOKE_AUDIENCE_DISPLAY=display_num)
+            result = subprocess.run(
+                [_sys.executable, "-c", probe],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=True,
+            )
+            data = json.loads(result.stdout.strip().splitlines()[-1])
+            self.assertEqual(data["display_name"], display_num)
+            self.assertFalse(data["same_display"])
+            self.assertFalse(data["decorated"])
+            self.assertEqual(data["size"], [1280, 720])
+            self.assertTrue(data["full"])
+            self.assertTrue(data["toggle"])
+            self.assertTrue(data["still_full"])
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def test_stage_show_targets_external_audience_display(self):
+        import os
+        from stage_show import StageShow
+
+        stage_stub = SimpleNamespace(
+            display_name=":99",
+            game=SimpleNamespace(realize=lambda: None),
+            realize=lambda: None,
+            get_size=lambda: (1920, 1080),
+        )
+        desk = SimpleNamespace(
+            session={"stage_theme": "classic", "stage_panes": "auto", "stage_callouts": "auto", "stage_pointer": "auto"},
+            audio=SimpleNamespace(lib=None, call=lambda *a: True),
+            stage=stage_stub,
+            closed=False,
+        )
+        captured = {}
+
+        class FakeProc:
+            stdin = SimpleNamespace(write=lambda *a: None, flush=lambda: None, close=lambda: None)
+            stdout = []
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_popen(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["env"] = kwargs["env"]
+            return FakeProc()
+
+        with patch("stage_show.Crowd", return_value=SimpleNamespace()), \
+             patch("stage_show.Page", side_effect=lambda d, i: SimpleNamespace(index=i, signature=None)), \
+             patch("stage_show.Studies", return_value=SimpleNamespace(close=lambda: None)), \
+             patch("stage_show.godot", return_value=Path("/bin/true")), \
+             patch("stage_show.presents_from_gpu", return_value=True) as gpu_check, \
+             patch("stage_show.subprocess.Popen", side_effect=fake_popen), \
+             patch("stage_show.threading.Thread", return_value=SimpleNamespace(start=lambda: None)), \
+             patch.dict(os.environ, {"DISPLAY": ":20", "MESA_VK_WSI_DEBUG": "sw"}):
+            show = StageShow(desk)
+            show.start()
+            try:
+                gpu_check.assert_called_once_with(":99")
+                self.assertEqual(captured["env"]["DISPLAY"], ":99")
+                self.assertNotIn("MESA_VK_WSI_DEBUG", captured["env"])
+                self.assertIn("1920x1080", captured["cmd"])
+            finally:
+                if show.folder:
+                    show.folder.cleanup()
+
+
 if __name__ == "__main__":
     unittest.main()

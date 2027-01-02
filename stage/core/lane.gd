@@ -50,7 +50,8 @@ func load_page(page: Dictionary) -> void:
 		var start: float = words[0].from
 		lines.append({role = int(row[0]), words = words, from = start, to = stop, id = words[0].id,
 			gap = start - until, entry = start - until >= GAP, beats = beats_before(start, start - until),
-			row = int(row[2]), at = float(row[3]), until = float(row[4])})
+			row = int(row[2]), at = float(row[3]), until = float(row[4]),
+			shadow = str(row[5]) if row.size() > 5 else ""})
 		until = maxf(until, stop)
 
 ## The beats that lead into a line: up to four real ones, as far as the silence before it reaches.

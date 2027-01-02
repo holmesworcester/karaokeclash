@@ -34,6 +34,8 @@ var theme: Node
 var theme_name := ""
 var callouts := false   ## Whether to write praise and cue words ("PERFECT!!", "READY?").
 var extra := true       ## Whether the switch that this theme's theme.json has is on.
+var theme_fx: Array[String] = []  ## Optional theme-specific effects enabled from theme.json `effects`.
+var _extra_set := false ## Whether the desk explicitly sent `extra` for this theme.
 var _callouts := "auto"  ## What the desk wants. Auto leaves it to the theme.json.
 var _pointer := "auto"   ## The same for the hand.
 var governor: Governor
@@ -112,6 +114,14 @@ func _ready() -> void:
 	for key in ["callouts", "pointer"]:
 		if options.has(key):
 			set_meta(key, options[key])
+	if options.has("theme-fx"):
+		var pinned_fx: Array[String] = []
+		for item in str(options["theme-fx"]).split(",", false):
+			var clean := item.strip_edges()
+			if not clean.is_empty():
+				pinned_fx.append(clean)
+		set_meta("theme_fx", pinned_fx)
+		theme_fx = pinned_fx.duplicate()
 	if options.has("preview"):
 		preview = Preview.new()
 		preview.path = options.preview
@@ -163,6 +173,16 @@ func _take(message: Dictionary) -> void:
 			_callouts = get_meta("callouts") if has_meta("callouts") else message.get("callouts", "auto")
 			_pointer = get_meta("pointer") if has_meta("pointer") else message.get("pointer", "auto")
 			extra = message.get("extra", true)
+			_extra_set = message.has("extra")
+			if has_meta("theme_fx"):
+				theme_fx = (get_meta("theme_fx") as Array[String]).duplicate()
+			else:
+				theme_fx.clear()
+				var raw_fx = message.get("theme_fx", [])
+				if raw_fx is Array:
+					for item in raw_fx:
+						if item is String and not item.is_empty():
+							theme_fx.append(item)
 			_choose_words()
 		"lead":
 			pointer.ranks = message.ranks
@@ -291,6 +311,8 @@ func _choose_words() -> void:
 	var about = JSON.parse_string(FileAccess.get_file_as_string("res://themes/%s/theme.json" % theme_name)) if theme_name else null
 	callouts = _callouts == "on" or _callouts == "auto" and about is Dictionary and about.get("callouts", false)
 	pointer.on = _pointer == "on" or _pointer == "auto" and about is Dictionary and about.get("pointer", false)
+	if not _extra_set and about is Dictionary and about.get("switch") is Dictionary and bool(about.switch.get("opt_in", false)):
+		extra = false
 
 func _open(name_: String) -> void:
 	var script: Script = load("res://themes/%s/theme.gd" % name_)
@@ -319,6 +341,9 @@ func _open(name_: String) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.double_click:
 		say({stage = "fullscreen"})
+
+func has_theme_fx(key: String) -> bool:
+	return key in theme_fx
 
 ## Where each singer is now, for the desk's own pictures of them.
 func rects() -> Array[Rect2]:

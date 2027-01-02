@@ -8,6 +8,7 @@ const LONG := 1.75   ## A note this many beats long has a tail.
 var font: Font
 var gap := 0.0     ## Extra room between words, of the font size.
 var lead := LEAD
+var _own_lead := 0.0   ## What the theme set, while `lead` makes way for the hand.
 static var said = null   ## A test sets this to a Dictionary to hear every word that is not a lyric.
 var spots := {}      ## Lane -> line id -> [its layout, its top centre, the line], as last painted.
 var _cache := {}
@@ -332,12 +333,22 @@ func _guide(canvas: CanvasItem, set_: Dictionary, line: Dictionary, stage, top: 
 			canvas.draw_circle(head, 0.08 * px, fade(Color.WHITE, alpha))
 	canvas.draw_set_transform_matrix(Transform2D.IDENTITY)
 
+## In two columns most lines wrap, and the hand can only follow them if it fits between the rows.
+func _make_way(hand: bool) -> void:
+	if _own_lead == 0:
+		_own_lead = lead
+	var want := maxf(_own_lead, 1.85) if hand else _own_lead
+	if want != lead:
+		lead = want
+		_cache.clear()
+
 ## Every line this window has up, each in its own row of `box`. `look` is a Callable(line) that
 ## answers with a look for `paint`. A line appears, waits, is sung and leaves without moving.
 func read(canvas: CanvasItem, lane, stage, box: Rect2, most: int, look: Callable, alpha := 1.0, caps := false) -> void:
 	# A full-height column has room for bigger type and a second line. fit() still bounds both.
 	if stage.cast.size() == 2:
 		most = roundi(most * 1.25)
+	_make_way(stage.cast.size() == 2 and stage.pointer.on)
 	var seen := {}
 	for line in lane.shown:
 		var lay := lay_out(line, lane, box, most, caps)
@@ -346,9 +357,47 @@ func read(canvas: CanvasItem, lane, stage, box: Rect2, most: int, look: Callable
 		wear.comet = wear.get("comet", true) and not stage.pointer.follows(lane, line)   # One thing to follow is enough.
 		var top := top_of(line, lane, box, lay, most)
 		paint(canvas, lay, line, lane, stage, top, wear)
+		var shadow_text: String = line.get("shadow", "")
+		if shadow_text != "":
+			_paint_shadow(canvas, shadow_text, lay, line, stage, top, box, wear)
 		seen[line.id] = [lay, top, line]
 		tell(canvas, lane, stage, line, lay, top, wear.alpha)
 	spots[lane.index] = seen
+
+## Draw a grouped secondary-language shadow line directly below its primary line,
+## matching the theme's horizontal alignment, thick rim and horizontal wipe.
+func _paint_shadow(canvas: CanvasItem, text: String, set_: Dictionary, line: Dictionary, stage, top: Vector2, box: Rect2, look: Dictionary) -> void:
+	var px := clampi(int(set_.px * 0.62), 14, 38)
+	var w := width(text, px)
+	while px > 12 and w > box.size.x * 0.96:
+		px = maxi(12, int(px * 0.92))
+		w = width(text, px)
+	var alpha: float = look.get("alpha", 1.0) * 0.96
+	var world: Transform2D = look.get("world", Transform2D.IDENTITY)
+	var id := canvas.get_canvas_item()
+	var left_x: float = top.x - w / 2.0
+	if top.x < box.get_center().x - 1.0:
+		left_x = top.x - float(set_.width) / 2.0
+	elif top.x > box.get_center().x + 1.0:
+		left_x = top.x + float(set_.width) / 2.0 - w
+	left_x = clampf(left_x, box.position.x, maxf(box.position.x, box.end.x - w))
+	var pos := Vector2(left_x, top.y + float(set_.height) + font.get_ascent(px) + maxf(2.0, float(set_.px) * 0.06))
+	var frac := clampf((stage.bar - line.from) / maxf(0.001, line.to - line.from), 0.0, 1.0)
+	var rim := maxi(2, int(px * look.get("edge", 0.22)))
+	canvas.draw_set_transform_matrix(world)
+	font.draw_string_outline(id, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, px, rim, fade(look.rim, alpha))
+	if frac <= 0.0 or frac >= 1.0:
+		font.draw_string(id, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, px, fade(look.lit if frac >= 1.0 else look.base, alpha))
+	else:
+		var cut := pos.x + w * frac
+		for k in text.length():
+			var x := width(text.substr(0, k), px)
+			var nx := width(text.substr(0, k + 1), px)
+			if pos.x + x < cut and pos.x + nx > cut:
+				_split(id, pos + Vector2(x, 0), text.unicode_at(k), px, cut, fade(look.lit, alpha), fade(look.base, alpha))
+			else:
+				font.draw_string(id, pos + Vector2(x, 0), text[k], HORIZONTAL_ALIGNMENT_LEFT, -1, px, fade(look.lit if pos.x + x < cut else look.base, alpha))
+	canvas.draw_set_transform_matrix(Transform2D.IDENTITY)
 
 ## A line was just painted. The hand goes there, and a test writes it down.
 func tell(canvas: Node, lane, stage, line: Dictionary, lay: Dictionary, top: Vector2, alpha: float) -> void:
@@ -360,7 +409,8 @@ func tell(canvas: Node, lane, stage, line: Dictionary, lay: Dictionary, top: Vec
 		stage.witness.saw(canvas, lane, line, lay, top, alpha)
 
 func lay_out(line: Dictionary, lane, box: Rect2, most: int, caps := false) -> Dictionary:
-	return fit(line, Vector2(box.size.x, _slot(lane, box, most)), _even(lane, box, most, caps), caps)
+	var h := _slot(lane, box, most) * (0.62 if line.get("shadow", "") != "" else 1.0)
+	return fit(line, Vector2(box.size.x, h), _even(lane, box, most, caps), caps)
 
 ## One size for every line of a page, so that nothing grows or shrinks between lines. A few very
 ## long ones may still be smaller.
@@ -382,7 +432,8 @@ func _slot(lane, box: Rect2, most: int) -> float:
 
 func top_of(line: Dictionary, lane, box: Rect2, lay: Dictionary, most: int) -> Vector2:
 	var slot := _slot(lane, box, most)
-	return Vector2(box.get_center().x, box.get_center().y + (line.row - lane.rows / 2.0 + 0.5) * slot - lay.height / 2)
+	var lift: float = float(lay.px) * 0.30 if line.get("shadow", "") != "" else 0.0
+	return Vector2(box.get_center().x, box.get_center().y + (line.row - lane.rows / 2.0 + 0.5) * slot - float(lay.height) / 2.0 - lift)
 
 ## How much of a line to show.
 static func presence(line: Dictionary, lane, stage, steady := false) -> float:

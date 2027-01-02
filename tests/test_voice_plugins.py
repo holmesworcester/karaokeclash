@@ -210,6 +210,31 @@ class Scored(PluginDesk):
         self.assertGreater(amplitude(out, 67, 8.6, 9.4), .01)
         self.assertLess(level(out, 9.6, 10.0), .002)
 
+    def test_lead_guide_file_survives_version_store_archive_and_drives_lead_plugin(self):
+        # A .guide file beside the lead vocal guide must also archive through VersionStore
+        # and drive a scored voice plug-in on A leads (lane 3) when hold_notes = off.
+        parts_dir = self.recordings.with_name("parts") / fixture.KEY
+        t = np.arange(7.0, 10.5, 0.002, dtype=np.float32)
+        pitch = np.where(t < 8.25, 64.0, 67.0).astype(np.float32)
+        gate = np.where(((t >= 7.5) & (t <= 8.0)) | ((t >= 8.5) & (t <= 9.5)), 1.0, 0.0).astype(np.float32)
+        frames = np.ascontiguousarray(np.column_stack([t, pitch, gate, np.zeros_like(t)]), dtype=np.float32)
+        pink_guide = parts_dir / "pink.guide"
+        frames.tofile(pink_guide)
+        try:
+            lead = (LEAD + '  plugin.amount = 100%\n  plugin.mode = "keys"\n  hold_notes = off\n')
+            self.open(SOUND + lead)
+            song = next(s for s in self.desk.builder_songs.values() if s.get("builderLead"))
+            self.assertTrue(song.get("scoreGuide") and Path(song["scoreGuide"]).is_file())
+            singer = fixture.tone(60, 7, 11).astype("f4")
+            out = np.concatenate((np.zeros(7 * RATE, "f4"), self.play(singer, 7, 3.5, lane=3)[0]))
+            self.assertLess(level(out, 7.1, 7.4), .002)
+            self.assertGreater(amplitude(out, 64, 7.6, 7.9), .01)
+            self.assertLess(level(out, 8.1, 8.4), .002)
+            self.assertGreater(amplitude(out, 67, 8.6, 9.4), .01)
+            self.assertLess(level(out, 9.6, 10.0), .002)
+        finally:
+            pink_guide.unlink(missing_ok=True)
+
     def test_a_mistake_names_what_the_plugin_has(self):
         self.room()
         for lines, message in (

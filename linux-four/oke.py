@@ -62,6 +62,7 @@ class Loop:
     match: int = 1
     joined: list = field(default_factory=list)  # More quotes to sing in the same pass, as (phrase, match).
     place: str | None = None
+    place_beats: tuple[float, ...] = ()
     each_attack: bool = False
     fade_bars: int = 0
     strike: tuple = ()
@@ -165,6 +166,85 @@ def chant_list(lines, directory=None):
 
 STAR_STATUSES = frozenset({"star", "approved"})
 _CHART_DECL = re.compile(r'(\w+) = chart "([a-z0-9-]+)"')
+
+
+_CUE_LINE_RE = re.compile(
+    r'^cue\s+(in|out)\s+'
+    r'(?:(auto)\s+)?'
+    r'(?:'
+    r'bar\s+([1-9]\d*)'
+    r'|(?:([1-9]\d*)\s+bars?\s+before\s+)?(?:(after|before)\s+)?"([^"]+)"(?:\s+#([1-9]\d*))?'
+    r')'
+    r'(?:\s+"([^"]+)")?$'
+)
+
+
+def parse_cue_directive(raw):
+    """Parse a single `cue in ...` / `cue out ...` line (with optional `auto` and `// description`).
+    Returns a dict or None if `raw` is not a cue directive.
+    Supported forms:
+      cue in bar 2 "Intro"                         // Synth riff opens
+      cue in auto 4 bars before "How does it feel" "Intro" // Auto-assigned runway
+      cue in "How does it feel" "V1"               // Lead vocal drop
+      cue out before "Man, I been" "C1"            // Barline right before Verse 1 resumes
+      cue out auto before "Man, I been" "C1"       // Auto-assigned cue out
+      cue out after "to the wall" "Early"          // End of bar after closing lyric
+      cue out after "been on ya'" #2 "Chorus 2"    // Crisp break after Chorus 2
+      cue out bar 153 "Max"                        // Tight full-song end
+    """
+    code, _, comment = raw.partition("//")
+    line = code.strip()
+    if not line.startswith("cue "):
+        return None
+    m = _CUE_LINE_RE.fullmatch(line)
+    if not m:
+        raise ValueError(
+            'Expected cue in/out [auto] bar N ["label"] or cue in/out [auto] [N bars before | before | after] "lyrics" [#N] ["label"]'
+        )
+    kind, auto_s, bar_s, before_s, rel_pos, phrase, occ_s, label = m.groups()
+    entry = {"kind": kind}
+    if auto_s is not None:
+        entry["auto"] = True
+    if bar_s is not None:
+        entry["bar"] = int(bar_s)
+    else:
+        entry["phrase"] = phrase.strip()
+        entry["match"] = int(occ_s or 1)
+        if before_s is not None:
+            if kind != "in":
+                raise ValueError('"N bars before" is only valid on cue in')
+            if rel_pos is not None:
+                raise ValueError('Cannot combine "N bars before" with before/after')
+            entry["beforeBars"] = int(before_s)
+        elif rel_pos is not None:
+            entry["anchor"] = rel_pos
+    if label is not None and label.strip():
+        entry["label"] = label.strip()
+    if comment.strip():
+        entry["description"] = comment.strip()
+    return entry
+
+
+def parse_cues(text):
+    """Extract `(cue_ins, cue_outs)` directly from `.oke` text without compiling audio."""
+    cue_ins, cue_outs = [], []
+    if not text:
+        return cue_ins, cue_outs
+    for raw in str(text).splitlines():
+        code = raw.partition("//")[0].strip()
+        if not code.startswith("cue "):
+            continue
+        try:
+            entry = parse_cue_directive(raw)
+        except ValueError:
+            continue
+        if entry is None:
+            continue
+        if entry["kind"] == "in":
+            cue_ins.append(entry)
+        else:
+            cue_outs.append(entry)
+    return cue_ins, cue_outs
 
 
 def is_metadata_line(raw):
@@ -322,7 +402,7 @@ def parse(text, *, directory=None):
                 if names != ["full"]:
                     levels["leadParts"] = names
                 current = levels
-            elif m := re.fullmatch(r"(theme|theme_extra|panes|callouts|pointer|fx|hits) = (.+)", line):
+            elif m := re.fullmatch(r"(theme|theme_extra|theme_fx|panes|callouts|pointer|fx|hits) = (.+)", line):
                 if m[1] in screen:
                     raise ValueError(error + f"Choose one {m[1]} for the song")
                 screen[m[1]] = oke_sounds.read_value(m[1], m[2], number)
@@ -380,6 +460,15 @@ def parse(text, *, directory=None):
                     entry["label"] = m[4].strip()
                 levels.setdefault("holds", []).append(entry)
                 continue
+            if line == "cue" or line.startswith("cue "):
+                try:
+                    entry = parse_cue_directive(raw)
+                except ValueError as exc:
+                    raise ValueError(error + str(exc)) from exc
+                if entry is None:
+                    raise ValueError(error + 'Expected cue in/out bar N or cue in/out "lyrics"')
+                levels.setdefault("cueIns" if entry["kind"] == "in" else "cueOuts", []).append(entry)
+                continue
             if line == "section" or line.startswith("section "):
                 m = re.fullmatch(r'section (?:bars ([1-9]\d*)\.\.([1-9]\d*)|bar ([1-9]\d*))(?: "([^"]+)")?', line)
                 if not m or (m[4] is not None and not m[4].strip()):
@@ -414,6 +503,12 @@ def parse(text, *, directory=None):
                 continue
             if m := re.fullmatch(r'backing bars (\d+)\.\.(\d+)', line):
                 levels["backing"] = [int(m[1]), int(m[2]) + 1]
+                continue
+            if m := re.fullmatch(r'start at bar ([1-9]\d*)', line):
+                levels["startBar"] = int(m[1])
+                continue
+            if m := re.fullmatch(r'end at bar ([1-9]\d*)', line):
+                levels["endBar"] = int(m[1])
                 continue
             if m := re.fullmatch(r'continuous guide ((?:\d+(?:\.\d+)?|\.\d+))s at bar (\d+) to ((?:\d+(?:\.\d+)?|\.\d+))s at bar (\d+)', line):
                 levels.setdefault("continuous", []).append([float(m[1]), int(m[2]), float(m[3]), int(m[4])])
@@ -510,6 +605,11 @@ def parse(text, *, directory=None):
                 current.shift = oke_fit.parse_shift(m[1])
             elif line == "place = each attack":
                 current.each_attack = True
+            elif m := re.fullmatch(r'place = beats (\d+(?:\.\d+)?(?:, *\d+(?:\.\d+)?)*)', line):
+                beats = tuple(float(b) - 1.0 for b in m[1].split(","))
+                if any(b < 0 for b in beats) or any(a >= b for a, b in pairwise(beats)):
+                    raise ValueError(error + "place = beats expects increasing 1-based beat numbers")
+                current.place_beats = beats
             elif m := re.fullmatch(r'place = "([^"]+)"', line):
                 current.place = m[1]
             elif m := re.fullmatch(r'max_stretch = (\d+(?:\.\d+)?)', line):
@@ -554,12 +654,18 @@ def parse(text, *, directory=None):
         ms[0]["targets"]["0"] = {"backing.instrument_groups": levels["instrumentGroups"], **ms[0]["targets"].get("0", {})}
     everyone(screen, loops, levels)
     for p in loops:
-        if p.each_attack and (p.partner or p.choices or p.joined or p.period != 0 or p.place or p.chant):
+        if p.each_attack and (p.partner or p.choices or p.joined or p.period != 0 or p.place or p.place_beats or p.chant):
             raise ValueError("place = each attack needs one word on one singer without a loop period")
-        if p.joined and not p.place:
+        if p.joined and not (p.place or p.place_beats):
             raise ValueError("Say where joined quotes go, such as place = \"yuuu crank dat soul-ja boy\"")
-        if p.place and (p.partner or p.choices or not p.period_beats):
+        if p.place and (p.partner or p.choices or not p.period_beats or p.place_beats):
             raise ValueError("place needs one singer and a loop with every, such as every 2 beats")
+        if p.place_beats and (p.partner or p.choices or not p.period_beats):
+            raise ValueError("place = beats needs one singer and a loop with every, such as every 2 bars")
+        if p.place_beats and len(p.place_beats) != 1 + len(p.joined):
+            raise ValueError(f"place = beats lists {len(p.place_beats)} beats for {1 + len(p.joined)} quotes")
+        if p.place_beats and any(b >= p.period_beats for b in p.place_beats):
+            raise ValueError("place = beats numbers must fall within the loop period")
         if (p.place or p.each_attack) and (p.fit_off or p.align != "downbeat" or p.fit_period
                         or any(v is not None for v in (p.fit, p.shift, p.warp, p.articulation, p.max_stretch))):
             raise ValueError("place puts each word on an attack. Leave out fit, shift, warp, articulation and align")
@@ -1096,6 +1202,9 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
         elif loop.place:
             quoted = [section, *(phrase(source, replace(loop, phrase=words), match) for words, match in loop.joined)]
             lanes = [(loop.mic, oke_fit.place_on_attacks(source, quoted, loop, lead, tracks, spans))]
+        elif loop.place_beats:
+            quoted = [section, *(phrase(source, replace(loop, phrase=words), match) for words, match in loop.joined)]
+            lanes = [(loop.mic, oke_fit.place_on_beats(source, quoted, loop, lead, spans))]
         elif loop.period is not None:
             if not loop.partner and (loop.fit is not None or loop.warp == "tempo" or loop.shift is not None
                                      or (loop.period_beats is not None and loop.period_beats % 4 != 0)):
@@ -1196,6 +1305,11 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
                  # Singers on named parts use the harmony targets recorded with those parts.
                  vocalMode="autoharmony" if roles and lead.get("autoharmony", True) else "off",
                  sourceRevisions={k: s["revision"] for k, s in sources.items()}, **roles)
+    if "0" not in draft.get("partScoreGuides", {}) and lead["_stems"].get("guide"):
+        lead_guide = Path(lead["_stems"]["guide"]).with_suffix(".guide")
+        if lead_guide.is_file():
+            lead["_stems"]["lead-guide"] = str(lead_guide)
+            draft.setdefault("partScoreGuides", {})["0"] = "lead-guide"
     if warnings:
         draft["timingWarnings"] = {key: sorted(bars) for key,bars in warnings.items()}
     if chants:
@@ -1214,11 +1328,16 @@ def arrange(text, name, zone, chart_dir=Path(__file__).parent, *, editions=None,
         if not any(e["mic"] == part["mic"] and lead["bars"][part["startBar"]] <= e["start"]
                    < lead["bars"][part["endBar"]] for e in score["events"]):
             raise ValueError(f"No playable notes for mic {part['mic']} at bar {part['startBar']}")
-    if finished.disk and lead.get("playlist"):
-        folder, item = finished.disk.get(lead["id"])
-        lead["_stems"].setdefault("backing", str(folder / item["backing"]))
+    if finished.disk:
+        # A part can bring its own backing with that voice taken out. The song's separate instruments still hold the
+        # voice, so they can't stand in for it.
+        prepared = bool(lead.get("playlist")) and "backing" in lead["_stems"]
+        folder, item = finished.folder(lead["id"]), None
+        if lead.get("playlist"):
+            folder, item = finished.disk.get(lead["id"])
+            lead["_stems"].setdefault("backing", str(folder / item["backing"]))
         from backing_instruments import discover_folder_stems
-        inst_specs = discover_folder_stems(folder, item)
+        inst_specs = [] if prepared else discover_folder_stems(folder, item)
         if inst_specs:
             lead["instrumentMeta"] = [
                 dict(id=st["id"], label=st["label"], isDrums=st["isDrums"], role="inst:" + st["id"])

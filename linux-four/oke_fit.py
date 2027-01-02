@@ -1081,6 +1081,85 @@ def place_on_attacks(source, quoted, loop, lead, tracks, spans):
                 text=" ".join(text for text, _, _ in sheet[:len(sheet) // repeats]))
 
 
+def place_on_beats(source, quoted, loop, lead, spans):
+    """Place each joined quote at its listed beat with zero internal rhythm warping.
+
+    Each quote plays at pure uniform speed (`warp = natural` keeps 1.0x source speed;
+    `warp = tempo` or default scales uniformly by source_bpm / target_bpm). Each quote's
+    strong beat (nearest half-bar in the source) lands on the specified beat, preserving
+    its natural pickup and internal swing untouched.
+    """
+    period_bars = loop.period_beats / 4.0
+    bar = float(median(lead["bars"][i + 1] - lead["bars"][i] for a, b in spans for i in range(a, b)))
+    src_diffs = np.diff(source["bars"]) if len(source.get("bars", ())) >= 2 else np.array([])
+    src_bar = float(median(src_diffs)) if len(src_diffs) else bar
+    scale = 1.0 if loop.warp == "natural" else (bar / src_bar)
+    shift_beats = (loop.shift * 4.0) if isinstance(loop.shift, (int, float)) else 0.0
+
+    prepared = []
+    for section, beat in zip(quoted, loop.place_beats):
+        words = section["words"]
+        src_lo = words[0][1]
+        src_hi = max(w[2] for w in words)
+        anchor_phase = round(audio.song_phase(source, src_lo + 0.20) * 2.0) / 2.0
+        anchor_t = audio.song_time(source, anchor_phase)
+        # Keep the natural pickup if the quote opens just before a strong beat; otherwise anchor at src_lo.
+        pickup_src = max(0.0, anchor_t - src_lo)
+        if pickup_src > 0.65 * (src_bar / 2.0):
+            pickup_src = 0.0
+        target_beat = beat + shift_beats
+        prepared.append((section, src_lo, src_hi, pickup_src, target_beat))
+
+    clips, sheet, lines = [], [], []
+    repeats = max(1, round(loop.period / period_bars))
+    period_sec = period_bars * bar
+    for repeat in range(repeats):
+        for i, (section, src_lo, src_hi, pickup_src, target_beat) in enumerate(prepared):
+            start_sec = (repeat * period_bars + target_beat / 4.0) * bar - pickup_src * scale
+            nxt = (i + 1) % len(prepared)
+            nxt_repeat = repeat + (1 if nxt == 0 else 0)
+            _, _, _, nxt_pickup, nxt_beat = prepared[nxt]
+            nxt_start_sec = (nxt_repeat * period_bars + nxt_beat / 4.0) * bar - nxt_pickup * scale
+            raw_src_dur = max(0.05, src_hi - src_lo)
+            max_dur = max(0.05, (nxt_start_sec - start_sec) - 0.015)
+            dur = min(raw_src_dur * scale, max_dur)
+            used_src_dur = dur / scale
+            src_end = src_lo + used_src_dur
+            offsets = []
+            lines += [len(sheet) + first_word for first_word in section["lineStarts"] if first_word or not i]
+            for text, a, b in section["words"]:
+                wa = max(0.0, min(dur - 0.01, (a - src_lo) * scale))
+                wb = max(wa + 0.01, min(dur, (b - src_lo) * scale))
+                offsets.append([wa, wb])
+                sheet.append([text, a, min(b, src_end)])
+            abs_beat = repeat * loop.period_beats + target_beat
+            whole = math.floor(abs_beat + 1e-6)
+            pickup = (abs_beat - whole) / 4.0 * bar - pickup_src * scale
+            clips.append(dict(
+                start=0.0,
+                end=dur,
+                accentBeats=whole,
+                pickup=pickup,
+                offset=whole / 4.0 * bar + pickup,
+                sourceStart=src_lo,
+                sourceEnd=src_end,
+                warpMap=[[0.0, used_src_dur], [0.0, dur]],
+                wordOffsets=offsets,
+            ))
+    return dict(
+        quoted[0],
+        id=f"{quoted[0]['id']}-beats-{loop.mic}",
+        cycleBars=loop.period,
+        fitRate=1.0,
+        start=min(c["sourceStart"] for c in clips),
+        end=max(c["sourceEnd"] for c in clips),
+        words=sheet,
+        lineStarts=lines,
+        clips=clips,
+        text=" ".join(text for text, _, _ in sheet[: len(sheet) // repeats]),
+    )
+
+
 def fit_duet_warpmap(source, turns, lo, hi, downbeat, stop, lead, tracks, first, end, loop):
     """Compute a piecewise-linear warpmap bending continuous-duet entrances to the song's chords."""
     count = end - first

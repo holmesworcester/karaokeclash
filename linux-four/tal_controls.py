@@ -143,6 +143,8 @@ class TalControls:
     def apply_parameter(self, index, value):
         if index in self.fixed:
             return
+        if abs(self.value(index) - value) <= 1e-6:
+            return
         widget = self.sliders.get(index)
         if widget:
             widget.set_value(value)

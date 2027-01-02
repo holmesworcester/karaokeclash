@@ -24,7 +24,7 @@ class InstalledDesk(unittest.TestCase):
             probe.mkdir()
             capture = tmp / "arguments"
             jack = probe / "pw-jack"
-            jack.write_text('#!/bin/sh\nprintf "%s\\n" "$PIPEWIRE_LATENCY" "$@" > "$LAUNCH_CAPTURE"\n')
+            jack.write_text('#!/bin/sh\nprintf "%s\\n" "$PIPEWIRE_LATENCY" "$@" > "$LAUNCH_CAPTURE"\nprintf "%s" "${PIPEWIRE_REMOTE-computer}" > "$LAUNCH_CAPTURE.sound"\n')
             jack.chmod(0o755)
             env = {
                 **os.environ,
@@ -36,6 +36,7 @@ class InstalledDesk(unittest.TestCase):
             }
             env.pop("KARAOKE_RUNTIME", None)
             env.pop("KARAOKE_PERIOD", None)
+            env.pop("PIPEWIRE_REMOTE", None)
             cli = Path(env["XDG_BIN_HOME"]) / "karaoke-playground-4"
             cli.parent.mkdir()
             # Reinstall over an earlier menu command and a broken legacy symlink.
@@ -64,3 +65,19 @@ class InstalledDesk(unittest.TestCase):
                     break
                 time.sleep(0.01)
             self.assertEqual(capture.read_text().splitlines(), ["256/48000", *expected])
+
+            # Chrome Remote Desktop points its apps at a sound server of its own, which has no mics.
+            sound = capture.with_name(capture.name + ".sound")
+            for given, used in ((None, "computer"), ("crd_audio#jwjHMdMlDA/pipewire", "computer"), ("studio-pipewire", "studio-pipewire")):
+                for starting in ("shell", "menu"):
+                    with self.subTest(sound=given, starting=starting):
+                        sound.unlink(missing_ok=True)
+                        if starting == "shell":
+                            subprocess.run([cli], env=env if given is None else {**env, "PIPEWIRE_REMOTE": given}, check=True)
+                        else:
+                            context.unsetenv("PIPEWIRE_REMOTE") if given is None else context.setenv("PIPEWIRE_REMOTE", given)
+                            self.assertTrue(info.launch([], context))
+                            deadline = time.monotonic() + 5
+                            while time.monotonic() < deadline and not (sound.exists() and sound.read_text()):
+                                time.sleep(0.01)
+                        self.assertEqual(sound.read_text(), used)

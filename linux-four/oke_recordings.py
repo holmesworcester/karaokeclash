@@ -1,5 +1,6 @@
 """Continuous local recordings for a performance, independent of karaoke line breaks."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
 import json
 from statistics import median
@@ -69,7 +70,7 @@ def playlist_edition(song, folder, settings, editions):
     """Apply reviewed, recording-specific timing only to this version's snapshot."""
     if "bass" in settings:
         from karaoke_files import local
-        for filename in ("bass.wv", "bass.flac", "bass.wav"):
+        for filename in ("bass.wv", "bass.flac", "bass.wav", "bass.opus"):
             path = local(folder, filename)
             if path.is_file():
                 song["_stems"]["bass"] = str(path)
@@ -112,7 +113,8 @@ def read(path, channels, *filters):
 def write(path, samples):
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "f32le",
                     "-ar", str(RATE), "-ac", str(samples.shape[1]), "-i", "-",
-                    "-c:a", "flac", str(path)], input=samples.astype("<f4", copy=False).tobytes(), check=True)
+                    "-c:a", "flac", "-compression_level", "1", str(path)],
+                   input=samples.astype("<f4", copy=False).tobytes(), check=True)
     return str(path)
 
 
@@ -201,6 +203,8 @@ def continuous(song, folder, spans, gain, output, correction=None):
 def prepare(song, settings, data, output):
     stems = song["_stems"]
     original = Path(stems.pop("backing", Path(stems["drums"]).with_name("backing.wav")))
+    # Run independent full / drums / guide level renders concurrently.
+    jobs = []
     if "full" in settings:
         if "backing" in settings:
             raise ValueError("Choose full backing or selected bars")
@@ -208,26 +212,39 @@ def prepare(song, settings, data, output):
             original = original.with_suffix(".wv")
         if not original.is_file():
             raise ValueError("Missing synchronized instrumental")
-        # Drums plus a quieter copy of the rest of the accompaniment. Subtract
-        # the drum contribution already present in the instrumental.
+        # The accompaniment at one level and its drums at another. The instrumental already has
+        # the drums in it, so add what they lack, or take away what they have too much.
         full_db = max(-120., min(24., float(settings["full"])))
         drum_db = max(-120., min(24., float(settings.get("drums", 0))))
         gain = 10 ** (full_db / 20)
         drum = 10 ** (drum_db / 20)
-        if gain > drum:
-            raise ValueError("Full accompaniment cannot exceed the percussion level")
         target = output / "full.flac"
-        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(original),
-                        "-i", stems["drums"], "-filter_complex",
-                        f"amix=inputs=2:weights='{gain} {drum-gain}':normalize=0:duration=first",
-                        "-c:a", "flac", str(target)], check=True)
-        stems["performance"] = str(target)
+        jobs.append(("performance", str(target), [
+            "ffmpeg", "-nostdin", "-v", "error", "-i", str(original),
+            "-i", stems["drums"], "-filter_complex",
+            # amix drops the sign of a weight, so the drums are turned over before it.
+            f"[1:a]volume={drum-gain}:precision=float[drums];"
+            f"[0:a][drums]amix=inputs=2:weights='{gain} 1':normalize=0:duration=first",
+            "-c:a", "flac", "-compression_level", "1", str(target),
+        ]))
     for role in ("drums", "guide"):
         if role in settings:
             target = output / (role + ".flac")
-            subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", stems[role],
-                            "-af", f"volume={settings[role]}dB", "-c:a", "flac", str(target)], check=True)
-            stems[role] = str(target)
+            jobs.append((role, str(target), [
+                "ffmpeg", "-v", "error", "-nostdin", "-i", stems[role],
+                "-af", f"volume={settings[role]}dB", "-c:a", "flac", "-compression_level", "1", str(target),
+            ]))
+    if len(jobs) == 1:
+        role, target_path, cmd = jobs[0]
+        subprocess.run(cmd, check=True)
+        stems[role] = target_path
+    elif len(jobs) > 1:
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futs = [(role, target_path, pool.submit(subprocess.run, cmd, check=True))
+                    for role, target_path, cmd in jobs]
+            for role, target_path, fut in futs:
+                fut.result()
+                stems[role] = target_path
     if "bass" in settings:
         bass = stems.pop("bass", None)
         if not bass:
@@ -237,7 +254,7 @@ def prepare(song, settings, data, output):
         gain = 10 ** (max(-120., min(24., settings["bass"])) / 20)
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", stems["drums"], "-i", bass,
                         "-filter_complex", f"amix=inputs=2:weights='1 {gain}':normalize=0:duration=first",
-                        "-c:a", "flac", str(target)], check=True)
+                        "-c:a", "flac", "-compression_level", "1", str(target)], check=True)
         stems["performance"] = str(target)
     if "continuous" in settings:
         folder = data / "chants-lbd/sources" / song["title"].replace(" ", "_")

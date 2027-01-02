@@ -1,0 +1,79 @@
+status = star
+tags = continuous-mix, act-2, party, medley, tamborzao
+
+// Act II · Track 4: Run the World (Girls) into Be a Man — Locked 126.3 BPM Pon de Floor Tamborzão Medley!
+// Continues the Pon de Floor tamborzão beat straight out of Around the World (La La La), fully decomposed
+// across all four singers (each mic beyond Blue is optional):
+//   - Blue (A): Beyoncé -> Donny Osmond lead (auto-harmony on answers, -3st throat on "girls").
+//   - Red (B): Harmonized answers ("Girls!", "(Yeah!)", "(Touch this)", "(Crazy)", "(Made me)",
+//     "(Who run this motha? Yeah!)", "(Be a man)") through Auto-Tune Force MIDI × 3 (-3st throat).
+//   - Gold (C): Pon de Floor "oh" scoop (high 4 bars -> low 4 bars) across all Girls drops (C minor)
+//     and Be a Man choruses (G major -> Ab major), driven by oh.guide (AutoTune Classic + Alto/Tenor).
+//   - Green (D): Deep "Pon de floor! Anywhere!" drop shouts + 4-bar marching snare transition break
+//     (Ab2 -> G2 pivot into Mulan), driven by deep.guide (AutoTune Modern + Baritone/Bass, -6 ST formant).
+// Red, Gold, and Green need AutoTune Advanced.
+
+sound Tuned
+  voice = autoharmony
+  retune = 35ms
+  tune.follow = off
+  harmony_level = -5dB
+  harmony_width = 65%
+  volume = -5dB
+  limiter = -3dB
+  compressor.ratio = 3:1
+
+sound Choir
+  voice = plugin
+  plugin = "Auto-Tune · Force MIDI × 3"
+  throat = -3st
+  compressor.ratio = 3:1
+
+sound ohScoop
+  voice = plugin
+  plugin = "AutoTune Advanced"
+  hold_notes = off
+  plugin.midi_perform = on
+  plugin.octave_sync = off
+  plugin.algorithm = "Classic"
+  plugin.vocal_range = "Alto/Tenor"
+  plugin.retune_speed = 100%
+  filter.low = 120Hz
+  filter.high = 4.5kHz
+  filter.presence = 5dB
+  drive = 5dB
+  volume = -5dB
+  compressor.ratio = 3:1
+
+sound deepShout
+  voice = plugin
+  plugin = "AutoTune Advanced"
+  hold_notes = off
+  plugin.midi_perform = on
+  plugin.octave_sync = off
+  plugin.algorithm = "Modern"
+  plugin.vocal_range = "Baritone/Bass"
+  plugin.retune_speed = 100%
+  plugin.formant = 25%
+  filter.low = 60Hz
+  volume = -2dB
+  compressor.ratio = 3:1
+
+A leads playlist-girls-into-be-a-man.full
+  tempo = original
+  drums = 0 dB
+  // The medley's finished mix plays from start to end. From Be a Man on, the folder's separate instrument files
+  // don't add up to it, so they can't stand in for it.
+  backing bars 1..200
+  sound = Tuned
+  on every "girls"
+    throat = -3st
+
+B sings playlist-girls-into-be-a-man.backup
+  sound = Choir
+
+C sings playlist-girls-into-be-a-man.oh
+  sound = ohScoop
+
+D sings playlist-girls-into-be-a-man.deep
+  sound = deepShout

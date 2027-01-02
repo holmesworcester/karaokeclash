@@ -12,7 +12,7 @@ const SIZE := Vector2(17, 22)
 const FINGER := Rect2(4, 0, 5, 5)   ## Nothing else of it is so high.
 const TIP := Vector2(6, 0)   ## Its fingertip, in that picture.
 const SHADE := Vector2(1.5, 2)
-const LEAST := 14.0          ## Finger and knuckles: at least so much of it shows where the next row is close.
+const LEAST := 13.5          ## Finger and knuckles: at least so much of it shows where the next row is close.
 const DOT := 0.185           ## How large a dot of the count is, of the font size.
 const EARLY := 0.25          ## Seconds: it leaves for the next row this long before anything happens there.
 const MICS := [3, 0, 1, 2]   ## A, B, C and D. In an .oke, A leads.
@@ -225,7 +225,9 @@ func _around() -> Array:
 ## What it is after, where that is, and how large the hand is there.
 func _wish(i: int) -> Array:
 	var page := pages[i]
-	var full: float = clampf(stage.theme.rects[i].size.y * 0.0037, stage.size.y * 0.0024, stage.size.y * 0.0037)
+	# A narrow column has small words, however tall it is.
+	var pane: Vector2 = stage.theme.rects[i].size
+	var full: float = clampf(minf(pane.y, pane.x * stage.size.y / stage.size.x) * 0.0037, stage.size.y * 0.0024, stage.size.y * 0.0037)
 	var spot = null if stage.takeover.covers(i) else stage.theme.pointer_spot(i)
 	if spot != null:
 		return ["spot", spot, full]
@@ -303,7 +305,8 @@ func _room(i: int, it: Dictionary, r: int) -> float:
 	for other in _rows([i]):
 		if other.get_center().y > row.box.end.y:
 			next = minf(next, other.position.y)
-	return (next - row.middle - 0.42 * it.px) / LEAST
+	var low: float = row.words.reduce(func(most, word): return maxf(most, word.box.end.y), row.middle + 0.3 * it.px)   # Under the lowest "g".
+	return (next - low - 0.07 * it.px) / LEAST
 
 ## Where there is no room between the rows, it clicks at the end of the one that is sung.
 func _beside(i: int, row: Dictionary, size: float) -> Vector2:

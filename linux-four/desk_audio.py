@@ -16,10 +16,9 @@ from backing_midi import SCORE as BACKING_MIDI
 from backing_loops import PRESETS, family_key
 from song_voice_presets import LIVE_VOICES, SOUNDS
 from desk_catalog import DeskCatalog, model_part, track_part
-from repeat_fill import fill_repeats
 from midi_catalog import current_song, exempt
 from carrier import prepare_score
-from midi_versions import REPEAT_SLOT, VERSIONS, arrangements
+from midi_versions import VERSIONS, arrangements
 from vocoder_bass import PARTS
 import lead_pitch
 from song_key import key_timeline, vocal_key_source, vocal_scale_mask
@@ -42,6 +41,26 @@ def harmony_chart(song):
     return song.get("backingHarmonyMs", ())
 
 
+class PrebuiltRecording:
+    """Thread-safe native Recording handle built off the GTK thread for zero-copy instant staging."""
+
+    def __init__(self, handle, frames: int, stem_metas: list[dict], free_fn):
+        self.handle = handle
+        self.frames = int(frames)
+        self.stem_metas = list(stem_metas)
+        self._free_fn = free_fn
+        self._finalizer = weakref.finalize(self, free_fn, handle) if handle else None
+
+    @property
+    def seconds(self) -> float:
+        return self.frames / 48000.0
+
+    def release(self):
+        if self._finalizer is not None and self._finalizer.alive:
+            self._finalizer()
+        self.handle = None
+
+
 class DeskAudio(Audio):
     def tal_parameters(self, lane):
         count = self.call("tal_count", lane)
@@ -56,8 +75,6 @@ class DeskAudio(Audio):
         self.archive_export = archive_export
         self.zone = DeskCatalog(os.environ.get("KARAOKE_MIDI_ZONE", DATA / "tracks/midi-zone"))
         self.model_scores = {}
-        self.repeat_sources = {}
-        self.repeat_counts = {}
         engine = os.environ.get("KARAOKE_DESK_ENGINE")
         if not engine:
             build = Path(__file__).resolve().parents[1] / "scripts/build-engine.sh"
@@ -93,6 +110,7 @@ class DeskAudio(Audio):
             "stereo_width": (None, (P, I, F)),
             "rubber_chord": (None, (P, I, I, I, I, I, I, I)),
             "tal_source_level": (None, (P, I, F)),
+            "voice_meter": (None, (P, I, FP, FP)),
             "glide": (None, (P, I, F)),
             "lead_level": (None, (P, I, F)),
             "score_gains": (None, (P, S, FP)),
@@ -124,6 +142,7 @@ class DeskAudio(Audio):
             "tal_ready": (I, (P, I)),
             "has_carrier": (I, (P, S)),
             "mic_dynamics": (None, (P, I, F, F)),
+            "song_gate": (None, (P, I, F)),
             "pitch_shift": (None, (P, I, I, I, I)),
             "harmony_mix": (None, (P, I, F, F, F)),
             "mic_setting": (I, (P, I, S, F)),
@@ -140,6 +159,8 @@ class DeskAudio(Audio):
             "hearing": (I, (P, I)),
             "peak": (F, (P, I)),
             "backing_volume": (None, (P, F)),
+            "master_volume": (None, (P, F)),
+            "output_peak": (F, (P,)),
             "backing_stem_mutes": (None, (P, U)),
             "stage_backing_stem": (I, (P, SP, I, I)),
             "stage_stem_partials": (I, (P, I, S)),
@@ -154,6 +175,8 @@ class DeskAudio(Audio):
             "mic_volume": (None, (P, I, F)),
             "mic_mute": (None, (P, I, I)),
             "mic_gain": (None, (P, I, F)),
+            "mic_base_gain": (None, (P, I, F)),
+            "mic_auto_level": (None, (P, I, I)),
             "mic_gain_now": (F, (P, I)),
             "mic_follow": (None, (P, I, I)),
             "words": (I, (P, I, C.POINTER(D), C.POINTER(I), I, C.POINTER(S), FP, FP)),
@@ -197,6 +220,7 @@ class DeskAudio(Audio):
             "record_read": (U, (P, FP, U, C.POINTER(U), C.POINTER(D))),
             "playing": (I, (P,)),
             "prepare": (L, (P, SP, I, SP, I, I, I, I, D, I, I)),
+            "prepare_recording": (L, (P, P, I, I, I, D, I, I)),
             "stage_clock": (None, (P, C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I, FP, I)),
             "pane_clock": (None, (P, I, D, *2 * (C.POINTER(D), C.POINTER(D), I, S, C.POINTER(I), I, C.POINTER(I), I, FP, I))),
             "launch_at": (I, (P, L, L)),
@@ -222,6 +246,15 @@ class DeskAudio(Audio):
                 continue
             f = getattr(self.lib, "desk_" + name)
             f.restype, f.argtypes = result, args
+        self._build_recording_fn = self.lib.desk_build_recording
+        self._build_recording_fn.restype = P
+        self._build_recording_fn.argtypes = (SP, I, SP, I)
+        self._recording_add_stem_fn = self.lib.desk_recording_add_stem
+        self._recording_add_stem_fn.restype = I
+        self._recording_add_stem_fn.argtypes = (P, SP, I, I, S)
+        self._free_recording_fn = self.lib.desk_free_recording
+        self._free_recording_fn.restype = None
+        self._free_recording_fn.argtypes = (P,)
         self.ptr = self.lib.desk_new()
         self._free_engine = weakref.finalize(self, self.lib.desk_free, self.ptr)
         for voice, key in LIVE_VOICES.items():
@@ -504,34 +537,11 @@ class DeskAudio(Audio):
                 self.call("score_variant", main.encode(), list(VERSIONS).index(mode), ident.encode())
             else:
                 main = ident
-                # Keep the unflattened lanes until the first request for this
-                # variant. A cut's MIDI starts at zero on its own clock.
-                start = 0 if version["id"] in local else offset
-                self.repeat_sources[main] = (key, song, part["tracks"], asset, start, duration)
             labels[mode] = version["label"]
         main = self.bind_vocal_leads(song, main)
         self.version_labels[key] = labels
         self.model_scores[signature] = (main, key)
         return main, key
-
-    def prepare_repeats(self, main):
-        """Bind an alternate score once. Existing clocks keep pointing at the original."""
-        if main not in self.repeat_sources:
-            return
-        key, song, tracks, asset, start, duration = self.repeat_sources[main]
-        bars = [t-start for t in song.get("downbeats", ())]
-        if len(bars) < 2 and song.get("bpm", 0) > 0:
-            step = 240 / song["bpm"]
-            first = (song.get("beat_zero", 0)-start) % step - step
-            bars = np.arange(first, duration-start+step, step).tolist()
-        filled, count = fill_repeats(tracks, bars, duration-start)
-        if count:
-            part = track_part(filled, asset, start, duration)
-            ident = self.load_backing_score(key, song, "", part, False, family_key(song),
-                                            version="repeat-fill", corrections=False)
-            self.call("score_variant", main.encode(), REPEAT_SLOT, ident.encode())
-        self.repeat_counts[main] = count
-        del self.repeat_sources[main]
 
     def default_model(self, song):
         key = song["id"]
@@ -622,7 +632,7 @@ class DeskAudio(Audio):
         bars, grid_size = native_grid(song)
         settings = [part["source"], bool(part.get("rendered")), extra, original, family, keep_written,
                     song["bpm"], song.get("beat_zero", 0), bars, song.get("album_bar_offset", 0)]
-        glide_line = part.get("leadMelody", []) if version in ("all", "repeat-fill") else []
+        glide_line = part.get("leadMelody", []) if version == "all" else []
         settings.extend([version, part["notes"], part.get("pan", {}), glide_line])
         stamp = hashlib.sha256(json.dumps(settings, separators=(",", ":")).encode()).hexdigest()
         ident = f"{key} / backing {stamp}"
@@ -696,6 +706,54 @@ class DeskAudio(Audio):
             region["bpm"],
             max(-cap, min(cap, round(a * 48000))),
             max(-cap, min(cap, round(b * 48000))),
+        )
+
+    def build_recording(self, bed, loaded_stems):
+        """Construct a native Recording (bed + stems + .kfm partials) safely off the GTK thread."""
+        if bed is None or not len(bed):
+            return None
+        bed_arr = np.ascontiguousarray(bed, dtype=np.int16)
+        cap = 0x7fffffff
+        frames = min(cap, len(bed_arr) // 2)
+        handle = self._build_recording_fn(bed_arr.ctypes.data_as(SP), frames, None, 0)
+        if not handle:
+            return None
+        metas = []
+        try:
+            for meta, pcm in loaded_stems or ():
+                if pcm is None or not len(pcm):
+                    continue
+                arr = np.ascontiguousarray(pcm, dtype=np.int16)
+                obp = meta.get("obp")
+                obp_bytes = str(obp).encode("utf-8") if obp and Path(obp).is_file() else None
+                self._recording_add_stem_fn(
+                    handle,
+                    arr.ctypes.data_as(SP),
+                    min(cap, len(arr) // 2),
+                    int(bool(meta.get("isDrums", False))),
+                    obp_bytes,
+                )
+                metas.append(meta)
+        except Exception:
+            self._free_recording_fn(handle)
+            raise
+        return PrebuiltRecording(handle, frames, metas, self._free_recording_fn)
+
+    def prepare_prebuilt(self, rec: PrebuiltRecording, region):
+        """Attach a pre-built native Recording in O(1) without copying stems or reading .kfm on GTK."""
+        if rec is None or not rec.handle:
+            return 0
+        start, end = region["start"], region["end"]
+        a, b = region.get("vocal_window", (start, end))
+        return self.call(
+            "prepare_recording",
+            rec.handle,
+            round(start * 48000),
+            round(end * 48000),
+            True,
+            region["bpm"],
+            round(a * 48000),
+            round(b * 48000),
         )
 
     def stage_backing_stems(self, stems):

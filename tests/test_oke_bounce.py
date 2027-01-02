@@ -100,6 +100,17 @@ class Bounce(fixture.DuetRecording):
                 moved = 20*np.log10(level(forward[name], start+.2, end-.2) / level(studio[name], start+.2, end-.2))
                 self.assertAlmostEqual(moved, change, delta=.1, msg=name)
 
+    def test_an_overdriven_synth_is_reported_and_a_turned_down_one_is_clean(self):
+        # Hips Don't Lie, 2027-01-01: boosted TAL bands bent a quarter of the samples, and nothing said so.
+        loud = "".join(f"\n  tal.eq[{band}] = +0.85" for band in range(1, 8))
+        robot = fixture.DUET.replace('  sound = "doin-it-right"', "  voice = tal\n  tal.voices = poly\n  tal.output = 100%" + loud)
+        hot, _ = run(self, robot, "--bars", "4..6", "--mic", "C")
+        self.assertGreater(hot["voices"]["C"]["bent"], .02, hot["voices"])
+        self.assertIn("C is overdriven", " ".join(hot["warnings"]))
+        cool, audio = run(self, robot.replace("output = 100%", "output = 10%"), "--bars", "4..6", "--mic", "C")
+        self.assertEqual((cool["voices"]["C"]["bent"], cool["warnings"]), (0, []))
+        self.assertGreater(float(np.abs(audio["mic-C"]).max()), .01)
+
     def test_a_live_recording_goes_through_the_gate_and_the_talk_box_sings_its_part(self):
         text = fixture.DUET.replace('  sound = "doin-it-right"', "  voice = talkbox\n  compressor.ratio = 1:1\n  compressor.makeup = 6dB")
         mic = self.root / "mic.wav"

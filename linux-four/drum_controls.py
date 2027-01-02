@@ -79,10 +79,10 @@ def load_song_drum_hits(song: dict) -> list[tuple[int, int, float]]:
     st_d = drums_path.stat()
     if midi_path:
         st_m = midi_path.stat()
-        sig = f"v3|{drums_path}|{st_d.st_mtime_ns}|{st_d.st_size}|{midi_path}|{st_m.st_mtime_ns}|{st_m.st_size}"
+        sig = f"v4|{drums_path}|{st_d.st_mtime_ns}|{st_d.st_size}|{midi_path}|{st_m.st_mtime_ns}|{st_m.st_size}"
     else:
         p_digest = hashlib.sha256(json.dumps(percussion_lanes, separators=(",", ":")).encode()).hexdigest()[:16]
-        sig = f"v3-lanes|{drums_path}|{st_d.st_mtime_ns}|{st_d.st_size}|{p_digest}"
+        sig = f"v4-lanes|{drums_path}|{st_d.st_mtime_ns}|{st_d.st_size}|{p_digest}"
     digest = hashlib.sha256(sig.encode()).hexdigest()[:16]
     cache_file = CACHE_DIR / f"{digest}.json"
     if cache_file.is_file():

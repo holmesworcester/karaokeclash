@@ -1,27 +1,31 @@
-status = review
+status = star
 tags = continuous-mix, act-1, party, duet, 80s
 
 duo prefer C bars 55..72
 duo prefer C bars 209..245
 
-// Act I · Track 2: Blue Monday (New Order) — Dark 80s Synth + Choir Pad + Technologic Switch
-// 130.4 BPM · D minor · Stays in the hard, dark 80s synth world after Sweet Dreams.
+// Act I · Track 2: Blue Monday (New Order) — Seamless Simple Synth Entry + Clean Choir Pad + Technologic Switch
+// 130.4 BPM · D minor · Starts right at bar 36 (~1:04.88) where the complex intro drops into the clean,
+// simple octave synth bass groove so Sweet Dreams transitions seamlessly straight into the synth chant!
 //
 // Who sings what:
-//   Blue   A   New Order lead (enters bar 72 — iconic spacious intro for chant dial-in).
-//   Red    B   Drives the pounding octave synth bass (Milkshake / HBFS chant choice) with
-//              tight gate & short release so gaps in the chant punch cleanly.
-//   Gold   C   Uses the lush Synth Choir patch (100% chorus, detuned pulse, soft saw, breath
-//              noise) over New Order's choir pad to match the Emulator II vocal-choir timbre,
+//   Blue   A   New Order lead (enters bar 72 after the simple synth bass + clean choir pad build).
+//   Red    B   Drives the simple pounding octave synth bass (Technologic / Milkshake / HBFS) right from bar 36
+//              with tight gate & short release so every gap punches cleanly.
+//   Gold   C   Enters at bar 55 with a clean, dead-in-tune Emulator II Synth Choir pad (0% dry bleed,
+//              centered tuning, sheet-music-verified F/G/C/Dm pad chords) over bars 55..144,
 //   Green  D   then switches with Gold to alternating Technologic lines at bars 145..245.
 
+pad = chart "blue-monday-pad"
+
 list BassChants
+  "buy it" ... "quick erase it" in technologic-cd4715 fills 4 bars
   "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
   "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
 
 ? Chant = BassChants
 
-// Keep desk ARP_PATCH (no factory tal.reset!), tight gate so Milkshake gaps punch cleanly.
+// Clean pounding octave synth bass on B — enters immediately at bar 36 when Blue Monday starts!
 B loops $Chant
   carrier = "synth bass"
   align downbeat
@@ -48,86 +52,55 @@ B loops $Chant
   reverb = 16%
   wet = 100%
 
-// Opening intro synth lead: breathy SynthChoir call & response before verse 1.
+// Verse & chorus choir pad (bars 55..144): clean, dead-in-tune Emulator II "ahhh" vocal choir swell
+// (0% dry vocal bleed, zero detune warble, warm smooth choir EQ over cleaned consonant pad chords).
 C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
-  carrier = "synth lead"
-  during = bars 11..54
-  align "window" + "wall" every 2 beats
-  elide = 78%
-  hold_notes = on
-  vocoder.glide = 0 ms
-  tal.voices = poly
-  tal.portamento = 0%
-  tal.chorus = 100%
-  tal.ess = 40%
-  tal.harmonics = 10%
-  tal.pulse_fine = +0.36
-  tal.saw = 16%
-  tal.pulse = 36%
-  tal.noise = 12%
-  tal.release = 36%
-  tal.eq[1] = -0.55
-  tal.eq[2] = -0.35
-  tal.eq[7] = +0.16
-  tal.eq[8] = +0.36
-  tal.eq[9] = +0.44
-  tal.eq[10] = +0.20
-  tal.eq[11] = -0.25
-  C.tal.wet = 68%
-  D.tal.wet = 70%
-  C.tal.source = 24%
-  D.tal.source = 24%
-  C.pan = -34%
-  D.pan = 34%
-  limiter = -11 dB
-  volume = -4.5 dB
-  reverb = 32%
-  reverb.time = 2.8s
-  wet = 100%
-
-// Verse & chorus choir pad (bars 55..144): smooth New Order Emulator-style choir swell.
-C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
-  carrier = "synth pad"
+  carrier = pad
   during = bars 55..144
   align "window" + "wall" every 2 beats
-  elide = 100%
+  elide = 94%
   hold_notes = on
   vocoder.glide = 0 ms
   tal.voices = poly
   tal.portamento = 0%
-  strike = +3 dB over 240 ms
-  decay = -8 dB over 2200 ms
-  tal.chorus = 100%
-  tal.ess = 40%
-  tal.pulse_fine = +0.36
-  tal.saw = 12%
-  tal.pulse = 34%
-  tal.noise = 14%
-  tal.release = 48%
-  tal.harmonics = 8%
-  tal.eq[1] = -0.60
+  tal.sync = off
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.pulse_fine = 0
+  tal.chorus = 38%
+  tal.ess = 24%
+  tal.saw = 22%
+  tal.pulse = 48%
+  tal.sub = 16%
+  tal.noise = 5%
+  tal.release = 38%
+  tal.harmonics = 6%
+  tal.eq[1] = -0.70
   tal.eq[2] = -0.40
-  tal.eq[6] = +0.25
-  tal.eq[7] = +0.30
-  tal.eq[8] = +0.32
-  tal.eq[9] = +0.24
-  tal.eq[10] = -0.10
-  tal.eq[11] = -0.40
-  C.tal.wet = 68%
-  D.tal.wet = 70%
-  C.tal.source = 20%
-  D.tal.source = 20%
+  tal.eq[3] = -0.10
+  tal.eq[4] = +0.15
+  tal.eq[5] = +0.28
+  tal.eq[6] = +0.34
+  tal.eq[7] = +0.32
+  tal.eq[8] = +0.24
+  tal.eq[9] = +0.05
+  tal.eq[10] = -0.30
+  tal.eq[11] = -0.60
+  C.tal.wet = 100%
+  D.tal.wet = 100%
+  C.tal.source = 0%
+  D.tal.source = 0%
   C.pan = -36%
   D.pan = 36%
   limiter = -11 dB
-  volume = -5 dB
-  reverb = 36%
-  reverb.time = 3.0s
+  volume = -4.5 dB
+  reverb = 34%
+  reverb.time = 2.8s
   wet = 100%
 
 // Back half switch: C + D alternate Technologic lines so two singers share the fast hook.
 C + D loop "buy it" ... "quick erase it" in technologic-cd4715 every 4 bars
-  carrier = "synth pad"
+  carrier = pad
   during = bars 145..245
   align downbeat
   elide = 48%
@@ -135,10 +108,14 @@ C + D loop "buy it" ... "quick erase it" in technologic-cd4715 every 4 bars
   vocoder.glide = 0 ms
   tal.voices = poly
   tal.portamento = 0%
+  tal.sync = off
+  tal.saw_fine = 0
+  tal.pulse_fine = 0
   tal.release = 10%
-  tal.source = 14%
-  tal.ess = 62%
-  tal.chorus = 48%
+  tal.source = 0%
+  tal.wet = 100%
+  tal.ess = 52%
+  tal.chorus = 36%
   C.pan = -38%
   D.pan = 38%
   limiter = -11 dB
@@ -147,10 +124,13 @@ C + D loop "buy it" ... "quick erase it" in technologic-cd4715 every 4 bars
   wet = 100%
 
 A leads playlist-new-order-blue-monday--fe7e9c80172cf2.full
+  // The robots have the synths and the choir, so the record's own stay out. Its bassline and piano stay in.
+  backing.mute = guitar, other
   meter = 4/4
-  hold bars 19..26 "Blue Monday synth bass groove"
-  hold bars 145..152 "Technologic duet switch dial-in"
-  drums = -7.5 dB
+  midi = backing-only
+  start at bar 36
+  drums = 0 dB
+  backing = full 0 dB
   guide = +5 dB
   voice = dry
   reverb = 26%

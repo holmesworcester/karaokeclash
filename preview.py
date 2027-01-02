@@ -7,16 +7,19 @@ import sys
 
 def present_desk(app):
     desk = app.window
-    display = desk.get_display()
-    gdk_win = desk.get_window()
-    if display is not None and gdk_win is not None:
-        operator_monitor = display.get_monitor_at_window(gdk_win)
-        for index in range(display.get_n_monitors()):
-            if display.get_monitor(index) != operator_monitor:
-                app.stage.fullscreen_on_monitor(desk.get_screen(), index)
-                app.stage.full = True
-                app.show_stage()
-                break
+    if getattr(app.stage, "external_display", None) is not None:
+        app.show_stage()
+    else:
+        display = desk.get_display()
+        gdk_win = desk.get_window()
+        if display is not None and gdk_win is not None:
+            operator_monitor = display.get_monitor_at_window(gdk_win)
+            for index in range(display.get_n_monitors()):
+                if display.get_monitor(index) != operator_monitor:
+                    app.stage.fullscreen_on_monitor(desk.get_screen(), index)
+                    app.stage.full = True
+                    app.show_stage()
+                    break
     desk.present()
 
 
@@ -73,9 +76,12 @@ def main():
         return
 
     from desk import Desk, GLib, Gtk
+    from gpu_turn import hold_for_desk
     from homer_ready import remind
     from session_log import SessionLog
 
+    # Song imports wait while this is held. The system lets go of it when the desk closes or crashes.
+    priority = hold_for_desk()
     app = Desk()
     present_desk(app)
     app.stage_show.start()
@@ -88,6 +94,7 @@ def main():
         Gtk.main()
     finally:
         log.close()
+        priority.close()
 
 
 if __name__ == "__main__":

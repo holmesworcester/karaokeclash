@@ -1,20 +1,7 @@
 status = star
-tags = continuous-mix, act-5, 90s, duet, trip-hop
+tags = continuous-mix, act-5, 90s, duet, trip-hop, talkbox, yuuu-hammer
 
 duo prefer C bars 72..80
-
-// Act V · Track 11: Teardrop (Massive Attack feat. Elizabeth Fraser) — Crank That & Piano Decay
-// 76.9 BPM · A minor · Built on Holmes's approved "Teardrop — Arp · Drums + bass.oke".
-// Note: José González cover, Smashing Pumpkins "Today", and Bush "Glycerine" are not in Songs/;
-// Massive Attack's canonical original delivers the exact hypnotic half-time comedown,
-// with Soulja Boy "Crank That" + Get Low duet going hard over the harpsichord & low piano!
-//
-// Who sings what:
-//   Blue   A   Ethereal, haunting lead vocal over drums + subtle sub-bass (-13 dB).
-//   Red    B   Opening harpsichord plucks (6-bar fade-in, staccato strike, elide 48%).
-//              Starts on Soulja Boy "Crank That" (or switch live to HBFS / Milkshake).
-//   Gold   C   Low piano chords with punchy +7 dB strike & 2.8s natural piano decay,
-//   Green  D   trading Window/Wall on beats 1, 3, 5, 6 (bars 16..107).
 
 harpsichord = chart "teardrop-harpsichord"
 chords = chart "teardrop-piano-chords"
@@ -25,63 +12,223 @@ list TeardropChants
 
 ? Chant = TeardropChants
 
+sound ArpTalkBox
+  voice = talkbox
+  talkbox.consonants = +3dB
+  talkbox.treble = +2dB
+  talkbox.smooth = 92%
+  talkbox.double = 78%
+  talkbox.dips = 65%
+  compressor.ratio = 1:1
+  compressor.makeup = 24dB
+  limiter = -4 dB
+  volume = -1.5 dB
+  delay = on
+  delay.time = 1/8.
+  delay.feedback = 32%
+  delay.mix = 20%
+  delay.pingpong = on
+  delay.highpass = 340Hz
+  delay.lowpass = 2300Hz
+  reverb = 48%
+  reverb.time = 4.4s
+  reverb.low_cut = 280Hz
+
 B loops $Chant
   carrier = harpsichord
   chant = "Crank That (Soulja Boy)" every 4 bars at 1x
+  during = bars 6..106
   align downbeat
   overflow = fit_period
   fade_in = 6 bars
-  strike = +4 dB over 175 ms
-  elide = 48%
+  elide = 64%
   hold_notes = off
+  strike = +5 dB over 140 ms
+  sound = ArpTalkBox
+
+C loops "Now" #2 ... "Yuu" in song-fo-rrmqr-full-6c4c7a every 1 bar
+  carrier = chords
+  during = bars 16..106
+  align downbeat
+  warp = tempo
+  fit = 0%
+  shift = +0.03 bars
+  elide = 54%
+  hold_notes = off
+  strike = +12 dB over 210 ms
+  decay = -20 dB over 2500 ms
   vocoder.glide = 0 ms
-  tal.portamento = 0%
   tal.voices = poly
-  tal.release = 14%
-  tal.source = 6%
-  tal.saw = 60%
-  tal.pulse = 53%
+  tal.portamento = 0%
+  tal.chorus = 0%
+  tal.source = 0%
+  tal.release = 86%
+  tal.saw = 88%
+  tal.pulse = 54%
+  tal.sub = 96%
   tal.noise = 4%
-  tal.harmonics = 36%
-  tal.ess = 34%
-  tal.chorus = 72%
-  compressor.threshold = -19 dB
-  reverb = 25%
+  tal.ess = 26%
+  tal.harmonics = 48%
+  tal.eq[1] = +1.00
+  tal.eq[2] = +1.00
+  tal.eq[3] = +0.80
+  tal.eq[4] = +0.42
+  tal.eq[6] = +0.54
+  tal.eq[7] = +0.50
+  drive = 6dB
+  filter.presence = 4dB
+  double = 32%
+  pan = -16%
+  compressor.threshold = -18 dB
+  limiter = -1 dB
+  volume = +4.5 dB
+  reverb = 48%
+  reverb.time = 4.5s
+  reverb.low_cut = 260Hz
   wet = 100%
 
-C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+D loops "Now" #2 ... "Yuu" in song-fo-rrmqr-full-6c4c7a every 1 bar
   carrier = chords
-  during = bars 16..107
-  align "window" + "wall" on beats 1, 3, 5, 6
-  elide = 100%
-  hold_notes = on
-  strike = +7 dB over 540 ms
-  decay = -13 dB over 2800 ms
-  vocoder.glide = 0 ms
-  tal.voices = poly
-  tal.portamento = 0%
-  tal.source = 9%
-  tal.release = 66%
-  tal.saw = 71%
-  tal.pulse = 23%
-  C.tal.sub = 46%
-  D.tal.sub = 18%
-  tal.noise = 3%
-  tal.ess = 22%
-  tal.harmonics = 18%
-  tal.chorus = 64%
-  tal.eq[1] = +0.88
-  tal.eq[2] = +0.68
-  tal.eq[3] = +0.36
-  compressor.threshold = -21 dB
-  reverb = 42%
-  wet = 100%
+  during = bars 16..106
+  align downbeat
+  warp = tempo
+  fit = 0%
+  shift = +0.03 bars
+  voice = talkbox
+  elide = 54%
+  hold_notes = off
+  strike = +12 dB over 190 ms
+  decay = -22 dB over 2300 ms
+  talkbox.consonants = +3dB
+  talkbox.treble = +2dB
+  talkbox.smooth = 90%
+  talkbox.double = 90%
+  talkbox.dips = 50%
+  compressor.ratio = 1:1
+  compressor.makeup = 24dB
+  limiter = -2 dB
+  pan = +16%
+  volume = +3.5 dB
+  delay = off
+  reverb = 56%
+  reverb.time = 4.8s
+  reverb.low_cut = 280Hz
+
+sound DubThrowLeft
+  delay.time = 1/4.
+  delay.feedback = 54%
+  delay.mix = 48%
+  delay.tone = 1.45kHz
+  delay.low_cut = 380Hz
+  delay.pan = -70%
+  reverb = 56%
+  reverb.time = 4.9s
+
+sound DubThrowRight
+  delay.time = 1/4.
+  delay.feedback = 54%
+  delay.mix = 48%
+  delay.tone = 1.45kHz
+  delay.low_cut = 380Hz
+  delay.pan = +70%
+  reverb = 56%
+  reverb.time = 4.9s
+
+sound CathedralThrow
+  delay.time = 1/4.
+  delay.feedback = 58%
+  delay.mix = 54%
+  delay.tone = 1.45kHz
+  delay.low_cut = 360Hz
+  double = 46%
+  reverb = 62%
+  reverb.time = 5.0s
 
 A leads playlist-massive-attack-feat-elizabeth-fraser-teardrop--e8193d34bf4473.full
   meter = 4/4
-  drums = -10 dB
-  bass = -13 dB
-  guide = -3 dB
+  drums = -7 dB
+  bass = -9 dB
+  guide = -5.5 dB
+  volume = -4 dB
   voice = dry
-  reverb = 32%
-  reverb.time = 3.4s
+  double = 24%
+  reverb = 48%
+  reverb.time = 4.6s
+  reverb.low_cut = 240Hz
+  delay = on
+  delay.time = 1/4.
+  delay.feedback = 30%
+  delay.mix = 14%
+  delay.pingpong = on
+  delay.highpass = 380Hz
+  delay.lowpass = 1850Hz
+
+  // Humanized key-scale autotune ONLY on high phrases (no autotune on verses)
+  at "Love, love is a verb"
+    voice = autotune
+    engine = tunelet
+    tune.follow = off
+    tune.notes = D E F# G A B C#
+    retune = 55ms
+  after "verb"
+    voice = dry
+
+  at "Gentle impulsion"
+    voice = autotune
+    engine = tunelet
+    tune.follow = off
+    tune.notes = D E F# G A B C#
+    retune = 55ms
+  after "impulsion"
+    voice = dry
+
+  at "Nine night of matter"
+    voice = autotune
+    engine = tunelet
+    tune.follow = off
+    tune.notes = D E F# G A B C#
+    retune = 55ms
+  after "matter"
+    voice = dry
+
+  at "Water is my eye"
+    voice = autotune
+    engine = tunelet
+    tune.follow = off
+    tune.notes = D E F# G A B C#
+    retune = 55ms
+  after "eye"
+    voice = dry
+
+  at "of a confession"
+    voice = autotune
+    engine = tunelet
+    tune.follow = off
+    tune.notes = D E F# G A B C#
+    retune = 55ms
+  after "confession"
+    voice = dry
+
+  // High B4 climax: humanized key-scale autotune + cathedral bloom (natural, not aggressive)
+  at "You're stumbling down"
+    voice = autotune
+    engine = tunelet
+    tune.follow = off
+    tune.notes = A B C D E F# G
+    retune = 48ms
+    double = 44%
+    reverb = 58%
+    reverb.time = 5.0s
+  after "down" #2
+    voice = dry
+    double = 24%
+    reverb = 48%
+    reverb.time = 4.6s
+
+  // Alternating panned Massive Attack dub delay throws on phrase endings
+  on every "verb", "impulsion", "matter", "eye"
+    sound = DubThrowLeft
+  on every "word", "lighter", "blossom", "mirror", "confession"
+    sound = DubThrowRight
+  on every "fire", "breath", "down"
+    sound = CathedralThrow

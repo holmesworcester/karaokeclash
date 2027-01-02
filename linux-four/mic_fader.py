@@ -163,3 +163,24 @@ class SoloButton(Gtk.ToggleButton):
             button:focus {outline: 1px dashed white; outline-offset: 1px;}
         """)
         self.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+
+
+class AutoLevelButton(Gtk.ToggleButton):
+    """A compact A toggle under each mic fader that lights amber while real-time auto-leveling is active."""
+
+    def __init__(self, rgb, ident, title):
+        super().__init__(label="A", halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.set_name(ident)
+        self.get_accessible().set_name(title)
+        style = Gtk.CssProvider()
+        style.load_from_data(b"""
+            button {min-width: 17px; min-height: 17px; padding: 0; border-radius: 2px; box-shadow: none; transition: none;
+                font-size: 10px; font-weight: bold;
+                background: #141617; color: #b5bcba;
+                border: 1px solid #323738;}
+            button:hover {background: #262a2b; color: white;}
+            button:checked {background: #f4b46d; color: #17191a; border-color: #815926;}
+            button:checked:hover {background: #f8c78d; color: #17191a;}
+            button:focus {outline: 1px dashed white; outline-offset: 1px;}
+        """)
+        self.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)

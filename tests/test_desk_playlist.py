@@ -656,6 +656,327 @@ class PlaylistDesk(unittest.TestCase):
         self.assertEqual(d.dj.controls["dj.eq.low"].get_value(), 112)
         self.assertNotIn("dj.eq.low", d.midi_map.maps.room)
 
+    def test_prestaged_mix_skip_reuses_decoded_audio_and_never_blocks_on_background_work(self):
+        import threading
+        import desk as desk_mod
+        from song_builder_desk_native_test import database
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, KARAOKE_SONG_BUILDER_DB=str(directory / "takes.sqlite3")))
+        self.enterContext(patch("desk.STATE", directory / "session.json"))
+        self.enterContext(patch("desk.catalog", return_value={}))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        self.windows = self.enterContext(ExitStack())
+        store, draft = database()
+        sources = store.sources(draft["id"])
+        takes = [
+            store.save(dict(draft, name=f"Mix Node {n}",
+                            performanceControls=[dict(id="dj.eq.low", value=80 + 10 * n)]), sources)
+            for n in (1, 2, 3)
+        ]
+
+        decode_calls = []
+        real_loader = desk_mod.load_backing_with_stems
+
+        def counted_loader(song, path, *, stripped=False):
+            decode_calls.append((song.get("builderVersion"), str(path), stripped))
+            return real_loader(song, path, stripped=stripped)
+
+        self.enterContext(patch("desk.load_backing_with_stems", side_effect=counted_loader))
+        d = self.desk()
+        q = d.playlist
+        for take in takes:
+            q.enqueue("fixture")
+            q.entries[-1]["version"] = take["id"]
+
+        def wait_ready(take, timeout=8.0):
+            limit = time.monotonic() + timeout
+            while not (d.ready and d.version_rack.scope == take["id"]) and time.monotonic() < limit:
+                pump(.01)
+            self.assertTrue(d.ready, d.info)
+            self.assertEqual(d.version_rack.scope, take["id"], d.info)
+
+        d.play.clicked()
+        wait_ready(takes[0])
+
+        # Wait until takes[1] is fully pre-staged (both version metadata AND decoded backing audio).
+        limit = time.monotonic() + 8.0
+        while time.monotonic() < limit:
+            ver_fut = d._prestaged_versions.get((takes[1]["id"], d.two_player))
+            aud_done = any(
+                k[0] == f"built-{takes[1]['id']}" and fut.done()
+                for k, fut in d._prestaged_audio.items()
+            )
+            if ver_fut is not None and ver_fut.done() and aud_done:
+                break
+            pump(.01)
+        self.assertTrue(
+            any(k[0] == f"built-{takes[1]['id']}" and fut.done() for k, fut in d._prestaged_audio.items()),
+            "Next song audio should be pre-decoded before skipping",
+        )
+
+        # Saturate BOTH background pools (prestage_pool and bg_pool) to prove a busy background
+        # compile or drum-hit analysis can never block skipping to the next song.
+        unblock = threading.Event()
+        self.addCleanup(unblock.set)
+        for _ in range(2):
+            d.prestage_pool.submit(unblock.wait, 10.0)
+            d.bg_pool.submit(unblock.wait, 10.0)
+
+        calls_before = len(decode_calls)
+        t0 = time.monotonic()
+        q.controls["next"].clicked()
+        wait_ready(takes[1], timeout=1.5)
+        elapsed = time.monotonic() - t0
+        self.assertTrue(d.audio.call("playing"))
+        self.assertLess(elapsed, 0.8, f"Pre-staged skip took too long: {elapsed:.2f}s")
+        # Decoded audio came straight from _prestaged_audio without re-decoding takes[1].
+        new_calls = [c for c in decode_calls[calls_before:] if c[0] == takes[1]["id"]]
+        self.assertEqual(new_calls, [], f"Expected zero re-decodes on pre-staged skip, got {new_calls}")
+
+        # Keyboard shortcuts Ctrl+Shift+Right / Ctrl+Shift+Left step through the mix even while
+        # background pools remain blocked.
+        d.window.set_focus(None)
+        ev_next = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+        ev_next.keyval = Gdk.KEY_Right
+        ev_next.state = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
+        self.assertTrue(d.transport_key(d.window, ev_next))
+        wait_ready(takes[2], timeout=3.0)
+        self.assertEqual(q.current["version"], takes[2]["id"])
+
+        ev_prev = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+        ev_prev.keyval = Gdk.KEY_Left
+        ev_prev.state = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK
+        self.assertTrue(d.transport_key(d.window, ev_prev))
+        wait_ready(takes[1], timeout=3.0)
+        self.assertEqual(q.current["version"], takes[1]["id"])
+        unblock.set()
+
+    def test_continuous_barline_handoff_preserves_rhythm_and_bpm_toggle_locks_or_glides(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sr = 48000
+
+        def write_pulse_song(name, bpm, intro_s, n_bars, tail_s, amp):
+            bar_s = 240.0 / bpm
+            total_s = intro_s + n_bars * bar_s + tail_s
+            downbeats = [intro_s + k * bar_s for k in range(n_bars + 1)]
+            samples = np.zeros((int(round(total_s * sr)), 2), dtype="<i2")
+            for k in range(n_bars):
+                i0 = int(round(downbeats[k] * sr))
+                i1 = min(len(samples), i0 + 480)  # crisp 10 ms downbeat click
+                samples[i0:i1] = amp
+            with wave.open(str(root / (name + ".wav")), "wb") as wav:
+                wav.setparams((2, 2, sr, 0, "NONE", ""))
+                wav.writeframes(samples.tobytes())
+            return dict(
+                id=name, title=name, label=name, track=name, bpm=bpm,
+                beat_zero=intro_s, downbeats=downbeats,
+                start=0.0, end=total_s, loop=False, rows={},
+            )
+
+        # SongA: 120 BPM (bar=2.0s), 0.30s intro, 3 bars (downbeats at 0.3, 2.3, 4.3, 6.3), 1.4s trailing fadeout tail.
+        # SongB: 132 BPM, 0.45s leading silence before Bar 1 downbeat, 6 bars.
+        songs = {
+            "SongA": write_pulse_song("SongA", 120.0, 0.30, 3, 1.40, 12000),
+            "SongB": write_pulse_song("SongB", 132.0, 0.45, 6, 0.50, 24000),
+        }
+        self.enterContext(patch("desk.STATE", root / "session.json"))
+        self.enterContext(patch("desk.catalog", return_value=songs))
+        self.enterContext(patch("desk.playback_files", side_effect=lambda s: (root / (s["id"] + ".wav"),) * 2))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        self.windows = self.enterContext(ExitStack())
+
+        d = self.desk()
+        self.assertTrue(d.bpm_follow_button.get_mapped())
+        self.assertEqual(d.bpm_follow_button.get_name(), "transport.bpm_follow")
+
+        # 1. Turn Auto-adjust BPM OFF -> Global BPM stays locked at 120 BPM across SongA -> SongB.
+        d.bpm_follow_button.set_active(False)
+        self.assertFalse(d.bpm_follow)
+        d.tempo.set_value(120.0)
+
+        q = d.playlist
+        q.enqueue("SongA")
+        q.enqueue("SongB")
+        q.activate(q.entries[0]["id"], True)
+        d.install()
+        self.assertTrue(d.ready)
+        self.assertTrue(d.audio.call("playing"))
+
+        # Wait until SongB is pre-staged in _prestaged_audio.
+        limit = time.monotonic() + 5.0
+        while time.monotonic() < limit:
+            if any(k[0] == "SongB" and fut.done() for k, fut in d._prestaged_audio.items()):
+                break
+            pump(.01)
+        self.assertTrue(any(k[0] == "SongB" and fut.done() for k, fut in d._prestaged_audio.items()))
+
+        # Render SongA up to t=4.8s (within 2 bars of exit barline at 6.3s), tick to arm native handoff.
+        render(d, int(4.8 * sr))
+        d.tick()
+        self.assertIsNotNone(d._pending_handoff, "Expected native sample-exact barline handoff to be armed")
+        self.assertAlmostEqual(d._pending_handoff["boundary"], 6.3, delta=0.01)
+        self.assertAlmostEqual(d._pending_handoff["entry_offset"], 0.45, delta=0.01)
+
+        # Render continuously across the 6.3s barline (from 4.8s -> 8.8s = 4.0s = 2 full bars at 120 BPM).
+        chunk = render(d, int(4.0 * sr))
+        self.assertTrue(d.audio.call("playing"), "Playback must stay continuous across song boundary")
+        d.tick()
+        self.assertEqual(q.current["song"], "SongB")
+        self.assertAlmostEqual(d.tempo.get_value(), 120.0, delta=0.05)
+
+        # Verify rhythm continuity on the actual rendered stereo PCM:
+        # At 4.8s, next barline is 1.5s later (6.3s -> SongB Bar 1 at amp=24000),
+        # and SongB Bar 2 lands exactly 2.0s after that (3.5s into chunk = 168000 samples)!
+        mono = np.abs(chunk[0])
+        bar1_at = int(1.5 * sr)
+        bar2_at = int(3.5 * sr)
+        # Immediately before bar1 (trailing end of SongA Bar 3): quiet (< 0.05), then SongB Bar 1 hits!
+        self.assertLess(float(mono[bar1_at - 400 : bar1_at - 40].max()), 0.05)
+        self.assertGreater(float(mono[bar1_at - 64 : bar1_at + 600].max()), 0.4)
+        # SongB Bar 2 hits exactly 1 bar (2.000s at locked 120 BPM) later!
+        peak1 = bar1_at - 64 + int(np.argmax(mono[bar1_at - 64 : bar1_at + 600]))
+        peak2 = bar2_at - 400 + int(np.argmax(mono[bar2_at - 400 : bar2_at + 600]))
+        self.assertAlmostEqual((peak2 - peak1) / sr, 2.0, delta=0.02)
+
+        # 2. Now turn Auto-adjust BPM ON -> smoothly glides Global BPM from 120 -> 132 BPM!
+        d.bpm_follow_button.set_active(True)
+        self.assertTrue(d.bpm_follow)
+        self.assertIsNotNone(d._tempo_ramp)
+        seen = [d.tempo.get_value()]
+        for _ in range(12):
+            render(d, int(0.5 * sr))
+            d.tick()
+            seen.append(d.tempo.get_value())
+        # Smooth monotonic rise from 120.0 -> 132.0 (intermediate values strictly between 120 and 132)
+        self.assertTrue(any(120.5 < b < 131.5 for b in seen), f"Expected smooth BPM glide, got {seen}")
+        self.assertAlmostEqual(d.tempo.get_value(), 132.0, delta=0.1)
+        self.assertIsNone(d._tempo_ramp)
+
+    def test_skipping_between_similar_bpm_built_songs_never_spikes_to_room_tempo(self):
+        from song_builder_desk_native_test import database
+
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, KARAOKE_SONG_BUILDER_DB=str(directory / "takes.sqlite3")))
+        self.enterContext(patch("desk.STATE", directory / "session.json"))
+        self.enterContext(patch("desk.catalog", return_value={}))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        self.windows = self.enterContext(ExitStack())
+
+        store, draft = database()
+        base_sources = store.sources(draft["id"])
+
+        def save_at_bpm(name, bpm):
+            bar_s = 240.0 / bpm
+            sources = {}
+            for k, src in base_sources.items():
+                s = dict(src)
+                n_bars = len(s["bars"])
+                s["bars"] = [i * bar_s for i in range(n_bars)]
+                sources[k] = s
+            return store.save(dict(draft, name=name), sources)
+
+        song_a = save_at_bpm("Similar BPM A", 136.0)
+        song_b = save_at_bpm("Similar BPM B", 135.2)
+
+        d = self.desk()
+        # Room starts at 120 BPM before loading the ~136 BPM songs.
+        d.tempo.set_value(120.0)
+        q = d.playlist
+        for take in (song_a, song_b):
+            q.enqueue("fixture")
+            q.entries[-1]["version"] = take["id"]
+
+        def wait_ready(take):
+            limit = time.monotonic() + 8.0
+            while not (d.ready and d.version_rack.scope == take["id"]) and time.monotonic() < limit:
+                pump(.01)
+            self.assertTrue(d.ready, d.info)
+            self.assertEqual(d.version_rack.scope, take["id"], d.info)
+
+        d.play.clicked()
+        wait_ready(song_a)
+        self.assertAlmostEqual(d.tempo.get_value(), 136.0, delta=0.1)
+
+        # Record EVERY tempo ever sent to the native engine while skipping song_a -> song_b!
+        sent_bpms = []
+        orig_call = d.audio.call
+
+        def spy_call(name, *args):
+            if name == "tempo":
+                sent_bpms.append(float(args[0]))
+            return orig_call(name, *args)
+
+        d.audio.call = spy_call
+        q.controls["next"].clicked()
+        wait_ready(song_b)
+        self.assertTrue(all(134.5 <= b <= 136.5 for b in sent_bpms),
+                        f"BPM spiked outside [134.5, 136.5] during skip: {sent_bpms}")
+
+        # Also verify with Auto-adjust BPM OFF: skipping back keeps tempo locked with zero 120 BPM spike!
+        d.bpm_follow_button.set_active(False)
+        d.tempo.set_value(135.2)
+        sent_bpms.clear()
+        q.controls["previous"].clicked()
+        wait_ready(song_a)
+        self.assertTrue(all(134.5 <= b <= 136.5 for b in sent_bpms),
+                        f"BPM spiked with bpm_follow=False: {sent_bpms}")
+        self.assertAlmostEqual(d.tempo.get_value(), 135.2, delta=0.05)
+
+    def test_activate_entry_reuses_compiled_version_even_after_disk_oke_changes(self):
+        """Double-clicking a compiled playlist row must not re-run play_edits()
+        ('Preparing arrangement…') just because the .oke file changed on disk;
+        it must only recompile when the row's own text was edited or has no build."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, KARAOKE_SONG_BUILDER_DB=str(directory / "takes.sqlite3")))
+        self.enterContext(patch("desk.STATE", directory / "session.json"))
+        self.enterContext(patch("desk.catalog", return_value={
+            "alpha": dict(id="alpha", title="Alpha", artist="", bpm=110.0,
+                          start=0.0, end=8.0, downbeats=[0.0, 2.0, 4.0, 6.0, 8.0],
+                          beats=[i * 0.5 for i in range(17)], track=""),
+        }))
+        self.enterContext(patch.object(DeskAudio, "resources"))
+        self.windows = self.enterContext(ExitStack())
+
+        d = self.desk()
+        song_a = "alpha"
+        comp = d.compose_view
+        q = d.playlist
+
+        built_text = "A leads Alpha.full\n  drums = -2 dB\n"
+        disk_text_edited = "A leads Alpha.full\n  drums = -4 dB\n"
+        piece_key = "oke:Continuous Mix/alpha.oke"
+
+        d.versions.details["ver-alpha-1"] = dict(lead=song_a, text=built_text, sources=[song_a])
+        comp.catalog.works[piece_key] = dict(
+            path=Path("alpha.oke"), title="Alpha", version=None, text=disk_text_edited, song=song_a,
+        )
+
+        item = q.enqueue(song_a, version="ver-alpha-1", piece=piece_key, title="Alpha", text=built_text)
+        # External disk edit makes _entry_dirty True, yet version matches pieceText!
+        self.assertTrue(comp._entry_dirty(item))
+        self.assertFalse(comp._entry_needs_compile(item))
+
+        with patch.object(comp, "play_edits", wraps=comp.play_edits) as play_edits, \
+                patch.object(q, "activate") as activate:
+            self.assertTrue(comp.activate_entry(item["id"]))
+            play_edits.assert_not_called()
+            activate.assert_called_once_with(item["id"], True)
+
+        # Actually editing the row's pieceText in the editor invalidates its compiled version.
+        item["pieceText"] = "A leads Alpha.full\n  drums = -6 dB\n"
+        self.assertTrue(comp._entry_needs_compile(item))
+        with patch.object(comp, "play_edits", return_value=True) as play_edits:
+            self.assertTrue(comp.activate_entry(item["id"]))
+            play_edits.assert_called_once_with(replace_id=item["id"])
+
+        # An uncached row whose disk work is now cached matching its text adopts that version directly.
+        comp.catalog.works[piece_key]["version"] = "ver-alpha-2"
+        d.versions.details["ver-alpha-2"] = dict(lead=song_a, text=disk_text_edited, sources=[song_a])
+        item2 = q.enqueue(song_a, version="", piece=piece_key, title="Alpha", text=disk_text_edited)
+        self.assertFalse(comp._entry_needs_compile(item2))
+        self.assertEqual(item2["version"], "ver-alpha-2")
+
     @unittest.skipUnless(os.environ.get("KARAOKE_TEST_INSTALLED_PLAYLIST"), "requires installed recordings")
     def test_installed_library(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
@@ -668,7 +989,7 @@ class PlaylistDesk(unittest.TestCase):
         self.assertLess(desk.mic_mix.get_allocated_width(), width * .2)
         self.assertEqual(desk.mic_mix.translate_coordinates(desk.window, 0, 0), (0, 0))
         view = desk.compose_view
-        columns = (desk.mic_mix, desk.library, view.oke_view_box, view.editor)
+        columns = (desk.mic_mix, desk.library, view.editor)
         positions = [widget.translate_coordinates(desk.window, 0, 0)[0] for widget in columns]
         self.assertEqual(positions, sorted(set(positions)))
         self.assertFalse(any(w.get_visible() for w in (*desk.mic_setups, desk.all_mics)))

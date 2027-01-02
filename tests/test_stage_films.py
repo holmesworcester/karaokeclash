@@ -269,6 +269,31 @@ class Menu(unittest.TestCase):
             for broken in (None, 7, "laserdisc", {"laserdisc": 1}, [["laserdisc"], 3]):
                 self.assertTrue(self.show(stage_theme="laserdisc", stage_off=broken).extra)
 
+    def test_laserdisc_gravity_blast_option_is_opt_in_remembered_and_overrideable(self):
+        with tempfile.TemporaryDirectory() as films, patch.dict(os.environ, KARAOKE_FILM_FOLDER=films):
+            for name in stage_footage.themes():
+                for kind in ("mp4", "json"):
+                    (Path(films) / f"{name}.{kind}").touch()
+            show = self.show(stage_theme="laserdisc")
+            self.assertEqual([(item["key"], item["title"]) for item in show.theme_effects], [("blast", "Gravity Blast")])
+            self.assertEqual(show.active_theme_effects, [])
+            show.set_theme_effect("blast", True)
+            self.assertEqual(show.active_theme_effects, ["blast"])
+            saved = json.loads(json.dumps(show.session))
+            restored = self.show(**saved)
+            self.assertEqual(restored.active_theme_effects, ["blast"])
+            # An .oke override applies while songs may choose, without overwriting saved preferences.
+            restored.write_choice("theme_fx", [])
+            self.assertEqual(restored.active_theme_effects, [])
+            restored.set_follow(False)
+            self.assertEqual(restored.active_theme_effects, ["blast"])
+            restored.set_follow(True)
+            restored.clear_theme_effects()
+            self.assertEqual(restored.active_theme_effects, [])
+            self.assertEqual(restored.session["stage_theme_fx"], {})
+            for broken in (None, 7, "blast", {"laserdisc": "blast"}, {"laserdisc": [1, "bogus"]}):
+                self.assertEqual(self.show(stage_theme="laserdisc", stage_theme_fx=broken).active_theme_effects, [])
+
     def test_a_song_or_a_saved_choice_without_its_film_gets_the_plain_theme(self):
         name = stage_footage.themes()[0]
         with tempfile.TemporaryDirectory() as empty, patch.dict(os.environ, KARAOKE_FILM_FOLDER=empty):

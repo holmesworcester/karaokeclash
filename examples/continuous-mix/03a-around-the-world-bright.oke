@@ -1,15 +1,16 @@
 status = review
 tags = continuous-mix, act-1, party, 90s, bright
 
-// Act I · Track 3A: Around the World (La La La La La) — ATC (English Bright Pivot)
-// 125 BPM · C major · Sudden bright, playful 90s Eurodance lift out of dark Blue Monday!
+// Act I · Track 3A: Around the World (La La La La La) — ATC (Tamborzão Bright Pivot)
+// 126 BPM · C major · Sudden bright, playful 90s Eurodance lift out of dark Blue Monday,
+// slamming into the real Pon de Floor tamborzão beat at bar 14 to bridge straight into Girls into Be a Man!
 //
 // Who sings what:
 //   Blue   A   Female pop lead — tongue-in-cheek, canonical, super singable.
 //   Red    B   Bright mallet/vibraphone vocoder chant carrying the opening riff while
-//              the beat strips back, then riding the groove through every chorus.
-//   Gold   C   Joins with Green on bar 14 right as the synth bass & strings explode in
-//   Green  D   after "Oh, not another word, just..." (future Rio funk tamborzão beat swap).
+//              the beat strips back, then riding the tamborzão groove through every chorus.
+//   Gold   C   Joins with Green on bar 14 right as the Pon de Floor tamborzão beat & strings
+//   Green  D   explode in after "Oh, not another word, just..."!
 //
 // Fork note: Paired with 03b-pesenka-cyrillic-fork.oke (Руки Вверх! original Russian
 // version in the same 125 BPM / C major pocket).
@@ -20,28 +21,38 @@ list BrightChants
 
 ? Chant = BrightChants
 
-sound BrightMallet
+// Warm, silky, de-shrilled ChimeBell vocoder (promoted from approved #t04 v7e & #t05 v4a):
+// bell-shaped chime harmonics with pulled-back 2.5–6 kHz shrillness & carved sub headroom
+// so the Rio Funk / tamborzão beat and bass punch right out in front.
+sound ChimeBell
   voice = tal
   hold_notes = off
   vocoder.glide = 0 ms
   tal.voices = poly
   tal.portamento = 0%
-  tal.release = 16%
-  tal.wet = 72%
-  tal.source = 12%
-  tal.saw = 48%
-  tal.pulse = 64%
-  tal.harmonics = 46%
-  tal.ess = 44%
-  tal.chorus = 78%
+  tal.release = 8%
+  tal.wet = 90%
+  tal.source = 0%
+  tal.saw = 18%
+  tal.pulse = 78%
+  tal.harmonics = 62%
+  tal.ess = 52%
+  tal.chorus = 58%
+  tal.eq[1] = -0.65
+  tal.eq[2] = -0.35
+  tal.eq[3] = -0.10
+  tal.eq[5] = +0.15
+  tal.eq[6] = +0.25
   tal.eq[7] = +0.30
-  tal.eq[8] = +0.52
-  tal.eq[9] = +0.62
-  tal.eq[10] = +0.38
-  compressor.threshold = -20 dB
-  limiter = -11 dB
-  volume = -3 dB
+  tal.eq[8] = +0.24
+  tal.eq[9] = +0.18
+  tal.eq[10] = +0.08
+  tal.eq[11] = -0.05
+  compressor.threshold = -22 dB
+  limiter = -10 dB
+  volume = -2 dB
   reverb = 26%
+  reverb.time = 1.6s
 
 sound EuroStrings
   voice = tal
@@ -50,7 +61,7 @@ sound EuroStrings
   tal.voices = poly
   tal.portamento = 0%
   tal.release = 54%
-  tal.source = 12%
+  tal.source = 0%
   tal.saw = 72%
   tal.pulse = 28%
   tal.ess = 28%
@@ -68,7 +79,7 @@ B loops $Chant
   overflow = fit_period
   strike = +4 dB over 140 ms
   elide = 46%
-  sound = BrightMallet
+  sound = ChimeBell
   wet = 100%
 
 // Enters right on bar 14 after "Oh, not another word, just..." when the chorus drops in.
@@ -99,16 +110,19 @@ C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every
   D.tal.wet = 75%
   wet = 100%
 
-A leads AroundTheWorld.full
-  hold bars 14..21 "La la la bright chorus dial-in"
-  drums = -7 dB
+A leads playlist-around-the-world-tamborzao.full
+  midi = backing-only
+  drums = 0 dB
+  backing = full 0 dB
+  // Red sings the record's mallet tune and Gold and Green its strings. Both are in the file called other.
+  backing.mute = other
   guide = +2 dB
   voice = autotune
   retune = 35ms
   reverb = 20%
   reverb.time = 2.0s
 
-  // Setup line right before the bar-14 beat drop (tamborzão swap point when stem is added).
+  // Setup line right before the bar-14 Pon de Floor tamborzão drop.
   on "Oh, not another word, just"
     filter.low = 320Hz
     filter.presence = 9dB

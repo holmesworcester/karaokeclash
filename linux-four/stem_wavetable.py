@@ -129,6 +129,9 @@ def seam_curve_at(corridor: int, x: float, profile: dict | None = None) -> float
     return max(0.28, min(0.72, base))
 
 
+import threading
+
+_OBP_PROFILE_LOCK = threading.Lock()
 _OBP_PROFILE_CACHE: dict[str, dict] = {}
 
 
@@ -138,8 +141,10 @@ def fast_obp_profile(obp_path: str | Path | None) -> dict:
     if not obp_path:
         return default
     key = str(obp_path)
-    if key in _OBP_PROFILE_CACHE:
-        return _OBP_PROFILE_CACHE[key]
+    with _OBP_PROFILE_LOCK:
+        cached = _OBP_PROFILE_CACHE.get(key)
+    if cached is not None:
+        return cached
     p = Path(key)
     if not p.is_file():
         return default
@@ -174,7 +179,8 @@ def fast_obp_profile(obp_path: str | Path | None) -> dict:
                 if te + ne > 1e-6:
                     tr_ratio = float(np.clip(te / (te + ne), 0.0, 1.0))
         prof = dict(centroid_hz=c_hz, transient_ratio=tr_ratio, bass_weight=b_wt)
-        _OBP_PROFILE_CACHE[key] = prof
+        with _OBP_PROFILE_LOCK:
+            _OBP_PROFILE_CACHE[key] = prof
         return prof
     except Exception:
         return default

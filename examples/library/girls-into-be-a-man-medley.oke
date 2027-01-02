@@ -12,7 +12,7 @@
 sound Tuned
   voice = autoharmony
   retune = 35ms
-  tune.follow = on
+  tune.follow = off
   harmony_level = -5dB
   harmony_width = 65%
   volume = -5dB

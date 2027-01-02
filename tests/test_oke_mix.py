@@ -327,6 +327,129 @@ class SeamlessPlaylistTests(unittest.TestCase):
         self.assertEqual(pl.current["id"], i2["id"])
         self.assertEqual(desk.loaded[-1], (i2["id"], True))
 
+    def test_warm_ahead_and_foreground_promotion_never_block_foreground_pool(self):
+        class FakeFuture:
+            def __init__(self, *, cancellable=True):
+                self._cancellable = cancellable
+                self._cancelled = False
+                self._callbacks = []
+
+            def cancel(self):
+                if self._cancellable and not self._cancelled:
+                    self._cancelled = True
+                    return True
+                return False
+
+            def cancelled(self):
+                return self._cancelled
+
+            def add_done_callback(self, fn):
+                self._callbacks.append(fn)
+
+        class FakeExecutor:
+            def __init__(self, *, cancellable=True):
+                self.submitted = []
+                self.cancellable = cancellable
+
+            def submit(self, fn, *args, **kwargs):
+                fut = FakeFuture(cancellable=self.cancellable)
+                self.submitted.append((fn, args, kwargs, fut))
+                return fut
+
+        desk = self._fake_desk()
+        desk.closed = False
+        desk.preparing_version = None
+        desk.loading = None
+        desk.pool = FakeExecutor(cancellable=False)
+        desk.prestage_pool = FakeExecutor(cancellable=True)
+        desk.compose_view = SimpleNamespace(catalog=SimpleNamespace(directory=lambda piece: Path(".")))
+        pl = PerformancePlaylist(desk)
+        i1 = pl.enqueue("s1", version="v-s1")
+        i2 = pl.enqueue("s2", version="v-s2")
+        i3 = pl.insert_item({
+            "song": "s3", "label": "Uncached 3", "version": "", "piece": "p3",
+            "pieceText": "A leads S3.full\n", "graphMeta": {"nodeId": "n3"},
+        })
+        i4 = pl.insert_item({
+            "song": "s3", "label": "Uncached 4", "version": "", "piece": "p4",
+            "pieceText": "A leads S4.full\n", "graphMeta": {"nodeId": "n4"},
+        })
+        pl.state["current"] = i1["id"]
+
+        # While foreground is loading, warm_ahead backs off.
+        desk.loading = object()
+        pl.warm_ahead()
+        self.assertEqual(desk.prestaged, [])
+        self.assertEqual(desk.prestage_pool.submitted, [])
+
+        # Once active song is ready, warm_ahead pre-stages i2 and compiles i3 on prestage_pool
+        # (never touching foreground pool, and leaving i4 queued until i3 finishes).
+        desk.loading = None
+        pl.warm_ahead()
+        self.assertIn("v-s2", desk.prestaged)
+        self.assertEqual(len(desk.prestage_pool.submitted), 1)
+        self.assertEqual(desk.prestage_pool.submitted[0][1][1], "Uncached 3")
+        self.assertEqual(len(desk.pool.submitted), 0)
+        self.assertIn(i3["id"], pl.compiling)
+        self.assertNotIn(i4["id"], pl.compiling)
+
+        # If operator skips straight to i3 while its background job is still queued,
+        # prepare_node(i3, background=False) cancels the queued background job and promotes it
+        # immediately to foreground desk.pool!
+        bg_fut = pl.compiling[i3["id"]]
+        pl.prepare_node(i3, background=False)
+        self.assertTrue(bg_fut.cancelled())
+        self.assertEqual(len(desk.pool.submitted), 1)
+        self.assertIs(pl.compiling[i3["id"]], desk.pool.submitted[0][3])
+
+    def test_uncached_non_graph_arrangement_precompiles_on_enqueue_and_warm_ahead(self):
+        """Non-graph .oke arrangements queued in the playlist pre-compile in the background too."""
+        class FakeFuture:
+            def __init__(self):
+                self._cancelled = False
+            def cancel(self):
+                self._cancelled = True
+                return True
+            def cancelled(self):
+                return self._cancelled
+            def add_done_callback(self, cb):
+                pass
+
+        class FakeExecutor:
+            def __init__(self):
+                self.submitted = []
+            def submit(self, fn, *args, **kwargs):
+                fut = FakeFuture()
+                self.submitted.append((fn, args, kwargs, fut))
+                return fut
+
+        desk = self._fake_desk()
+        desk.closed = False
+        desk.preparing_version = None
+        desk.loading = None
+        desk.pool = FakeExecutor()
+        desk.prestage_pool = FakeExecutor()
+        desk.compose_view = SimpleNamespace(catalog=SimpleNamespace(directory=lambda piece: Path(".")))
+        pl = PerformancePlaylist(desk)
+
+        i1 = pl.enqueue("s1", version="v-s1")
+        pl.state["current"] = i1["id"]
+
+        # Raw original song without a .oke piece must NOT trigger prepare_node.
+        orig = pl.enqueue("s2", version="", piece=None, text="A leads S2.full\n")
+        self.assertFalse(pl.needs_arrange(orig))
+        self.assertEqual(desk.prestage_pool.submitted, [])
+
+        # Queuing an uncached non-graph .oke arrangement (no graphMeta) starts
+        # background compilation immediately on prestage_pool.
+        arr = pl.enqueue("s3", version="", piece="oke:Continuous Mix/09-wonderwall-clean.oke",
+                         title="09-wonderwall-clean", text="A leads Wonderwall.full\n  drums = -2 dB\n")
+        self.assertTrue(pl.needs_arrange(arr))
+        self.assertEqual(len(desk.prestage_pool.submitted), 1)
+        self.assertEqual(desk.prestage_pool.submitted[0][1][1], "09-wonderwall-clean")
+        self.assertEqual(len(desk.pool.submitted), 0)
+        self.assertIn(arr["id"], pl.compiling)
+
 
 if __name__ == "__main__":
     unittest.main()

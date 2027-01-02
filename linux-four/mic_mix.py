@@ -2,7 +2,7 @@
 from gi.repository import GObject, Gtk
 
 from audience import BACKING_BACKGROUND, BackingPane, MIC_COLORS, MIC_NAMES, PANE_BACKGROUNDS, Pane
-from mic_fader import LevelFader, MicFader, MuteButton, SoloButton, adding_to_group
+from mic_fader import AutoLevelButton, LevelFader, MicFader, MuteButton, SoloButton, adding_to_group
 from stage_panel import ScreenPreview, crowd_strip
 
 
@@ -13,6 +13,7 @@ COMPRESSOR_FIELDS = (
 
 
 BACKING_COLOR = 0x808080
+MASTER_COLOR = 0xC9CDCA
 
 
 def test_vocal_button(lane, control):
@@ -96,13 +97,31 @@ class StagePreview(Pane):
         return super().draw_pane(widget, ctx)
 
 
-def dock_row(name, preview, strip):
+def dock_row(name, preview, *strips):
     row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
     row.get_accessible().set_name(name)
-    preview.set_size_request(143, 102)
+    preview.set_size_request(212 - 67 * (len(strips) - 1), 126)
     row.pack_start(preview, True, True, 0)
-    row.pack_start(strip, False, False, 0)
+    for strip in strips:
+        row.pack_start(strip, False, False, 0)
     return row
+
+
+def master_strip(desk):
+    """The room's volume: everything at once, before the output ceiling. The meter shows what leaves the desk."""
+    volume = desk.master_volume = LevelFader(MASTER_COLOR, "master.volume", "Master volume", bg=BACKING_BACKGROUND)
+    volume.get_adjustment().set_upper(100)
+    default = desk.mic_defaults()["master_volume"]
+    value = desk.session.get("master_volume", default)
+    volume.set_value(value if isinstance(value, (int, float)) and 0 <= value <= 100 else default)
+    volume.set_tooltip_text("Master volume. Sets how loud the room is and leaves the mix as it is. 50% is 6 dB down, 25% is 12 dB.")
+    strip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    strip.set_size_request(67, -1)
+    label = Gtk.Label(label="Master", height_request=44)  # As tall as the buttons under the other faders.
+    label.get_style_context().add_class("screen-title")
+    strip.pack_start(volume, True, True, 0)
+    strip.pack_start(label, False, False, 0)
+    return strip
 
 
 def backing_strip(desk):
@@ -128,17 +147,18 @@ class MicMix(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=1, homogeneous=True)
         self.desk = desk
         self._updating_solo = False
-        self.set_size_request(210, -1)
+        self.set_size_request(279, -1)
         style = Gtk.CssProvider()
         style.load_from_data(b"box { background-color: #17191a; }")
         self.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
 
         backing_preview = BackingPane(desk)
         self.previews = [backing_preview]
-        self.pack_start(dock_row("Backing", backing_preview, backing_strip(desk)), True, True, 0)
+        self.pack_start(dock_row("Backing", backing_preview, master_strip(desk), backing_strip(desk)), True, True, 0)
         self.volumes = []
         self.mutes = []
         self.solos = []
+        self.auto_levels = []
         self.solo = None
         self.test_buttons = []
         self.mic_rows = []
@@ -152,13 +172,19 @@ class MicMix(Gtk.Box):
             solo = SoloButton(MIC_COLORS[lane], f"mic.{lane + 1}.solo", name + " mic solo")
             solo.set_tooltip_text(f"Solo {name} mic. Hold Ctrl or Shift to solo more than one.")
             solo.set_active(strip.get("mic_solo") is True)
+            auto_level = AutoLevelButton(MIC_COLORS[lane], f"mic.{lane + 1}.auto_level", name + " mic auto level")
+            auto_level.set_tooltip_text(
+                f"Auto-level the {name} mic. Automatically match the singer's volume in real time "
+                "as people switch mics or change stance. Off holds the mic's fixed default level."
+            )
+            auto_level.set_active(strip.get("auto_level", True) is not False)
             preview = StagePreview(desk, lane)
             self.previews.append(preview)
             test = test_vocal_button(lane, desk.test.buttons[lane])
             self.test_buttons.append(test)
             panel = dock_row(
                 name, preview, fader_strip(name, MIC_COLORS[lane], fader, mute, solo, bg=PANE_BACKGROUNDS[lane], test=test,
-                                           takes=(desk.overdub.arms[lane], desk.overdub.plays[lane]))
+                                           takes=(desk.overdub.arms[lane], desk.overdub.plays[lane], auto_level))
             )
             panel.get_accessible().set_description(name + " microphone volume")
             self.pack_start(panel, True, True, 0)
@@ -166,6 +192,7 @@ class MicMix(Gtk.Box):
             self.volumes.append(fader)
             self.mutes.append(mute)
             self.solos.append(solo)
+            self.auto_levels.append(auto_level)
         screen = ScreenPreview(desk)
         self.previews.append(screen)
         self.pack_start(dock_row("Screen", screen, crowd_strip(desk)), True, True, 0)
@@ -176,12 +203,14 @@ class MicMix(Gtk.Box):
         self.studio.set_active(desk.session.get("studio_mics") is True)
         self.apply_mix(save=False)
         self.studio.connect("toggled", lambda _: self.apply_mix(save=True))
-        for fader in (desk.backing_volume, *self.volumes):
+        for fader in (desk.master_volume, desk.backing_volume, *self.volumes):
             fader.connect("value-changed", lambda _: self.apply_mix(save=True))
         for mute in (desk.backing_mute, *self.mutes):
             mute.connect("toggled", lambda _: self.apply_mix(save=True))
         for solo in (desk.backing_solo, *self.solos):
             solo.connect("toggled", self.on_solo)
+        for auto_level in self.auto_levels:
+            auto_level.connect("toggled", lambda _: self.apply_mix(save=True))
 
     def solo_mic(self, lane):
         """Temporarily isolate one mic with backing, preserving the dock solo group."""
@@ -213,25 +242,33 @@ class MicMix(Gtk.Box):
         backing_silent = backing_muted or (any_solo and not backing_solo)
         desk.backing_volume.show_muted(backing_silent)
         desk.audio.call("backing_volume", 0 if backing_silent else backing_level / 100)
+        master = desk.master_volume.get_value()
+        desk.audio.call("master_volume", master / 100)
         studio = self.studio.get_active()
         desk.audio.call("studio_mics", studio)
         if save:
             desk.session.update(
                 studio_mics=studio,
+                master_volume=master,
                 backing_volume=backing_level,
                 backing_muted=backing_muted,
                 backing_solo=backing_solo,
             )
 
-        for i, (fader, mute, solo) in enumerate(zip(self.volumes, self.mutes, self.solos)):
+        for i, (fader, mute, solo, auto_level) in enumerate(zip(self.volumes, self.mutes, self.solos, self.auto_levels)):
             muted = mute.get_active()
             soloed = solo.get_active()
+            auto_on = auto_level.get_active()
             level = fader.get_value()
             others = i not in desk.active_mics or self.solo not in (None, i) or (any_solo and not soloed)
             fader.show_muted(muted or others or desk.overdub.left_out(i))
-            desk.strips[i].update(volume=level, mic_muted=muted, mic_solo=soloed)
+            desk.strips[i].update(volume=level, mic_muted=muted, mic_solo=soloed, auto_level=auto_on)
             desk.audio.call("mic_volume", i, 0 if others else level / 100)
             desk.audio.call("mic_mute", i, muted or i not in desk.active_mics)
+            desk.audio.call("mic_auto_level", i, auto_on)
+
+        if hasattr(desk, "chains_view"):
+            desk.chains_view.sync_levels()
 
         if save:
             desk.save()

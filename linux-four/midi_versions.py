@@ -10,8 +10,7 @@ VERSIONS = {"all": "All parts", "focus": "Focused part", "extra": "Additional in
             "original": "Original score", "earlier": "Earlier extraction",
             "melody": "Lead melody", "previous": "Previous all parts", "backing": "Accompaniment",
             "dettato-raw": "Dettato · model alone", "dettato-pilot": "Dettato · backing only",
-            "backing-only": "Instruments from backing", "repeat-fill": "Fill repeats"}
-REPEAT_SLOT = list(VERSIONS).index("repeat-fill")
+            "backing-only": "Instruments from backing"}
 
 
 @lru_cache(maxsize=32)

@@ -91,13 +91,43 @@ def local(directory, name):
     return path
 
 
+def _scan_dir(directory, suffix, *, with_stamp=False):
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return
+    entries.sort(key=lambda e: e.name)
+    subdirs = []
+    for entry in entries:
+        try:
+            is_link = entry.is_symlink()
+        except OSError:
+            continue
+        if is_link:
+            continue
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                subdirs.append(entry.path)
+                continue
+            if not entry.name.lower().endswith(suffix) or not entry.is_file(follow_symlinks=False):
+                continue
+            if with_stamp:
+                st = entry.stat(follow_symlinks=False)
+                yield Path(entry.path), (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+            else:
+                yield Path(entry.path)
+        except OSError:
+            continue
+    for sub in subdirs:
+        yield from _scan_dir(sub, suffix, with_stamp=with_stamp)
+
+
 def files(folder, suffix):
-    for directory, subdirs, names in os.walk(folder):
-        subdirs.sort()
-        for name in sorted(names):
-            path = Path(directory) / name
-            if name.lower().endswith(suffix) and not path.is_symlink() and path.is_file():
-                yield path
+    yield from _scan_dir(folder, suffix, with_stamp=False)
+
+
+def stamped_files(folder, suffix):
+    yield from _scan_dir(folder, suffix, with_stamp=True)
 
 
 def stamp(path):
@@ -109,9 +139,9 @@ def stamp(path):
 
 
 def arrangement_stamp(library):
-    return [(p, stamp(p)) for folder, suffix in (("Arrangements", ".oke"), ("Sounds", ".sound"),
+    return [item for folder, suffix in (("Arrangements", ".oke"), ("Sounds", ".sound"),
             ("Arrangements", (".sound", ".chant")), ("Chants", ".chant"))
-            for p in files(library / folder, suffix)]
+            for item in stamped_files(library / folder, suffix)]
 
 
 def fingerprint(text, directory):

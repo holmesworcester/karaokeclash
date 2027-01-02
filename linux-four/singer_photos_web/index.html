@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0d0d14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Singers Cam" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+  <title>KaraokeClash Singers Cam</title>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <span>Singers Cam</span>
+    </div>
+    <button id="count-pill" class="count-pill" type="button" aria-label="Open gallery">
+      <span id="selected-count">0</span> showing
+    </button>
+  </header>
+
+  <main class="views">
+    <section id="camera-view" class="view active" aria-label="Camera">
+      <div class="viewfinder">
+        <video id="video" autoplay playsinline muted></video>
+        <div id="camera-fallback" class="camera-fallback" hidden>
+          <p class="fallback-title">Camera preview unavailable</p>
+          <p class="fallback-copy">Use the camera button below to snap a photo or pick one from your phone.</p>
+        </div>
+        <div id="flash" class="flash" aria-hidden="true"></div>
+      </div>
+
+      <div class="camera-controls">
+        <label class="ctrl-btn secondary" for="file-input" aria-label="Upload or native camera">
+          <span>Photo</span>
+          <input id="file-input" type="file" accept="image/*" capture="environment" multiple hidden />
+        </label>
+
+        <button id="shutter-btn" class="shutter-btn" type="button" aria-label="Take picture">
+          <span class="shutter-inner"></span>
+        </button>
+
+        <button id="flip-btn" class="ctrl-btn secondary" type="button" aria-label="Flip camera">
+          <span>Flip</span>
+        </button>
+      </div>
+      <p class="hint">Every photo starts selected for tonight’s slideshow. Tap any photo in Gallery to hide it.</p>
+    </section>
+
+    <section id="gallery-view" class="view" aria-label="Gallery">
+      <div class="gallery-toolbar">
+        <div class="filters" role="tablist" aria-label="Filter photos">
+          <button class="filter-chip active" data-filter="all" type="button">All <span id="filter-all-count">0</span></button>
+          <button class="filter-chip" data-filter="selected" type="button">Showing <span id="filter-selected-count">0</span></button>
+          <button class="filter-chip" data-filter="hidden" type="button">Hidden <span id="filter-hidden-count">0</span></button>
+        </div>
+        <button id="refresh-btn" class="refresh-btn" type="button" aria-label="Refresh gallery">Refresh</button>
+      </div>
+
+      <p class="gallery-note">Showing photos from the last 24 hours. Tap a photo to unselect or re-select it.</p>
+
+      <div id="gallery-grid" class="gallery-grid"></div>
+      <div id="gallery-empty" class="gallery-empty" hidden>
+        <p>No photos here yet.</p>
+        <button id="go-camera-btn" class="primary-pill" type="button">Take a photo</button>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="Views">
+    <button class="tab active" data-view="camera" type="button">Camera</button>
+    <button class="tab" data-view="gallery" type="button">Gallery</button>
+  </nav>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <canvas id="capture-canvas" hidden></canvas>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 """Immutable song-builder versions shared by the browser and the operator desk."""
 from song_builder_keys import built_keys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
@@ -19,6 +20,8 @@ import karaoke_files as files
 VOCAL_MODES = {"autoharmony": "Autoharmony", "autotune": "Autotune", "off": "Off"}
 DEFAULT_VOCAL_MODE = "autoharmony"
 VOCAL_ENGINES = {"tunelet": "Tunelet", "rubberband": "Rubber Band"}
+_ARCHIVE_DIGEST_LOCK = threading.Lock()
+_ARCHIVE_DIGEST_CACHE = {}
 
 
 def vocal_mode(draft):
@@ -110,9 +113,22 @@ class VersionStore:
         path = Path(filename)
         if self.library and path.parent == self.library / "History" / "Media" and path.is_file():
             return path.name
-        if path.parent == self.media_cache and db.execute(
+        if db is not None and path.parent == self.media_cache and db.execute(
                 "SELECT 1 FROM media WHERE digest=?", (path.name,)).fetchone():
             return path.name
+        try:
+            st = path.stat()
+            cache_key = (str(path.resolve()), st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            cache_key = None
+        if cache_key is not None:
+            with _ARCHIVE_DIGEST_LOCK:
+                cached = _ARCHIVE_DIGEST_CACHE.get(cache_key)
+            if cached:
+                if self.library and (self.library / "History" / "Media" / cached).is_file():
+                    return cached
+                if not self.library and db.execute("SELECT 1 FROM media WHERE digest=?", (cached,)).fetchone():
+                    return cached
         with path.open("rb") as source:
             stamp = os.fstat(source.fileno())
             digest = file_digest(source, "sha256").hexdigest()
@@ -131,6 +147,11 @@ class VersionStore:
                     shutil.copyfileobj(source, blob, length=1024 * 1024)
             if os.fstat(source.fileno()).st_mtime_ns != stamp.st_mtime_ns:
                 raise ValueError("The recording changed during the save. Reload it and try again.")
+        if cache_key is not None and stamp.st_mtime_ns == cache_key[2] and stamp.st_size == cache_key[3]:
+            with _ARCHIVE_DIGEST_LOCK:
+                if len(_ARCHIVE_DIGEST_CACHE) >= 2048:
+                    _ARCHIVE_DIGEST_CACHE.clear()
+                _ARCHIVE_DIGEST_CACHE[cache_key] = digest
         return digest
 
     def materialize(self, db, digest):
@@ -174,6 +195,20 @@ class VersionStore:
             raise ValueError("Timed key corrections require a recording")
         else:
             saved["keyTimeline"] = []
+        pre_archived = {}
+        if self.library:
+            unique_paths = list(dict.fromkeys(
+                path
+                for song in sources.values()
+                for path in (*song.get("_stems", {}).values(), *(
+                    (song["_soundfont"],) if song.get("_soundfont") else ()
+                ))
+            ))
+            if len(unique_paths) > 1:
+                with ThreadPoolExecutor(max_workers=min(8, len(unique_paths))) as pool:
+                    futs = [(p, pool.submit(self.archive, None, p)) for p in unique_paths]
+                    for p, fut in futs:
+                        pre_archived[p] = fut.result()
         with closing(self.connect()) as db, db:
             db.execute("INSERT INTO versions VALUES (?,?,?,?,?,?)",
                        (saved["id"], saved["song"], saved["name"], saved["final"], created,
@@ -184,9 +219,13 @@ class VersionStore:
                         p.get("section", "").startswith("match-") for p in saved["parts"]):
                     from song_builder_passages import match_sections
                     snap["matchSections"] = match_sections(song)
-                snap["_media"] = {role: self.archive(db, path) for role, path in song.get("_stems", {}).items()}
+                snap["_media"] = {
+                    role: pre_archived[path] if path in pre_archived else self.archive(db, path)
+                    for role, path in song.get("_stems", {}).items()
+                }
                 if song.get("_soundfont"):
-                    snap["_fontDigest"] = self.archive(db, song["_soundfont"])
+                    sf = song["_soundfont"]
+                    snap["_fontDigest"] = pre_archived[sf] if sf in pre_archived else self.archive(db, sf)
                 score = json.dumps(snap, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
                 digest = sha256(score).hexdigest()
                 db.execute("INSERT OR IGNORE INTO snapshots VALUES (?,?)", (digest, zlib.compress(score, 3)))

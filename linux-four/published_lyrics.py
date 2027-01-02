@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
+from functools import partial
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import urlencode
@@ -14,26 +15,48 @@ import time
 
 from catalog_words import find_words, instrumental_credit
 from import_queue import read, save
-from published_clock import apply_clock, fill_passages, recover_clock
+from published_clock import DAY, UNANSWERED, apply_clock, base_title, fill_passages, fitting_sheets, recover_clock
 from labeled_lyrics import correct_words, get, labeled_sheet, local_sheet, locate, passages
 from transcript_audit import tokens
 
 
-def search(artist, title):
-    query = urlencode(dict(artist_name=artist, track_name=title))
-    return json.loads(get("https://lrclib.net/api/search?" + query))
+def search(artist, title, *, anyone=False):
+    """Ask LRCLIB. `anyone` looks for both names in titles, artists and albums, so a film finds its soundtrack."""
+    query = dict(q=f"{title} {artist}") if anyone else dict(artist_name=artist, track_name=title)
+    return json.loads(get("https://lrclib.net/api/search?" + urlencode(query)))
 
 
-def recording_search(job, artist, title):
-    """Reuse the same catalog response for printed words and the recording-clock check."""
-    name = hashlib.sha256(json.dumps([artist,title]).encode()).hexdigest()[:16]
+def guide_stem(job):
+    """The singer's stem, in whichever format this song is stored."""
+    files = [job/("guide"+ending) for ending in (".wv",".flac",".wav",".opus")]
+    return next((path for path in files if path.is_file()), files[0])
+
+
+def holds_sheet(job, artist, title, rows, *, anyone=False):
+    """Whether a catalog answer has a timed sheet for this recording."""
+    source = read(job/"source.json") if (job/"source.json").is_file() else {}
+    if not source.get("seconds"):
+        return bool(rows)
+    return bool(fitting_sheets(rows, None if anyone else artist, title, source["seconds"], []))
+
+
+def recording_search(job, artist, title, *, anyone=False):
+    """Reuse the same catalog response for printed words and the recording-clock check.
+
+    An answer with a sheet for this recording is good for a month. Any other answer may only mean that the
+    catalog did not have the song that day, so it is asked again the next."""
+    def current(path, rows):
+        known = holds_sheet(job, artist, title, rows, anyone=anyone)
+        return time.time()-path.stat().st_mtime < (30*DAY if known else DAY)
+    name = hashlib.sha256(json.dumps([artist,title]+["anyone"]*anyone).encode()).hexdigest()[:16]
     path = job/f"lrclib-search-{name}.json"
-    if path.is_file() and time.time()-path.stat().st_mtime < 30*86400:
-        return read(path)
+    if path.is_file() and current(path, rows:=read(path)):
+        return rows
     legacy = job/"published-clock-candidates.json"
-    if legacy.is_file() and time.time()-legacy.stat().st_mtime < 30*86400 and (old:=read(legacy)).get("query")==[artist,title]:
+    if (legacy.is_file() and not anyone and (old:=read(legacy)).get("query")==[artist,title]
+            and current(legacy, old["candidates"])):
         return old["candidates"]
-    rows = search(artist,title)
+    rows = search(artist,title,anyone=anyone)
     if not isinstance(rows,list):
         raise ValueError("Unexpected LRCLIB search response")
     save(path,rows)
@@ -42,10 +65,6 @@ def recording_search(job, artist, title):
 
 def primary(artist):
     return re.split(r"\s+(?:feat\.?|ft\.?)\s+", artist, flags=re.I)[0].strip()
-
-
-def base_title(title):
-    return re.sub(r"\s*[\[(][^()\[\]]+[\])]\s*$", "", title).strip() or title
 
 
 def key(value):
@@ -257,6 +276,22 @@ def apply_published_form(job, meta, report, raw, observations, *, recording_sha=
         summary["publishedAlignment"] = clock_info
     # Authored regions take priority. Refresh only the regions produced by this script.
     existing = meta.get("lyricRegions") or meta.get("extraction", {}).get("regions")
+    # If published headers produced no chorus/refrain, supplement with fuzzy chorus detection
+    # (operating uniformly on both line-grouped LRC and 1-word-per-row Whisper transcripts).
+    has_pub_chorus = any(str(r.get("kind") or "").lower() in ("chorus", "refrain") for r in regions)
+    if not has_pub_chorus and corrected:
+        from chorus_detect import inferred_chorus_regions
+        probe = dict(meta, rows=corrected)
+        fallback_regs = inferred_chorus_regions(probe)
+        if fallback_regs:
+            merged = list(regions)
+            for cand in fallback_regs:
+                if not any(
+                    cand["startMs"] < r["endMs"] and cand["endMs"] > r["startMs"]
+                    for r in merged
+                ):
+                    merged.append(cand)
+            regions = sorted(merged, key=lambda r: (r["startMs"], r["endMs"]))
     if regions and (not existing or existing == prev.get("regions")):
         meta["lyricRegions"] = regions
         summary["regions"] = regions
@@ -267,6 +302,16 @@ def apply_published_form(job, meta, report, raw, observations, *, recording_sha=
     if lookup_status.startswith("lookup unavailable") and prev.get("reference") and not reference:
         return
     meta.update(rows=corrected, publishedLyrics=summary)
+    # Auto-assign singer-safe lyric-anchored `.oke` cue points during ingestion
+    # when the recording has both a bar grid and timed lyrics.
+    if meta.get("downbeats") and meta.get("rows"):
+        from desk_cues import suggest_chorus_cues_oke
+        auto_cues = suggest_chorus_cues_oke(meta)
+        if auto_cues:
+            meta["autoCuesOke"] = auto_cues
+            summary["autoCuesOke"] = auto_cues
+        elif "autoCuesOke" in meta and meta["autoCuesOke"] == prev.get("autoCuesOke"):
+            meta.pop("autoCuesOke", None)
     detail = dict(summary, edits=edits)
     detail_path = job / "published-form.json"
     if not detail_path.exists() or read(detail_path) != detail:
@@ -278,7 +323,7 @@ def process_recording(job, meta, report, raw, observed, guide, seconds, recordin
     apply_published_form(job,meta,report,raw,observed,recording_sha=recording_sha)
     if observed and recording_sha and meta["lyricTiming"]["method"] == "Whisper word-timing estimates":
         status = recover_clock(job,meta["artist"],meta["title"],seconds,meta["lyricTiming"]["language"],
-                               observed,guide,recording_sha,search=lambda a,t: recording_search(job,a,t))
+                               observed,guide,recording_sha,search=partial(recording_search,job))
         if status == "aligned" and not existing_clock:
             apply_published_form(job,meta,report,raw,observed,recording_sha=recording_sha)
 
@@ -304,8 +349,7 @@ def playlist_check(job):
     before = json.dumps(meta)
     source_file = job/"source.json"
     source = read(source_file) if source_file.is_file() else {}
-    guide = job/"guide.wv" if (job/"guide.wv").is_file() else job/"guide.wav"
-    process_recording(job,meta,report,raw,words,guide,source.get("seconds"),source.get("sha256"))
+    process_recording(job,meta,report,raw,words,guide_stem(job),source.get("seconds"),source.get("sha256"))
     if json.dumps(meta) != before:
         save(job / "analysis.json", meta)
     clock = meta.get("publishedLyrics", {}).get("publishedAlignment")
@@ -343,7 +387,7 @@ if __name__ == "__main__":
             ready_at = 0
             for job in jobs:
                 path = job/"published-clock-review.json"
-                if path.is_file() and (review:=read(path))["status"]=="lookup or model unavailable":
+                if path.is_file() and (review:=read(path))["status"]==UNANSWERED:
                     pending.append(job)
                     ready_at = max(ready_at,review["retryAfter"])
             if not pending or attempt == args.retry_passes:

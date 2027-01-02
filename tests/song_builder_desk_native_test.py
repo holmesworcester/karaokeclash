@@ -2267,7 +2267,7 @@ A leads LibraryMaster.full
         self.wait_for(lambda: key in d.library.items and d.library.items[key].get_child_visible())
         self.assertTrue(d.library.items["arr:" + self.version["id"]].get_child_visible())
         d.library.rows.select_row(d.library.items[key])
-        self.assertEqual(d.compose_view.inspect_title.get_text(), "New revision")
+        self.assertEqual(d.compose_view.selected_key, key)
         self.assertEqual(d.compose_view.piece_name.get_text(), self.version["name"])
         self.assertEqual(d.playlist.current["version"], self.version["id"])
         self.assertEqual([s['lyrics'] for s in d.strips[:3]],keys)

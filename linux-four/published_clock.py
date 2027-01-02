@@ -21,6 +21,11 @@ from voice_fit import sung_here
 _MODEL_SLOTS = BoundedSemaphore(3)
 WORDS = 5          # recognized words in a passage that the sheet's silence may not take away
 SHEETS = 8         # versions the timing model compares, about a second each
+DAY = 86400
+# The catalog or the model could not answer. This says nothing about the song, so the importer tries again.
+UNANSWERED = "lookup or model unavailable"
+# Cyrillic letters that look like Latin ones.
+LOOKALIKES = str.maketrans("асеорхуіјѕАВСЕНКМОРТХІЈЅ","aceopxyijsABCEHKMOPTXIJS")
 ENGLISH = frozenset("""the you i and to a me my it in of that on is be your for don't i'm we with this all when so can
                     know but what just like""".split())
 
@@ -101,25 +106,54 @@ def line_prior(text, seconds):
 
 
 def base_title(title):
-    return re.sub(r"\s*[\[(][^()\[\]]+[\])]\s*$", "", title).strip() or title
+    """The song's own name, without the notes catalogs add after it: "(Radio Edit)", '- From "Les Misérables"'."""
+    short = title.strip()
+    while True:
+        start = len(short)
+        if short.endswith((")","]")):
+            depth = 0
+            while start:
+                start -= 1
+                depth += (short[start] in ")]")-(short[start] in "([")
+                if not depth:
+                    break
+        elif dash := re.search(r"\s[-–—]\s(?!.*\s[-–—]\s)",short):
+            start = dash.start()
+        rest = short[:start].strip()
+        if not rest or rest == short:
+            return short or title
+        short = rest
+
+
+def title_keys(title):
+    return {title_key(title),title_key(base_title(title))}-{""}
+
+
+def latin_words(text):
+    """Some sheets have a Cyrillic letter inside an English word ("mor\u0435"), which the timing model cannot read."""
+    def fix(match):
+        word = match[0].translate(LOOKALIKES)
+        return word if word.isascii() and re.search("[A-Za-z]",match[0]) else match[0]
+    return re.sub(r"[^\W\d_]+",fix,text)
 
 
 def fitting_sheets(candidates, artist, title, seconds, observed):
     """The different sheets for this artist, title and length. The voice chooses among them later.
+    With no artist, anyone's sheet will do: a song list may credit the film where the sheet credits the singer.
 
     Popular songs have dozens of versions. Those closest to the recognized words go first, which only decides
     what the timing model gets to compare: recognition mishears singing and cannot rule a sheet out."""
     heard = [w for _,_,w in observed]
-    acceptable = {title_key(title),title_key(base_title(title))}
+    acceptable = title_keys(title)
     versions = {}
     for sheet in candidates:
         if (not isinstance(sheet,dict) or not sheet.get("id") or not sheet.get("syncedLyrics")
                 or not isinstance(sheet.get("duration"),(float,int)) or abs(sheet["duration"]-seconds)>3
-                or artist_key(sheet.get("artistName",""))!=artist_key(artist)
-                or title_key(sheet.get("trackName","")) not in acceptable):
+                or (artist is not None and artist_key(sheet.get("artistName") or "")!=artist_key(artist))
+                or not title_keys(sheet.get("trackName") or "") & acceptable):
             continue
         # Some sheets were uploaded with every apostrophe doubled.
-        sheet = dict(sheet,syncedLyrics=sheet["syncedLyrics"].replace("''","'"))
+        sheet = dict(sheet,syncedLyrics=latin_words(sheet["syncedLyrics"].replace("''","'")))
         rows = line_prior(sheet["syncedLyrics"],seconds)
         if rows:
             # Listings share sheets. The same words two seconds apart are still the same version.
@@ -177,7 +211,7 @@ def recover_clock(job, artist, title, seconds, language, observed, guide, record
     """Run the same resumable edition check on fresh imports and historical recognition jobs."""
 
     result = job/"published-clock-review.json"
-    inputs = [4,artist,title,recording_sha,language,observed]
+    inputs = [5,artist,title,recording_sha,language,observed]
     stamp = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
     accepted = job/"published-clock.json"
     if accepted.is_file() and read(accepted).get("recordingSha256")==recording_sha:
@@ -190,11 +224,15 @@ def recover_clock(job, artist, title, seconds, language, observed, guide, record
     try:
         artist_base = re.split(r"\s+(?:feat\.?|ft\.?)\s+",artist,flags=re.I)[0]
         sheets = []
-        for performer,track in dict.fromkeys(((artist,title),(artist_base,base_title(title)))):
-            sheets = fitting_sheets(search(performer,track),artist,title,seconds,observed)
+        short = base_title(title)
+        for performer,track,anyone in dict.fromkeys(((artist,title,False),(artist_base,short,False),(artist,short,True))):
+            sheets = fitting_sheets(search(performer,track,anyone=anyone),None if anyone else artist,
+                                    title,seconds,observed)
             if sheets:
                 break
         if sheets:
+            if not Path(guide).is_file():
+                raise FileNotFoundError(f"The singer's stem is missing: {guide}")
             model_language = sung_language(language,sheets)
             review.update(sheets=[sheet["id"] for sheet in sheets], recognizedLanguage=language,
                           alignmentLanguage=model_language)
@@ -203,12 +241,12 @@ def recover_clock(job, artist, title, seconds, language, observed, guide, record
             review["referenceId"] = chosen["id"]
             status = "aligned"
     except (OSError, TimeoutError) as error:
-        status = "lookup or model unavailable"
+        status = UNANSWERED
         review.update(reason=str(error),retryAfter=time.time()+300)
     except (ValueError,subprocess.CalledProcessError) as error:
         status = "alignment needs review"
         review.update(reason=str(error))
     if status == "no corroborated synced edition":
-        review["retryAfter"] = time.time()+30*86400
+        review["retryAfter"] = time.time()+DAY
     save(result,dict(review,status=status))
     return status

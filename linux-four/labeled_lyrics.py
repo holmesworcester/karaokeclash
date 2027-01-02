@@ -207,9 +207,27 @@ def locate(text, timed, source):
                 motifs.add((kind,phrase[:size]))
                 patterns[kind, phrase[:size]] = None
                 break
+        else:
+            # Also register repeated-half motifs for choruses/refrains when Genius
+            # writes a 2x chorus with minor lyric tweaks in the second half, while
+            # radio edits or Whisper only capture one half.
+            if kind in ("chorus", "refrain") and len(phrase) >= 24:
+                mid = len(phrase) // 2
+                if SequenceMatcher(None, phrase[:mid], phrase[mid:], autojunk=False).ratio() >= 0.72:
+                    motifs.add((kind, phrase[:mid]))
+                    patterns[kind, phrase[:mid]] = None
+    _FILLER = {"oh", "ooh", "ah", "aah", "la", "na", "uh", "yeah", "yea", "hey", "ay", "ayy", "woah", "whoa", "da", "do", "ha"}
     for kind, phrase in patterns:
         n = len(phrase)
-        if n < 4 or len(set(phrase)) < 3:
+        if n < 4:
+            continue
+        uniq = set(phrase)
+        low_unique_chorus = (
+            kind in ("chorus", "refrain")
+            and len(uniq) < 3
+            and any(len(w) >= 4 and w not in _FILLER for w in uniq)
+        )
+        if len(uniq) < 3 and not low_unique_chorus:
             continue
         offsets = Counter(h - p for p, w in enumerate(phrase) for h in positions[w])
         margin = max(2, min(10, n//5))
@@ -228,10 +246,32 @@ def locate(text, timed, source):
             first, last = blocks[0], blocks[-1]
             a, b = lo+first.b, lo+last.b+last.size
             matched = sum(m.size for m in blocks)
-            if (first.a > min(3, n//6) or n-last.a-last.size > min(3, n//6)
-                    or matched < max(4, .62*n) or matched < .64*(b-a)
-                    or any(timed[i][1]-timed[i][0] > 12000 for i in range(a,b))
-                    or any(timed[i][0]-timed[i-1][1] > 12000 for i in range(a+1,b))):
+            if low_unique_chorus:
+                if (first.a > 1 or n-last.a-last.size > 1
+                        or matched < max(4, .75*n) or matched < .75*(b-a)):
+                    continue
+            else:
+                strict_ok = (
+                    first.a <= min(3, n//6)
+                    and n-last.a-last.size <= min(3, n//6)
+                    and matched >= max(4, .62*n)
+                    and matched >= .64*(b-a)
+                )
+                # Allow high-precision chorus/refrain matches when a radio edit or ASR
+                # drops part of a long Genius chorus block (e.g., 44/44 sung words match).
+                partial_chorus_ok = (
+                    kind in ("chorus", "refrain")
+                    and n >= 16
+                    and matched >= max(8, .44*n)
+                    and matched >= .75*(b-a)
+                    and first.a <= min(6, n//3)
+                    and n-last.a-last.size <= min(6, n//3)
+                )
+                if not (strict_ok or partial_chorus_ok):
+                    continue
+            max_gap = 20000 if (kind in ("chorus", "refrain") and matched >= .70*(b-a)) else 12000
+            if (any(timed[i][1]-timed[i][0] > 12000 for i in range(a,b))
+                    or any(timed[i][0]-timed[i-1][1] > max_gap for i in range(a+1,b))):
                 continue
             score = 2*matched/(n+b-a)
             key = (a,b,kind)
@@ -243,10 +283,23 @@ def locate(text, timed, source):
     def priority(item):
         (a,b,_), (score,whole) = item
         return (-round(score*10), not whole, a-b, a)
+    edge_margin = max(8, int(0.10 * len(spoken)))
+    def _preferred_over(kind, other_kind, a, b):
+        """Resolve chorus vs intro/outro tie so repeated chorus-outros don't cancel out."""
+        if kind in ("chorus", "refrain") and other_kind == "outro":
+            return b < len(spoken) - edge_margin
+        if kind == "outro" and other_kind in ("chorus", "refrain"):
+            return b >= len(spoken) - edge_margin
+        if kind in ("chorus", "refrain") and other_kind == "intro":
+            return a > edge_margin
+        if kind == "intro" and other_kind in ("chorus", "refrain"):
+            return a <= edge_margin
+        return False
     for (a,b,kind), (score,whole) in sorted(hits.items(), key=priority):
         if any(a < y and b > x for x,y,_ in chosen):
             continue
         if any(k != kind and min(b,y)-max(a,x) > .7*min(b-a,y-x) and other[0] >= score-.03
+               and not _preferred_over(kind, k, a, b)
                for (x,y,k),other in hits.items()):
             continue
         chosen.append((a,b,kind))

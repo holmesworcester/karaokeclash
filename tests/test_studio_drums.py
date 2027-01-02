@@ -557,6 +557,37 @@ class StudioDrumsBounceOkeTests(unittest.TestCase):
             self.assertGreater(diff_first, 0.05)
             self.assertGreater(diff_second, 0.05)
 
+    def test_hybrid_kick_snap_locks_to_beater_attack_not_body_zero_crossing(self):
+        """DMX-style kicks (sharp beater click followed 15 ms later by a louder 60 Hz body)
+        must snap within < 2 ms of the beater attack so Studio Drums never flams/echoes."""
+        import drum_killer_kits as dk
+
+        sr = dk.RATE
+        dur = 2.0
+        n = int(dur * sr)
+        mono = np.zeros(n, dtype=np.float64)
+        hit_times = [0.40, 0.85, 1.30]
+        for t0 in hit_times:
+            i0 = int(round(t0 * sr))
+            # 1) Crisp 2.5 ms beater click at t0 (amp 0.19)
+            click_n = int(0.0025 * sr)
+            tc = np.arange(click_n) / sr
+            mono[i0:i0 + click_n] += 0.19 * np.sin(2.0 * np.pi * 1200.0 * tc) * np.exp(-tc / 0.0012)
+            # 2) Louder 60 Hz body peaking ~16 ms after t0 (amp 0.25) with zero-crossings every ~8 ms
+            body_n = int(0.090 * sr)
+            tb = np.arange(body_n) / sr
+            env = (1.0 - np.exp(-tb / 0.006)) * np.exp(-tb / 0.040)
+            mono[i0:i0 + body_n] += 0.25 * env * np.sin(2.0 * np.pi * 62.0 * tb)
+        stereo = np.column_stack((mono, mono)).astype(np.float32)
+        lanes = [dict(notes=[[t0 - 0.006, t0 + 0.09, 36, 110] for t0 in hit_times])]
+
+        hits = dk.detect_drum_hits_hybrid(stereo, midi_path=None, rate=sr, percussion_lanes=lanes)
+        kicks = [h for h in hits if h.voice == "kick"]
+        self.assertEqual(len(kicks), len(hit_times))
+        for actual, expected in zip(kicks, hit_times):
+            self.assertLess(abs(actual.time - expected), 0.002,
+                            f"kick snapped to {actual.time:.4f}s vs true attack {expected:.4f}s")
+
 
 if __name__ == "__main__":
     unittest.main()

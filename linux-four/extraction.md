@@ -97,3 +97,14 @@ PYTHONPATH="$PWD/linux-four:$KARAOKE_RUNTIME/linux-four" OPENBLAS_NUM_THREADS=1 
 Each completed backing-only.mid is published atomically beside the backing. Run the command again to pick up missing recordings. Failures return a nonzero exit code. After replacing audio, move its previous backing-only.mid aside and move any affected edition's private/backing-midi/<edition>.json aside before rerunning. The builder can cache song data for up to two minutes.
 
 For a timing check run `/usr/bin/python3 linux-four/midi_edges.py BACKING_AUDIO backing-only.mid` on matching full clocks. Positive values mean MIDI is late. This screens 70–350 ms notes in the C4–B6 range with a 40 ms Hann window every 2 ms. It uses the 35% peak amplitude crossing at the fundamental and omits indistinct edges or ones moving over 36 ms between the 20% and 50% thresholds. Dense chords, overtones and doubled parts can mask a note. Treat the results as candidates for review. Soundfont release tails, Hold, glide and gate sustain are separate playback effects.
+
+### Sheet music lookup and harmonic verification
+
+During both scripted Add Song (`scripted_song.py`) and batch extraction (`playlist_extraction.py`), `sheet_music.ingest_sheet_music` checks for sheet music and audits Dettato's accompaniment MIDI against `backing.wav`:
+
+1. **Companion sidecars & local shelf:** Looks beside the input recording and in `$KARAOKE_SHEET_MUSIC_DIR` (default `$KARAOKE_DATA/private/sheet-music/`) for `.mxl`, `.musicxml`, `.xml`, `.mid`, `.midi`, `.chords.json`, `.chords.txt`, `.cho`, or `.chordpro`.
+2. **Offline chord corpora (ChoCo + Hooktheory):** If no local sidecar/shelf score verifies, queries `$KARAOKE_CHORD_CORPORA_DB` (default `$KARAOKE_DATA/private/sheet-music/chord-corpora.sqlite3`, built by `scripts/install-chord-corpora` with ~46k ChoCo v1.0.0 + Hooktheory entries) and audio-verifies candidate progressions against `backing.wav` (timed alignment via `midi_reference.align` or 12-transposition sliding bar-chroma verification).
+3. **Audio verification:** MusicXML and MIDI scores are aligned to `backing.wav` via `midi_reference.align` and accepted only when chroma correlation clears `0.42` (saved to `sheet-music-aligned.mid`). Chord sheets are tested across all 12 transpositions against bar chroma and accepted when correlation clears `0.62` with ≥75% bar agreement (saved to `sheet-music-chords.json`).
+4. **Public metadata reference:** When online (not `KARAOKE_SHEET_MUSIC_OFFLINE=1` or `KARAOKE_LYRICS_OFFLINE=1`), queries Songsterr's public REST API for matching canonical instrumentation and chord availability, recording the reference in `sheet-music.json`.
+5. **Dettato dissonance audit:** Screens every polyphonic non-drum track for simultaneous minor-2nd crunches and wide octave-scream outliers; flagged tracks get audio-cleaned score JSONs under `cleaned-scores/` while leaving `dettato-raw.mid` untouched.
+

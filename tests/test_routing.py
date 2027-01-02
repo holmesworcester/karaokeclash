@@ -288,6 +288,34 @@ class MicControls(unittest.TestCase):
             desk.choose_route(5, "auto")
             self.assertEqual(launch().routes[4:], [disconnected, "Speakers:playback_FR"])
 
+    def test_one_speaker_gets_both_sides_in_mono_on_the_interfaces_outputs_three_and_four(self):
+        card = [f"MOTU M4 Out:playback_AUX{i}" for i in (2, 0, 3, 1)]
+        ports = ["Speakers:playback_FL", "Speakers:playback_FR", *card]
+        desk = Desk.__new__(Desk)
+        desk.session, desk.routes, desk.audio, desk.save = settings(), [""] * 6, Mock(), Mock()
+        desk.audio.ports.side_effect = lambda capture: [] if capture else ports
+        desk.audio.call.return_value = 0
+        card_left, card_right, third, fourth = sorted(card)
+        desk.session["routes"][4:] = [card_left, card_right]
+        desk.autoroute()
+        self.assertEqual((desk.routes[4:], desk.mono_routes), ([card_left, card_right], (third, fourth)))
+        desk.audio.call.assert_any_call("route", False, 2, third.encode())
+        desk.audio.call.assert_any_call("route", False, 3, fourth.encode())
+        # The card comes back after it was unplugged: its cables are made again.
+        desk.audio.call.reset_mock()
+        desk.autoroute()
+        desk.audio.call.assert_any_call("route", False, 2, third.encode())
+        # An output picked by hand is never doubled, and a device without more outputs gets nothing extra.
+        desk.choose_route(5, third)
+        self.assertEqual(desk.mono_routes, (fourth, ""))
+        desk.choose_route(5, card_right)
+        desk.choose_route(4, ports[0])
+        self.assertEqual(desk.mono_routes, ("", ""))
+        desk.audio.call.assert_called_with("route", False, 3, b"")
+        desk.choose_route(4, card_left)
+        desk.set_mono(Mock(get_active=lambda: False))
+        self.assertEqual((desk.session["mono"], desk.mono_routes), (False, ("", "")))
+
     def test_motu_inputs_one_to_four_map_to_red_gold_green_blue(self):
         from audience import MIC_COLORS, MIC_NAMES
 

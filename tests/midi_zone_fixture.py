@@ -12,6 +12,20 @@ import mido
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "linux-four"))
 from lyric_sections import karaoke_data
 
+# The reviewed bridge is separate from the same words used in the two pre-choruses.
+review = json.loads((Path(__file__).resolve().parents[1] / "midi-zone/section-reviews.json").read_text())
+source = {"extraction": {"regions": review["cry-for-you-0ab893"]}}
+def reviewed_sections(start, seconds):
+    return karaoke_data(source, dict(start=start, seconds=seconds, bars=list(range(0, seconds+2, 2))))["lyricSections"]
+
+sections = reviewed_sections(0, 211)
+assert [s["label"] for s in sections] == ["Verse 1", "Pre-chorus 1", "Chorus 1", "Verse 2",
+    "Pre-chorus 2", "Chorus 2", "Bridge 1", "Chorus 3", "Outro 1"]
+bridge = reviewed_sections(158, 12)
+assert len(bridge) == 1 and bridge[0]["label"] == "Bridge 1"
+assert (bridge[0]["lyricStart"], bridge[0]["lyricEnd"], bridge[0]["estimated"]) == (0, 12000, False)
+assert [s["label"] for s in reviewed_sections(58, 8)] == ["Pre-chorus 1", "Chorus 1"]
+
 dest = Path(sys.argv[1])
 assets = dest / "assets"
 assets.mkdir()

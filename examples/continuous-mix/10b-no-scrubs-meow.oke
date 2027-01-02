@@ -1,0 +1,29 @@
+status = review
+tags = continuous-mix, act-4, vanilla, meow, formant, rnb, 90s, toms
+
+// Act IV · No Scrubs (TLC) — whole song, with its riff and its pads meowed, and Single toms on the screen.
+// 93.75 BPM · G# minor · no chants, TLC's own vocals, drums and bass. The guitar and piano riff and the pads run
+// through the engine's Cat Meow formant talker (M->EE->AAH->OWW). The pads enter in the first chorus (bar 17).
+
+theme = toms
+theme_extra = on
+panes = auto
+
+instrument riff = guitar + piano
+  intensity = 98%
+
+instrument pads = other
+  intensity = 98%
+  volume = 150%
+
+A leads playlist-tlc-no-scrubs--06da1c9831aa26.full
+  drums = 0 dB
+  backing = full 0 dB
+  guide = +1 dB
+  voice = dry
+  reverb = 16%
+  at bar 1
+    backing.riff.preset = cat_meow
+    backing.riff.intensity = 98%
+    backing.pads.preset = cat_meow
+    backing.pads.intensity = 98%

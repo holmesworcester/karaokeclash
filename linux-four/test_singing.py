@@ -49,7 +49,8 @@ def recorded_vocal(song, cancelled):
         if cancelled and cancelled.is_set():
             raise CancelledError
         frames = round((b - a) * rate)
-        first, last = round(lo * rate), round(hi * rate)
+        # A song can end early, in the middle of a loop or before its later passes.
+        first, last = round(lo * rate), min(round(hi * rate), len(pcm))
         if frames > 0 and last > first:
             offset = first - round(a * rate)
             clip = take(guide, start, duration, frames)[offset:offset + last - first]

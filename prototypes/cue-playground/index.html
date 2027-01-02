@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Continuous Mix · Cue-Point Strategy Playground</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2322d3ee'/%3E%3Cpolygon points='13,10 24,16 13,22' fill='%230c0f15'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>Continuous Mix · Cue-Point Playground</h1>
+        <p class="subtitle">Vocoded-chant continuity · Song malleability · Early-out &amp; let-it-ride rotation</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="live" role="tab">Live Mix Playground</button>
+      <button class="tab" data-tab="showcase" role="tab">Strategy &amp; Style Showcase</button>
+      <button class="tab" data-tab="matrix" role="tab">All Candidates Matrix</button>
+      <a class="tab" href="deck-mockup.html" style="text-decoration:none;color:#f4b46d;border:1px solid rgba(244,180,109,0.45)">🎛 Deck + Visual Playlist Mockup</a>
+    </nav>
+    <div class="status-pill" id="audioStatus">Loading mix data…</div>
+  </header>
+
+  <!-- ==================== TAB 1: LIVE MIX PLAYGROUND ==================== -->
+  <main id="tab-live" class="tab-panel active">
+    <div class="live-grid">
+      <!-- Left Rail: Setlist & Variations -->
+      <aside class="setlist-panel">
+        <div class="panel-head">
+          <h2>Continuous Mix Set</h2>
+          <select id="setSelect" class="select-compact" aria-label="Mix Variation"></select>
+        </div>
+        <p class="set-desc" id="setDesc"></p>
+        <div class="set-options">
+          <label class="toggle-chip" title="When clicking a song, jump directly to its selected Cue-In bar">
+            <input type="checkbox" id="startAtCueIn" checked>
+            <span>Jump to Cue-In</span>
+          </label>
+          <label class="toggle-chip" title="Automatically rotate out at the chosen Cue-Out gate (turn off or press Let It Ride to play to end)">
+            <input type="checkbox" id="autoExitMode" checked>
+            <span>Auto-Exit at Cue</span>
+          </label>
+        </div>
+        <ol class="track-list" id="trackList"></ol>
+      </aside>
+
+      <!-- Main Stage: Transport + Dual Decks + Seam Inspector -->
+      <section class="stage-panel">
+        <!-- Primary Operator Deck -->
+        <div class="transport-bar">
+          <div class="transport-left">
+            <button id="btnPlay" class="btn btn-play" title="Play / Pause (Space)">▶ Play</button>
+            <button id="btnSkipOut" class="btn btn-skip" title="Arm the next safe Cue-Out to automatically rotate to the next song (N or Right Arrow). Press again while armed to jump -4 bars before the exit.">
+              ⏭ Skip Forward <span class="btn-sub">Rotate at Cue-Out</span>
+            </button>
+            <button id="btnJumpSeam" class="btn btn-jump" title="Jump 4 bars before the armed/selected Cue-Out to hear the transition right away (J)">
+              ⚡ Test Seam (-4b)
+            </button>
+            <button id="btnRide" class="btn btn-ride" title="Disarm early exit or step to the next later exit gate to let the song ride (R)">
+              🌊 Let It Ride
+            </button>
+          </div>
+          <div class="transport-right">
+            <div class="clock-readout">
+              <span class="clock-bar" id="clockBar">Bar —</span>
+              <span class="clock-time" id="clockTime">0:00 / 0:00</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Armed Rotation Countdown Banner -->
+        <div class="armed-banner" id="armedBanner">
+          <div class="armed-left">
+            <span class="armed-badge" id="armedBadge">RIDING</span>
+            <span class="armed-text" id="armedText">Press Skip Forward (N) to arm the next clean Cue-Out, or click any exit gate below.</span>
+          </div>
+          <div class="armed-countdown" id="armedCountdown"></div>
+        </div>
+
+        <!-- Strategy & Transition Style Controls -->
+        <div class="controls-strip">
+          <div class="control-group">
+            <span class="group-label">Cue Strategy</span>
+            <div class="pill-row" id="strategyPills"></div>
+          </div>
+          <div class="control-group">
+            <span class="group-label">Transition Style</span>
+            <div class="pill-row" id="stylePills"></div>
+          </div>
+        </div>
+        <div class="strategy-explain" id="strategyExplain"></div>
+
+        <!-- Deck A: Now Playing -->
+        <div class="deck-card deck-a">
+          <div class="deck-header">
+            <div class="deck-title-wrap">
+              <span class="deck-tag tag-a">DECK A · PLAYING</span>
+              <h3 id="deckATitle">—</h3>
+              <span class="deck-meta" id="deckAMeta"></span>
+            </div>
+            <div class="deck-badges" id="deckABadges"></div>
+          </div>
+
+          <div class="legend-row">
+            <span class="leg"><i class="sw sw-back"></i>Backing</span>
+            <span class="leg"><i class="sw sw-chant"></i>Primary Chant (B)</span>
+            <span class="leg"><i class="sw sw-chant2"></i>Fill Chant (C/D)</span>
+            <span class="leg"><i class="sw sw-lead"></i>Lead Vocal</span>
+            <span class="leg"><i class="sw sw-out"></i>Cue-Out</span>
+            <span class="lyric-live" id="deckALyrics">Click timeline to scrub · Space to play</span>
+          </div>
+
+          <div class="timeline-wrap">
+            <canvas id="canvasA" class="timeline-canvas" data-height="128" style="height:128px"></canvas>
+          </div>
+
+          <!-- Clickable Early / Mid / Main / Ride Cue-Out Ladder + Custom Nudge -->
+          <div class="cue-ladder-head">
+            <span class="group-label">Cue-Out Ladder (Get Out Early ↔ Let It Ride)</span>
+            <div class="nudge-bar">
+              <button class="nudge-btn" id="btnOutM4" title="Move selected Cue-Out 4 bars earlier">-4b</button>
+              <button class="nudge-btn" id="btnOutM1" title="Move selected Cue-Out 1 bar earlier">-1b</button>
+              <button class="nudge-btn" id="btnOutP1" title="Move selected Cue-Out 1 bar later">+1b</button>
+              <button class="nudge-btn" id="btnOutP4" title="Move selected Cue-Out 4 bars later">+4b</button>
+              <button class="nudge-btn accent" id="btnOutPin" title="Set Cue-Out to current playhead bar">Pin @ Playhead</button>
+              <button class="nudge-btn" id="btnArpSolo" title="Fade backing down and ride pure vocoded arp into the next song (B)">🎙 Arp Only</button>
+              <button class="nudge-btn" id="btnOutAuto" title="Reset Cue-Out to strategy default">↺ Auto</button>
+            </div>
+            <span class="ladder-hint" id="deckAMalleability"></span>
+          </div>
+          <div class="cue-pills" id="cueOutPills"></div>
+        </div>
+
+        <!-- Seam Bridge Readout + Fork Switcher -->
+        <div class="seam-bridge" id="seamBridge">
+          <div class="seam-metrics" id="seamMetrics"></div>
+          <div class="seam-forks" id="seamForks"></div>
+        </div>
+
+        <!-- Deck B: Up Next (Conditioned Target) -->
+        <div class="deck-card deck-b">
+          <div class="deck-header">
+            <div class="deck-title-wrap">
+              <span class="deck-tag tag-b">DECK B · UP NEXT</span>
+              <h3 id="deckBTitle">—</h3>
+              <span class="deck-meta" id="deckBMeta"></span>
+            </div>
+            <div class="deck-badges" id="deckBBadges"></div>
+          </div>
+
+          <div class="legend-row">
+            <span class="leg"><i class="sw sw-in"></i>Click anywhere on Deck B timeline to pick ANY Cue-In bar</span>
+            <div class="nudge-bar" style="margin-left:auto;">
+              <button class="nudge-btn" id="btnInM4" title="Move Cue-In 4 bars earlier">-4b</button>
+              <button class="nudge-btn" id="btnInM1" title="Move Cue-In 1 bar earlier">-1b</button>
+              <button class="nudge-btn" id="btnInP1" title="Move Cue-In 1 bar later">+1b</button>
+              <button class="nudge-btn" id="btnInP4" title="Move Cue-In 4 bars later">+4b</button>
+              <button class="nudge-btn in-accent" id="btnAuditionIn" title="Play Deck B starting right at your selected Cue-In bar">▶ Audition In</button>
+              <button class="nudge-btn" id="btnInAuto" title="Reset Cue-In to strategy auto selection">↺ Auto</button>
+            </div>
+          </div>
+
+          <div class="timeline-wrap">
+            <canvas id="canvasB" class="timeline-canvas" data-height="96" style="height:96px"></canvas>
+          </div>
+
+          <div class="cue-ladder-head">
+            <span class="group-label">Cue-In Selection on Next Song (click pill or any bar above)</span>
+            <span class="ladder-hint" id="deckBRunway"></span>
+          </div>
+          <div class="cue-pills" id="cueInPills"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ==================== TAB 2: STRATEGY & STYLE SHOWCASE ==================== -->
+  <main id="tab-showcase" class="tab-panel">
+    <section class="showcase-intro">
+      <h2>Composing Songs Together · Cue Strategies, Malleability &amp; Styles</h2>
+      <p>
+        Built around 5 karaoke composition rules (not crossfade DJing):
+        <strong>(1) No big intros</strong> (4–8b riff acclimatization, max 16b),
+        <strong>(2) Never skip the song’s opening Verse &amp; Chorus</strong>,
+        <strong>(3) Always sing at least a Verse + Chorus before any Early Out</strong>,
+        <strong>(4) Always exit right after the final vocals end (no long dead outros)</strong>, and
+        <strong>(5) Splice cleanly at natural breaks &amp; arp re-entries</strong>.
+      </p>
+    </section>
+
+    <div class="strategy-cards-grid" id="strategyOverview"></div>
+
+    <section class="showcase-section">
+      <h3>1. Five Cue-Point Selection Strategies (Real Continuous Mix Pairs)</h3>
+      <div class="clip-grid" id="showcaseStrategies"></div>
+    </section>
+
+    <section class="showcase-section">
+      <h3>2. Song Malleability · Early Out vs Main Out vs Let It Ride (Same Song Pair)</h3>
+      <div class="clip-grid" id="showcaseMalleability"></div>
+    </section>
+
+    <section class="showcase-section">
+      <h3>3. Transition Style A/B · Same Cue Points, Four Seam Treatments</h3>
+      <div class="clip-grid" id="showcaseStyles"></div>
+    </section>
+  </main>
+
+  <!-- ==================== TAB 3: ALL CANDIDATES MATRIX ==================== -->
+  <main id="tab-matrix" class="tab-panel">
+    <section class="matrix-head">
+      <div>
+        <h2>All Continuous Mix Pairs · Strategy Comparison Matrix</h2>
+        <p class="subtitle">Click any cell to load that exact pair &amp; strategy in the Live Playground and jump 4 bars before its Cue-Out.</p>
+      </div>
+      <div class="matrix-summary" id="matrixSummary"></div>
+    </section>
+    <div class="matrix-wrap">
+      <table class="matrix-table" id="matrixTable"></table>
+    </div>
+  </main>
+
+  <footer class="footer-bar">
+    <span>Shortcuts: <kbd>Space</kbd> Play/Pause · <kbd>N</kbd> / <kbd>→</kbd> Skip Forward (arm next Cue-Out; press again to jump -4b) · <kbd>J</kbd> Test Seam · <kbd>B</kbd> Fade Backing (Arp Only) · <kbd>R</kbd> Let It Ride · <kbd>1</kbd>–<kbd>6</kbd> Switch Strategy</span>
+  </footer>
+
+  <script src="app.js?v=21"></script>
+</body>
+</html>

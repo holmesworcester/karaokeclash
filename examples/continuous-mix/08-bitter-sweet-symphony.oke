@@ -1,31 +1,42 @@
 status = review
 tags = continuous-mix, act-3, 90s, anthem, spiritual
 
-// Act III · Track 8: Bitter Sweet Symphony (The Verve) — 2x Beez Violin Strings
-// 85.7 BPM · A major / E Mixolydian · Huge 90s spiritual release after Doin' It Right x Beez!
+// Act III · Track 8: Bitter Sweet Symphony (The Verve) — Beez Violin Strings
+// 85.6 BPM · A major / E Mixolydian · Huge 90s spiritual release after Doin' It Right x Beez!
+//
+// Starts right at bar 10 (22.54s, E->Bm7) where the iconic high soaring Verve violin melody drops in,
+// holding 8 full bars of strings + whole 4-bar Nicki Beez hook (bars 10..17, phase-locked to E->Bm7!)
+// to segue cleanly out of Doin' It Right x Beez before the drums enter at bar 18 (45.04s) and Verse 1 at bar 26.
+//
+// Ends after "'Cause it's a bitter sweet symphony, that's life" (bar 85). The band lifts over that last bar
+// and Wonderwall's guitar takes over on the next downbeat (approved #t08 v7a).
 //
 // Who sings what:
-//   Blue   A   Solid, emotional lead singer (enters bar 25 after the iconic 24-bar string intro).
-//   Red    B   Carries the soaring Verve violin/string ensemble with "I beez in the trap,
-//              be-beez in the trap" at 2x pace (1-bar fill instead of 2-bar drag!) so it
-//              locks right into the violin rhythm. Lows are cut hard (-1.0..-0.7) and upper
-//              bands lifted (+0.6..+1.0) with short reverb so the strings sparkle cleanly.
-//   Gold   C   Light, clean acoustic guitar chord answers entering ONLY once the vocals arrive
-//   Green  D   (bars 25..124), leaving the iconic bars 2..24 string intro completely open and
-//              mud-free (no low-end double-bass/synth-lead drone swallowing the violins!).
+//   Blue   A   Solid, emotional lead singer ("Ooh ooooh" enters bar 17 pickup into bar 18 drums,
+//              then Verse 1 at bar 26).
+//   Red    B   Carries the soaring Verve violin/string ensemble with Nicki's WHOLE 4-bar Beez
+//              hook ("Bitches ain't shit... A hundred mothafuckas... I beez in the trap,
+//              be-beez in the trap x2") right from bar 10 through the end (phase-locked to
+//              E->Bm7 4-bar hypermeter: b10, b14, b18, ..., b70, b74, b78, b82)!
+//   Gold   C   Warm bass strings (double bass register) dropping in right with the drums at
+//              bar 18 (same syllable-locked 4-bar whole Nicki Beez hook as B, aligned to E->Bm7).
+//   Green  D   Untuned dry Nicki intro layer continuing straight out of Doin' It Right x Beez
+//              across bars 10..17 alongside Red (B)'s string-ensemble robot, dropping cleanly
+//              right before bar 18 drums & "Ooh ooooh" (approved #t07 v6a!).
 
 list StringChants
-  "i beez in the trap" ... "be-beez in the trap" in playlist-nicki-minaj-feat-2-chainz-beez-in-the-trap--eeb80d617765e5 fills 1 bar
+  "bitches ain't shit" ... "be-beez in the trap, I beez in the trap, be-beez in the trap" in playlist-nicki-minaj-feat-2-chainz-beez-in-the-trap--eeb80d617765e5 fills 4 bars
   "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
 
 ? Chant = StringChants
 
-// Musical, bright, lush Verve strings on B (2x Beez): turn off hard osc-sync & detuned saw,
-// keep chorus subtle (30%) to eliminate LFO pitch quaver, give strings singing legato release
-// (42%), warm cello/bass-string body in bands 2–4, and bright sparkling violins in bands 7–11.
+// Musical, bright, lush Verve strings on B right from bar 9 (the iconic soaring string intro):
+// turn off hard osc-sync & detuned saw, keep chorus subtle (30%) to eliminate LFO pitch quaver,
+// give strings singing legato release (42%), warm cello/bass-string body in bands 2–4, and
+// bright sparkling violins in bands 7–11.
 B loops $Chant
   carrier = "string ensemble"
-  during = bars 18..124
+  during = bars 10..124
   align downbeat
   overflow = fit_period
   elide = 86%
@@ -45,6 +56,7 @@ B loops $Chant
   tal.saw = 66%
   tal.pulse = 34%
   tal.ess = 54%
+  tal.output = 20%
   tal.chorus = 30%
   tal.eq[1] = -0.35
   tal.eq[2] = +0.25
@@ -58,15 +70,17 @@ B loops $Chant
   gate = -28 dB
   compressor.threshold = -17 dB
   limiter = -8 dB
-  volume = 0 dB
+  volume = +3 dB
   reverb = 26%
   wet = 100%
 
-// Warm bass strings (double bass + cello register) grounding the main string riff right from bar 18!
-C loops "i beez in the trap" ... "be-beez in the trap" in playlist-nicki-minaj-feat-2-chainz-beez-in-the-trap--eeb80d617765e5 every 1 bar
+// Warm bass strings (double bass + cello register) dropping in right with the drums & "Ooh ooooh" at bar 17!
+C loops "bitches ain't shit" ... "be-beez in the trap, I beez in the trap, be-beez in the trap" in playlist-nicki-minaj-feat-2-chainz-beez-in-the-trap--eeb80d617765e5 every 4 bars
   carrier = "double bass"
   during = bars 18..124
   align downbeat
+  warp = tempo
+  overflow = fit_period
   elide = 90%
   hold_notes = on
   vocoder.glide = 0 ms
@@ -98,9 +112,29 @@ C loops "i beez in the trap" ... "be-beez in the trap" in playlist-nicki-minaj-f
   reverb = 22%
   wet = 100%
 
+// Untuned dry Nicki intro layer on Green (Mic D, continuing straight out of Doin' It Right x Beez):
+// rides alongside Red (B)'s soaring string-ensemble robot across bars 10..17, dropping cleanly
+// right before bar 18 drums & "Ooh ooooh" (approved #t07 v6a!).
+D loops "bitches ain't shit" ... "be-beez in the trap, I beez in the trap, be-beez in the trap" in playlist-nicki-minaj-feat-2-chainz-beez-in-the-trap--eeb80d617765e5 every 4 bars
+  carrier = "string ensemble"
+  during = bars 10..17
+  align downbeat
+  warp = tempo
+  overflow = fit_period
+  voice = dry
+  autotune = off
+  volume = -1.5 dB
+  reverb = 14%
+
+instrument band = all
+
 A leads BitterSweetSymphony.full
-  hold bars 18..24 "Beez on main Verve string riff"
-  drums = -1 dB
+  start at bar 10
+  end at bar 85
+  drums = 0 dB
+  backing = full 0 dB
+  // The Beez robots are the strings, so the record's own strings (the file called other) stay out.
+  backing.mute = other
   guide = +2.5 dB
   voice = dry
   reverb = 24%
@@ -123,3 +157,9 @@ A leads BitterSweetSymphony.full
     delay.feedback = 36%
     delay.mix = 26%
     delay.tone = 2.2kHz
+
+  // The band takes the last bar. The record's voice would start the next line here.
+  at bar 85
+    volume = 0%
+    backing.mute = off
+    backing.band.gain = +6 dB

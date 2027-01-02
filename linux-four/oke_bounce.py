@@ -6,6 +6,7 @@ runs the desk's control tick after every 35 ms of music.
 """
 import argparse
 from contextlib import closing, suppress
+import ctypes
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ RATE = 48000
 BLOCK = 240
 TICK = 7 * BLOCK  # The desk's 35 ms control tick.
 MICS = "BCDA"  # The desk's lanes in order. A is Blue on the fourth input.
+OVERDRIVEN = .002  # The share of a voice's samples that may be bent before a bounce says so.
 SETTLE = 2  # Bars played and thrown away before a range, so tails and compressors are already running.
 
 
@@ -140,6 +142,13 @@ def bounce(source, output, bars=None, only="", inputs=None, live=None, tap=None,
                         {MICS.index(k): decode(v, 1) for k, v in live.items()}, FP, tap, hold_passes=hold_passes)
 
 
+def voice_meter(desk, lane):
+    """How much of a robot voice was bent by its own limiter since the last look, and its peak in dB."""
+    share, peak = (ctypes.c_float * 1)(), (ctypes.c_float * 1)()
+    desk.audio.call("voice_meter", lane, share, peak)
+    return share[0], 20 * float(np.log10(max(peak[0], 1e-6)))
+
+
 def play(desk, saved, source, output, bars, only, inputs, live, FP, tap=None, *, hold_passes=1):
     wait = load(desk, saved["id"], hold_passes=hold_passes)
     call = desk.audio.call
@@ -240,6 +249,9 @@ def play(desk, saved, source, output, bars, only, inputs, live, FP, tap=None, *,
             while upcoming and speed and not wrapped and upcoming[0] < after and lo < hi:
                 at = written + max(0, round((upcoming[0] - position) / speed) - lo)
                 marks.append([grid.index(upcoming.pop(0)) + 1, at / RATE])
+            if not written:
+                for lane in lanes:
+                    voice_meter(desk, lane)  # Forget the bars played to settle.
             if lo < hi:
                 files["full"].write(mix[0, lo:hi], mix[1, lo:hi])
                 for name, c in channels.items():
@@ -250,6 +262,7 @@ def play(desk, saved, source, output, bars, only, inputs, live, FP, tap=None, *,
             elif tap:
                 tap.heard(None, 0, 0)
             position = after
+        heat = {lane: voice_meter(desk, lane) for lane in lanes}
     finally:
         call("transport", 0, 0)
         for file in files.values():
@@ -257,6 +270,11 @@ def play(desk, saved, source, output, bars, only, inputs, live, FP, tap=None, *,
 
     def place(t):
         return round(float(np.interp(t, *zip(*clock))) / RATE, 4) if clock else 0.
+
+    for lane, (share, peak) in heat.items():
+        if share > OVERDRIVEN:
+            warnings.append(f"{MICS[lane]} is overdriven: {share:.1%} of its robot voice is bent, {peak + 1.94:.1f} dB over. "
+                            "Turn down its tal.output, its tal.eq bands or its oscillators. The fader comes too late.")
 
     # The engine itself opens and closes a word, on the exact sample.
     words = [dict(mic="ABCD"[e["mic"]], recording=[round(e["time"], 4), round(e["until"], 4)],
@@ -269,7 +287,8 @@ def play(desk, saved, source, output, bars, only, inputs, live, FP, tap=None, *,
                   # The room keeps one tempo, so a bar's place in the WAV can differ from the recording.
                   barTimes=[dict(bar=bar, recording=round(grid[bar-1], 4), wav=round(at, 4)) for bar, at in marks],
                   opening=[dict(mic="ABCD"[e["mic"]], written=round(e["time"], 4), values=readable(e["values"])) for e in opening],
-                  cues=applied, words=words, warnings=warnings)
+                  cues=applied, words=words, warnings=warnings,
+                  voices={MICS[i]: dict(bent=round(share, 5), peakDB=round(peak, 1)) for i, (share, peak) in heat.items()})
     (output / "bounce.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
     return report
 

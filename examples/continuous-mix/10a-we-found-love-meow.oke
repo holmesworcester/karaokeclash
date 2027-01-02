@@ -4,14 +4,24 @@ tags = continuous-mix, act-4, dance, climax, kittens, meow, mashup
 duo lead C + D
 
 // Act IV · Track 10A: We Found Love (Meow Build) x Somebody That I Used To Know
-// 130.43 BPM · Gb major · Kitten chorus meow build + beat-locked Kimbra/Gotye crossover!
+// 128.00 BPM · F# major (Gb major) · Kitten chorus meow build + beat-locked Kimbra/Gotye crossover!
+//
+// Sheet-music & real-audio-verified voicing (exact 3+3 hit phase):
+//   - Bars 1..14:  Untuned kitten meow buildup (F# major triad).
+//   - Bars 15..18: 4 FULL BARS of tuned riff (F#4 top pedal + A#3->C#4 underneath + F#5 sparkle)
+//                  BEFORE Rihanna enters at Bar 19 so she gets settled!
+//   - Bars 19..26: Verse 1 ("Yellow diamonds... What it takes to come...") — sparkling high riff.
+//   - Bars 27..42: Pre-Chorus & Chorus 1 (starting right on "a-LIVE!" of "What it takes to come alive"):
+//                  Mic D drops into HUGE low-octave MeowBass (D#3->B2 | F#2->G#2 + 88% sub-octave!)
+//                  while B + C cover the exact Calvin Harris 2-bar hook (A#4->F#4 | C#5->D#5)!
 //
 // Who sings what:
 //   Blue   A   Meows up to the tune, then sings Rihanna. In the crossover, the backing voice:
 //              Kimbra's aahs and oohs all through the chorus, then the long "Somebody".
-//   Red    B   Kitten riff from start to finish of the crossover, plus the build, risers and drops.
-//   Gold   C   Kittens up to Gotye's pickup in bar 75, then Gotye (to bar 100), then kittens again.
-//   Green  D   Kittens, then Kimbra (bars 59..75), then back on the kittens while Gotye sings.
+//   Red    B   Kitten riff top melody from start to finish, plus the build, risers and drops.
+//   Gold   C   Kitten inner harmony up to Gotye's pickup in bar 75, then Gotye (to bar 100), then kittens again.
+//   Green  D   Kitten sparkle through Verse 1 (b4..26), HUGE MeowBass at "What it takes to come alive" (b27..42)
+//              & Drop 1 (b51..58), then Kimbra (bars 59..75), then MeowBass again while Gotye sings (b76..102) & Finale!
 //
 // Two mics meow at every moment of the crossover. The parts come from meow_duet_parts.py.
 theme = mochi
@@ -22,12 +32,50 @@ callouts = off
 sound Vocoded
   voice = tal
   hold_notes = off
-  tal.wet = 80%
+  tal.voices = poly
+  tal.wet = 84%
   tal.source = 8%
-  tal.release = 18%
-  reverb = 28%
+  tal.saw = 66%
+  tal.pulse = 42%
+  tal.sub = 22%
+  tal.ess = 20%
+  tal.release = 20%
+  tal.chorus = 30%
+  lowpass = 6500 Hz
+  reverb = 26%
   compressor.ratio = 4:1
-  compressor.makeup = 12dB
+  compressor.makeup = 14dB
+
+// Massive warm low-octave MeowBass entering right on "a-LIVE!" (Bar 27) & every drop!
+sound MeowBass
+  voice = tal
+  hold_notes = off
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.wet = 92%
+  tal.source = 6%
+  tal.saw = 62%
+  tal.pulse = 34%
+  tal.sub = 88%
+  tal.ess = 14%
+  tal.release = 26%
+  tal.chorus = 34%
+  tal.eq[1] = +0.62
+  tal.eq[2] = +0.54
+  tal.eq[3] = +0.36
+  tal.eq[4] = +0.18
+  tal.eq[7] = -0.25
+  tal.eq[8] = -0.50
+  tal.eq[9] = -0.70
+  tal.eq[10] = -0.82
+  tal.eq[11] = -0.88
+  lowpass = 1800 Hz
+  highpass = 38 Hz
+  reverb = 14%
+  compressor.ratio = 4:1
+  compressor.makeup = 16dB
+  limiter = -6 dB
 
 // The riser: a tuned robot that scoops up into every note, in a bigger room.
 sound Scoop
@@ -49,76 +97,118 @@ sound GotyeCrossover
   limiter = -6 dB
   volume = +1 dB
 
+// Untuned meow build (bars 1..14)
 B loops "meow" in playlist-kitten-meow
   carrier = "meow b"
   place = each attack
-  during = bars 1..18
+  during = bars 1..14
   sound = Vocoded
-  volume = +1 dB
+  volume = +2 dB
 
 C loops "meow" in playlist-kitten-meow
   carrier = "meow c"
   place = each attack
-  during = bars 3..18
+  during = bars 3..14
   sound = Vocoded
-  volume = +1 dB
+  volume = +2 dB
 
 D loops "meow" in playlist-kitten-meow
   carrier = "meow d"
   place = each attack
-  during = bars 4..18
+  during = bars 4..14
   sound = Vocoded
-  volume = +1 dB
+  volume = +2 dB
 
-// Tuned: the same rhythm on the riff's notes. Quieter under the first verse, so the diamonds lead.
+// 4 FULL BARS of sheet-music-verified tuned riff BEFORE Rihanna enters (bars 15..18)!
+// B = F#4 top pedal, C = rising A#3->C#4 underneath, D = F#5 sparkle.
 B loops "meow" in playlist-kitten-meow
   carrier = "meow b"
   place = each attack
-  during = bars 19..42
+  during = bars 15..18
   sound = Vocoded
-  volume = +0 dB
+  volume = +3 dB
 
 C loops "meow" in playlist-kitten-meow
   carrier = "meow c"
   place = each attack
-  during = bars 19..19
+  during = bars 15..18
+  sound = Vocoded
+  volume = +2.5 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 15..18
+  sound = Vocoded
+  volume = -2 dB
+
+// Verse 1 (bars 19..26: "Yellow diamonds in the light ... What it takes to come...")
+// Quieter & airy under Rihanna's lead, keeping F#4 pedal on top + A#3->C#4 underneath!
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 19..26
+  sound = Vocoded
+  volume = +0.5 dB
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "meow c"
+  place = each attack
+  during = bars 19..26
+  sound = Vocoded
+  volume = +0.5 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 19..26
+  sound = Vocoded
+  volume = -5 dB
+
+// Pre-Chorus & Chorus 1 (bars 27..42, entering RIGHT ON "a-LIVE!" of "What it takes to come alive"!)
+// Mic D drops into HUGE pumping low-octave MeowBass (D#3->B2 | F#2->G#2 + 88% sub)!
+// Mic B & C lock onto exact Calvin Harris 4-chord top hook (A#4->F#4 | C#5->D#5)!
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 27..34
   sound = Vocoded
   volume = +1 dB
 
 C loops "meow" in playlist-kitten-meow
   carrier = "meow c"
   place = each attack
-  during = bars 20..34
+  during = bars 27..34
   sound = Vocoded
-  volume = -6 dB
+  volume = -1.5 dB
+
+D loops "meow" in playlist-kitten-meow
+  carrier = "meow d"
+  place = each attack
+  during = bars 27..34
+  sound = MeowBass
+  volume = +4.5 dB
+
+B loops "meow" in playlist-kitten-meow
+  carrier = "meow b"
+  place = each attack
+  during = bars 35..42
+  sound = Vocoded
+  volume = +1.5 dB
 
 C loops "meow" in playlist-kitten-meow
   carrier = "meow c"
   place = each attack
   during = bars 35..42
   sound = Vocoded
-  volume = -2 dB
-
-D loops "meow" in playlist-kitten-meow
-  carrier = "meow d"
-  place = each attack
-  during = bars 19..19
-  sound = Vocoded
-  volume = +1 dB
-
-D loops "meow" in playlist-kitten-meow
-  carrier = "meow d"
-  place = each attack
-  during = bars 20..34
-  sound = Vocoded
-  volume = -6 dB
+  volume = -1 dB
 
 D loops "meow" in playlist-kitten-meow
   carrier = "meow d"
   place = each attack
   during = bars 35..42
-  sound = Vocoded
-  volume = -2 dB
+  sound = MeowBass
+  volume = +5 dB
 
 // Riser 1.
 B loops "meow" in playlist-kitten-meow
@@ -148,21 +238,21 @@ B loops "meow" in playlist-kitten-meow
   place = each attack
   during = bars 51..58
   sound = Vocoded
-  volume = +1 dB
+  volume = +2 dB
 
 C loops "meow" in playlist-kitten-meow
   carrier = "meow c"
   place = each attack
   during = bars 51..58
   sound = Vocoded
-  volume = +1 dB
+  volume = +0.5 dB
 
 D loops "meow" in playlist-kitten-meow
   carrier = "meow d"
   place = each attack
   during = bars 51..58
-  sound = Vocoded
-  volume = +1 dB
+  sound = MeowBass
+  volume = +5 dB
 
 // The crossover, bars 59..102. The riff never stops: two mics meow it at every moment.
 // Kimbra is Green (D) and Gotye is Gold (C). Whoever isn't singing a part is on the riff.
@@ -173,7 +263,7 @@ B loops "meow" in playlist-kitten-meow
   place = each attack
   during = bars 59..102
   sound = Vocoded
-  volume = -6 dB
+  volume = -4 dB
 
 // Kimbra's verse on Green, "Now and then I think of all the times you screwed me over"
 // to "somebody that you used to know". Gold covers the riff with Red.
@@ -191,10 +281,10 @@ C loops "meow" in playlist-kitten-meow
   place = each attack
   during = bars 59..75
   sound = Vocoded
-  volume = -6 dB
+  volume = -5 dB
 
 // Gotye answers on Gold, the whole last chorus from "But you didn't have to cut me off",
-// on the record's own timing. Green drops back onto the riff.
+// on the record's own timing. Green drops back onto the MeowBass riff.
 C loops "..." in playlist-gotye-feat-kimbra-somebody-that-i-used-to-know--529d21be0a8631.gotye every 32 bars
   carrier = "electric bass"
   during = bars 76..100
@@ -214,15 +304,15 @@ D loops "meow" in playlist-kitten-meow
   carrier = "meow d"
   place = each attack
   during = bars 76..102
-  sound = Vocoded
-  volume = -6 dB
+  sound = MeowBass
+  volume = -1 dB
 
 C loops "meow" in playlist-kitten-meow
   carrier = "meow c"
   place = each attack
   during = bars 101..102
   sound = Vocoded
-  volume = -6 dB
+  volume = -4 dB
 
 // Final Riser (bars 103..110) — everybody scoops back up into the climax!
 B loops "meow" in playlist-kitten-meow
@@ -246,27 +336,27 @@ D loops "meow" in playlist-kitten-meow
   sound = Scoop
   volume = +6 dB
 
-// Final Big Riff Drop (bars 111..126) — kittens fly again!
+// Final Big Riff Drop (bars 111..126) — kittens fly again with huge MeowBass!
 B loops "meow" in playlist-kitten-meow
   carrier = "meow b"
   place = each attack
   during = bars 111..126
   sound = Vocoded
-  volume = +1 dB
+  volume = +2 dB
 
 C loops "meow" in playlist-kitten-meow
   carrier = "meow c"
   place = each attack
   during = bars 111..126
   sound = Vocoded
-  volume = +1 dB
+  volume = +0.5 dB
 
 D loops "meow" in playlist-kitten-meow
   carrier = "meow d"
   place = each attack
   during = bars 111..126
-  sound = Vocoded
-  volume = +1 dB
+  sound = MeowBass
+  volume = +5 dB
 
 crowd "Meow . Meow . Meow . Meow ."
   during = bars 8..10

@@ -1,32 +1,123 @@
 // Long Drive · Four singers
-// Select Force MIDI on the desk for the AutoTune balance.
-// Blue carries the lead. Red, Gold and Green sing the other parts.
-// The same score plays through Talk Box when Force MIDI is off.
+// Select Force MIDI on the desk for the AutoTune balance on Red, Gold and Green.
+// Blue carries the lead through AutoTune Advanced driven by guide.guide
+// (+1.6 st verse throat, +2.4 st "You're my mom" throat, overdrive and presence).
+// The same score plays through Talk Box on B, C and D when Force MIDI is off.
+// Needs AutoTune Advanced.
+
+sound leadChop
+  voice = plugin
+  plugin = "AutoTune Advanced"
+  hold_notes = off
+  plugin.midi_perform = on
+  plugin.octave_sync = off
+  plugin.algorithm = "Modern"
+  plugin.vocal_range = "Alto/Tenor"
+  plugin.retune_speed = 100%
+  plugin.humanize = 0%
+  plugin.flex_tune = 0%
+  filter.low = 180Hz
+  filter.high = 5.5kHz
+  filter.presence = 5dB
+  drive = 14dB
+  double = 35%
+  compressor.ratio = 4:1
+  volume = -6dB
+  reverb = 22%
+  reverb.time = 1.9s
+  reverb.low_cut = 400Hz
 
 sound chops
   voice = talkbox
+  filter.low = 180Hz
+  filter.high = 5.5kHz
+  filter.presence = 4dB
+  drive = 8dB
   compressor.ratio = 1:1
   compressor.makeup = 0dB
   volume = -3dB
-  reverb = 6%
+  reverb = 16%
+  reverb.time = 1.9s
+  reverb.low_cut = 400Hz
+
+sound outroVoice
+  voice = plugin
+  plugin = "AutoTune Advanced"
+  hold_notes = off
+  plugin.midi_perform = on
+  plugin.octave_sync = off
+  plugin.algorithm = "Modern"
+  plugin.vocal_range = "Alto/Tenor"
+  plugin.retune_speed = 100%
+  plugin.humanize = 0%
+  plugin.flex_tune = 0%
+  filter.low = 140Hz
+  filter.high = 8kHz
+  filter.presence = 2dB
+  drive = 4dB
+  double = 35%
+  compressor.ratio = 4:1
+  volume = -6.5dB
+  reverb = 30%
+  reverb.time = 2.4s
+  reverb.low_cut = 400Hz
 
 A leads playlist-skrillex-with-you-friends-long-drive-four-singers.full
   tempo = original
   backing = full 0 dB
-  voice = autotune
-  tune.follow = on
-  retune = 0ms
-  volume = -12dB
-  reverb = 6%
+  sound = leadChop
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 7dB
+    drive = 18dB
+
+  // Switch to the open "see you later" voice strictly after "I love my Mom" (366.44s)
+  // and right before "Bye bye last song" (368.58s).
+  at bar 186
+    filter.low = 140Hz
+    filter.high = 8kHz
+    filter.presence = 2dB
+    drive = 4dB
+    reverb = 30%
+    reverb.time = 2.4s
 
 B sings playlist-skrillex-with-you-friends-long-drive-four-singers.red
   sound = chops
   pan = 15%
 
+  at bar 186
+    sound = outroVoice
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 6dB
+    drive = 14dB
+
 C sings playlist-skrillex-with-you-friends-long-drive-four-singers.gold
   sound = chops
   pan = -30%
 
+  at bar 186
+    sound = outroVoice
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 6dB
+    drive = 14dB
+
 D sings playlist-skrillex-with-you-friends-long-drive-four-singers.green
   sound = chops
   pan = 30%
+
+  at bar 186
+    sound = outroVoice
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 6dB
+    drive = 14dB

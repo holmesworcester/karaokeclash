@@ -25,8 +25,8 @@ tags = continuous-mix, act-1, party, duet, 80s
 arp = chart "sweet-dreams-arp"
 
 list OpeningChants
-  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
   "buy it" ... "quick erase it" in technologic-cd4715 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
 
 ? Chant = OpeningChants
 
@@ -53,18 +53,19 @@ B loops $Chant
   reverb = 16%
   wet = 100%
 
-// Straight-up, warm, steady chords on C + D: LOOP "to the window ... to the wall"
-// every 2 bars (never drifting into Get Low's spoken rap verse!), with 0% dry vocal,
-// osc-sync off, centered saw, 0% harmonics, and smooth sustained piano/pad chords so
-// bars 10..15 and "Hold/Keep your head up / movin' on" (Cm -> F -> Cm -> F) ring cleanly.
-C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+// Full, warm, vocal-forward chords on C + D: ride Get Low's full chorus ("to the window /
+// to the wall / till the sweat drop down my balls / till all these bitches crawl / till all
+// skeet skeet motherfucker / till all skeet skeet goddamn" — 6 full bars matching Sweet Dreams'
+// 6-bar bridges b10..15, b32..37, b110..115!), with 0% dry vocal, osc-sync off, centered saw,
+// warm low-mid body + sub fullness, crisp intelligibility, and clear +3.5 dB vocal presence.
+C + D loop "to the window" ... "goddamn" in get-low-970afa every 6 bars
   carrier = "synth bass" + "synth pad" + "piano"
   when arp rests
-  align "window" + "wall" every 2 beats
+  align downbeat
   elide = 85%
   hold_notes = on
-  strike = +3 dB over 140 ms
-  decay = -6 dB over 1600 ms
+  strike = +3.5 dB over 140 ms
+  decay = -3 dB over 1800 ms
   vocoder.glide = 0 ms
   tal.voices = poly
   tal.portamento = 0%
@@ -73,29 +74,37 @@ C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every
   tal.saw_fine = 0
   tal.harmonics = 0%
   tal.noise = 6%
-  tal.saw = 48%
-  tal.pulse = 44%
-  tal.chorus = 45%
-  tal.release = 30%
+  tal.saw = 56%
+  tal.pulse = 52%
+  tal.sub = 26%
+  tal.chorus = 58%
+  tal.release = 36%
   tal.source = 0%
-  tal.ess = 46%
-  tal.eq[1] = -0.20
-  tal.eq[2] = +0.10
-  C.pan = -28%
-  D.pan = 28%
-  C.tal.wet = 76%
-  D.tal.wet = 78%
-  limiter = -10 dB
-  volume = -3.5 dB
-  reverb = 20%
+  tal.ess = 60%
+  tal.eq[1] = -0.25
+  tal.eq[2] = +0.28
+  tal.eq[3] = +0.36
+  tal.eq[4] = +0.32
+  tal.eq[5] = +0.24
+  tal.eq[7] = +0.26
+  tal.eq[8] = +0.38
+  C.pan = -34%
+  D.pan = 34%
+  C.tal.wet = 86%
+  D.tal.wet = 88%
+  limiter = -7 dB
+  volume = 0 dB
+  reverb = 26%
+  reverb.time = 2.2s
   wet = 100%
 
 A leads SweetDreams.full
-  hold bars 2..9 "Milkshake chant dial-in"
-  hold bars 10..15 "Window/Wall chords dial-in"
-  drums = -8 dB
+  drums = 0 dB
+  backing = full 0 dB
+  // The robots have the arp and the pad: the record's own synths (split into the guitar and other files) stay out.
+  // Its bass and piano stay in, and its synth solo plays by itself in bars 122 to 129.
+  backing.mute = guitar, other
   guide = +3 dB
-  backing bars 121..128
   voice = dry
   reverb = 20%
   reverb.time = 2.4s
@@ -133,3 +142,8 @@ A leads SweetDreams.full
     delay.feedback = 34%
     delay.mix = 32%
     delay.tone = 2kHz
+
+  at bar 122
+    backing.mute = off
+  at bar 130
+    backing.mute = guitar, other

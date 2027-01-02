@@ -32,6 +32,10 @@ class StarredArrangements(unittest.TestCase):
         grid = recipe["full_grid"]
         self.assertGreater(grid[-1], 356)
         self.assertGreater(recipe["rows"][-1][1][-1][1], 350000)
+        # Opening "Ooh ooooh" vocal hook (bars 17..23) precedes Verse 1 ("'Cause ...")
+        self.assertEqual(recipe["rows"][0][0], ["Ooh", "ooooh", "ooh", "ooooh"])
+        self.assertEqual(recipe["rows"][0][1][0][0], 46070)
+        self.assertEqual(recipe["rows"][4][0][:2], ["'Cause", "it's"])
         score = midi_score(RECIPES / recipe["midi"], 357.266667)
         events = score["events"]
 

@@ -1,0 +1,13 @@
+{
+  "cry-for-you-0ab893": [
+    {"kind": "verse", "startMs": 33329, "endMs": 46352},
+    {"kind": "pre-chorus", "startMs": 46729, "endMs": 59772},
+    {"kind": "chorus", "startMs": 60049, "endMs": 91960},
+    {"kind": "verse", "startMs": 99808, "endMs": 112813},
+    {"kind": "pre-chorus", "startMs": 112928, "endMs": 126312},
+    {"kind": "chorus", "startMs": 126508, "endMs": 154990},
+    {"kind": "bridge", "startMs": 157468, "endMs": 170552},
+    {"kind": "chorus", "startMs": 170828, "endMs": 200492},
+    {"kind": "outro", "startMs": 201728, "endMs": 207672}
+  ]
+}

@@ -67,8 +67,11 @@ struct Lane {
     TechnologicVoice shifter;
     bool shifting = false, strict = false;
     ScoredVoiceEffect effect;
-    VoiceGate inputGate;
-    Dial<float> gateDB{-80};
+    // The room's gate hears the mic as it arrives. A song's gate hears the singer after Auto level, so what a
+    // song asks for means the same with every mic and in every room.
+    VoiceGate inputGate, songGate;
+    std::atomic<float> gateDB{-80};
+    Dial<float> songGateDB{-80};
     LiveDynamics compressor;
     DynamicsControls dynamics;
     mic_effects::Filter filter;
@@ -100,6 +103,9 @@ struct Lane {
     Dial<float> talSourceLevel{0};
     Dial<float> volume{1};
     InputLevel singing; // Belongs to the person singing, so no song or word can write it.
+    std::atomic<bool> autoLevel{true};
+    std::atomic<float> baseGainDB{0};
+    bool wasAutoLevel = true;
     float gainNow = 1;
     // The room is measured at the microphone, so its floor rises with the singer's gain.
     float roomFloor = -48;
@@ -202,6 +208,7 @@ struct Lane {
         effect.prepare(rate);
         compressor.prepare(rate);
         inputGate.reset();
+        songGate.reset();
         doubler.prepare(rate);
         flange.prepare(rate);
         delay.prepare(rate);
@@ -291,7 +298,7 @@ inline void Lane::nameDials() {
     add("compressor.release", dynamics.releaseMs, plain);
     add("compressor.makeup", dynamics.makeupDB, plain);
     add("compressor.room_floor", dynamics.floorDB, plain);
-    add("gate_db", gateDB, plain, Holdable::tuning);
+    add("gate_db", songGateDB, plain, Holdable::tuning);
     add("limiter_db", dynamics.ceilingDB, plain);
     add("reverb", roomMix, percent);
     add("reverb_time", reverbTime, plain);
@@ -455,6 +462,7 @@ struct FourMixer {
     float *returns[lanes][2]{};
     stage::EarRing *ears = nullptr; // Four, for the game stage.
     float captured[lanes][quantum]{};
+    float played = 0; // The power of the backing in the last block.
     void prepare(double hz) {
         rate = hz;
         limiter.prepare(hz);
@@ -476,6 +484,15 @@ struct FourMixer {
         std::fill_n(left, n, 0);
         std::fill_n(right, n, 0);
         Block audition, rawCarrier, carrierSide;
+        float arriving[lanes]{}; // The power at each mic in this block. They all hear whoever is singing.
+        float sends[lanes]{}; // How much of that power each mic passes on to the speakers.
+        for (unsigned j = 0; j < lanes; ++j) {
+            if (!lane[j].live.load() || testing & (1u << j)) continue; // A test vocal is not in the room.
+            for (unsigned i = 0; i < n; ++i) arriving[j] += captured[j][i] * captured[j][i] / n;
+            if (!std::isfinite(arriving[j])) arriving[j] = 0;
+            const float sent = lane[j].muted ? 0.f : lane[j].gainNow * lane[j].volume;
+            sends[j] = sent * sent;
+        }
         for (unsigned j = 0; j < lanes; j++) {
             auto &l = lane[j];
             Block side{};
@@ -526,6 +543,9 @@ struct FourMixer {
             const float gateDB = l.gateDB.load();
             const bool gateLive = live && !testInput && gateDB > -80;
             if (!gateLive) l.inputGate.reset();
+            const float songGateDB = l.songGateDB.load();
+            const bool songGateLive = gateLive && songGateDB > -80 && l.dynamics.compressor.load();
+            if (!songGateLive) l.songGate.reset();
             if ((!playing && id < 0) ||
                 (!monitor && !live && id < 0 && !l.delayOn && !l.pulse && l.roomMix.load() == 0
                  && !l.throws.ringing() && !l.hall.ringing())) {
@@ -559,14 +579,23 @@ struct FourMixer {
                 l.settle();
                 continue;
             }
-            const VoiceGate::Threshold threshold(gateDB);
+            const VoiceGate::Threshold threshold(gateDB), songThreshold(songGateDB);
+            const bool autoOn = l.autoLevel.load(std::memory_order_relaxed);
+            const float baseDB = l.baseGainDB.load(std::memory_order_relaxed);
+            if (autoOn && !l.wasAutoLevel) l.singing.resetFrom(baseDB);
+            l.wasAutoLevel = autoOn;
             l.singing.begin();
-            // Part of the compressor: switching that off leaves the mic exactly as it comes in.
-            const float gainDB = testInput || !l.dynamics.compressor.load() ? 0.f : l.singing.db();
+            // Part of the compressor: switching Comp off leaves the mic raw (0 dB).
+            // Switching Auto-level off holds the mic's calibrated base gain without chasing the singer.
+            const bool compOn = l.dynamics.compressor.load();
+            const float gainDB = testInput || !compOn ? 0.f : (autoOn ? l.singing.db() : baseDB);
             const float inputGain = std::pow(10.f, gainDB / 20);
-            const float gainGlide = -std::expm1(-100.f / rate);
-            const unsigned tenth = unsigned(.1 * rate);
+            const float gainGlide = -std::expm1(-60.f / rate);
+            const unsigned frameStep = std::max(1u, unsigned(.025 * rate));
             l.roomFloor = l.dynamics.floorDB.load() + gainDB;
+            float others = 0, rival = 0;
+            for (unsigned k = 0; k < lanes; ++k)
+                if (k != j) others = std::max(others, arriving[k]), rival = std::max(rival, arriving[k] * sends[k]);
             const Sample *sampleRef = (id >= 0 && id < maxSamples) ? sampleSlots[id].load(std::memory_order_acquire) : nullptr;
             for (unsigned i = 0; i < n; i++) {
                 float raw = live ? captured[j][i] : 0;
@@ -574,9 +603,10 @@ struct FourMixer {
                 float meter = x; // Keep showing the raw room level with the gate shut.
                 if (gateLive) x *= l.inputGate.next(x, threshold);
                 if (live && !testInput) {
-                    l.singing.add(x, tenth);
+                    l.singing.add(meter, x, others, played, frameStep, autoOn && compOn, rate, sends[j], rival);
                     l.gainNow = std::abs(inputGain - l.gainNow) < 1.e-4f ? inputGain : l.gainNow + gainGlide * (inputGain - l.gainNow);
                     x *= l.gainNow;
+                    if (songGateLive) x *= l.songGate.next(x, songThreshold);
                 }
                 if (id >= 0) {
                     if (sampleRef) {

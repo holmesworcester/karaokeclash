@@ -1,0 +1,1084 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Karaoke Playground 4 · Playlist &amp; Transition Approval Queue</title>
+<style>
+:root{
+  color-scheme:dark;
+  --pop:#caf68a;
+  --cyan:#7ce8ff;
+  --amber:#ffd089;
+  --warn:#ffcda7;
+  --sub:#b8b9c5;
+  --muted:#828597;
+  --line:#2b2d37;
+  --ink:#0f1014;
+  --surface:#171820;
+  --card:#121319;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ink);color:#f3f3f5;font:15px/1.46 system-ui,-apple-system,sans-serif}
+main{width:min(1080px,95%);margin:clamp(20px,4vw,40px) auto 76px}
+.eyebrow,.mono{font:600 12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em}
+.eyebrow{color:var(--pop)}
+.header-row{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap}
+h1{font-size:clamp(28px,4.8vw,42px);line-height:1.06;letter-spacing:-.04em;margin:8px 0 6px}
+.subtitle{margin:0 0 18px;color:var(--sub);max-width:78ch}
+.stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:16px 0 18px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px 15px}
+.stat .k{font:600 11px/1.3 ui-monospace,monospace;letter-spacing:.07em;color:var(--muted);text-transform:uppercase}
+.stat .v{font-size:26px;font-weight:750;letter-spacing:-.03em;margin-top:3px}
+.stat .subv{font:500 12px ui-monospace,monospace;color:var(--muted);margin-top:2px}
+.stat.transitions .v{color:var(--cyan)}
+.stat.outstanding .v{color:var(--warn)}
+.stat.approved .v{color:var(--pop)}
+.stat.notes .v{color:#d8c4ff}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin:16px 0 12px}
+.tabs,.project-pills{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.pill-btn{border:1px solid var(--line);background:var(--surface);color:#d4d6e0;cursor:pointer;font:600 13px system-ui,sans-serif;padding:7px 13px;border-radius:999px;transition:.14s ease}
+.pill-btn:hover{border-color:#4b4f62;color:#fff}
+.pill-btn[aria-pressed=true]{background:var(--pop);border-color:var(--pop);color:var(--ink)}
+.pill-btn.is-amber[aria-pressed=true]{background:var(--amber);border-color:var(--amber);color:var(--ink)}
+.project-pills .pill-btn[aria-pressed=true]{background:var(--cyan);border-color:var(--cyan);color:var(--ink)}
+.refresh-btn{border:1px solid var(--line);background:#14161e;color:#dfe1ea;cursor:pointer;font:600 12px ui-monospace,monospace;padding:7px 12px;border-radius:10px}
+.refresh-btn:hover{border-color:var(--cyan);color:#fff}
+.search-row{display:flex;gap:10px;align-items:center;margin:10px 0 18px;flex-wrap:wrap}
+.search-input{flex:1;min-width:220px;background:var(--surface);border:1px solid var(--line);border-radius:11px;color:#f3f3f5;font:14px system-ui,sans-serif;padding:9px 13px;outline:none}
+.search-input:focus{border-color:var(--cyan)}
+.search-input::placeholder{color:#787b8b}
+.sync-meta{font:600 12px ui-monospace,monospace;color:var(--muted)}
+.group{background:var(--surface);border:1px solid var(--line);border-radius:18px;margin-bottom:18px;overflow:hidden}
+.group-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:16px 20px;border-bottom:1px solid var(--line);background:#1a1c25}
+.group-title-wrap{display:flex;flex-direction:column;gap:3px}
+.group-meta-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cat-tag{font:600 11px/1.3 ui-monospace,monospace;padding:2px 8px;border-radius:999px;background:#11131a;border:1px solid #2e3140;color:var(--cyan);text-transform:uppercase;letter-spacing:.05em}
+.group-count{font:600 12px/1.3 ui-monospace,monospace;color:var(--warn)}
+.group-count.all-done{color:var(--pop)}
+.group h2{margin:0;font-size:20px;letter-spacing:-.025em}
+.group-desc{margin:2px 0 0;color:var(--sub);font-size:13.5px}
+.group-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.open-link{display:inline-flex;align-items:center;gap:5px;padding:7px 12px;border-radius:10px;background:#11131a;border:1px solid #343849;color:var(--cyan);text-decoration:none;font:600 12.5px ui-monospace,monospace}
+.open-link:hover{border-color:var(--cyan);color:#fff}
+.collapse-btn{border:1px solid #343849;background:#11131a;color:#cfd1dc;cursor:pointer;padding:7px 11px;border-radius:10px;font:600 12px ui-monospace,monospace}
+.collapse-btn:hover{border-color:#585e75;color:#fff}
+.items-list{padding:12px 14px;display:flex;flex-direction:column;gap:12px}
+.group.is-collapsed .items-list{display:none}
+.item{background:var(--card);border:1px solid #252732;border-radius:14px;padding:14px 16px;transition:border-color .15s ease}
+.item.is-done{border-color:rgba(202,246,138,.45)}
+.item.is-good-enough{border-color:rgba(255,208,137,.55)}
+.item-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.item-title-block{display:flex;flex-direction:column;gap:3px;min-width:240px;flex:1}
+.item-badges{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.badge{font:600 11px/1.3 ui-monospace,monospace;padding:2px 8px;border-radius:999px;letter-spacing:.04em}
+.badge.pending{background:rgba(255,205,167,.13);color:var(--warn);border:1px solid rgba(255,205,167,.35)}
+.badge.good-enough{background:rgba(255,208,137,.16);color:var(--amber);border:1px solid rgba(255,208,137,.55)}
+.badge.done{background:rgba(202,246,138,.14);color:var(--pop);border:1px solid rgba(202,246,138,.4)}
+.badge.transition{background:rgba(124,232,255,.12);color:var(--cyan);border:1px solid rgba(124,232,255,.35)}
+.badge.has-note{background:rgba(216,196,255,.13);color:#d8c4ff;border:1px solid rgba(216,196,255,.38)}
+.item-title{font-weight:700;font-size:16px;letter-spacing:-.015em;color:#f5f6fa}
+.item-sub{font-size:12.5px;color:var(--muted)}
+.item-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.section-link{font:600 12px ui-monospace,monospace;color:var(--cyan);text-decoration:none;padding:6px 10px;border-radius:8px;border:1px solid #2a2d3a;background:#151722}
+.section-link:hover{border-color:var(--cyan);color:#fff}
+.versions-wrap{margin-top:12px;padding-top:10px;border-top:1px solid #222430;display:flex;flex-direction:column;gap:7px}
+.versions-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.versions-title{font:600 11px/1.3 ui-monospace,monospace;letter-spacing:.07em;text-transform:uppercase;color:#8e92a6}
+.toggle-vers-btn{border:1px solid #2f3241;background:#141620;color:#b8bbd0;cursor:pointer;font:600 11.5px ui-monospace,monospace;padding:3px 9px;border-radius:7px}
+.toggle-vers-btn:hover{border-color:var(--cyan);color:#fff}
+.ver-row{display:flex;flex-direction:column;gap:6px;padding:9px 11px;border-radius:10px;background:#0e0f15;border:1px solid #222532}
+.ver-row.is-latest{border-color:rgba(202,246,138,.32);background:rgba(202,246,138,.03)}
+.ver-row.has-comment{border-color:rgba(124,232,255,.35)}
+.ver-row.is-hidden-opt{display:none}
+.ver-row-top{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.play-mini{border:0;background:var(--pop);color:var(--ink);width:30px;height:30px;border-radius:50%;display:grid;place-items:center;cursor:pointer;flex:none}
+.play-mini.is-playing{background:var(--cyan)}
+.play-mini svg{width:14px;height:14px;fill:currentColor}
+.ver-badge{font:600 10.5px/1.25 ui-monospace,monospace;padding:2px 7px;border-radius:999px;background:#1c1f2b;border:1px solid #35394d;color:#cfd2e0;flex:none}
+.ver-badge.is-latest{background:rgba(202,246,138,.15);border-color:rgba(202,246,138,.55);color:var(--pop)}
+.ver-badge.is-picked{background:rgba(124,232,255,.15);border-color:rgba(124,232,255,.55);color:var(--cyan)}
+.ver-label{font-weight:600;font-size:13.5px;color:#eef0f8;flex:1;min-width:180px}
+.audio-time{font:500 11.5px ui-monospace,monospace;color:var(--muted);min-width:86px;text-align:right;white-space:nowrap}
+.ver-scrub-bar{display:flex;align-items:center;gap:9px;margin-left:39px}
+.scrub-wrap{position:relative;flex:1;height:22px;display:flex;align-items:center}
+.scrub-track{position:absolute;left:0;right:0;height:6px;border-radius:999px;background:#232635;overflow:hidden;pointer-events:none}
+.scrub-fill{height:100%;width:0%;background:linear-gradient(90deg,var(--pop),var(--cyan));border-radius:999px;transition:width .05s linear}
+.scrub-range{position:relative;z-index:2;width:100%;height:22px;margin:0;appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer}
+.scrub-range::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:var(--pop);border:2px solid #0e0f15;box-shadow:0 0 0 1px rgba(202,246,138,.45);cursor:pointer}
+.scrub-range::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:var(--pop);border:2px solid #0e0f15;box-shadow:0 0 0 1px rgba(202,246,138,.45);cursor:pointer}
+.ver-row.is-playing .scrub-range::-webkit-slider-thumb{background:var(--cyan)}
+.ver-row.is-playing .scrub-range::-moz-range-thumb{background:var(--cyan)}
+.skip-mini{border:1px solid #2b2e3d;background:#141620;color:#b8bbd0;cursor:pointer;font:600 10.5px ui-monospace,monospace;padding:3px 6px;border-radius:6px;flex:none}
+.skip-mini:hover{border-color:var(--cyan);color:#fff}
+.ver-desc{font-size:12.5px;color:var(--muted);margin-left:39px}
+.ver-saved-comment{margin-left:39px;padding:6px 10px;border-radius:8px;background:rgba(124,232,255,.08);border-left:3px solid var(--cyan);font-size:13px;color:#e6f6ff;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ver-saved-comment .ts{font:500 11px ui-monospace,monospace;color:#8cb6c7}
+.ver-comment-bar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-left:39px}
+.ver-comment-input{flex:1;min-width:180px;background:#13151d;border:1px solid #2b2e3d;border-radius:8px;color:#f3f3f5;font:13px system-ui,sans-serif;padding:6px 10px;outline:none}
+.ver-comment-input:focus{border-color:var(--pop)}
+.ver-comment-input::placeholder{color:#6e7285}
+.send-btn{border:1px solid #353949;background:#171a26;color:#dfe1ea;cursor:pointer;font:600 12px system-ui,sans-serif;padding:6px 11px;border-radius:8px;white-space:nowrap}
+.send-btn:hover{border-color:var(--cyan);color:#fff}
+.review-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:11px;border-top:1px solid #242634}
+.review-toggle{border:1px solid #383b47;background:#171923;color:#dfe1ea;cursor:pointer;font:600 13px system-ui,sans-serif;padding:7px 13px;border-radius:9px;white-space:nowrap}
+.review-toggle:hover{border-color:var(--pop);color:#fff}
+.review-toggle[aria-pressed=true]{background:rgba(202,246,138,.16);border-color:rgba(202,246,138,.65);color:var(--pop)}
+.review-toggle.is-good-enough{border-color:#4a4130;background:#181612;color:#e8dcc2}
+.review-toggle.is-good-enough:hover{border-color:var(--amber);color:#fff}
+.review-toggle.is-good-enough[aria-pressed=true]{background:rgba(255,208,137,.18);border-color:rgba(255,208,137,.75);color:var(--amber)}
+.review-note{flex:1;min-width:200px;background:#0e0f14;border:1px solid #2a2c36;border-radius:9px;color:#f3f3f5;font:13.5px system-ui,sans-serif;padding:7px 11px;outline:none}
+.review-note:focus{border-color:var(--pop)}
+.review-note::placeholder{color:#76798a}
+.review-status{font:600 11.5px ui-monospace,monospace;color:var(--pop);min-width:60px;text-align:right;white-space:nowrap}
+.review-status.is-err{color:var(--warn)}
+.empty{background:var(--surface);border:1px dashed var(--line);border-radius:16px;padding:32px;text-align:center;color:var(--sub)}
+.banner-err{background:rgba(255,205,167,.12);border:1px solid rgba(255,205,167,.4);color:var(--warn);padding:12px 15px;border-radius:12px;margin:12px 0;display:none}
+@media (max-width:640px){
+  .ver-scrub-bar,.ver-desc,.ver-saved-comment,.ver-comment-bar{margin-left:0}
+}
+.voice-switch{display:inline-flex;align-items:center;gap:8px;background:none;border:1px solid #3a3b47;border-radius:999px;padding:6px 13px 6px 8px;color:#e8e8ee;font:600 13px system-ui,sans-serif;cursor:pointer}
+.voice-switch .knob{width:30px;height:17px;border-radius:999px;background:#4a4b58;position:relative}
+.voice-switch .knob::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#fff;transition:left .12s}
+.voice-switch[aria-checked="true"] .knob{background:#2f9e6b}
+.voice-switch[aria-checked="true"] .knob::after{left:15px}
+.voice-switch small{color:#a5a6b3;font-weight:500}
+.voice-switch:focus-visible{outline:2px solid #7fd6ad;outline-offset:2px}
+.ver-voices{font-size:12px;color:#8fd9b6;white-space:nowrap}
+</style>
+</head>
+<body>
+<main>
+  <div class="header-row">
+    <div>
+      <div class="eyebrow">KARAOKE PLAYGROUND 4 &nbsp;/&nbsp; CONSOLIDATED PLAYLIST &amp; TRANSITION APPROVAL QUEUE</div>
+      <h1>Playlist Approval Queue</h1>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <a class="open-link" href="/karaoke/tracks/default-transitions/">Default Transitions (T01–T17)</a>
+      <a class="open-link" href="/karaoke/tracks/long-drive-matrix/">Long Drive Matrix</a>
+      <button type="button" class="refresh-btn" id="refresh-btn">↻ Refresh</button>
+    </div>
+  </div>
+  <p class="subtitle">Every continuous-mix transition (T01–T17 + forks), arrangement iteration (v1 → v2), staging bounce, and newly ingested song in one place. Audition any version inline, review your previous comments across iterations, leave a comment on each new version, and approve every transition.</p>
+
+  <div class="banner-err" id="error-banner"></div>
+
+  <div class="stats-grid">
+    <div class="stat transitions">
+      <div class="k">Transitions Approved</div>
+      <div class="v" id="stat-transitions">—</div>
+      <div class="subv" id="stat-transitions-sub">Every song-to-song seam</div>
+    </div>
+    <div class="stat outstanding">
+      <div class="k">Total Outstanding</div>
+      <div class="v" id="stat-outstanding">—</div>
+      <div class="subv">Needs review / approval</div>
+    </div>
+    <div class="stat notes">
+      <div class="k">Comments Saved</div>
+      <div class="v" id="stat-notes">—</div>
+      <div class="subv">Across all versions &amp; items</div>
+    </div>
+    <div class="stat approved">
+      <div class="k">Total Approved</div>
+      <div class="v" id="stat-approved">—</div>
+      <div class="subv" id="stat-total-sub">—</div>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="tabs" role="group" aria-label="Status filter">
+      <button type="button" class="pill-btn" data-filter="your-turn" aria-pressed="true" id="tab-your-turn">Ready for me</button>
+      <button type="button" class="pill-btn" data-filter="agent-working" aria-pressed="false" id="tab-agent-working">Being worked on</button>
+      <button type="button" class="pill-btn" data-filter="outstanding" aria-pressed="false">All Outstanding</button>
+      <button type="button" class="pill-btn is-amber" data-filter="good-enough" aria-pressed="false">Good Enough (Revisit)</button>
+      <button type="button" class="pill-btn" data-filter="transitions" aria-pressed="false">Transitions Only</button>
+      <button type="button" class="pill-btn" data-filter="notes" aria-pressed="false">Has Comments</button>
+      <button type="button" class="pill-btn" data-filter="approved" aria-pressed="false">Approved</button>
+      <button type="button" class="pill-btn" data-filter="all" aria-pressed="false">All</button>
+    </div>
+    <button type="button" class="voice-switch" id="voice-switch" role="switch" aria-checked="true"><span class="knob"></span>Synth vocals <small id="voice-count"></small></button>
+    <div class="sync-meta" id="sync-meta">Loading queue…</div>
+  </div>
+
+  <div class="project-pills" id="project-pills" role="group" aria-label="Project filter"></div>
+
+  <div class="search-row">
+    <input type="search" class="search-input" id="search-input" placeholder="Search transitions, songs, versions (v1/v2), or your comments...">
+  </div>
+
+  <div id="queue-root"></div>
+</main>
+
+<script>
+const API_BASE = '/karaoke/tracks/review-api';
+const QUEUE_URL = API_BASE + '/approval-queue?all=1';
+const PLAY_ICON = '<path d="M7 4v16l13-8z"/>';
+const PAUSE_ICON = '<path d="M5 4h5v16H5zm9 0h5v16h-5z"/>';
+const PAGE_ORDER = [
+  'continuous-mix-review',
+  'hips-dont-lie-soulja-duet',
+  'long-drive-sections-gallery',
+  'all-of-the-lights-soulx-staging',
+  'canto-mando-2027',
+];
+
+let stateGroups = [];
+let statusFilter = 'your-turn';
+let projectFilter = 'all';
+let searchQuery = '';
+const collapsedGroups = new Set();
+const expandedAllVersions = new Set();
+
+// Each version can carry the same clip twice: sung by synth singers and by the record.
+let synthVocals = localStorage.getItem('approval-synth-vocals') !== 'off';
+const voiceSwaps = new Set();
+const hasBothVoices = opt => Boolean(opt.synth && opt.record);
+const soundOf = opt => hasBothVoices(opt) ? (synthVocals ? opt.synth : opt.record) : opt.audio;
+const voicesText = () => synthVocals ? 'Synth vocals' : 'Record\'s vocals';
+
+let activeAudio = null;
+let activePlayBtn = null;
+let activeRowEl = null;
+
+const fmt = t => {
+  if (!Number.isFinite(t) || t < 0) return '0:00';
+  return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
+};
+
+function fmtTimeIso(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function resolveStatus(saved) {
+  if (!saved || typeof saved !== 'object') return 'pending';
+  if (saved.status === 'good_enough' || saved.status === 'approved' || saved.status === 'pending') {
+    return saved.status;
+  }
+  return saved.done ? 'approved' : 'pending';
+}
+
+function statusBadgeHtml(st) {
+  if (st === 'approved') return '<span class="badge done" data-status-badge>✓ Approved</span>';
+  if (st === 'good_enough') return '<span class="badge good-enough" data-status-badge>~ Good enough</span>';
+  return '<span class="badge pending" data-status-badge>● Needs Approval</span>';
+}
+
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function stopActiveAudio() {
+  if (activeAudio) {
+    activeAudio.pause();
+    activeAudio = null;
+  }
+  if (activePlayBtn) {
+    activePlayBtn.classList.remove('is-playing');
+    activePlayBtn.querySelector('svg').innerHTML = PLAY_ICON;
+    activePlayBtn = null;
+  }
+  if (activeRowEl) {
+    activeRowEl.classList.remove('is-playing');
+    activeRowEl = null;
+  }
+}
+
+function buildGroups(data) {
+  const pages = (data && data.pages) || {};
+  const manifests = (data && data.manifests) || [];
+  const manifestByPage = {};
+  for (const m of manifests) {
+    if (m && m.page) manifestByPage[m.page] = m;
+  }
+
+  const allSlugs = Array.from(new Set([...Object.keys(manifestByPage), ...Object.keys(pages)]));
+  allSlugs.sort((a, b) => {
+    const ia = PAGE_ORDER.indexOf(a);
+    const ib = PAGE_ORDER.indexOf(b);
+    if (ia !== -1 || ib !== -1) {
+      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+    }
+    return a.localeCompare(b);
+  });
+
+  return allSlugs.map(slug => {
+    const m = manifestByPage[slug];
+    const p = pages[slug] || { page: slug, items: {} };
+    const savedItems = p.items || {};
+    const claimedSavedIds = new Set();
+    const items = [];
+
+    if (m && Array.isArray(m.items)) {
+      for (const mi of m.items) {
+        const saved = savedItems[mi.id] || {};
+        claimedSavedIds.add(mi.id);
+
+        const rawOpts = Array.isArray(mi.options) ? mi.options : [];
+        const options = rawOpts.map(opt => {
+          const optReviewId = opt.id || `${mi.id}__${opt.key}`;
+          claimedSavedIds.add(optReviewId);
+          const optSaved = savedItems[optReviewId] || {};
+          return {
+            id: optReviewId,
+            key: opt.key || '',
+            label: opt.label || opt.key || '',
+            version: opt.version || '',
+            latest: Boolean(opt.latest),
+            desc: opt.note || '',
+            audio: opt.audio || '',
+            synth: opt.synth || '',
+            record: opt.record || '',
+            comment: typeof optSaved.note === 'string' ? optSaved.note : '',
+            status: optSaved.status || '',
+            updatedAt: optSaved.updatedAt || '',
+          };
+        });
+
+        // Also capture any extra `<sectionId>__<anything>` comments saved in JSON
+        // Their version is off the page, so they have no sound: list them apart from the versions.
+        const earlier = [];
+        const prefix = mi.id + '__';
+        for (const [sid, sval] of Object.entries(savedItems)) {
+          if (sid.startsWith(prefix) && !claimedSavedIds.has(sid)) {
+            claimedSavedIds.add(sid);
+            const k = sid.slice(prefix.length);
+            if (sval && typeof sval.note === 'string' && sval.note.trim())
+              earlier.push({ label: sval.pickLabel || k, comment: sval.note });
+          }
+        }
+
+        const firstOpt = options[0] || null;
+        const st = resolveStatus(saved);
+        items.push({
+          page: slug,
+          id: mi.id,
+          title: mi.title || mi.id,
+          bars: mi.bars || '',
+          theme: mi.theme || '',
+          kind: mi.kind || 'section',
+          url: mi.url || ((m.url || `/karaoke/tracks/${slug}/`) + `#${mi.id}`),
+          status: st,
+          done: st !== 'pending',
+          latestPublishedAt: mi.latestPublishedAt || '',
+          pick: saved.pick || mi.defaultPick || (firstOpt && firstOpt.key) || '',
+          pickLabel: saved.pickLabel || mi.defaultPickLabel || (firstOpt && firstOpt.label) || '',
+          note: typeof saved.note === 'string' ? saved.note : '',
+          updatedAt: saved.updatedAt || '',
+          options,
+          earlier,
+        });
+      }
+    }
+
+    // Any completely unclaimed top-level saved items (excluding orphan __ sub-items if parent existed)
+    for (const [id, saved] of Object.entries(savedItems)) {
+      if (m || claimedSavedIds.has(id)) continue; // A section its page no longer has was dropped.
+      const st = resolveStatus(saved);
+      items.push({
+        page: slug,
+        id,
+        title: id,
+        bars: '',
+        theme: '',
+        kind: 'section',
+        url: (m && m.url) || (`/karaoke/tracks/${slug}/`),
+        status: st,
+        done: st !== 'pending',
+        pick: saved.pick || '',
+        pickLabel: saved.pickLabel || '',
+        note: typeof saved.note === 'string' ? saved.note : '',
+        updatedAt: saved.updatedAt || '',
+        options: [],
+      });
+    }
+
+    return {
+      page: slug,
+      title: (m && m.title) || slug,
+      category: (m && m.category) || 'Track Review',
+      description: (m && m.description) || '',
+      url: (m && m.url) || (`/karaoke/tracks/${slug}/`),
+      items,
+    };
+  });
+}
+
+function itemHasAnyComment(it) {
+  if (it.note && it.note.trim()) return true;
+  return (it.options || []).some(o => o.comment && o.comment.trim());
+}
+
+// Whose turn is it? 'holmes' means: nothing here is good enough yet, and there is a version you haven't answered.
+// Two pages can play the same version, so an answer on one counts on the other.
+const has = text => Boolean(text && text.trim());
+const currentVersions = it => {
+  const latest = (it.options || []).filter(o => o.latest);
+  return latest.length ? latest : (it.options || []).slice(0, 1);
+};
+const soundKey = o => o.key + '|' + (o.audio || '').split('?')[0].split('/').pop();
+const noteIsNewer = it => has(it.note) && it.updatedAt > (it.latestPublishedAt || '');
+
+function markTurns(groups) {
+  const all = groups.flatMap(g => g.items), rank = { approved: 3, good_enough: 2, agent: 1 }, answers = new Map();
+  const ownTurn = it => {
+    if (it.status !== 'pending') return it.status;
+    if ((it.options || []).some(o => o.status === 'good_enough')) return 'good_enough';
+    const versions = currentVersions(it);
+    if (!versions.some(o => o.audio) || versions.some(o => has(o.comment)) || noteIsNewer(it)) return 'agent';
+    return 'holmes';
+  };
+  for (const it of all) {
+    it.turn = ownTurn(it);
+    if (it.turn === 'holmes') continue;
+    for (const o of currentVersions(it)) {
+      const answered = it.turn !== 'agent' || has(o.comment) || noteIsNewer(it);
+      if (o.audio && answered && rank[it.turn] > (rank[answers.get(soundKey(o))] || 0)) answers.set(soundKey(o), it.turn);
+    }
+  }
+  const shown = new Set();
+  for (const it of all.filter(it => it.turn === 'holmes')) {
+    const keys = currentVersions(it).filter(o => o.audio).map(soundKey);
+    const elsewhere = keys.map(k => answers.get(k)).filter(Boolean).sort((a, b) => rank[b] - rank[a]);
+    if (elsewhere.length) it.turn = elsewhere[0];
+    else if (keys.every(k => shown.has(k))) it.turn = 'repeat';
+    else keys.forEach(k => shown.add(k));
+  }
+}
+
+const itemBlockerState = it => it.turn;
+// end of turn rules
+
+// Some pages don't say when they published. Ask the sound files, but only where a note of yours needs comparing.
+async function fillPublishTimes(groups) {
+  await Promise.all(groups.flatMap(g => g.items)
+    .filter(it => !it.latestPublishedAt && it.status === 'pending' && has(it.note))
+    .map(async it => {
+      const times = await Promise.all(currentVersions(it).filter(o => o.audio).map(async o => {
+        try {
+          const res = await fetch(o.audio, { method: 'HEAD', cache: 'no-store' });
+          return res.ok ? Date.parse(res.headers.get('Last-Modified')) || 0 : 0;
+        } catch { return 0; }
+      }));
+      const newest = Math.max(0, ...times);
+      if (newest) it.latestPublishedAt = new Date(newest).toISOString();
+    }));
+}
+
+function itemHasLatestComment(it) {
+  return itemBlockerState(it) === 'agent';
+}
+
+function updateStats() {
+  const both = stateGroups.flatMap(g => g.items).filter(it => it.turn === 'holmes').flatMap(currentVersions).filter(hasBothVoices).length;
+  document.getElementById('voice-count').textContent = both ? `${both} ready ${both === 1 ? 'version has' : 'versions have'} both` : 'no ready version has both';
+  markTurns(stateGroups);
+  let total = 0, approved = 0, goodEnough = 0, comments = 0;
+  let transTotal = 0, transApproved = 0, transGoodEnough = 0;
+  for (const g of stateGroups) {
+    for (const it of g.items) {
+      total++;
+      if (it.status === 'approved') approved++;
+      else if (it.status === 'good_enough') goodEnough++;
+      if (it.note && it.note.trim()) comments++;
+      for (const o of (it.options || [])) {
+        if (o.comment && o.comment.trim()) comments++;
+      }
+      if (it.kind === 'transition') {
+        transTotal++;
+        if (it.status === 'approved') transApproved++;
+        else if (it.status === 'good_enough') transGoodEnough++;
+      }
+    }
+  }
+  const outstanding = total - approved - goodEnough;
+  let yourTurn = 0, agentWorking = 0;
+  for (const g of stateGroups) {
+    for (const it of g.items) {
+      const b = itemBlockerState(it);
+      if (b === 'holmes') yourTurn++;
+      else if (b === 'agent') agentWorking++;
+    }
+  }
+  const tabYT = document.getElementById('tab-your-turn');
+  if (tabYT) tabYT.textContent = `Ready for me (${yourTurn})`;
+  const tabAW = document.getElementById('tab-agent-working');
+  if (tabAW) tabAW.textContent = `Being worked on (${agentWorking})`;
+  const transPending = transTotal - transApproved - transGoodEnough;
+  document.getElementById('stat-transitions').textContent = `${transApproved} / ${transTotal}`;
+  document.getElementById('stat-transitions-sub').textContent = transPending === 0 && transGoodEnough === 0
+    ? 'All transitions approved!'
+    : `${transGoodEnough} good enough · ${transPending} pending`;
+  document.getElementById('stat-outstanding').textContent = String(outstanding);
+  document.getElementById('stat-notes').textContent = String(comments);
+  document.getElementById('stat-approved').textContent = String(approved);
+  document.getElementById('stat-total-sub').textContent = goodEnough > 0
+    ? `+ ${goodEnough} good enough · of ${total} total`
+    : `of ${total} total decisions`;
+}
+
+function renderProjectPills() {
+  const wrap = document.getElementById('project-pills');
+  wrap.innerHTML = '';
+  const mk = (key, label) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'pill-btn';
+    b.textContent = label;
+    b.setAttribute('aria-pressed', String(projectFilter === key));
+    b.onclick = () => { projectFilter = key; renderProjectPills(); renderQueue(); };
+    return b;
+  };
+  wrap.append(mk('all', 'All Projects'));
+  for (const g of stateGroups) {
+    const left = g.items.filter(i => i.status === 'pending').length;
+    const shortTitle = g.title.replace(/\s*\(.*?\)\s*/g, '').slice(0, 32);
+    wrap.append(mk(g.page, `${shortTitle} (${left})`));
+  }
+}
+
+function matchesItem(g, it) {
+  if (projectFilter !== 'all' && g.page !== projectFilter) return false;
+  if (statusFilter === 'your-turn' && itemBlockerState(it) !== 'holmes') return false;
+  if (statusFilter === 'agent-working' && itemBlockerState(it) !== 'agent') return false;
+  if (statusFilter === 'outstanding' && it.status !== 'pending') return false;
+  if (statusFilter === 'good-enough' && it.status !== 'good_enough') return false;
+  if (statusFilter === 'transitions' && it.kind !== 'transition') return false;
+  if (statusFilter === 'approved' && it.status !== 'approved') return false;
+  if (statusFilter === 'notes' && !itemHasAnyComment(it)) return false;
+  if (searchQuery) {
+    const optHay = (it.options || []).map(o => `${o.label} ${o.version} ${o.comment} ${o.desc}`).join(' ');
+    const hay = `${g.title} ${it.title} ${it.bars} ${it.theme} ${it.pickLabel} ${it.note} ${it.id} ${optHay}`.toLowerCase();
+    if (!hay.includes(searchQuery)) return false;
+  }
+  return true;
+}
+
+function renderQueue() {
+  markTurns(stateGroups);
+  stopActiveAudio();
+  voiceSwaps.clear();
+  updateStats();
+  renderProjectPills();
+  const root = document.getElementById('queue-root');
+  root.innerHTML = '';
+  let shownItems = 0;
+
+  for (const g of stateGroups) {
+    const visible = g.items.filter(it => matchesItem(g, it));
+    if (visible.length === 0) continue;
+    shownItems += visible.length;
+
+    const totalInGroup = g.items.length;
+    const leftInGroup = g.items.filter(i => i.status === 'pending').length;
+    const goodInGroup = g.items.filter(i => i.status === 'good_enough').length;
+    const groupEl = document.createElement('section');
+    groupEl.className = 'group' + (collapsedGroups.has(g.page) ? ' is-collapsed' : '');
+
+    groupEl.innerHTML = `
+      <div class="group-head">
+        <div class="group-title-wrap">
+          <div class="group-meta-line">
+            <span class="cat-tag">${escapeHtml(g.category)}</span>
+            <span class="group-count ${leftInGroup === 0 ? 'all-done' : ''}">
+              ${leftInGroup === 0 && goodInGroup === 0 ? `✓ All ${totalInGroup} approved` : leftInGroup === 0 ? `✓ 0 pending (${goodInGroup} good enough)` : `${leftInGroup} of ${totalInGroup} outstanding${goodInGroup > 0 ? ` · ${goodInGroup} good enough` : ''}`}
+            </span>
+          </div>
+          <h2>${escapeHtml(g.title)}</h2>
+          ${g.description ? `<p class="group-desc">${escapeHtml(g.description)}</p>` : ''}
+        </div>
+        <div class="group-actions">
+          <a class="open-link" href="${escapeHtml(g.url)}">Full Waveform A/B →</a>
+          <button type="button" class="collapse-btn">${collapsedGroups.has(g.page) ? 'Expand' : 'Collapse'}</button>
+        </div>
+      </div>
+      <div class="items-list"></div>
+    `;
+
+    const collapseBtn = groupEl.querySelector('.collapse-btn');
+    collapseBtn.onclick = () => {
+      if (collapsedGroups.has(g.page)) {
+        collapsedGroups.delete(g.page);
+        groupEl.classList.remove('is-collapsed');
+        collapseBtn.textContent = 'Collapse';
+      } else {
+        collapsedGroups.add(g.page);
+        groupEl.classList.add('is-collapsed');
+        collapseBtn.textContent = 'Expand';
+      }
+    };
+
+    const listEl = groupEl.querySelector('.items-list');
+
+    for (const it of visible) {
+      const card = document.createElement('article');
+      card.className = 'item'
+        + (it.status === 'approved' ? ' is-done' : '')
+        + (it.status === 'good_enough' ? ' is-good-enough' : '');
+      const cardKey = `${it.page}::${it.id}`;
+      const hasAnyNote = itemHasAnyComment(it);
+      const opts = it.options || [];
+      const foldsVersions = statusFilter === 'your-turn' ? currentVersions(it).length < opts.length : opts.length > 4;
+      const showAllOpts = expandedAllVersions.has(cardKey) || !foldsVersions;
+
+      card.innerHTML = `
+        <div class="item-top">
+          <div class="item-title-block">
+            <div class="item-badges">
+              ${statusBadgeHtml(it.status)}
+              ${it.kind === 'transition' ? '<span class="badge transition">Transition</span>' : ''}
+              ${hasAnyNote ? '<span class="badge has-note">Commented</span>' : ''}
+              ${it.updatedAt ? `<span class="item-sub">Updated ${escapeHtml(fmtTimeIso(it.updatedAt))}</span>` : ''}
+            </div>
+            <div class="item-title">${escapeHtml(it.title)}</div>
+            ${it.bars ? `<div class="item-sub">${escapeHtml(it.bars)}${it.theme ? ' · ' + escapeHtml(it.theme) : ''}</div>` : ''}
+          </div>
+          <div class="item-right">
+            <a class="section-link" href="${escapeHtml(it.url)}">Waveform A/B →</a>
+          </div>
+        </div>
+        ${opts.length > 0 ? `
+          <div class="versions-wrap">
+            <div class="versions-head">
+              <span class="versions-title">Versions &amp; Iterations (${opts.length}) — audition &amp; comment on each version</span>
+              ${foldsVersions ? `<button type="button" class="toggle-vers-btn">${showAllOpts ? 'Show fewer' : `Show all ${opts.length} versions`}</button>` : ''}
+            </div>
+            <div class="versions-list"></div>
+          </div>
+        ` : ''}
+        ${(it.earlier || []).length ? `
+          <details class="item-sub">
+            <summary>Earlier comments on versions no longer here (${it.earlier.length})</summary>
+            ${it.earlier.map(e => `<p><strong>${escapeHtml(e.label)}:</strong> ${escapeHtml(e.comment)}</p>`).join('')}
+          </details>
+        ` : ''}
+        <div class="review-bar">
+          <button type="button" class="review-toggle is-good-enough" data-good-enough-toggle aria-pressed="${String(it.status === 'good_enough')}">~ Good enough</button>
+          <button type="button" class="review-toggle" data-approve-toggle aria-pressed="${String(it.status === 'approved')}">${it.status === 'approved' ? '✓ Approved' : '☐ Approve'}</button>
+          <input type="text" class="review-note" value="${escapeHtml(it.note)}" placeholder="Overall decision / instructions for this item..." aria-label="Overall decision note">
+          <button type="button" class="send-btn section-send">Save</button>
+          <span class="review-status section-status" aria-live="polite"></span>
+        </div>
+      `;
+
+      // Render every version/iteration row with inline audio player + existing comment + per-version comment box
+      if (opts.length > 0) {
+        const vList = card.querySelector('.versions-list');
+        const toggleVersBtn = card.querySelector('.toggle-vers-btn');
+
+        opts.forEach((opt, idx) => {
+          const isPicked = Boolean(it.pick && it.pick === opt.key);
+          const hasComment = Boolean(opt.comment && opt.comment.trim());
+          const keepVisible = showAllOpts || (statusFilter === 'your-turn' ? currentVersions(it).includes(opt)
+            : idx < 3 || opt.latest || isPicked || hasComment);
+
+          const row = document.createElement('div');
+          row.className = 'ver-row'
+            + (opt.latest ? ' is-latest' : '')
+            + (hasComment ? ' has-comment' : '')
+            + (keepVisible ? '' : ' is-hidden-opt');
+
+          row.innerHTML = `
+            <div class="ver-row-top">
+              ${opt.audio ? `<button type="button" class="play-mini" aria-label="Play ${escapeHtml(opt.label)}"><svg viewBox="0 0 24 24">${PLAY_ICON}</svg></button>` : ''}
+              ${opt.version ? `<span class="ver-badge ${opt.latest ? 'is-latest' : ''}">${escapeHtml(opt.version)}</span>` : ''}
+              ${isPicked ? `<span class="ver-badge is-picked">Current Pick</span>` : ''}
+              <span class="ver-label">${escapeHtml(opt.label)}</span>
+              ${hasBothVoices(opt) ? `<span class="ver-voices">${voicesText()}</span>` : ''}
+              ${opt.audio ? `<span class="audio-time">0:00 / --:--</span>` : ''}
+            </div>
+            ${opt.audio ? `
+              <div class="ver-scrub-bar">
+                <button type="button" class="skip-mini" data-skip="-5" title="Back 5 seconds">-5s</button>
+                <div class="scrub-wrap">
+                  <div class="scrub-track"><div class="scrub-fill"></div></div>
+                  <input type="range" class="scrub-range" min="0" max="1000" step="1" value="0" aria-label="Scrub ${escapeHtml(opt.label)}">
+                </div>
+                <button type="button" class="skip-mini" data-skip="5" title="Forward 5 seconds">+5s</button>
+              </div>
+            ` : ''}
+            ${opt.desc ? `<div class="ver-desc">${escapeHtml(opt.desc)}</div>` : ''}
+            ${hasComment ? `
+              <div class="ver-saved-comment" data-saved-display>
+                <span><strong>Your comment:</strong> ${escapeHtml(opt.comment)}</span>
+                ${opt.updatedAt ? `<span class="ts">${escapeHtml(fmtTimeIso(opt.updatedAt))}</span>` : ''}
+              </div>
+            ` : `<div class="ver-saved-comment" data-saved-display style="display:none"></div>`}
+            <div class="ver-comment-bar">
+              <input type="text" class="ver-comment-input" value="${escapeHtml(opt.comment)}" placeholder="Leave a comment on ${escapeHtml(opt.version ? opt.version + ' · ' : '')}${escapeHtml(opt.label)}..." aria-label="Comment on ${escapeHtml(opt.label)}">
+              <button type="button" class="send-btn ver-send">Save</button>
+              <span class="review-status ver-status" aria-live="polite"></span>
+            </div>
+          `;
+
+          // Inline audio player with full scrubbing + -5s/+5s skip for this specific version
+          if (opt.audio) {
+            const pBtn = row.querySelector('.play-mini');
+            const tEl = row.querySelector('.audio-time');
+            const scrub = row.querySelector('.scrub-range');
+            const fill = row.querySelector('.scrub-fill');
+            const skipBtns = row.querySelectorAll('.skip-mini');
+            let audioObj = null;
+            let isDragging = false;
+            let pendingRatio = null;
+
+            function updateScrubUI(cur, dur) {
+              const safeDur = (Number.isFinite(dur) && dur > 0) ? dur : 0;
+              const safeCur = Math.max(0, Math.min(safeDur || cur || 0, cur || 0));
+              const pct = safeDur > 0 ? Math.max(0, Math.min(100, (safeCur / safeDur) * 100)) : 0;
+              fill.style.width = pct.toFixed(2) + '%';
+              if (!isDragging) {
+                scrub.value = String(Math.round(pct * 10));
+              }
+              tEl.textContent = `${fmt(safeCur)} / ${safeDur > 0 ? fmt(safeDur) : '--:--'}`;
+            }
+
+            function ensureAudio() {
+              if (audioObj) return audioObj;
+              const a = audioObj = new Audio(soundOf(opt));
+              const show = () => { if (a === audioObj) updateScrubUI(a.currentTime, a.duration); };
+              a.preload = 'metadata';
+              a.addEventListener('loadedmetadata', () => {
+                if (pendingRatio !== null && Number.isFinite(a.duration) && a.duration > 0) {
+                  a.currentTime = pendingRatio * a.duration;
+                  pendingRatio = null;
+                }
+                show();
+              });
+              a.addEventListener('timeupdate', show);
+              a.addEventListener('seeked', show);
+              a.addEventListener('ended', () => {
+                if (a === audioObj) updateScrubUI(a.duration || 0, a.duration || 0);
+                if (activeAudio === a) stopActiveAudio();
+              });
+              a.addEventListener('error', () => {
+                tEl.textContent = 'Audio err';
+                if (activeAudio === a || a === audioObj && activeRowEl === row) stopActiveAudio();
+              });
+              return a;
+            }
+
+            // The other voices take over at the same moment of the clip. The old ones sing until they're ready.
+            if (hasBothVoices(opt)) voiceSwaps.add(() => {
+              row.querySelector('.ver-voices').textContent = voicesText();
+              const old = activeRowEl === row ? activeAudio : audioObj;
+              if (!old) return;
+              audioObj = null;
+              const next = ensureAudio();
+              next.preload = 'auto';
+              next.addEventListener('loadedmetadata', () => { next.currentTime = old.currentTime; }, { once: true });
+              next.addEventListener('seeked', () => {
+                if (next !== audioObj || activeAudio !== old) return;
+                activeAudio = next;
+                next.play().then(() => old.pause(), () => { old.pause(); stopActiveAudio(); });
+              }, { once: true });
+            });
+
+            function startThisAudio() {
+              const a = ensureAudio();
+              if (activeAudio && activeAudio !== a) stopActiveAudio();
+              activeAudio = a;
+              activePlayBtn = pBtn;
+              activeRowEl = row;
+              pBtn.classList.add('is-playing');
+              row.classList.add('is-playing');
+              pBtn.querySelector('svg').innerHTML = PAUSE_ICON;
+              a.play().catch(() => {
+                tEl.textContent = 'Play err';
+                stopActiveAudio();
+              });
+            }
+
+            // Lazy-load duration when hovering the row so scrubbing has exact duration right away
+            row.addEventListener('pointerenter', () => { ensureAudio(); }, { once: true });
+
+            pBtn.onclick = () => {
+              if (activeAudio && activeRowEl === row && !activeAudio.paused) {
+                stopActiveAudio();
+                return;
+              }
+              startThisAudio();
+            };
+
+            scrub.addEventListener('pointerdown', () => { isDragging = true; ensureAudio(); });
+            scrub.addEventListener('input', () => {
+              const a = ensureAudio();
+              const ratio = Math.max(0, Math.min(1, Number(scrub.value) / 1000));
+              fill.style.width = (ratio * 100).toFixed(2) + '%';
+              if (Number.isFinite(a.duration) && a.duration > 0) {
+                const targetT = ratio * a.duration;
+                a.currentTime = targetT;
+                tEl.textContent = `${fmt(targetT)} / ${fmt(a.duration)}`;
+              } else {
+                pendingRatio = ratio;
+              }
+            });
+            scrub.addEventListener('change', () => {
+              isDragging = false;
+              const a = ensureAudio();
+              const ratio = Math.max(0, Math.min(1, Number(scrub.value) / 1000));
+              if (Number.isFinite(a.duration) && a.duration > 0) {
+                a.currentTime = ratio * a.duration;
+              } else {
+                pendingRatio = ratio;
+              }
+              if (!activeAudio || activeAudio !== a || a.paused) {
+                startThisAudio();
+              }
+            });
+            window.addEventListener('pointerup', () => { isDragging = false; });
+
+            skipBtns.forEach(sb => {
+              sb.onclick = () => {
+                const delta = Number(sb.dataset.skip) || 0;
+                const a = ensureAudio();
+                if (Number.isFinite(a.duration) && a.duration > 0) {
+                  a.currentTime = Math.max(0, Math.min(a.duration, a.currentTime + delta));
+                  updateScrubUI(a.currentTime, a.duration);
+                }
+                if (!activeAudio || activeAudio !== a || a.paused) {
+                  startThisAudio();
+                }
+              };
+            });
+          }
+
+          // Save comment for this specific version (`<sectionId>__<optionKey>`)
+          const vInput = row.querySelector('.ver-comment-input');
+          const vSend = row.querySelector('.ver-send');
+          const vStatus = row.querySelector('.ver-status');
+          const vSavedBox = row.querySelector('[data-saved-display]');
+          let vSeq = 0;
+
+          async function persistVersionComment() {
+            const seq = ++vSeq;
+            const text = vInput.value.trim();
+            vStatus.classList.remove('is-err');
+            vStatus.textContent = 'Saving…';
+            try {
+              const res = await fetch(`${API_BASE}/${encodeURIComponent(it.page)}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  id: opt.id,
+                  done: Boolean(text),
+                  pick: opt.key,
+                  pickLabel: opt.label,
+                  note: text,
+                }),
+              });
+              if (!res.ok) throw new Error('HTTP ' + res.status);
+              const payload = await res.json();
+              const saved = (payload && payload.items && payload.items[opt.id]) || {};
+              opt.comment = text;
+              opt.updatedAt = saved.updatedAt || new Date().toISOString();
+              if (seq === vSeq) {
+                vStatus.textContent = text ? 'Saved ✓' : 'Cleared';
+                row.classList.toggle('has-comment', Boolean(text));
+                if (text) {
+                  vSavedBox.style.display = 'flex';
+                  vSavedBox.innerHTML = `<span><strong>Your comment:</strong> ${escapeHtml(text)}</span><span class="ts">${escapeHtml(fmtTimeIso(opt.updatedAt))}</span>`;
+                } else {
+                  vSavedBox.style.display = 'none';
+                  vSavedBox.innerHTML = '';
+                }
+                updateStats();
+              }
+            } catch (e) {
+              if (seq === vSeq) {
+                vStatus.classList.add('is-err');
+                vStatus.textContent = 'Failed';
+              }
+            }
+          }
+
+          vSend.onclick = persistVersionComment;
+          vInput.addEventListener('keydown', e => {
+            if (e.key === 'Enter') { e.preventDefault(); persistVersionComment(); }
+          });
+
+          vList.append(row);
+        });
+
+        if (toggleVersBtn) {
+          toggleVersBtn.onclick = () => {
+            if (expandedAllVersions.has(cardKey)) {
+              expandedAllVersions.delete(cardKey);
+            } else {
+              expandedAllVersions.add(cardKey);
+            }
+            renderQueue();
+          };
+        }
+      }
+
+      // Section-level good-enough / approve toggles + overall note
+      const goodToggleBtn = card.querySelector('[data-good-enough-toggle]');
+      const toggleBtn = card.querySelector('[data-approve-toggle]');
+      const noteInput = card.querySelector('.review-note');
+      const sendBtn = card.querySelector('.section-send');
+      const statusEl = card.querySelector('.section-status');
+      let saveSeq = 0;
+
+      async function persistSection(nextStatus, nextNote) {
+        const seq = ++saveSeq;
+        const nextDone = nextStatus === 'approved' || nextStatus === 'good_enough';
+        statusEl.classList.remove('is-err');
+        statusEl.textContent = 'Saving…';
+        try {
+          const res = await fetch(`${API_BASE}/${encodeURIComponent(it.page)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: it.id,
+              done: nextDone,
+              status: nextStatus,
+              pick: it.pick || '',
+              pickLabel: it.pickLabel || '',
+              note: nextNote,
+            }),
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const payload = await res.json();
+          const saved = (payload && payload.items && payload.items[it.id]) || {};
+          it.status = nextStatus;
+          it.done = nextDone;
+          it.note = nextNote;
+          it.updatedAt = saved.updatedAt || new Date().toISOString();
+          if (seq === saveSeq) {
+            statusEl.textContent = 'Saved ✓';
+            card.classList.toggle('is-done', it.status === 'approved');
+            card.classList.toggle('is-good-enough', it.status === 'good_enough');
+            goodToggleBtn.setAttribute('aria-pressed', String(it.status === 'good_enough'));
+            toggleBtn.setAttribute('aria-pressed', String(it.status === 'approved'));
+            toggleBtn.textContent = it.status === 'approved' ? '✓ Approved' : '☐ Approve';
+            const sb = card.querySelector('[data-status-badge]');
+            if (sb) {
+              sb.outerHTML = statusBadgeHtml(it.status);
+            }
+            updateStats();
+            renderProjectPills();
+            if ((statusFilter === 'your-turn' || statusFilter === 'outstanding') && it.status !== 'pending') {
+              stopActiveAudio();
+              const cleared = document.createElement('div');
+              cleared.className = 'item-card';
+              cleared.style.cssText = 'padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;opacity:.78;border-style:dashed';
+              const stTxt = it.status === 'approved' ? '✓ Approved' : '~ Good enough';
+              cleared.innerHTML = `<span style="font:600 12.5px ui-monospace,monospace;color:#b8b9c5"><b>${escapeHtml(it.title)}</b> cleared (${escapeHtml(stTxt)})</span><button type="button" class="send-btn" data-undo-q>Undo</button>`;
+              cleared.querySelector('[data-undo-q]').onclick = () => {
+                cleared.replaceWith(card);
+                persistSection('pending', it.note || '');
+              };
+              card.replaceWith(cleared);
+            }
+          }
+        } catch (err) {
+          if (seq === saveSeq) {
+            statusEl.classList.add('is-err');
+            statusEl.textContent = 'Failed';
+          }
+        }
+      }
+
+      goodToggleBtn.onclick = () => {
+        const nextStatus = it.status === 'good_enough' ? 'pending' : 'good_enough';
+        persistSection(nextStatus, noteInput.value.trim());
+      };
+      toggleBtn.onclick = () => {
+        const nextStatus = it.status === 'approved' ? 'pending' : 'approved';
+        persistSection(nextStatus, noteInput.value.trim());
+      };
+      sendBtn.onclick = () => persistSection(it.status, noteInput.value.trim());
+      noteInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); persistSection(it.status, noteInput.value.trim()); }
+      });
+
+      listEl.append(card);
+    }
+
+    root.append(groupEl);
+  }
+
+  if (shownItems === 0) {
+    root.innerHTML = `<div class="empty">${statusFilter === 'your-turn' ? 'Nothing is waiting for you.' : statusFilter === 'outstanding' ? 'Everything is approved!' : 'No items match this filter.'}</div>`;
+  }
+}
+
+async function loadQueue() {
+  const errEl = document.getElementById('error-banner');
+  const syncEl = document.getElementById('sync-meta');
+  errEl.style.display = 'none';
+  syncEl.textContent = 'Syncing…';
+  try {
+    const res = await fetch(QUEUE_URL, { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const groups = buildGroups(data);
+    await fillPublishTimes(groups);
+    stateGroups = groups;
+    renderQueue();
+    syncEl.textContent = 'Synced ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  } catch (e) {
+    errEl.textContent = 'Could not load approval queue from backend: ' + e.message;
+    errEl.style.display = 'block';
+    syncEl.textContent = 'Sync error';
+  }
+}
+
+function setStatusFilter(nextFilter, updateUrl = true) {
+  if (nextFilter === 'uncommented' || nextFilter === 'unreviewed-latest' || nextFilter === 'needs-approval-uncommented') {
+    nextFilter = 'your-turn';
+  }
+  const valid = new Set(['your-turn', 'agent-working', 'outstanding', 'good-enough', 'transitions', 'notes', 'approved', 'all']);
+  statusFilter = valid.has(nextFilter) ? nextFilter : 'your-turn';
+  document.querySelectorAll('.tabs .pill-btn').forEach(x => {
+    x.setAttribute('aria-pressed', String(x.dataset.filter === statusFilter));
+  });
+  if (updateUrl && window.history && window.history.replaceState) {
+    const u = new URL(window.location.href);
+    if (statusFilter === 'your-turn') u.searchParams.delete('filter');
+    else u.searchParams.set('filter', statusFilter);
+    window.history.replaceState(null, '', u.toString());
+  }
+}
+
+document.querySelectorAll('.tabs .pill-btn').forEach(b => {
+  b.onclick = () => {
+    setStatusFilter(b.dataset.filter, true);
+    renderQueue();
+  };
+});
+
+{
+  const initFilter = new URLSearchParams(window.location.search).get('filter');
+  if (initFilter) setStatusFilter(initFilter, false);
+}
+
+document.getElementById('search-input').addEventListener('input', e => {
+  searchQuery = e.target.value.trim().toLowerCase();
+  renderQueue();
+});
+
+document.getElementById('refresh-btn').onclick = loadQueue;
+
+const voiceSwitch = document.getElementById('voice-switch');
+voiceSwitch.setAttribute('aria-checked', String(synthVocals));
+voiceSwitch.onclick = () => {
+  synthVocals = !synthVocals;
+  localStorage.setItem('approval-synth-vocals', synthVocals ? 'on' : 'off');
+  voiceSwitch.setAttribute('aria-checked', String(synthVocals));
+  for (const swap of voiceSwaps) swap();
+};
+
+loadQueue();
+</script>
+</body>
+</html>

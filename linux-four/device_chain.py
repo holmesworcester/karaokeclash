@@ -704,7 +704,7 @@ class ChannelChain(Gtk.ScrolledWindow):
         if kind == "gate":
             w = d.dynamics_controls[i]["gate_db"]
             if on:
-                w.set_value(self._saved_values.get("gate_db", defs["gate_db"]))
+                w.set_value(self._saved_values.get("gate_db", defs["gate_db"][i]))
             else:
                 if w.get_value() > -79.5:
                     self._saved_values["gate_db"] = w.get_value()
@@ -931,7 +931,7 @@ class ChannelChain(Gtk.ScrolledWindow):
         elif kind == "gate":
             add_knob(
                 d.dynamics_controls[i]["gate_db"], "Threshold",
-                formatter=_format_db_off(-80), default=defs["gate_db"],
+                formatter=_format_db_off(-80), default=defs["gate_db"][i],
             )
         elif kind == "comp":
             comp = d.compressor_controls[i]
@@ -939,10 +939,11 @@ class ChannelChain(Gtk.ScrolledWindow):
             for (field, _), lbl in zip(COMPRESSOR_FIELDS, labels):
                 add_knob(comp[field], lbl, default=defs["compressor"][field])
             cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-            cell.set_tooltip_text("How far the desk is turning this singer up or down. It follows them over a few "
-                                  "seconds, holds still while they rest, and works whenever Comp is on.")
+            cell.set_tooltip_text("How far this mic's Auto-level switch (A under the fader) is turning the singer up or down "
+                                  "in real time. It tracks mic switches and singing stance while the mic has words, holds still "
+                                  "between lines, and works whenever Comp and A are on.")
             self.auto_level = Gtk.Label()
-            self.auto_level.set_name(f"mic.{i + 1}.auto_level")
+            self.auto_level.set_name(f"mic.{i + 1}.auto_level_db")
             self.auto_level.set_size_request(50, 40)  # As tall as a dial with its value, to line up.
             for label in (Gtk.Label(label="Auto level"), self.auto_level):
                 label.get_style_context().add_class("knob-cap")
@@ -2315,7 +2316,8 @@ class ChannelChain(Gtk.ScrolledWindow):
     def sync_level(self):
         if self.auto_level is None:
             return
-        on = self.desk.strips[self.lane]["compressor"]
+        strip = self.desk.strips[self.lane]
+        on = strip["compressor"] and strip.get("auto_level", True)
         text = f"{self.desk.audio.call('mic_gain_now', self.lane):+.0f} dB" if on else "Off"
         if self.auto_level.get_text() != text:
             self.auto_level.set_text(text)
@@ -2449,11 +2451,27 @@ class ChannelChain(Gtk.ScrolledWindow):
             tl = Gtk.Label(label=title, xalign=0)
             tl.get_style_context().add_class("dev-title")
             head.pack_start(tl, False, False, 0)
-            badge = Gtk.Label(xalign=1, ellipsize=Pango.EllipsizeMode.END, max_width_chars=24)
+            btn_808 = Gtk.Button(label="808")
+            btn_808.set_can_focus(False)
+            btn_808.set_name(f"chain.mic.{self.lane + 1}.causal_808")
+            btn_808.get_accessible().set_name(f"{MIC_NAMES[self.lane]} Causal 808 Lyric Looper")
+            btn_808.get_style_context().add_class("mini-btn")
+            btn_808.set_tooltip_text(
+                f"Causal 808 Lyric Looper ({MIC_NAMES[self.lane]}) — Grab & loop lyrics from this channel "
+                "with distortion, decaying delay, and non-dissonant chord auto-tune"
+            )
+            btn_808.connect(
+                "clicked",
+                lambda _, l=self.lane: (
+                    hasattr(self.desk, "causal_808_popup") and self.desk.causal_808_popup.open_channel(l)
+                ),
+            )
+            head.pack_end(btn_808, False, False, 1)
+            badge = Gtk.Label(xalign=1, ellipsize=Pango.EllipsizeMode.END, max_width_chars=20)
             badge.set_name(f"chain.mic.{self.lane + 1}.chant.active")
             badge.get_style_context().add_class("chant-active-badge")
             head.pack_end(badge, True, True, 0)
-            self._chant_ui = dict(frame=frame, dot=dot, badge=badge, expanded=False)
+            self._chant_ui = dict(frame=frame, dot=dot, badge=badge, btn_808=btn_808, expanded=False)
         else:
             tl = Gtk.Label(label=title, xalign=0)
             tl.get_style_context().add_class("dev-title")
@@ -2549,6 +2567,9 @@ class ChannelChain(Gtk.ScrolledWindow):
                 self.rebuild()
                 return
         enabled = cc.is_enabled(i)
+        if "btn_808" in ui:
+            from causal_808_popup import channel_has_lyrics
+            ui["btn_808"].set_visible(channel_has_lyrics(self.desk, i))
         self._syncing_chant = True
         try:
             ui["dot"].set_active(enabled)
@@ -2632,7 +2653,12 @@ class ChannelChain(Gtk.ScrolledWindow):
             ui["last_active"] = cur_key
             GLib.idle_add(_scroll_row_into_view, ui["scroll"], ui["list_box"], active_btn)
 
-    def rebuild(self):
+    def rebuild(self, *, force=False):
+        if not force and (getattr(self.desk, "current_screen", "audio") != "audio"
+                          or getattr(self.desk, "_defer_chain_rebuilds", 0) > 0):
+            self._dirty = True
+            return
+        self._dirty = False
         for child in self.strip.get_children():
             child.destroy()
         self.dials.clear()
@@ -2720,6 +2746,11 @@ class AudioChainsView(Gtk.Box):
     def refresh(self):
         for chain in self.chains:
             chain.rebuild()
+
+    def flush_dirty(self):
+        for chain in self.chains:
+            if getattr(chain, "_dirty", False):
+                chain.rebuild(force=True)
 
     def sync_gpu_status(self):
         for chain in self.mic_chains:

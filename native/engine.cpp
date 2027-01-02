@@ -159,6 +159,9 @@ struct Engine {
     // One post-DJ stereo fader for the whole desk, including queued songs.
     std::atomic<float> backingVolume{1}, backingPeak{0};
     float backingGain = -1;  // Owned by the audio thread.
+    // The room's volume. It comes before the output ceiling, so that turning it down leaves the ceiling nothing to squash.
+    std::atomic<float> masterVolume{1}, outputPeak{0};
+    float masterGain = -1;  // Owned by the audio thread.
     std::atomic<uint32_t> mutedStems{0};
     std::array<float, maxBackingStems> stemGain{-1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f};
     std::array<StemPartialSynth, maxBackingStems> stemSynths;
@@ -166,7 +169,7 @@ struct Engine {
     CharacterLane characters[4];
     CharacterGate characterGates[4];
     jack_client_t *client = nullptr;
-    jack_port_t *in[4]{}, *out[2]{};
+    jack_port_t *in[4]{}, *out[4]{};  // Left, right, and the two of them in mono twice.
     std::atomic<unsigned> xruns{0}, period{0};
     // The most processor time one callback used and the longest wait between two since the desk last read them.
     std::atomic<unsigned> slowestUs{0}, gapUs{0};
@@ -259,7 +262,7 @@ struct Engine {
         const bool jumped = plan && rev != lastRevision.load();
         if (jumped)
             clock = plan->seek;
-        float musicPeak = 0;
+        float musicPeak = 0, loudest = 0;
         const bool sung = playing.load();
         TakeRing::Mark heardFrom;
         for (unsigned at = 0; at < frames;) {
@@ -595,6 +598,7 @@ struct Engine {
                                     audibleBed && t->recordedBacking);
             }
             dj.process(musicLeft.data(), musicRight.data(), size);
+            mix.played = 0;
             if (audibleBed) {
                 // Meter before gain. Muting keeps the DJ and MIDI clocks moving
                 // and leaves the separate guide, live and test vocal paths alone.
@@ -604,6 +608,7 @@ struct Engine {
                 for (unsigned i = 0; i < size; ++i) {
                     backingGain += std::clamp(target - backingGain, -stepGain, stepGain);
                     musicPeak = std::max({musicPeak, std::abs(musicLeft[i]), std::abs(musicRight[i])});
+                    mix.played += backingGain*backingGain * (musicLeft[i]*musicLeft[i] + musicRight[i]*musicRight[i]) / (2*size);
                     left[at+i] += backingGain * musicLeft[i];
                     right[at+i] += backingGain * musicRight[i];
                     if (stems) {
@@ -622,12 +627,22 @@ struct Engine {
                 feed.music.add(musicLeft.data(), musicRight.data(), size, bar, step/96000., 1, 0);
             }
             if (run) clock += size * step;
+            const float volume = masterVolume.load();
+            if (masterGain < 0) masterGain = volume;
+            for (unsigned i = 0; i < size; ++i) {
+                masterGain += std::clamp(volume - masterGain, -1.f / 240, 1.f / 240);
+                left[at+i] *= masterGain;
+                right[at+i] *= masterGain;
+            }
             mix.limiter.finishMix(left + at, right + at, size, mix.master);
+            for (unsigned i = 0; i < size; ++i)
+                loudest = std::max({loudest, std::abs(left[at+i]), std::abs(right[at+i])});
             at += size;
         }
         framesHeard += frames;
         takes.add(input, left, right, frames, sung && playing.load(), jumped, heardFrom);
         backingPeak.store(std::max(musicPeak, backingPeak.load() * .95f));
+        outputPeak.store(std::max(loudest, outputPeak.load() * .95f));
         elapsed.store(clock);
         lastRevision.store(rev);
         readers.fetch_sub(1);
@@ -653,8 +668,12 @@ static int callback(jack_nframes_t n, void *arg) {
     const float *inputs[4];
     for (unsigned i = 0; i < 4; i++)
         inputs[i] = static_cast<float *>(jack_port_get_buffer(e.in[i], n));
-    e.render(inputs, static_cast<float *>(jack_port_get_buffer(e.out[0], n)),
-             static_cast<float *>(jack_port_get_buffer(e.out[1], n)), n);
+    float *out[4];
+    for (unsigned i = 0; i < 4; i++)
+        out[i] = static_cast<float *>(jack_port_get_buffer(e.out[i], n));
+    e.render(inputs, out[0], out[1], n);
+    for (unsigned i = 0; i < n; i++)
+        out[2][i] = out[3][i] = .5f * (out[0][i] + out[1][i]);
     longest(e.slowestUs, worked() - before);
     return 0;
 }
@@ -685,14 +704,14 @@ const char *desk_open(Engine *e) {
     for (int i = 0; i < 4; i++)
         e->in[i] = jack_port_register(c, ("mic_" + std::to_string(i + 1)).c_str(),
                                       JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);
-    for (int i = 0; i < 2; i++)
-        e->out[i] =
-            jack_port_register(c, i ? "right" : "left", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
-    if (std::count(e->in, e->in + 4, nullptr) || !e->out[0] || !e->out[1]) {
+    for (int i = 0; i < 4; i++)
+        e->out[i] = jack_port_register(c, std::array{"left", "right", "mono_1", "mono_2"}[i],
+                                       JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
+    if (std::count(e->in, e->in + 4, nullptr) || std::count(e->out, e->out + 4, nullptr)) {
         std::fill_n(e->in, 4, nullptr);
-        std::fill_n(e->out, 2, nullptr);
+        std::fill_n(e->out, 4, nullptr);
         jack_client_close(c);
-        return "Could not register the six audio ports.";
+        return "Could not register the eight audio ports.";
     }
     jack_set_process_callback(c, callback, e);
     jack_set_xrun_callback(
@@ -713,7 +732,7 @@ const char *desk_open(Engine *e) {
     e->period = jack_get_buffer_size(c);
     if (jack_activate(c)) {
         std::fill_n(e->in, 4, nullptr);
-        std::fill_n(e->out, 2, nullptr);
+        std::fill_n(e->out, 4, nullptr);
         jack_client_close(c);
         return "Could not activate audio.";
     }
@@ -730,7 +749,7 @@ void desk_ports_free(const char **p) {
         jack_free(p);
 }
 int desk_route(Engine *e, int capture, int i, const char *name) {
-    if (!e || !e->client || !name || i < 0 || i >= (capture ? 4 : 2)) return -1;
+    if (!e || !e->client || !name || i < 0 || i >= 4) return -1;
     auto port = capture ? e->in[i] : e->out[i];
     if (!port) return -1;
     auto self = jack_port_name(port);
@@ -1140,6 +1159,10 @@ int desk_has_carrier(Engine *e, const char *anchor) { return e->carrier(anchor) 
 void desk_backing_volume(Engine *e, float gain) {
     if (std::isfinite(gain)) e->backingVolume = std::clamp(gain, 0.f, 2.f);
 }
+void desk_master_volume(Engine *e, float gain) {
+    if (e && std::isfinite(gain)) e->masterVolume = std::clamp(gain, 0.f, 1.f);
+}
+float desk_output_peak(Engine *e) { return e ? e->outputPeak.load() : 0.f; }
 void desk_backing_stem_mutes(Engine *e, uint32_t mask) {
     if (e) e->mutedStems.store(mask, std::memory_order_relaxed);
 }
@@ -1232,14 +1255,25 @@ void desk_mic_volume(Engine *e, int lane, float gain) {
     if (lane >= 0 && lane < int(lanes) && std::isfinite(gain))
         e->mix.lane[lane].volume = std::clamp(gain, 0.f, 2.f);
 }
-// Where a mic's automatic level starts, and where it is now.
+// Where a mic's automatic level starts, its fixed base gain when off, and where it is now.
 void desk_mic_gain(Engine *e, int lane, float db) {
     if (e && validLane(lane) && std::isfinite(db)) e->mix.lane[lane].singing.start(db);
+}
+void desk_mic_base_gain(Engine *e, int lane, float db) {
+    if (e && validLane(lane) && std::isfinite(db))
+        e->mix.lane[lane].baseGainDB.store(std::clamp(db, -12.f, 48.f));
+}
+void desk_mic_auto_level(Engine *e, int lane, int on) {
+    if (e && validLane(lane)) e->mix.lane[lane].autoLevel.store(on != 0);
 }
 void desk_mic_follow(Engine *e, int lane, int on) {
     if (e && validLane(lane)) e->mix.lane[lane].singing.follow(on);
 }
-float desk_mic_gain_now(Engine *e, int lane) { return e && validLane(lane) ? e->mix.lane[lane].singing.db() : 0; }
+float desk_mic_gain_now(Engine *e, int lane) {
+    if (!e || !validLane(lane)) return 0;
+    const auto &l = e->mix.lane[lane];
+    return l.autoLevel.load() ? l.singing.db() : l.baseGainDB.load();
+}
 void desk_mic_mute(Engine *e, int lane, int muted) {
     if (e && validLane(lane)) e->mix.lane[lane].muted = muted != 0;
 }
@@ -1313,6 +1347,9 @@ void desk_mic_dynamics(Engine *e, int lane, float gate, float ceiling) {
     l.gateDB = safeClamp(gate, -80.f, -12.f, -80.f);
     l.dynamics.ceilingDB = safeClamp(ceiling, -36.f, 0.f, 0.f);
 }
+void desk_song_gate(Engine *e, int lane, float gate) {
+    if (e && validLane(lane)) e->mix.lane[lane].songGateDB = safeClamp(gate, -80.f, -12.f, -80.f);
+}
 void desk_pitch_shift(Engine *e, int lane, int steps, int wet, int preserve) {
     if (!e || !validLane(lane)) return;
     auto &l = e->mix.lane[lane];
@@ -1385,6 +1422,10 @@ void desk_rubber_chord(Engine *e, int lane, int wet, int voices, int toneDB, int
     sound.detune = std::clamp(cents, 0, 25) * .01f;
     sound.drive = std::pow(10.f, std::clamp(driveDB, 0, 24) / 20.f) - 1;
     sound.preserve = preserve != 0;
+}
+void desk_voice_meter(Engine *e, int lane, float *share, float *peak) {
+    *share = *peak = 0;
+    if (e && validLane(lane)) e->mix.lane[lane].effect.readMeter(*share, *peak);
 }
 void desk_tal_source_level(Engine *e, int lane, float percent) {
     if (!e || !validLane(lane)) return;
@@ -1662,12 +1703,13 @@ int desk_stage_study(const int16_t *pcm, int64_t frames, const double *spans, in
 void desk_record(Engine *e, int on) { if (e) e->takes.arm(on); }
 unsigned desk_recording(Engine *e) { return e ? e->takes.current.load() : 0; }
 unsigned desk_record_lost(Engine *e) { return e ? e->takes.lost.exchange(0) : 0; }
-// `place` receives four numbers: seconds into the recording, the place in the song, its step a frame and the track.
+// `place` receives five numbers: seconds into the recording, the place in the song, its step a frame, the track and
+// whether the take carries on from the one before without a pause.
 unsigned desk_record_read(Engine *e, float *out, unsigned room, unsigned *take, double *place) {
     if (!e || !out || !take || !place) return 0;
     TakeRing::Mark mark;
     const unsigned got = e->takes.take(out, room, *take, mark);
-    if (got) place[0] = mark.position, place[1] = mark.place, place[2] = mark.step, place[3] = mark.track;
+    if (got) place[0] = mark.position, place[1] = mark.place, place[2] = mark.step, place[3] = mark.track, place[4] = mark.cut;
     return got;
 }
 void desk_overdub(Engine *e, int lane, const int16_t *pcm, int frames, double step, float level) {
@@ -1734,6 +1776,64 @@ int64_t desk_prepare(Engine *e, const int16_t *bed, int frames, const int16_t *g
         if (frames <= 0 || std::max(0, start) >= std::min(frames, end))
             return 0;
     }
+    t->start = start;
+    t->end = std::min(frames, end);
+    t->loop = loop;
+    t->bpm = bpm;
+    t->voiceStart = voiceStart;
+    t->voiceEnd = voiceEnd;
+    t->id = ++e->serial;
+    e->staged = t;
+    return t->end - start;
+}
+struct RecordingHandle {
+    std::shared_ptr<Recording> rec;
+};
+static std::atomic<int> nextPrebuiltRecordingId{1000000};
+
+void *desk_build_recording(const int16_t *bed, int frames, const int16_t *guide, int guideFrames) {
+    if (!bed || frames <= 0)
+        return nullptr;
+    auto audio = std::make_shared<Recording>();
+    audio->id = nextPrebuiltRecordingId.fetch_add(1, std::memory_order_relaxed);
+    audio->bed.assign(bed, bed + 2ull * size_t(frames));
+    if (guide && guideFrames > 0)
+        audio->guide.assign(guide, guide + 2ull * size_t(guideFrames));
+    return new RecordingHandle{std::move(audio)};
+}
+int desk_recording_add_stem(void *handle, const int16_t *pcm, int frames, int isDrums, const char *obpPath) {
+    if (!handle || !pcm || frames <= 0)
+        return 0;
+    auto *rh = static_cast<RecordingHandle *>(handle);
+    if (!rh->rec || rh->rec->stems.size() >= size_t(maxBackingStems))
+        return 0;
+    BackingStem st;
+    st.pcm.assign(pcm, pcm + 2ull * size_t(frames));
+    st.isDrums = isDrums != 0;
+    if (!st.isDrums && obpPath && *obpPath) {
+        auto obp = loadObpPartials(obpPath);
+        if (obp && obp->valid())
+            st.partials = std::move(obp);
+    }
+    rh->rec->stems.push_back(std::move(st));
+    return int(rh->rec->stems.size());
+}
+void desk_free_recording(void *handle) {
+    delete static_cast<RecordingHandle *>(handle);
+}
+int64_t desk_prepare_recording(Engine *e, void *handle, int start, int end, int loop, double bpm,
+                               int voiceStart, int voiceEnd) {
+    if (!e || !handle || !std::isfinite(bpm) || bpm <= 0)
+        return 0;
+    auto *rh = static_cast<RecordingHandle *>(handle);
+    if (!rh->rec)
+        return 0;
+    int frames = int(rh->rec->bed.size() / 2);
+    if (frames <= 0 || std::max(0, start) >= std::min(frames, end))
+        return 0;
+    auto t = std::make_shared<Track>();
+    e->stagedAudio = rh->rec;
+    t->audio = rh->rec;
     t->start = start;
     t->end = std::min(frames, end);
     t->loop = loop;

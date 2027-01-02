@@ -55,12 +55,12 @@ LIMITER_CEILING_DB = -1.0
 #   outro:    (first_bar, last_bar) used when EXITING this song on a transition
 #   medley:   (first_bar, last_bar) used inside a single continuous condensed mix
 CURATED_SEAMS: dict[str, dict[str, tuple[int, int]]] = {
+    "right_here_right_now": {"intro": (2, 17), "outro": (33, 40), "medley": (2, 40)},
     "sweet_dreams":     {"intro": (2, 19),   "outro": (22, 33),  "medley": (2, 23)},
-    "blue_monday":      {"intro": (19, 32),  "outro": (72, 83),  "medley": (19, 34)},
+    "blue_monday":      {"intro": (36, 54),  "outro": (72, 83),  "medley": (36, 54)},
     "around_the_world": {"intro": (10, 23),  "outro": (20, 31),  "medley": (10, 25)},
     "pesenka":          {"intro": (2, 17),   "outro": (13, 24),  "medley": (2, 19)},
-    "kylie":            {"intro": (17, 30),  "outro": (25, 36),  "medley": (17, 32)},
-    "just_dance":       {"intro": (9, 22),   "outro": (25, 36),  "medley": (9, 24)},
+    "girls_be_a_man":   {"intro": (1, 16),   "outro": (24, 35),  "medley": (1, 18)},
     "rakata":           {"intro": (8, 21),   "outro": (24, 35),  "medley": (8, 23)},
     "bodak_yellow":     {"intro": (9, 22),   "outro": (24, 35),  "medley": (9, 24)},
     "nine_to_five":     {"intro": (9, 22),   "outro": (24, 35),  "medley": (9, 24)},
@@ -69,14 +69,14 @@ CURATED_SEAMS: dict[str, dict[str, tuple[int, int]]] = {
     "country_grammar":  {"intro": (2, 15),   "outro": (17, 28),  "medley": (2, 17)},
     "bitter_sweet":     {"intro": (18, 31),  "outro": (28, 39),  "medley": (18, 33)},
     "wonderwall":       {"intro": (10, 23),  "outro": (21, 32),  "medley": (10, 25)},
-    "we_found_love":    {"intro": (17, 30),  "outro": (45, 56),  "medley": (17, 32)},
+    "two_weeks":        {"intro": (2, 15),   "outro": (17, 28),  "medley": (2, 17)},
+    "we_found_love":    {"intro": (1, 14),   "outro": (55, 66),  "medley": (1, 18)},
     "gotye_splice":     {"intro": (84, 97),  "outro": (96, 107), "medley": (84, 101)},
     "teardrop":         {"intro": (9, 22),   "outro": (21, 32),  "medley": (9, 24)},
     "all_of_the_lights":{"intro": (9, 22),   "outro": (21, 32),  "medley": (9, 24)},
-    "two_weeks":        {"intro": (2, 15),   "outro": (17, 28),  "medley": (2, 17)},
     "midnight_sun":     {"intro": (17, 30),  "outro": (33, 44),  "medley": (17, 32)},
-    "dreams_closer":    {"intro": (5, 20),   "outro": (21, 32),  "medley": (5, 22)},
     "baby_encore":      {"intro": (9, 22),   "outro": (21, 32),  "medley": (9, 24)},
+    "always_forever_freek": {"intro": (2, 17), "outro": (70, 81), "medley": (2, 21)},
 }
 
 

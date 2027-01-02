@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "linux-four"))
 
@@ -563,22 +565,123 @@ class TestRealLibraryContinuousMixPrototype(unittest.TestCase):
         report = oke_graph.audit_graph(graph, library)
 
         self.assertTrue(report.ok, [d.to_dict() for d in report.errors])
-        self.assertEqual(len(report.nodes), 22)
+        self.assertEqual(len(report.nodes), 28)
         for nid, nd in report.nodes.items():
             self.assertTrue(nd.library_matched, f"Production node {nid} failed library match")
 
-        # Verify real `hold bars A..B` inside external .oke chapters are extracted automatically
-        sd_text = (ROOT / "examples" / "continuous-mix" / "01-sweet-dreams-milkshake-warmup.oke").read_text(encoding="utf-8")
-        sd_info = oke_graph.inspect_oke_text(sd_text, directory=prod_path.parent)
+        # Cut songs are no longer in the graph
+        for removed in ("kylie", "just_dance", "dreams_closer"):
+            self.assertNotIn(removed, report.nodes)
+
+        # Die Hard opens into Strange Days x Right Here, Right Now (30 bars -> Sweet Dreams)
+        rhrn = report.nodes["right_here_right_now"]
+        self.assertEqual(rhrn.recording_id, "playlist-strange-days-right-here-right-now")
+        self.assertIn("end at bar 30", rhrn.arrangement_text)
+
+        # Blue Monday starts right at bar 36 (~1:05) where the simple octave synth bass enters
+        bm = report.nodes["blue_monday"]
+        self.assertIn("start at bar 36", bm.arrangement_text)
+
+        # Around the World uses the Pon de Floor tamborzao build
+        atc = report.nodes["around_the_world"]
+        self.assertEqual(atc.recording_id, "playlist-around-the-world-tamborzao")
+        self.assertAlmostEqual(atc.bpm, 126.0, places=1)
+
+        # Girls into Be a Man disables frame-by-frame tune.follow (avoids background Pon de Floor bleed)
+        girls = report.nodes["girls_be_a_man"]
+        self.assertIn("tune.follow = off", girls.arrangement_text)
+        self.assertNotIn("tune.follow = on", girls.arrangement_text)
+
+        # Bitter Sweet Symphony starts straight into the bar-10 even-bar E->Bm7 soaring strings intro before bar-18 drums
+        bss = report.nodes["bitter_sweet"]
+        self.assertIn("start at bar 10", bss.arrangement_text)
+        self.assertIn("during = bars 10..124", bss.arrangement_text)
+
+        # Wonderwall uses the packaged Causal 808 + FM Organ Bass + Syncopated Tambourine build starting at bar 9
+        ww = report.nodes["wonderwall"]
+        self.assertEqual(ww.recording_id, "playlist-oasis-wonderwall-causal-808")
+        self.assertAlmostEqual(ww.bpm, 88.24, places=1)
+        self.assertEqual(ww.key, "A major")
+        self.assertIn("start at bar 5", ww.arrangement_text)
+
+        # We Found Love uses the Mochi cartoon-kitten Meow Build arrangement with Gotye/Kimbra crossover
+        wfl = report.nodes["we_found_love"]
+        self.assertEqual(wfl.recording_id, "playlist-wfl-meow-build")
+        self.assertAlmostEqual(wfl.bpm, 130.43, places=1)
+        self.assertEqual(wfl.key, "Gb major")
+        self.assertIn("meow", wfl.chants)
+        self.assertIn("theme = mochi", wfl.arrangement_text)
+
+        # Verify mainline order: Die Hard -> Strange Days/RHRN -> Sweet Dreams -> ... -> Two Weeks -> Teardrop -> AOTL -> Booty/Shameka -> Cloud Atlas
+        mainline = oke_graph.resolve_path(report, variation="mainline_classic")
+        seq = [s.node_id for s in mainline.steps]
+        self.assertEqual(seq, [
+            "die_hard",
+            "right_here_right_now",
+            "sweet_dreams",
+            "blue_monday",
+            "around_the_world",
+            "girls_be_a_man",
+            "stronger",
+            "doin_it_right",
+            "bitter_sweet",
+            "wonderwall",
+            "long_drive",
+            "two_weeks",
+            "teardrop",
+            "all_of_the_lights",
+            "hips_dont_lie",
+            "no_scrubs",
+            "we_found_love_finale",
+            "always_forever_freek",
+            "cloud_atlas",
+        ])
+
+        # No Scrubs meows on its riff and on its pads, and no set plays a song twice
+        scrubs = report.nodes["no_scrubs"].arrangement_text
+        self.assertIn("instrument pads = other", scrubs)
+        for part in ("riff", "pads"):
+            self.assertIn(f"backing.{part}.preset = cat_meow", scrubs)
+        for vid in graph.variations:
+            steps = [s.node_id for s in oke_graph.resolve_path(report, variation=vid).steps]
+            self.assertFalse({"we_found_love", "we_found_love_finale"} <= set(steps), vid)
+
+        # Continuous Mix chapter arrangements have auto-activating `hold bars` disabled
+        for chapter in sorted((ROOT / "examples" / "continuous-mix").glob("*.oke")):
+            if chapter.name.endswith(".graph.oke"):
+                continue
+            info = oke_graph.inspect_oke_text(chapter.read_text(encoding="utf-8"), directory=prod_path.parent)
+            self.assertTrue(info["valid"], f"{chapter.name}: {info['error']}")
+            self.assertEqual(info["hold_bars"], 0, f"{chapter.name} still has auto-loop hold bars")
+
+        # Verify `hold bars A..B` extraction still works when an .oke file uses holds
+        hold_sample = 'A leads SweetDreams.full\n  hold bars 2..9 "Warm-up"\n  hold bars 10..15 "Chords"\n'
+        sd_info = oke_graph.inspect_oke_text(hold_sample, directory=prod_path.parent)
         self.assertTrue(sd_info["valid"], sd_info["error"])
-        # 2..9 (8 bars) + 10..15 (6 bars) = 14 hold bars
         self.assertEqual(sd_info["hold_bars"], 14)
 
         for vid in ("mainline_classic", "gotye_arena_epic", "club_doubletime_fire", "wildcard_party_fork"):
             res = oke_graph.resolve_path(report, variation=vid)
             self.assertGreaterEqual(res.score, 90.0)
             pl = oke_graph.export_playlist(report, res)
-            self.assertGreaterEqual(len(pl["entries"]), 12)
+            self.assertGreaterEqual(len(pl["entries"]), 11)
+
+    def test_the_closing_acapella_is_heard_and_read_with_the_mics_off(self):
+        """A mic that is off silences the guide too, so the voice has to be in the backing."""
+        import oke
+        closer = ROOT / "examples" / "continuous-mix" / "17-umbrella-acapella-closer.oke"
+        draft, sources = oke.arrange(closer.read_text(encoding="utf-8"), closer.stem,
+                                     Path("/mnt/storage/holmes-karaoke/tracks/midi-zone"), directory=closer.parent)
+        song, = sources.values()
+        start = song["bars"][draft["okeLevels"]["startBar"] - song["firstBar"]]
+        words = [w for w in song["leadWords"] if w["start"] >= start]
+        self.assertEqual([w["text"] for w in words[:4]], ["You", "have", "my", "heart"])
+        self.assertLess(words[0]["start"] - start, 1)
+        self.assertGreater(draft["okeLevels"].get("full", -120), -6, "Only a mic that is off has the voice")
+        backing = song["_stems"]["backing"]
+        pcm = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", str(start), "-t", "10", "-i", backing, "-ac", "1",
+                              "-f", "f32le", "-"], capture_output=True, check=True).stdout
+        self.assertGreater(float(np.sqrt(np.mean(np.frombuffer(pcm, "f4") ** 2))), .01, "The closer is silent")
 
     def test_donor_chant_uses_reviewed_lyric_edition(self):
         import oke

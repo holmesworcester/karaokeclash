@@ -22,6 +22,7 @@ from performance_midi import write_parts
 from published_lyrics import check_job, process_recording
 from recording import local_path
 from split_dettato import split_dettato
+from sheet_music import ingest_sheet_music
 from song_key import KEY_FIELDS, KeyDetector, apply_detection, cached_measurement, estimated_key, migrate_midi_key
 
 KIT = Path(os.environ.get("KARAOKE_SKILL_TOOLS", "/mnt/storage/holmes-wt/karaoke-is-all-you-need"))
@@ -445,6 +446,25 @@ def analyze_song(job, recording, request, seconds, stage):
         migrate_midi_key(previous, job, previous.get("extraction", {}).get("rawMidi"))
         meta.update({k: previous[k] for k in KEY_FIELDS if k in previous})
     apply_detection(meta, observation)
+    sheet_report = ingest_sheet_music(
+        job,
+        job / "backing.wav",
+        title,
+        artist,
+        seconds,
+        grid["downbeats"],
+        native,
+        key_label=meta.get("key"),
+        original=original,
+        bass_audio=job / "bass.wav",
+        stage=stage,
+    )
+    meta["sheetMusic"] = sheet_report
+    if sheet_report.get("verified"):
+        meta["review"] = f"{meta['review']} Verified sheet music ({sheet_report['status']}, corr={sheet_report.get('chromaCorrelation')})."
+    elif sheet_report.get("cleanedScores"):
+        cleaned_names = ", ".join(sorted(sheet_report["cleanedScores"]))
+        meta["review"] = f"{meta['review']} Cleaned dissonant Dettato tracks ({cleaned_names}) against backing audio."
     if any(n != 4 for n in grid["beatsPerBar"]):
         meta["gridReview"] = "Scripted selection uses only complete runs with four measured beats per bar; other intervals are retained as uncertain."
     save(job/"analysis.json", meta)

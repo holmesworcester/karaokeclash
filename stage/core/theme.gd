@@ -14,6 +14,25 @@ var _washed: Array[ShaderMaterial] = []
 var level := 0              ## How much the governor has taken away.
 
 static var _fonts := {}
+static var _cjk: FontFile = null
+static var _cjk_checked := false
+
+static func _cjk_fallback() -> FontFile:
+	if not _cjk_checked:
+		_cjk_checked = true
+		for candidate in [
+			"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+			"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+		]:
+			if FileAccess.file_exists(candidate):
+				var f := FontFile.new()
+				f.load_dynamic_font(candidate)
+				f.set_face_index(0, 2)  # Noto Sans CJK SC
+				f.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+				f.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+				_cjk = f
+				break
+	return _cjk
 
 ## Straight from the file, so the project needs no import step.
 static func face(name_: String) -> FontFile:
@@ -22,6 +41,9 @@ static func face(name_: String) -> FontFile:
 		font.load_dynamic_font(ProjectSettings.globalize_path("res://fonts/%s.ttf" % name_))
 		font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
 		font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+		var cjk := _cjk_fallback()
+		if cjk:
+			font.fallbacks = [cjk] as Array[Font]
 		_fonts[name_] = font
 	return _fonts[name_]
 

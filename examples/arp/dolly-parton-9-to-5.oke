@@ -1,4 +1,6 @@
 // 9 to 5 — Dolly Parton
+keys = chart "9-to-5-piano"
+
 list Arps
   "gucci gucci" ... "even bother" in playlist-kreayshawn-gucci-gucci--489d11f3371c04 every 3 bars
   "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
@@ -6,7 +8,7 @@ list Arps
 ? Chant = Arps
 
 B loops $Chant
-  carrier = "piano"
+  carrier = keys
   align downbeat
   overflow = fit_period
   wet = 100%

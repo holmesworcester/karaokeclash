@@ -68,6 +68,50 @@ def launch_origin(choice, bar):
     return math.floor(bar)
 
 
+def entry_downbeat(song, region):
+    """First measured bar downbeat inside `region`, as seconds offset from `region['start']`."""
+    start = float(region.get("start", 0.0))
+    end = float(region.get("end", 0.0))
+    if end <= start + 0.05:
+        return 0.0
+    bars = song.get("downbeats") or region.get("downbeats") or ()
+    for b in bars:
+        if math.isfinite(b) and start - 1e-6 <= b < end - 0.05:
+            return max(0.0, float(b) - start)
+    beat_zero = song.get("beat_zero", region.get("beat_zero", 0.0))
+    if beat_zero is not None and math.isfinite(beat_zero) and start < beat_zero < end - 0.05:
+        return max(0.0, float(beat_zero) - start)
+    return 0.0
+
+
+def exit_downbeat(song, region, min_elapsed=0.0):
+    """Last complete bar downbeat inside `region` after `min_elapsed`, as seconds from `region['start']`."""
+    start = float(region.get("start", 0.0))
+    end = float(region.get("end", 0.0))
+    if end <= start:
+        return 0.0
+    lo = start + max(0.0, float(min_elapsed))
+    hi = end - 0.015
+    if hi <= lo:
+        return max(0.0, end - start - 0.015)
+    bars = song.get("downbeats") or region.get("downbeats") or ()
+    last = None
+    for b in bars:
+        if math.isfinite(b) and lo < b <= hi:
+            last = float(b)
+    if last is not None:
+        return max(0.0, last - start)
+    bpm = song.get("bpm") or region.get("bpm") or 120.0
+    if math.isfinite(bpm) and bpm > 0:
+        bar_len = 240.0 / float(bpm)
+        origin = float(song.get("beat_zero", region.get("beat_zero", 0.0)) or 0.0)
+        k = math.floor((hi - origin) / bar_len)
+        cand = origin + k * bar_len
+        if lo < cand <= hi:
+            return max(0.0, cand - start)
+    return max(0.0, hi - start)
+
+
 @dataclass
 class ClipClock:
     region: dict

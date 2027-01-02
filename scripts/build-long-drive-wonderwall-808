@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Build 'Skrillex — With You, Friends (Long Drive) · Wonderwall 808' (`playlist-skrillex-long-drive-wonderwall-808`).
+
+Creates a complete, non-destructive sibling song in `/mnt/storage/holmes-karaoke/Karaoke/Songs/`
+that replaces Long Drive's opening percussive voice chops (Bars 1-16) with real Wonderwall Causal 808
+samples processed through `eg3-skrillex-A4` (Exact 5 ms Gate + Skrillex A4 Pitch + Hollow Beat-3
+Throat Drop on "wall" + 95 ms stereo "lights" + deep baritone "maybe / maybe" + Bar 4/8 triple-16th
+pickup), while preserving the repaired sung hooks ("You're my mom" & verses) untouched for live singers!
+
+Also ships:
+  - `/mnt/storage/holmes-karaoke/Karaoke/Arrangements/Long Drive — Wonderwall 808.oke`
+  - `examples/library/long-drive-wonderwall-808.oke`
+  - Full Tailscale audition preview at `/mnt/storage/holmes-karaoke/tracks/long-drive-wonderwall-808/`
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "linux-four"))
+
+from causal_808_carry import (  # noqa: E402
+    SR,
+    harvest_live_or_guide_slices,
+    load_audio_f32,
+    render_long_drive_carry_stem,
+    strip_intro_vocal_bleed,
+)
+
+ROOT = Path("/mnt/storage/holmes-karaoke")
+SONGS = ROOT / "Karaoke/Songs"
+ARRANGEMENTS = ROOT / "Karaoke/Arrangements"
+TAKES = ROOT / "Karaoke/Takes"
+SRC_WW = SONGS / "Oasis — Wonderwall"
+SRC_LD0 = SONGS / "Skrillex — With You, Friends (Long Drive)"
+SRC_LD4 = SONGS / "Skrillex — With You, Friends (Long Drive) · Four singers"
+DST_FOLDER = "Skrillex — With You, Friends (Long Drive) · Wonderwall 808"
+DST_SONG = SONGS / DST_FOLDER
+SONG_ID = "playlist-skrillex-long-drive-wonderwall-808"
+WORK = Path("/mnt/storage/holmes-tmp/build-ld-ww-808")
+WEB_OUT = ROOT / "tracks/long-drive-wonderwall-808"
+
+INTRO_REMOVE_KEYWORDS = ("pussy", "ridin' dirty", "walk the dinosaur")
+
+
+def write_wv(stereo: np.ndarray, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    x = np.nan_to_num(stereo, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+    peak = float(np.max(np.abs(x))) + 1e-9
+    if peak > 0.98:
+        x = x * (0.98 / peak)
+    proc = subprocess.Popen(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0",
+            "-c:a", "wavpack", "-f", "wv", str(path),
+        ],
+        stdin=subprocess.PIPE,
+    )
+    proc.communicate(x.tobytes())
+    assert proc.returncode == 0, f"wavpack encode failed for {path}"
+
+
+def save_mp3(stereo: np.ndarray, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    x = np.nan_to_num(stereo, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+    peak = float(np.max(np.abs(x))) + 1e-9
+    if peak > 0.95:
+        x = x * (0.95 / peak)
+    proc = subprocess.Popen(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "pipe:0",
+            "-codec:a", "libmp3lame", "-b:a", "256k", str(path),
+        ],
+        stdin=subprocess.PIPE,
+    )
+    proc.communicate(x.tobytes())
+    assert proc.returncode == 0
+
+
+def filter_intro_rows(rows: list) -> list:
+    """Remove intro percussive rap placeholders ('Beat the pussy up', 'Catch me ridin' dirty',
+    'Everybody walk the dinosaur') during Bars 1-16 (<32.2s) since Wonderwall 808 samples
+    now play those percussive bursts automatically!"""
+    out = []
+    for row in rows:
+        words, spans = row[0], row[1]
+        t0 = spans[0][0] / 1000.0 if spans else 0.0
+        txt = " ".join(words).lower()
+        if t0 < 32.15 and any(k in txt for k in INTRO_REMOVE_KEYWORDS):
+            continue
+        out.append(row)
+    return out
+
+
+def build(use_live_take: bool = True, update_web: bool = True) -> None:
+    WORK.mkdir(parents=True, exist_ok=True)
+    DST_SONG.mkdir(parents=True, exist_ok=True)
+
+    print("1. Harvesting Wonderwall vocal slices...")
+    clips, src_label = harvest_live_or_guide_slices(SRC_WW, takes_root=TAKES if use_live_take else None)
+    print(f"   source: {src_label}")
+
+    print("2. Loading full Long Drive backing + original guide (for bleed stripping & level match)...")
+    backing_full = load_audio_f32(SRC_LD4 / "backing.wv", channels=2)
+    orig_guide_intro = load_audio_f32(SRC_LD0 / "guide.wav", dur=38.0, channels=2)
+    n_intro = min(len(backing_full), int(38.0 * SR))
+
+    print("3. Stripping original vocal chop bleed from backing.wv (Bars 1-16 only)...")
+    backing_clean = strip_intro_vocal_bleed(backing_full, orig_guide_intro, stop_sec=32.16)
+
+    print("4. Rendering eg3-skrillex-A4 Wonderwall 808 percussive chop stem via REAL Antares AutoTune Advanced...")
+    carry_stem, meta = render_long_drive_carry_stem(
+        clips,
+        ld4_song_dir=SRC_LD4,
+        repo_root=REPO,
+        work_dir=WORK / "antares",
+        n_samples=n_intro,
+        use_antares=True,
+    )
+    print(f"   Antares bounce ok (micro-latency aligned {meta['lag_ms']:+.1f} ms)")
+
+    # Match level cleanly to Original Long Drive Bars 1-5 chop RMS (+0.5 dB presence)
+    orig_p1_rms = float(np.sqrt(np.mean(orig_guide_intro[: int(10.10 * SR)] ** 2))) + 1e-9
+    carry_p1_rms = float(np.sqrt(np.mean(carry_stem[: int(10.10 * SR)] ** 2))) + 1e-9
+    carry_stem = carry_stem * (orig_p1_rms / carry_p1_rms) * 1.06
+
+    # Sum Wonderwall 808 chops cleanly into backing (Bars 1-16), leaving Bars 17..end untouched!
+    new_backing = backing_clean.copy()
+    new_backing[:n_intro] = np.tanh((new_backing[:n_intro] + carry_stem) * 1.05) / 1.05
+
+    # Also build updated other.wv with the Wonderwall 808 chops so stem-mix mode carries them too!
+    other_full = load_audio_f32(SRC_LD4 / "other.wv", channels=2)
+    other_new = strip_intro_vocal_bleed(other_full, orig_guide_intro, stop_sec=32.16)
+    other_new[:n_intro] = np.tanh((other_new[:n_intro] + carry_stem) * 1.05) / 1.05
+
+    print(f"5. Packaging multi-stem library song -> {DST_SONG}")
+    write_wv(new_backing, DST_SONG / "backing.wv")
+    write_wv(other_new, DST_SONG / "other.wv")
+
+    # Hardlink unchanged heavy stems & wavetables (instant, zero extra disk!)
+    for rel in ("drums.wv", "bass.wv", "guitar.wv", "piano.wv", "guide.wv", "guide.guide",
+                "bass.kfm", "guitar.kfm", "piano.kfm", "other.kfm", "melodic.kfm", "score.mid", "source.json"):
+        src = SRC_LD4 / rel
+        dst = DST_SONG / rel
+        if src.exists():
+            if dst.exists() or dst.is_symlink():
+                dst.unlink()
+            os.link(src, dst)
+
+    # Copy & clean analysis.json (remove intro percussive rap placeholders <32.15s)
+    ana = json.loads((SRC_LD4 / "analysis.json").read_text())
+    orig_rows_n = len(ana.get("rows", []))
+    ana["rows"] = filter_intro_rows(ana.get("rows", []))
+    ana["carrySamples"] = {
+        "sourceSong": "Oasis — Wonderwall",
+        "sourceAudio": src_label,
+        "preset": "eg3-skrillex-A4",
+        "bars": "1..16",
+        "lagMs": meta["lag_ms"],
+    }
+    (DST_SONG / "analysis.json").write_text(json.dumps(ana, ensure_ascii=False, separators=(",", ":")))
+    print(f"   analysis.json intro rows cleaned: {orig_rows_n} -> {len(ana['rows'])} rows")
+
+    # Copy & clean parts/
+    parts_dst = DST_SONG / "parts"
+    if parts_dst.exists():
+        shutil.rmtree(parts_dst)
+    parts_dst.mkdir()
+    for p in (SRC_LD4 / "parts").iterdir():
+        if p.name == "parts.json":
+            pj = json.loads(p.read_text())
+            for pk, pv in pj.get("parts", {}).items():
+                if "rows" in pv:
+                    pv["rows"] = filter_intro_rows(pv["rows"])
+            (parts_dst / "parts.json").write_text(json.dumps(pj, ensure_ascii=False, separators=(",", ":")))
+        else:
+            os.link(p, parts_dst / p.name)
+
+    # Write song.json
+    sjson = json.loads((SRC_LD4 / "song.json").read_text())
+    sjson["id"] = SONG_ID
+    sjson["title"] = "With You, Friends (Long Drive) · Wonderwall 808"
+    (DST_SONG / "song.json").write_text(json.dumps(sjson, ensure_ascii=False, separators=(",", ":")))
+
+    # Write shipped .oke arrangement (both repo examples/library/ and live Karaoke/Arrangements/)
+    oke_text = f"""// With You, Friends (Long Drive) · Wonderwall 808
+// Intro percussive voice bursts (Bars 1..16) come from real Wonderwall Causal 808
+// samples ("you're my · won · der · wall", "lights", "maybe") processed through
+// eg3-skrillex-A4 (Exact 5 ms Gate + Skrillex A4 Pitch + Hollow Beat-3 Throat Drop).
+// Live singers sing the real sung hooks ("You're my mom", verses & finale) through
+// AutoTune Advanced driven by the repaired guide.guide.
+// Needs AutoTune Advanced.
+
+sound leadChop
+  voice = plugin
+  plugin = "AutoTune Advanced"
+  hold_notes = off
+  plugin.midi_perform = on
+  plugin.octave_sync = off
+  plugin.algorithm = "Modern"
+  plugin.vocal_range = "Alto/Tenor"
+  plugin.retune_speed = 100%
+  plugin.humanize = 0%
+  plugin.flex_tune = 0%
+  filter.low = 180Hz
+  filter.high = 5.5kHz
+  filter.presence = 5dB
+  drive = 14dB
+  double = 35%
+  compressor.ratio = 4:1
+  volume = -4.5dB
+  reverb = 24%
+  reverb.time = 1.9s
+  reverb.low_cut = 400Hz
+
+sound chops
+  voice = talkbox
+  filter.low = 180Hz
+  filter.high = 5.5kHz
+  filter.presence = 4dB
+  drive = 8dB
+  compressor.ratio = 1:1
+  compressor.makeup = 12dB
+  volume = +1dB
+  reverb = 18%
+  reverb.time = 1.9s
+  reverb.low_cut = 400Hz
+
+A leads {SONG_ID}.full
+  tempo = original
+  backing = full -3 dB
+  sound = leadChop
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 7dB
+    drive = 18dB
+
+  at bar 185
+    filter.low = 140Hz
+    filter.high = 8kHz
+    filter.presence = 2dB
+    drive = 4dB
+    reverb = 32%
+    reverb.time = 2.4s
+
+B sings {SONG_ID}.red
+  sound = chops
+  pan = 15%
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 6dB
+    drive = 14dB
+
+C sings {SONG_ID}.gold
+  sound = chops
+  pan = -30%
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 6dB
+    drive = 14dB
+
+D sings {SONG_ID}.green
+  sound = chops
+  pan = 30%
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 6dB
+    drive = 14dB
+"""
+    repo_oke = REPO / "examples/library/long-drive-wonderwall-808.oke"
+    live_oke = ARRANGEMENTS / "Long Drive — Wonderwall 808.oke"
+    cm_repo_oke = REPO / "examples/continuous-mix/09b-long-drive-wonderwall-808.oke"
+    cm_live_oke = ARRANGEMENTS / "Continuous Mix/09b-long-drive-wonderwall-808.oke"
+    cm_header = (
+        "status = review\n"
+        "tags = continuous-mix, act-3, skrillex, causal-808, carry, four-singers\n\n"
+    )
+    repo_oke.write_text(oke_text)
+    live_oke.write_text(oke_text)
+    cm_repo_oke.write_text(cm_header + oke_text)
+    cm_live_oke.write_text(cm_header + oke_text)
+    print(f"   wrote {repo_oke}")
+    print(f"   wrote {live_oke}")
+    print(f"   wrote {cm_repo_oke}")
+    print(f"   wrote {cm_live_oke}")
+
+    # Verify finite stems
+    for stem_name in ("backing.wv", "other.wv"):
+        s = load_audio_f32(DST_SONG / stem_name, dur=40.0, channels=2)
+        assert np.all(np.isfinite(s)), f"Non-finite samples in {stem_name}"
+        rms = 20 * np.log10(float(np.sqrt(np.mean(s**2))) + 1e-9)
+        print(f"   verified {stem_name}: finite, 0..40s rms={rms:.1f} dBFS")
+
+    if update_web:
+        print(f"6. Publishing shipped preview to {WEB_OUT}...")
+        WEB_OUT.mkdir(parents=True, exist_ok=True)
+        n_prev = int(68.0 * SR)
+        orig_g68 = load_audio_f32(SRC_LD0 / "guide.wav", dur=68.0, channels=2)[:n_prev]
+        # Build shipped preview: our new backing (with eg3-skrillex-A4 Wonderwall chops in Bars 1-16)
+        # + live sung hooks (Bars 6-7 & 14-15 "You're my..." + Bar 17+ drop/Verse 1 from original guide!)
+        sung_only = np.zeros_like(orig_g68)
+        for t_a, t_b in ((11.05, 14.20), (27.00, 30.10), (32.16, 68.0)):
+            ia, ib = int(t_a * SR), min(n_prev, int(t_b * SR))
+            xf = int(0.05 * SR)
+            sung_only[ia:ib] = orig_g68[ia:ib]
+            if ib - ia > 2 * xf:
+                sung_only[ia : ia + xf] *= np.linspace(0.0, 1.0, xf, dtype=np.float32)[:, None]
+                if t_b < 67.5:
+                    sung_only[ib - xf : ib] *= np.linspace(1.0, 0.0, xf, dtype=np.float32)[:, None]
+
+        shipped_preview = np.tanh((new_backing[:n_prev] + sung_only) * 1.05) / 1.05
+        orig_preview = np.tanh((backing_full[:n_prev] + orig_g68) * 1.05) / 1.05
+
+        save_mp3(shipped_preview, WEB_OUT / "shipped-long-drive-wonderwall-808.mp3")
+        save_mp3(new_backing[: int(34.0 * SR)], WEB_OUT / "shipped-backing-intro-only.mp3")
+        save_mp3(carry_stem[: int(34.0 * SR)] * 1.15, WEB_OUT / "shipped-wonderwall-808-chops-solo.mp3")
+        save_mp3(orig_preview, WEB_OUT / "shipped-original-long-drive-ref.mp3")
+
+        html = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shipped · Long Drive × Wonderwall 808 (Exact Gate + Skrillex A4)</title>
+<style>
+  :root {{ color-scheme: dark; --bg:#0b0e14; --card:#131924; --bd:#232d40; --fg:#e8eef8; --muted:#93a3bc; --acc:#5ce1e6; --ok:#4ade80; }}
+  body {{ margin:0; font:15px/1.55 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--fg); padding:28px 20px 64px; }}
+  .wrap {{ max-width:920px; margin:0 auto; }}
+  h1 {{ margin:0 0 6px; font-size:26px; letter-spacing:-.02em; }}
+  .sub {{ color:var(--muted); margin:0 0 18px; }}
+  .badge {{ display:inline-block; font-size:12px; font-weight:700; padding:3px 10px; border-radius:999px; background:#143227; color:var(--ok); border:1px solid #235c46; margin-bottom:14px; }}
+  .card {{ background:var(--card); border:1px solid var(--bd); border-radius:14px; padding:16px 18px; margin-bottom:14px; }}
+  .card.featured {{ border-color:var(--acc); box-shadow:0 0 0 1px rgba(92,225,230,.28); }}
+  .card.orig {{ border-color:#445577; background:#0f1522; }}
+  .head {{ display:flex; justify-content:space-between; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:5px; }}
+  .title {{ font-weight:700; font-size:16px; }}
+  .tag {{ font-size:11.5px; padding:2px 9px; border-radius:999px; background:#1c2536; color:var(--acc); }}
+  .desc {{ color:var(--muted); font-size:13.5px; margin:0 0 10px; }}
+  audio {{ width:100%; height:40px; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="badge">SHIPPED TO LIBRARY · playlist-skrillex-long-drive-wonderwall-808</div>
+  <h1>With You, Friends (Long Drive) · Wonderwall 808</h1>
+  <p class="sub">Packaged into Karaoke Playground 4 as <b><code>Long Drive — Wonderwall 808.oke</code></b> using your chosen <b>#3 Exact Gate + Skrillex A4 Pitch (Hollow Throat Drop on "wall")</b> chain (real dry Antares AutoTune Advanced, auto-aligned <code>{meta['lag_ms']:+.1f} ms</code>, 3 ms razor gate locked to original 5 ms breaks, wide 3.2 s post-gate hall, bleed-stripped clean backing, intro rap placeholders removed so singers focus on the sung hooks).</p>
+
+  <div class="card featured">
+    <div class="head"><span class="title">1. Shipped Full Intro + Drop + Verse 1 Preview (0:00–1:08)</span><span class="tag">eg3-skrillex-A4 · Shipped Master</span></div>
+    <p class="desc">Full Bars 1–16 Wonderwall 808 percussive chops ("you're my · won · der · wall" on A4 with hollow beat-3 throat drop, 95 ms stereo "lights", deep baritone "maybe / maybe" + triple-16th pickup) handing off cleanly into the Bar 17 drop and Verse 1.</p>
+    <audio controls preload="metadata" src="shipped-long-drive-wonderwall-808.mp3?v=15"></audio>
+  </div>
+
+  <div class="card">
+    <div class="head"><span class="title">2. Shipped Karaoke Backing Track (Bars 1–16 · 0:00–0:34, Zero Lead Vocals)</span><span class="tag">What Plays on the Desk</span></div>
+    <p class="desc">Exact <code>backing.wv</code> installed in the library: bleed-stripped Long Drive pads + your Wonderwall 808 chops baked cleanly underneath for live singers to sing the sung hooks over.</p>
+    <audio controls preload="metadata" src="shipped-backing-intro-only.mp3?v=15"></audio>
+  </div>
+
+  <div class="card">
+    <div class="head"><span class="title">3. Isolated Wonderwall 808 Percussive Chops Stem (Bars 1–16 · 0:00–0:34)</span><span class="tag">Naked Antares + Exact Gate</span></div>
+    <p class="desc">Just the exact-gated Skrillex A4 Wonderwall chops exposed so you can verify every break across all 16 bars.</p>
+    <audio controls preload="metadata" src="shipped-wonderwall-808-chops-solo.mp3?v=15"></audio>
+  </div>
+
+  <div class="card orig">
+    <div class="head"><span class="title">0. Original Long Drive Reference (0:00–1:08)</span><span class="tag">Original Skrillex A/B</span></div>
+    <p class="desc">Original <i>With You, Friends (Long Drive)</i> for direct A/B comparison.</p>
+    <audio controls preload="metadata" src="shipped-original-long-drive-ref.mp3?v=15"></audio>
+  </div>
+</div>
+</body>
+</html>
+"""
+        (WEB_OUT / "index.html").write_text(html)
+        print(f"   wrote {WEB_OUT / 'index.html'}")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--no-live-take", action="store_true", help="Always harvest from Wonderwall guide.wv")
+    ap.add_argument("--no-web", action="store_true", help="Skip updating Tailscale web preview")
+    args = ap.parse_args()
+    build(use_live_take=not args.no_live_take, update_web=not args.no_web)

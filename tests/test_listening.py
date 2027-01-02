@@ -16,6 +16,10 @@ class Listening(unittest.TestCase):
     def test_command_line_says_where(self):
         with tempfile.TemporaryDirectory() as d:
             x = robot(2.4); y = x.copy(); y[int(1.02*SR):int(1.12*SR)] = 0; save(d+"/a.wav", x); save(d+"/b.wav", y); r = run(EAR/"ear.py", d+"/a.wav", d+"/b.wav", "--json"); self.assertEqual(r.returncode, 0, r.stderr); o = json.loads(r.stdout); self.assertEqual(o["worst"][0], "holes"); self.assertTrue(any(a < 1.1 and b > 1.04 for a, b in o["where"]["holes"]), o["where"])
+    def test_hurts_tells_bright_from_overdriven(self):
+        import hurts; x = robot(2.4); x = x/np.abs(x).max(); bent = np.clip(x*8, -1, 1); m = x.mean(1); top = np.diff(m, prepend=0); bright = np.stack([m/rms(m)+2*top/rms(top)]*2, 1)
+        plain, over, shrill = ((hurts.sharpness(y/rms(y)*.08), hurts.bite(y), hurts.flat(y)) for y in (x, bent, bright))
+        self.assertLess(over[2], plain[2]-3); self.assertGreater(shrill[0], plain[0]+.1); self.assertGreater(shrill[1], plain[1]+3)
     def test_finds_a_hidden_double_and_only_then(self):
         n = np.arange(int(4*SR)); x = robot(4.).mean(1); x = x+.15*rms(x)*np.random.default_rng(1).standard_normal(len(x))
         def copy(c, d): return np.interp(n-(d-(2**(c/1200)-1)*n/SR)*SR, n, x, 0, 0)

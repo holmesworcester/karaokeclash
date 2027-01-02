@@ -1,9 +1,94 @@
 """The operator's side of the singers' screen: its theme, windows, callouts, pointer and effects, and the crowd."""
-from gi.repository import GObject, Gtk, Pango
+from gi.repository import Gdk, GObject, Gtk, Pango
 
 from crowd import Crowd
+from qr_matrix import encode_qr
+from singer_photos import DEFAULT_PORT, PhotoStore, public_url
 from stage_effects import CALLOUTS, PANES, POINTER
 from stage_show import AUTO, PLAIN
+
+
+class PhotosQrPopover(Gtk.Popover):
+    """Popover showing a crisp scannable QR code for the Singers Cam PWA."""
+
+    def __init__(self, relative_to, show_):
+        super().__init__(relative_to=relative_to)
+        self.show_ = show_
+        self.url = ""
+        self.matrix = []
+        self.set_name("stage.photos_qr.popover")
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=14)
+        heading = Gtk.Label(label="Singers Cam — Scan to add photos")
+        heading.get_style_context().add_class("screen-label")
+        box.pack_start(heading, False, False, 0)
+
+        self.canvas = Gtk.DrawingArea()
+        self.canvas.set_size_request(220, 220)
+        self.canvas.connect("draw", self._draw_qr)
+        box.pack_start(self.canvas, False, False, 0)
+
+        self.url_label = Gtk.Label(selectable=True)
+        self.url_label.set_max_width_chars(42)
+        self.url_label.set_line_wrap(True)
+        box.pack_start(self.url_label, False, False, 0)
+
+        self.count_label = Gtk.Label()
+        self.count_label.get_style_context().add_class("dim-label")
+        box.pack_start(self.count_label, False, False, 0)
+
+        self.copy_btn = Gtk.Button(label="Copy URL", can_focus=False)
+        self.copy_btn.set_name("stage.photos_qr.copy")
+        self.copy_btn.connect("clicked", self._copy_url)
+        box.pack_start(self.copy_btn, False, False, 0)
+
+        box.show_all()
+        self.add(box)
+
+    def refresh(self):
+        server = getattr(self.show_, "photos_server", None)
+        port = server.bound_port if server is not None else DEFAULT_PORT
+        url = public_url(port)
+        if url != self.url or not self.matrix:
+            self.url = url
+            self.matrix = encode_qr(url)
+            self.url_label.set_text(url)
+            self.canvas.queue_draw()
+        store = server.store if server is not None else PhotoStore()
+        selected, total = store.counts()
+        self.count_label.set_text(f"{selected} showing · {total} total (last 24h)")
+        self.copy_btn.set_label("Copy URL")
+
+    def open(self):
+        self.refresh()
+        self.popup()
+
+    def _copy_url(self, _button):
+        clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        clip.set_text(self.url, -1)
+        clip.store()
+        self.copy_btn.set_label("Copied")
+
+    def _draw_qr(self, widget, cr):
+        width = widget.get_allocated_width()
+        height = widget.get_allocated_height()
+        cr.set_source_rgb(1.0, 1.0, 1.0)
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+        if not self.matrix:
+            return False
+        quiet = 4
+        modules = len(self.matrix) + quiet * 2
+        cell = min(width, height) / float(modules)
+        ox = (width - cell * modules) / 2.0
+        oy = (height - cell * modules) / 2.0
+        cr.set_source_rgb(0.0, 0.0, 0.0)
+        for r, row in enumerate(self.matrix):
+            for c, dark in enumerate(row):
+                if dark:
+                    cr.rectangle(ox + (c + quiet) * cell, oy + (r + quiet) * cell, cell + 0.35, cell + 0.35)
+        cr.fill()
+        return False
 
 
 def face(origin, name, tip=None):
@@ -51,16 +136,37 @@ class MainScreen(Gtk.Box):
         inner.pack_end(Gtk.Label(label="\u25be"), False, False, 0)
         self.theme.add(inner)
         self.theme.connect("clicked", lambda w: desk.screen_menu.open(w))
-        top = Gtk.Box(spacing=2)
-        top.pack_start(self.theme, True, True, 0)
+        self.top = Gtk.Box(spacing=2)
+        self.top.pack_start(self.theme, True, True, 0)
         self.extra = Gtk.ToggleButton(can_focus=False, no_show_all=True)
         self.extra.set_name("stage.extra")
         self.extra.set_tooltip_text("Theme-specific toggle for the singers' screen")
         self.extra.get_style_context().add_class("screen-pill")
         self.extra.connect("toggled", lambda w: None if self.syncing else self.show_.set_extra(w.get_active()))
         desk.midi_map.register(self.extra)
-        top.pack_end(self.extra, False, False, 0)
-        column.pack_start(top, False, False, 0)
+        self.top.pack_end(self.extra, False, False, 0)
+        self.photos_qr = Gtk.Button(label="Photos QR", can_focus=False)
+        self.photos_qr.set_name("stage.photos_qr")
+        self.photos_qr.get_accessible().set_name("Singers Cam QR code")
+        self.photos_qr.set_tooltip_text("Show QR code for guests to take & select singer photos")
+        self.photos_qr.get_style_context().add_class("screen-pill")
+        self.photos_qr_popover = PhotosQrPopover(self.photos_qr, self.show_)
+        self.photos_qr.connect("clicked", lambda _: self.photos_qr_popover.open())
+        self.top.pack_end(self.photos_qr, False, False, 0)
+        self.theme_fx_toggle = Gtk.ToggleButton(can_focus=False)
+        self.theme_fx_toggle.set_name("stage.theme_fx.toggle")
+        self.theme_fx_toggle.get_style_context().add_class("screen-pill")
+        self.theme_fx_toggle.connect("toggled", self._on_single_theme_fx)
+        desk.midi_map.register(self.theme_fx_toggle)
+        self._single_fx_key = None
+        self.theme_fx = Gtk.Button(label="FX \u25be", can_focus=False)
+        self.theme_fx.set_name("stage.theme_fx")
+        self.theme_fx.get_accessible().set_name("Theme effects")
+        self.theme_fx.set_tooltip_text("Optional visual effects for this theme")
+        self.theme_fx.get_style_context().add_class("screen-pill")
+        self.theme_fx_menu = ThemeEffectsMenu(desk, self.theme_fx)
+        self.theme_fx.connect("clicked", lambda _: self.theme_fx_menu.popup())
+        column.pack_start(self.top, False, False, 0)
         for key, text, names in (("panes", "Windows", PANES), ("callouts", "Callouts", CALLOUTS), ("pointer", "Pointer", POINTER)):
             row = Gtk.Box(spacing=2)
             label = Gtk.Label(label=text, xalign=0)
@@ -82,6 +188,10 @@ class MainScreen(Gtk.Box):
         self.show_.listeners.append(self.sync)
         self.sync()
 
+    def _on_single_theme_fx(self, button):
+        if not self.syncing and self._single_fx_key:
+            self.show_.set_theme_effect(self._single_fx_key, button.get_active())
+
     def sync(self):
         """Name the theme that is on, also when the song has chosen it, and show the switch that only this theme has."""
         written = self.show_.written.get("theme") if self.show_.follows else None
@@ -90,6 +200,8 @@ class MainScreen(Gtk.Box):
         self.theme.get_accessible().set_name(f"Theme: {name}")
         self.theme.set_tooltip_text(f"{name}. The song chose it" if written in self.names else "One theme for the whole screen")
         switch = self.show_.switch
+        effects = self.show_.theme_effects
+        active_fx = self.show_.active_theme_effects
         self.syncing = True
         try:
             if switch:
@@ -98,6 +210,99 @@ class MainScreen(Gtk.Box):
                 self.extra.set_tooltip_text(switch["about"])
             self.extra.set_active(bool(switch) and self.show_.extra)
             self.extra.set_visible(bool(switch))
+            if len(effects) == 1:
+                if self.theme_fx_menu.get_visible():
+                    self.theme_fx_menu.popdown()
+                if self.theme_fx.get_parent() is not None:
+                    self.top.remove(self.theme_fx)
+                item = effects[0]
+                self._single_fx_key = item["key"]
+                title_ = item.get("title") or item["key"].title()
+                self.theme_fx_toggle.set_label(title_)
+                self.theme_fx_toggle.get_accessible().set_name(title_)
+                self.theme_fx_toggle.set_tooltip_text(item.get("about") or f"Toggle {title_}")
+                self.theme_fx_toggle.set_active(item["key"] in active_fx)
+                if self.theme_fx_toggle.get_parent() is None:
+                    self.top.pack_end(self.theme_fx_toggle, False, False, 0)
+                    self.theme_fx_toggle.show_all()
+            elif len(effects) > 1:
+                self._single_fx_key = None
+                if self.theme_fx_toggle.get_parent() is not None:
+                    self.top.remove(self.theme_fx_toggle)
+                if self.theme_fx.get_parent() is None:
+                    self.top.pack_end(self.theme_fx, False, False, 0)
+                    self.theme_fx.show_all()
+                self.theme_fx.set_label(f"FX·{len(active_fx)} \u25be" if active_fx else "FX \u25be")
+                style = self.theme_fx.get_style_context()
+                (style.add_class if active_fx else style.remove_class)("current")
+                self.theme_fx_menu.sync()
+            else:
+                self._single_fx_key = None
+                if self.theme_fx_menu.get_visible():
+                    self.theme_fx_menu.popdown()
+                if self.theme_fx.get_parent() is not None:
+                    self.top.remove(self.theme_fx)
+                if self.theme_fx_toggle.get_parent() is not None:
+                    self.top.remove(self.theme_fx_toggle)
+        finally:
+            self.syncing = False
+
+
+class ThemeEffectsMenu(Gtk.Popover):
+    """Popover listing optional effects declared in the active theme's theme.json."""
+
+    def __init__(self, desk, anchor):
+        super().__init__(relative_to=anchor, position=Gtk.PositionType.BOTTOM)
+        self.desk, self.show_ = desk, desk.stage_show
+        self.syncing = False
+        self.theme_name = None
+        self.buttons = {}
+        self.get_style_context().add_class("chain-pop")
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=8)
+        self.add(self.box)
+        self.connect("show", lambda _: self.sync())
+
+    def _rebuild(self, theme_name, effects):
+        for child in list(self.box.get_children()):
+            self.box.remove(child)
+        self.buttons.clear()
+        self.theme_name = theme_name
+        header = Gtk.Label(label="Theme effects", xalign=0)
+        header.get_style_context().add_class("screen-label")
+        self.box.pack_start(header, False, False, 0)
+        for item in effects:
+            key = item["key"]
+            title_ = item.get("title") or key.title()
+            about = item.get("about") or f"Toggle {title_}"
+            btn = Gtk.ToggleButton(can_focus=False, tooltip_text=about)
+            btn.set_name(f"stage.theme_fx.{theme_name}.{key}")
+            btn.get_accessible().set_name(title_)
+            btn.add(Gtk.Label(label=title_, xalign=0))
+            btn.get_style_context().add_class("chain-menu-item")
+            btn.midi_state = lambda k=key: k in self.show_.active_theme_effects
+            btn.connect("toggled", lambda w, k=key: None if self.syncing else self.show_.set_theme_effect(k, w.get_active()))
+            self.desk.midi_map.register(btn)
+            self.box.pack_start(btn, False, False, 0)
+            self.buttons[key] = btn
+        clear = Gtk.Button(label="All off", can_focus=False)
+        clear.set_name(f"stage.theme_fx.{theme_name}.off")
+        clear.get_accessible().set_name("Turn off all theme effects")
+        clear.get_style_context().add_class("screen-pill")
+        clear.connect("clicked", lambda _: self.show_.clear_theme_effects())
+        self.box.pack_start(Gtk.Separator(), False, False, 2)
+        self.box.pack_start(clear, False, False, 0)
+        self.box.show_all()
+
+    def sync(self):
+        effects = self.show_.theme_effects
+        now = self.show_.scene()
+        if now != self.theme_name or list(self.buttons) != [item["key"] for item in effects]:
+            self._rebuild(now, effects)
+        active = set(self.show_.active_theme_effects)
+        self.syncing = True
+        try:
+            for key, btn in self.buttons.items():
+                btn.set_active(key in active)
         finally:
             self.syncing = False
 

@@ -213,7 +213,7 @@ description = "Run the current import lyric checks and acoustic recovery on comp
 run = "scripts/backfill-playlist-lyrics"
 
 [tasks.test-playlist-lyric-recovery]
-description = "Recover published words for Tubthumping and for a song that recognition took for Welsh, on the installed library"
+description = "Recover published words for misheard songs, and for songs whose sheets carry another name, on the installed library"
 run = """
 set -eu
 scripts/install-transcript-model
@@ -250,4 +250,15 @@ export KARAOKE_TTS_MODEL_DIR="${KARAOKE_TTS_MODEL_DIR:-${KARAOKE_DATA:-/mnt/stor
 scripts/install-soulx
 scripts/install-speech-model "$KARAOKE_TTS_MODEL_DIR"
 bash scripts/test-song-builder-desk --soulx
+"""
+
+[tasks.test-city-sideshow]
+description = "Check the sideshow's cities and their cars, their lyric cues and the city generator, headless and without the network"
+run = """
+set -eu
+scripts/install-godot
+/usr/bin/python3 tests/city_scene.py
+build/godot/godot --headless --path stage --script res://tests/sideshow_city.gd
+build/godot/godot --headless --path stage --script res://tests/sideshow_cars.gd
+timeout 300 build/godot/godot --headless --path stage --script res://tests/sideshow_tour.gd -- --alone
 """

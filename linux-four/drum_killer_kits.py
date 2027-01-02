@@ -22,6 +22,7 @@ import tempfile
 import mido
 import numpy as np
 from scipy import signal
+from scipy.ndimage import maximum_filter1d
 
 import oke_mix
 
@@ -289,6 +290,7 @@ def detect_drum_hits_hybrid(drums_stereo: np.ndarray, midi_path: Path | None = N
         win = int(round(snap_ms * 1e-3 * rate))
         k_sm = max(3, int(round(0.0015 * rate)))
         kern = np.ones(k_sm, dtype=np.float64) / k_sm
+        zc_win = max(k_sm, int(round(0.011 * rate)))  # 11 ms bridges 50 Hz kick half-cycle zero-crossings
         for t_mid, vel_mid in evts:
             c = int(round(t_mid * rate))
             lo = max(0, c - win)
@@ -299,12 +301,24 @@ def detect_drum_hits_hybrid(drums_stereo: np.ndarray, midi_path: Path | None = N
             if pk_val < ref_amp * min_ratio:
                 continue
             edge_src = mono if use_mono_edge else band
-            sm = np.convolve(np.abs(edge_src[lo:hi]), kern, mode="same")
+            abs_seg = np.abs(edge_src[lo:hi])
+            sm = np.convolve(abs_seg, kern, mode="same")
             pk_i = int(np.argmax(sm))
             thr = 0.18 * float(sm[pk_i])
-            e = pk_i
-            while e > 0 and sm[e] > thr:
-                e -= 1
+            if use_mono_edge:
+                # Kicks with a sharp beater click followed by a louder 50–100 Hz body
+                # oscillate through zero every ~6–8 ms; bridge those half-cycles with a
+                # local peak envelope so the walk reaches the true attack, then refine on sm.
+                wide = maximum_filter1d(abs_seg, size=zc_win, mode="nearest")
+                e = pk_i
+                while e > 0 and wide[e] > 0.22 * float(wide[pk_i]):
+                    e -= 1
+                while e < pk_i and sm[e] < thr:
+                    e += 1
+            else:
+                e = pk_i
+                while e > 0 and sm[e] > thr:
+                    e -= 1
             t_exact = (lo + e) / rate
             real_vel = float(np.clip((pk_val / ref_amp) ** 0.6, 0.25, 1.0))
             vel = float(np.clip(0.65 * real_vel + 0.35 * max(0.3, vel_mid), 0.20, 1.0))

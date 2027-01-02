@@ -8,7 +8,10 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <sys/stat.h>
+#include <unordered_map>
 #include <vector>
 
 #include "StudioDrums.h"
@@ -39,6 +42,26 @@ struct ObpPartials {
 
 inline std::shared_ptr<ObpPartials> loadObpPartials(const char *path) {
     if (!path || !*path) return nullptr;
+    struct stat st{};
+    std::string cacheKey;
+    const bool hasStat = (::stat(path, &st) == 0);
+    if (hasStat) {
+        cacheKey.reserve(std::strlen(path) + 48);
+        cacheKey.append(path);
+        cacheKey.push_back('|');
+        cacheKey.append(std::to_string(st.st_size));
+        cacheKey.push_back('|');
+        cacheKey.append(std::to_string(st.st_mtim.tv_sec));
+        cacheKey.push_back('.');
+        cacheKey.append(std::to_string(st.st_mtim.tv_nsec));
+    }
+    static std::mutex cacheMu;
+    static std::unordered_map<std::string, std::shared_ptr<ObpPartials>> cache;
+    if (hasStat) {
+        std::lock_guard<std::mutex> lock(cacheMu);
+        auto it = cache.find(cacheKey);
+        if (it != cache.end()) return it->second;
+    }
     std::ifstream in(path, std::ios::binary);
     if (!in) return nullptr;
     char magic[4]{};
@@ -108,6 +131,11 @@ inline std::shared_ptr<ObpPartials> loadObpPartials(const char *path) {
         }
         const double tr = std::sqrt(te), nr = std::sqrt(ne);
         if (tr + nr > 1e-6) obp->transientRatio = std::clamp(static_cast<float>(tr / (tr + nr)), 0.f, 1.f);
+    }
+    if (hasStat && obp->valid()) {
+        std::lock_guard<std::mutex> lock(cacheMu);
+        if (cache.size() >= 48) cache.clear();
+        cache.emplace(std::move(cacheKey), obp);
     }
     return obp;
 }
@@ -1133,6 +1161,14 @@ public:
         double startCursor, double speed, double bpm,
         const DrumPattern *drumPat)
     {
+        if (frames > 256u) {
+            for (unsigned off = 0; off < frames; off += 256u) {
+                const unsigned n = std::min(256u, frames - off);
+                processBlock(obp, midiScore, dryL + off, dryR + off, outL + off, outR + off,
+                             n, startCursor + off * speed, speed, bpm, drumPat);
+            }
+            return;
+        }
         const float tInt = std::clamp(targetIntensity.load(std::memory_order_relaxed), 0.f, 1.f);
         if (tInt <= 1e-4f && curIntensity <= 1e-4f) {
             if (outL != dryL) std::memcpy(outL, dryL, frames * sizeof(float));

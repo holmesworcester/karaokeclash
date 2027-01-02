@@ -18,6 +18,7 @@ AHEAD, BEHIND = 24., 4.  # Bars.
 class Line(NamedTuple):
     role: int      # Which singer of this window.
     words: tuple   # (text, from, to, id, notes) in room bars. Notes are (from, to, pitch).
+    shadow: str = ""  # Optional secondary-language shadow line grouped beneath this line.
 
 
 def segments(desk, index):
@@ -78,6 +79,17 @@ def lines(pane, clock, first, last, now, study=None):
         # A word that runs to the very end belongs to this pass, not to the next one's first beat.
         return clock.bar(lap * length + min(max(0., seconds), length * (1 - 1e-9)))
 
+    shadow_rows = song.get("shadowRows") if isinstance(song.get("shadowRows"), dict) else {}
+    lane_keys = [kind for kind, *_ in pane.lanes(song, False)] if shadow_rows else []
+
+    def shadow_for(role_idx, start_ms, end_ms):
+        if not shadow_rows or not (0 <= role_idx < len(lane_keys)):
+            return ""
+        for s_words, s_spans in shadow_rows.get(lane_keys[role_idx]) or ():
+            if s_words and s_spans and s_spans[0][0] == start_ms and s_spans[-1][1] == end_ms:
+                return " ".join(s_words)
+        return ""
+
     for lane, block in itertools.product(phrases, blocks):
         words = []
         for lap, phrase in itertools.product(range(*block), lane):
@@ -99,7 +111,8 @@ def lines(pane, clock, first, last, now, study=None):
                     notes = tuple((place(x), place(y), pitch) for x, y, pitch in known[2])
                 sung.append((text, start, max(stop, start + .02), ident, notes))
             if sung:
-                yield Line(role, tuple(sung))
+                shadow = shadow_for(role, line[0][6][0], line[-1][6][1])
+                yield Line(role, tuple(sung), shadow)
 
 
 def passes(bars):
@@ -168,7 +181,7 @@ class Page:
         return dict(t="page", lane=self.index, singers=self.singers(), rows=self.rows.count,
                     lines=[[line.role, [[text, round(a, 5), round(b, 5), ident, [[round(x, 5), round(y, 5), p] for x, y, p in notes]]
                                         for text, a, b, ident, notes in line.words],
-                            shown.row, round(shown.at, 5), round(shown.until, 5)] for line, shown in zip(self.lines, self.shown)])
+                            shown.row, round(shown.at, 5), round(shown.until, 5), line.shadow] for line, shown in zip(self.lines, self.shown)])
 
 
 class Windows:

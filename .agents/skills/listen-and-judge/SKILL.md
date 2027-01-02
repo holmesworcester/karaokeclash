@@ -44,6 +44,23 @@ The first file is the reference. The attempt should have the same words and timi
 
 It says which listeners it did not hear from. Don't report on those.
 
+## Does it hurt?
+
+`hurts.py` looks at one voice alone, with no reference. Run it on every robot before anyone hears it.
+
+```bash
+python3 $S/hurts.py out/mic-B.wav out/mic-C.wav --start 126 --end 131
+```
+
+There are two ways to hurt, and each needs its own fix:
+
+- **Shrill**: high `sharp` and `bite`. Too much at 2 to 5.5 kHz. Turn the top down.
+- **Overdriven**: high `rough`, low `flat`. The synth is hotter than its limiter. Turn the synth down; an EQ cut after it only muffles the damage. `bounce-oke` names the singer and says by how many dB.
+
+On Hips Don't Lie the user called both kinds shrill. The first talk box had `bite` -2.5 dB. Its replacement measured -28 dB and hurt more, with `rough` up from 0.21 to 0.37 and `flat` down from 10.4 to 6.8 dB. It was 18 dB over. That is one song and one listener, so there is no pass mark: compare versions of the same part. A low part reads rougher than a high one even when clean.
+
+Sources: [Kumar et al. 2012](https://pmc.ncbi.nlm.nih.gov/articles/PMC3505833) on unpleasant sounds, [Arnal et al. 2015](https://pmc.ncbi.nlm.nih.gov/articles/PMC4562283) on roughness and screams, [DIN 45692 sharpness](https://pub.dega-akustik.de/DAGA_2017/data/articles/000299.pdf).
+
 ## The learned models
 
 Seven distances from the reference, 0 = identical. Compare attempts with each other on one model; the scales have nothing to do with each other.

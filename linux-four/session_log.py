@@ -14,7 +14,13 @@ FOLDER = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") 
 KEEP = 40
 STATS_SECONDS = 60
 CONTEXT_SECONDS = 10  # Problems repeat. Look at the rest of the machine this often.
+SLOW_FPS = 35  # The screen aims for 60, or 40 with the simplest picture.
+LONG_FRAME_MS = 100
 PERIOD, XRUNS, OFFLINE, SLOWEST_US, GAP_US = range(5)
+
+
+def jerky(report):
+    return report["fps"] < SLOW_FPS or report["worst"] > LONG_FRAME_MS
 
 
 def processes():
@@ -119,6 +125,8 @@ class SessionLog:
         self.state = {}
         self.known = set()
         self.peaks = [0.] * 4
+        self.screen = []
+        self.screen_slow = False
         self.slowest = self.longest = 0
         self.memory = memory_work()
         try:
@@ -199,6 +207,7 @@ class SessionLog:
                       **(worker.counts() if homer else {}))
         if d.audio.opened:
             self.poll_audio()
+        self.poll_screen()
         if time.monotonic() - self.stats_at >= STATS_SECONDS:
             self.stats()
         return True
@@ -221,16 +230,36 @@ class SessionLog:
         self.once("audio server disconnected", bool(call("status", OFFLINE)))
         self.once("no real-time priority", realtime() is False)
 
+    def poll_screen(self):
+        """The singers' screen counts its frames every second. Write down when it turns jerky."""
+        reports = self.desk.stage_show.reports
+        while reports:
+            report = reports.popleft()
+            self.screen.append(report)
+            slow = jerky(report)
+            if slow and not self.screen_slow:
+                self.problem("screen slow", fps=report["fps"], longest_frame_ms=report["worst"], gpu_ms=report["gpu"],
+                             picture_level=report["level"], theme=report["theme"])
+            self.screen_slow = slow
+
+    def screen_stats(self):
+        if not self.screen:
+            return {}
+        fps = [r["fps"] for r in self.screen]
+        return dict(seconds=len(fps), average_fps=round(sum(fps) / len(fps), 1), lowest_fps=min(fps),
+                    slow_seconds=sum(map(jerky, self.screen)),
+                    longest_frame_ms=max(r["worst"] for r in self.screen), theme=self.screen[-1]["theme"])
+
     def stats(self, event="stats"):
         self.stats_at = time.monotonic()
         self.write(event, minutes=round((self.stats_at - self.started) / 60, 1), xruns=self.xruns,
                    problems=dict(self.problems), slowest_ms=round(self.slowest, 2),
                    longest_gap_ms=round(self.longest, 2), realtime=realtime(), mic_peaks=[round(p, 4) for p in self.peaks],
-                   late_packets=self.late,
+                   late_packets=self.late, screen=self.screen_stats(),
                    homer={name: w.counts()
                           for name, w in zip(MIC_NAMES, self.desk.workers) if isinstance(w, LiveHomer)},
                    **machine())
-        self.peaks, self.slowest, self.longest = [0.] * 4, 0, 0
+        self.peaks, self.slowest, self.longest, self.screen = [0.] * 4, 0, 0, []
 
     def close(self):
         if self.context:

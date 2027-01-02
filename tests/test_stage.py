@@ -43,6 +43,14 @@ class Markup(fixture.WordRecording):
         with self.assertRaisesRegex(ValueError, "choose on, off"):
             self.events("theme_extra = kittens\n" + fixture.DRY)
 
+    def test_arrangement_can_select_optional_theme_effects(self):
+        events = self.events("theme = laserdisc\ntheme_fx = blast\n" + fixture.DRY)
+        self.assertEqual([(e["mic"], e["values"]["theme_fx"]) for e in events if "theme_fx" in e["values"]], [(0, ["blast"])])
+        off_events = self.events("theme = laserdisc\ntheme_fx = off\n" + fixture.DRY)
+        self.assertEqual([(e["mic"], e["values"]["theme_fx"]) for e in off_events if "theme_fx" in e["values"]], [(0, [])])
+        with self.assertRaisesRegex(ValueError, "choose off or one or more of"):
+            self.events("theme_fx = nonexistent_warp\n" + fixture.DRY)
+
     def test_settings_for_the_whole_song_reach_every_mic_and_a_part_may_differ(self):
         text = ("theme = fighter\npanes = 2\ncallouts = off\npointer = on\nfx = shake 30%\nhits = off\n" + fixture.DRY +
                 "  hits = on\n  at bar 3\n    theme = classic\n    fx = echo + pixel 20%\n    look = homer\n    window = off\n"
@@ -363,7 +371,7 @@ class Performance(Singing):
         self.assertEqual([w[0] for words in lines for w in words][:len(fixture.WORDS)], [w for w, *_ in fixture.WORDS])
         self.assertGreater(min(map(len, lines)), 1)
         # Every line has a row of its own from bars before its first word until after its last.
-        for _, words, row, at, until in page["lines"]:
+        for _, words, row, at, until, *_ in page["lines"]:
             self.assertTrue(0 <= row < page["rows"] and at <= words[0][1] - 1 and until > words[-1][2] or at <= 0, page)
         # Two seconds to a bar, and the recording's own attack within a few milliseconds of the sheet's.
         for (_, a, *_), heard in zip(fixture.WORDS, [w for words in lines for w in words]):

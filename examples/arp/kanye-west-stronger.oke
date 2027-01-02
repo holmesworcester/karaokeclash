@@ -1,4 +1,6 @@
 // Stronger — Kanye West
+chords = chart "stronger-synth-chords"
+
 list Arps
   "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
   "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
@@ -6,7 +8,7 @@ list Arps
 ? Chant = Arps
 
 B loops $Chant
-  carrier = "synth lead"
+  carrier = chords
   align downbeat
   overflow = fit_period
   wet = 100%

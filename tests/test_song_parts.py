@@ -129,6 +129,21 @@ class DuetRecording(unittest.TestCase):
 
 
 class SongParts(DuetRecording):
+
+    def test_an_early_ending_leaves_out_the_line_it_cuts_off(self):
+        self.extract(rows=[[["Both", "of", "us"], [[2000, 2500], [2500, 3000], [3000, 4000]]],
+                           [["Nearly", "all", "of", "this"], [[4500, 5000], [5000, 5500], [5500, 5900], [6000, 6500]]],
+                           [["Tryin'", "to", "make", "ends"], [[7500, 7900], [8000, 8400], [8400, 9000], [9000, 9500]]]])
+        text = f"A leads {SONG}.full\n  drums = 0 dB\n"
+
+        def lines(text):
+            _, songs = self.save(text)
+            lead = next(song for song in songs.values() if song["builderLead"])
+            return [" ".join(row[0]) for row in lead["rows"]["lead"]]
+        self.assertEqual(lines(text), ["Both of us", "Nearly all of this", "Tryin' to make ends"])
+        # Bar 4 ends at 8 seconds, one word into the last line.
+        self.assertEqual(lines(text + "  end at bar 4\n"), ["Both of us", "Nearly all of this"])
+
     def test_a_robot_part_marks_the_words_that_start_with_a_consonant(self):
         self.review()
         _, songs = self.save(DUET)

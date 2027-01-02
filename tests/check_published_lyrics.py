@@ -1,8 +1,13 @@
 """Check the same word-audit entry points used by the playlist and the desk."""
+from contextlib import contextmanager
 from pathlib import Path
+from urllib.error import URLError
+from urllib.parse import parse_qs, urlsplit
+import io
 import json
 import os
 import sqlite3
+import time
 import zlib
 import tempfile
 import unittest
@@ -14,9 +19,9 @@ import numpy as np
 from import_queue import read, save
 from catalog_words import find_words, instrumental_credit
 from song_models import sung_rows
-from published_lyrics import check, playlist_check
-from published_clock import (SHEETS, apply_clock, corroborated, fill_passages, fitting_sheets, quarters, recover_clock,
-                             sung_language)
+from published_lyrics import check, guide_stem, playlist_check
+from published_clock import (SHEETS, UNANSWERED, apply_clock, base_title, corroborated, fill_passages, fitting_sheets,
+                             latin_words, quarters, recover_clock, sung_language)
 from voice_fit import FRAMES, backwards, gain, left_out, score, sung_here, voice_fit
 from labeled_lyrics import local_sheet, locate, LyricContainers
 
@@ -133,9 +138,10 @@ class PublishedLyrics(unittest.TestCase):
             save(dest/"releases.json",[])
             self.compared = [Path(f).read_text() for f in command[command.index("--lrc")+1:]]
         stage = SimpleNamespace(HERE=job,KIT=job,model_command=model)
+        (job/"guide.wav").touch()
         with patch.dict("sys.modules",scripted_song=stage):
             return recover_clock(job,"Singer","Station",24,"en",heard,job/"guide.wav","hash",
-                                 search=lambda *_:[self.listing(5),self.listing(6,["alternate",*self.lyric[1:]])])
+                                 search=lambda *_,**__:[self.listing(5),self.listing(6,["alternate",*self.lyric[1:]])])
 
     def test_the_voice_settles_what_recognition_misheard(self):
         misheard = [(a,b,"different") for a,b,_ in self.clock]
@@ -243,7 +249,7 @@ class PublishedLyrics(unittest.TestCase):
     def test_a_failed_lookup_is_retried_and_another_length_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
             job = Path(folder)
-            def fail(*_):
+            def fail(*_,**__):
                 raise TimeoutError("provider temporarily unavailable")
             result = recover_clock(job,"Singer","Station",24,"en",self.clock,job/"guide.wav","hash",search=fail)
             self.assertEqual(result,"lookup or model unavailable")
@@ -253,7 +259,7 @@ class PublishedLyrics(unittest.TestCase):
                 saved["retryAfter"]=0
                 save(job/"published-clock-review.json",saved)
                 result = recover_clock(job,"Singer","Station",24,"en",self.clock,job/"guide.wav","hash",
-                                       search=lambda *_:[self.listing(5,duration=90)])
+                                       search=lambda *_,**__:[self.listing(5,duration=90)])
                 self.assertEqual(result,"no corroborated synced edition")
                 self.assertFalse((job/"published-clock.json").exists())
 
@@ -396,6 +402,171 @@ class PublishedLyrics(unittest.TestCase):
                 fetch.assert_called_once()
             self.assertEqual(read(job/"analysis.json")["rows"][2][0], ["hear"])
             self.assertEqual(read(job/"rows.json"), rows)
+
+
+class Catalog:
+    """Stands in for the lyric websites. LRCLIB's search wants every word of the query somewhere in a listing."""
+    def __init__(self, *rows):
+        self.rows, self.down, self.asked = list(rows), False, []
+
+    def open(self, request, timeout=None):
+        url = urlsplit(request.full_url)
+        if self.down:
+            raise URLError("the website is down")
+        if url.hostname != "lrclib.net":
+            return io.BytesIO(json.dumps(dict(response=dict(sections=[]))).encode())
+        if "/get/" in url.path:
+            return io.BytesIO(json.dumps(next(r for r in self.rows if r["id"]==int(url.path.split("/")[-1]))).encode())
+        query = {name:value for name,(value,) in parse_qs(url.query).items()}
+        self.asked.append(query)
+        from transcript_audit import tokens
+        def has(row, field, *names):
+            return set(tokens(query.get(field,""))) <= {w for name in names for w in tokens(row[name])}
+        found = [row for row in self.rows if has(row,"track_name","trackName") and has(row,"artist_name","artistName")
+                 and has(row,"q","trackName","artistName","albumName")]
+        return io.BytesIO(json.dumps(found[:20]).encode())
+
+
+class FindingTheSheet(unittest.TestCase):
+    """A song may keep its machine-heard words only when the catalog has really been asked and has no sheet for it."""
+    lyric = [f"token{i}" for i in range(48)]
+    misheard = [[[f"noise{i}"],[[i*500,i*500+400]]] for i in range(48)]
+    sung = dict(words=48,sure=.6,covered=.97,quarters=[.6]*4,gain=1.1,quarterGains=[1.2,.9,1.3,1.0])
+
+    def sheet(self, title, artist, **changes):
+        text = "\n".join(f"[00:{i*3:02d}.00] "+" ".join(self.lyric[i*6:i*6+6]) for i in range(8))
+        return dict(dict(id=7,trackName=title,artistName=artist,albumName="",duration=24,syncedLyrics=text,
+                         plainLyrics=" ".join(self.lyric)),**changes)
+
+    def model(self, command):
+        """The timing model: it reads the stem it is given and times the words of the first sheet."""
+        guide, dest = Path(command[2]), Path(command[3])
+        self.assertTrue(guide.is_file(),guide)
+        words = [w for line in Path(command[command.index("--lrc")+1]).read_text().splitlines()
+                 for w in line.partition("]")[2].split()]
+        save(dest/"rows.json",[[[w],[[i*500,i*500+400]]] for i,w in enumerate(words)])
+        save(dest/"fit.json",dict(chosen=0,sheets=[self.fit]))
+        save(dest/"ctc.json",[])
+        save(dest/"releases.json",[])
+
+    @contextmanager
+    def song(self, title, artist, *rows, guide="guide.opus"):
+        """A recording as the importer leaves it: recognition misheard all of it, and no sheet was found yet."""
+        self.fit, catalog = self.sung, Catalog(*rows)
+        with tempfile.TemporaryDirectory() as folder:
+            job = Path(folder)
+            save(job/"analysis.json",dict(title=title,artist=artist,rows=self.misheard,
+                                          lyricTiming=dict(method="Whisper word-timing estimates",language="en")))
+            save(job/"rows.json",self.misheard)
+            save(job/"source.json",dict(sha256="hash",seconds=24))
+            if guide:
+                (job/guide).touch()
+            stage = SimpleNamespace(HERE=job,KIT=job,model_command=self.model)
+            with patch.dict("sys.modules",scripted_song=stage), patch("labeled_lyrics.urlopen",catalog.open), \
+                 patch("labeled_lyrics.time.sleep"), patch.dict(os.environ,KARAOKE_LYRIC_INDEX=str(job/"none")):
+                os.environ.pop("KARAOKE_LYRICS_OFFLINE",None)
+                yield job, catalog
+
+    def words(self, job):
+        playlist_check(job)
+        return [w for ws,_ in read(job/"analysis.json")["rows"] for w in ws]
+
+    def later(self, job, days):
+        """Let the saved answers age."""
+        for path in job.glob("*.json"):
+            then = path.stat().st_mtime-days*86400
+            os.utime(path,(then,then))
+        review = read(job/"published-clock-review.json")
+        save(job/"published-clock-review.json",dict(review,retryAfter=review["retryAfter"]-days*86400))
+
+    def test_a_song_is_found_under_every_name_catalogs_give_it(self):
+        cases = {
+            "its own name": ("Station","Singer",self.sheet("Station","Singer")),
+            "the film in brackets": ("Station","Singer",self.sheet('Station (From "The Long Film (1993)")',"Singer")),
+            "the film after a dash": ("Station","Singer",self.sheet('Station - From "The Long Film"',"Singer")),
+            "a note of our own": ("Station (Radio Edit)","Singer",self.sheet("Station","Singer")),
+            "the film as the artist": ("Station","The Long Film",
+                                       self.sheet("Station","Singer",albumName="The Long Film (Soundtrack)")),
+            "both": ("Station","The Long Film",self.sheet('Station - From "The Long Film"',"Singer")),
+        }
+        for name,(title,artist,row) in cases.items():
+            with self.subTest(name), self.song(title,artist,row) as (job,_):
+                self.assertEqual(self.words(job),self.lyric)
+                self.assertEqual(read(job/"published-clock.json")["source"],"LRCLIB 7")
+
+    def test_another_song_length_or_voice_is_still_refused(self):
+        for name,row in {"another song":self.sheet("Station to Station","Singer"),
+                         "another length":self.sheet("Station","Singer",duration=90)}.items():
+            with self.subTest(name), self.song("Station","Singer",row) as (job,_):
+                self.assertEqual(self.words(job),[w for ws,_ in self.misheard for w in ws])
+                self.assertEqual(read(job/"published-clock-review.json")["status"],"no corroborated synced edition")
+        # A stranger's song of the same name and length. Only the voice can tell.
+        with self.song("Station","The Long Film",self.sheet("Station","Singer",albumName="The Long Film")) as (job,_):
+            self.fit = dict(self.sung,gain=.1,quarterGains=[.1]*4)
+            self.assertEqual(self.words(job),[w for ws,_ in self.misheard for w in ws])
+            self.assertEqual(read(job/"published-clock-review.json")["status"],"alignment needs review")
+
+    def test_an_empty_answer_is_asked_again_the_next_day(self):
+        useless = self.sheet("Station","Singer",id=3,duration=90)
+        for name,first in {"nothing":[],"only another edition":[useless]}.items():
+            with self.subTest(name), self.song("Station","Singer",*first) as (job,catalog):
+                self.assertNotEqual(self.words(job),self.lyric)
+                asked = len(catalog.asked)
+                self.assertEqual(asked,len({json.dumps(q) for q in catalog.asked}),"asked the same thing twice")
+                catalog.rows.append(self.sheet("Station","Singer"))
+                self.words(job)
+                self.assertEqual(len(catalog.asked),asked,"asked again within the hour")
+                self.later(job,1.1)
+                self.assertEqual(self.words(job),self.lyric)
+
+    def test_an_answer_with_the_sheet_is_kept(self):
+        with self.song("Station","Singer",self.sheet("Station","Singer")) as (job,catalog):
+            self.assertEqual(self.words(job),self.lyric)
+            (job/"published-clock.json").unlink()
+            (job/"published-clock-review.json").unlink()
+            for path in job.glob("lrclib-search-*.json"):
+                os.utime(path,(time.time()-20*86400,)*2)
+            asked = len(catalog.asked)
+            self.assertEqual(self.words(job),self.lyric)
+            self.assertEqual(len(catalog.asked),asked)
+
+    def test_the_voice_is_read_in_every_stem_format(self):
+        for ending in (".wv",".flac",".wav",".opus"):
+            with self.subTest(ending), self.song("Station","Singer",self.sheet("Station","Singer"),
+                                                 guide="guide"+ending) as (job,_):
+                self.assertEqual(guide_stem(job).suffix,ending)
+                self.assertEqual(self.words(job),self.lyric)
+        # Without the voice nothing was compared, which is not the same as a sheet that does not fit.
+        with self.song("Station","Singer",self.sheet("Station","Singer"),guide=None) as (job,_):
+            self.words(job)
+            self.assertEqual(read(job/"published-clock-review.json")["status"],UNANSWERED)
+
+    def test_a_failed_lookup_is_not_an_answer(self):
+        """The importer holds a song with this status back. See test_playlist_harmonies."""
+        with self.song("Station","Singer",self.sheet("Station","Singer")) as (job,catalog):
+            catalog.down = True
+            self.assertNotEqual(self.words(job),self.lyric)
+            self.assertEqual(read(job/"published-clock-review.json")["status"],UNANSWERED)
+            self.assertEqual(list(job.glob("lrclib-search-*.json")),[])
+            catalog.down = False
+            with patch("time.time",return_value=time.time()+301):
+                self.assertEqual(self.words(job),self.lyric)
+
+    def test_song_names(self):
+        for title,short in {
+                "What's This? (From \"The Nightmare Before Christmas (1993)\")":"What's This?",
+                'Bring Him Home - From "Les Misérables" (Live)':"Bring Him Home",
+                "Glue (Reprise) [Mono]":"Glue", "Anti-Hero":"Anti-Hero", "7/11":"7/11",
+                "(I Can't Get No) Satisfaction":"(I Can't Get No) Satisfaction", "(Intro)":"(Intro)",
+                "Oops)":"Oops)"}.items():
+            self.assertEqual(base_title(title),short)
+
+    def test_a_hidden_cyrillic_letter_does_not_cost_the_sheet(self):
+        self.assertEqual(latin_words("no mor\u0435, You'v\u0435"),"no more, You've")
+        self.assertEqual(latin_words("я хочу more, Москва"),"я хочу more, Москва")
+        row = self.sheet("Station","Singer")
+        with self.song("Station","Singer",dict(row,syncedLyrics=row["syncedLyrics"].replace("token7 ","tok\u0435n7 "))) as (job,_):
+            self.assertEqual(self.words(job),self.lyric)
 
 
 if __name__ == "__main__":

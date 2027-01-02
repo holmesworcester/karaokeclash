@@ -10,7 +10,8 @@ class TakeRing {
 public:
     // Where in which song a stretch of sound began. `place` counts the song's own beats, 24000 to
     // each, and rises by `step` a frame, so a recording finds its way back at any tempo.
-    struct Mark { double position = 0, place = 0, step = 1; int track = 0; };
+    // `cut` says that its take carries on from the one before, which `arm` ended without a pause.
+    struct Mark { double position = 0, place = 0, step = 1; int track = 0; bool cut = false; };
 
     static constexpr unsigned channels = 6, chunk = 256, count = 4096; // About 20 seconds.
 
@@ -29,14 +30,18 @@ public:
             current.store(0, std::memory_order_release);
             return;
         }
-        if (cut.exchange(false) || jumped || !current.load(std::memory_order_relaxed)) current.store(++takes, std::memory_order_release);
+        const bool fresh = jumped || !current.load(std::memory_order_relaxed);
+        if (cut.exchange(false) || fresh) {
+            carriesOn = !fresh;
+            current.store(++takes, std::memory_order_release);
+        }
         for (unsigned at = 0; at < n; at += chunk) {
             const unsigned end = written.load(std::memory_order_relaxed);
             if (end - read.load(std::memory_order_acquire) == count) { lost.fetch_add(n - at); return; }
             Slot &slot = slots[end % count];
             slot.take = takes;
             slot.frames = std::min(chunk, n - at);
-            slot.mark = {from.position + at / 48000., from.place + at * from.step, from.step, from.track};
+            slot.mark = {from.position + at / 48000., from.place + at * from.step, from.step, from.track, carriesOn};
             for (unsigned c = 0; c < channels; ++c) {
                 const float *heard = c < 4 ? (mics ? mics[c] : nullptr) : c == 4 ? left : right;
                 for (unsigned i = 0; i < slot.frames; ++i) slot.audio[i * channels + c] = heard ? heard[at + i] : 0.f;
@@ -71,5 +76,6 @@ private:
     std::vector<Slot> slots;
     std::atomic<bool> armed{false}, cut{false};
     std::atomic<unsigned> written{0}, read{0};
-    unsigned takes = 0; // Audio thread only.
+    unsigned takes = 0; // These two are the audio thread's only.
+    bool carriesOn = false;
 };

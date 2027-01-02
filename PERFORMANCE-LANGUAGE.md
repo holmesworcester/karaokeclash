@@ -18,7 +18,7 @@ The line below the editor shows progress or the error. Hover for the full messag
 
 ### Sing with two mics
 
-Turn on **2 players** in the top bar. Red gets the left half of the screen and plays the featured instrumental part. Blue gets the right half and sings the original vocals. The desk keeps both windows open through rests. Gold and Green disappear from the mixer, effect chains and input controls. On an M4 the usual Red and Blue connections stay in place. With only two automatic capture routes available, Blue uses the second one.
+Turn on **2 players**, the two-people button in the top bar. Red gets the left half of the screen and plays the featured instrumental part. Blue gets the right half and sings the original vocals. The desk keeps both windows open through rests. Gold and Green disappear from the mixer, effect chains and input controls. On an M4 the usual Red and Blue connections stay in place. With only two automatic capture routes available, Blue uses the second one.
 
 The switch applies to the queue and is remembered across launches. Flip it during a rehearsal to keep your place, tempo and hold. A plain original has one lyric sheet on Blue. Choose a chant on Red if you want words for its instrument.
 
@@ -475,6 +475,9 @@ Use the same names under a sound, a part or a cue. A space before a unit is opti
 | Fixed notes | `tune.notes = G` or `tune.notes = G D`. With `voice = autotune`, the voice lands only on these notes instead of the song's key. |
 | Follow the record | `tune.follow = on`. With `voice = autotune`, the voice takes the recorded singer's exact pitch instead of the song's key: slides, runs and vibrato. Needs a [measured recording](#follow-the-recorded-singer). |
 
+A written `gate` hears the singer after Auto level, where everyone sings near -20 dB. `gate = -25dB` therefore closes tightly between
+words with any mic in any room. The mic's own Gate dial still comes first. Test vocals skip both, so check a tight gate with `bounce-oke --live`.
+
 The voice filter, echo tone and fixed notes have no dial on the desk. Follow is the **Force to tune** button in the mic's **Autotune** box. All of them last while the arrangement is loaded. They can't change on one word: under `on "word"`, use `filter.low`, `filter.high`, `delay.low_cut`, `delay.tone` and `delay.pan` instead. Fade a voice by writing `volume` at successive bars. See [Baby again..](examples/originals/fred-again-baby-again.oke).
 
 #### Follow the recorded singer
@@ -674,9 +677,35 @@ For playlist backings, `meter = 4/4` groups the detected beats in fours, interpo
 
 ### Keep the backing and lead continuous
 
-Under `A leads`, set `drums` and `guide` gains in dB. In the arp examples, `drums = -10 dB` and `backing = full -16 dB` keep the original accompaniment under the robot mics, with the drums 6 dB louder. **Stripped** keeps only the drums under the singers. The accompaniment level must be at or below the drum level. The isolated lead plays continuously on Blue when test vocals are on.
+Under `A leads`, set `drums` and `guide` gains in dB. In the arp examples, `drums = -10 dB` and `backing = full -16 dB` keep the original accompaniment under the robot mics, with the drums 6 dB louder. **Stripped** keeps only the drums under the singers. Either of the two can be the louder one. The isolated lead plays continuously on Blue when test vocals are on.
 
 For a rhythm section alone, add `bass = -13 dB` next to `drums = -10 dB`. **Full** plays the two recordings together with the original bass timing, even while the singers rest. **Stripped** plays just the drums. The song folder needs an isolated `bass.wv`, `bass.flac` or `bass.wav`. Omit `backing = full` and `backing bars` because the original accompaniment already includes bass.
+
+#### Choose what stays in the backing
+
+Whatever a robot sings comes out of the record, or the audience hears both and the robot seems to do nothing. Everything else stays:
+
+- The record's **bassline and piano** always stay, even under a robot bass.
+- **Secondary synths** stay when they help. Decide song by song, and say why in the chart.
+- The record's own robot or singer never plays under the person singing that part.
+
+```oke
+A leads BitterSweetSymphony.full
+  drums = 0 dB
+  backing = full 0 dB
+  // The Beez robots are the strings, so the record's own strings (the file called other) stay out.
+  backing.mute = other
+```
+
+`backing.mute` names the separated files in the song folder: `bass`, `guitar`, `piano` and `other`. The names come from the software that split the record, so listen first: Sweet Dreams has its synth arp in `guitar`. Use `backing.mute = off` at a bar to bring everything back.
+
+| The chart says | The desk plays |
+| --- | --- |
+| `drums = …` alone | The drums, nothing else |
+| `drums = …` and `bass = …` | The drums and the bass |
+| `backing = full …` | Every instrument except the muted ones |
+| `backing = full …`, and a part that has its own backing (`parts/…-backing.wv`) | That prepared backing. Mutes don't apply, because the separated files still hold the voice that was taken out |
+| `backing bars A..B` | The song's finished mix in those bars, the drums elsewhere |
 
 The older Sweet Dreams file uses three optional instructions for a sparse drum stem and unreliable line edits. Its `backing bars` and `continuous guide` anchors still count from **zero**. Choose either a full accompaniment or selected backing bars.
 

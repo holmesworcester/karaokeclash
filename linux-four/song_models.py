@@ -36,10 +36,95 @@ def separate(recording, dest):
     write(dest / "backing.wav", rate, (x-vocals).T.contiguous().numpy())
 
 
+CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+CJK_SPLIT_RE = re.compile(r"([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+)")
+
+
+def _is_cantonese(language):
+    lang = (language or "").strip().lower().replace("_", "-")
+    return lang in ("yue", "zh-hk", "zh-yue", "cantonese") or lang.startswith("yue-")
+
+
+def _ascii_letters(text):
+    roman = unicodedata.normalize("NFKD", text.replace("’", "'"))
+    return "".join(c for c in roman if c.isalpha() or c == "'")
+
+
+def _romanize_cjk_run(run, language):
+    """Return a list of (hanzi_char, ascii_pronunciation) pairs for a contiguous CJK run."""
+    pairs = []
+    if _is_cantonese(language):
+        import pycantonese
+        import pypinyin
+
+        for seg, jp in pycantonese.characters_to_jyutping(run):
+            syls = re.findall(r"[a-zA-Z]+", jp or "")
+            if len(syls) == len(seg):
+                for ch, syl in zip(seg, syls):
+                    pairs.append((ch, syl.lower()))
+            else:
+                for ch in seg:
+                    sub = pycantonese.characters_to_jyutping(ch)
+                    sub_syls = re.findall(r"[a-zA-Z]+", (sub[0][1] if sub else "") or "")
+                    if sub_syls:
+                        pairs.append((ch, sub_syls[0].lower()))
+                    else:
+                        py = pypinyin.lazy_pinyin(ch)
+                        letters = _ascii_letters((py[0] if py else "").replace("v", "u").replace("ü", "u"))
+                        if not letters or not letters.isascii():
+                            raise ValueError(f"Supply a romanized pronunciation for {ch!r}")
+                        pairs.append((ch, letters.lower()))
+        return pairs
+
+    import pypinyin
+
+    pinyins = pypinyin.lazy_pinyin(run)
+    if len(pinyins) == len(run):
+        for ch, py in zip(run, pinyins):
+            letters = _ascii_letters(py.replace("v", "u").replace("ü", "u"))
+            if not letters or not letters.isascii():
+                raise ValueError(f"Supply a romanized pronunciation for {ch!r}")
+            pairs.append((ch, letters.lower()))
+        return pairs
+    for ch in run:
+        py = pypinyin.lazy_pinyin(ch)
+        letters = _ascii_letters((py[0] if py else "").replace("v", "u").replace("ü", "u"))
+        if not letters or not letters.isascii():
+            raise ValueError(f"Supply a romanized pronunciation for {ch!r}")
+        pairs.append((ch, letters.lower()))
+    return pairs
+
+
 def sung_rows(rows, language):
     """Keep timed musical rests, but do not send standalone punctuation to the phoneme model."""
     return [(t, [word for word in words if any(c.isalnum() for c in word)
                  or (word == "&" and language.startswith("en"))]) for t, words in rows]
+
+
+def expand_rows(rows, language):
+    """Split CJK words into per-character display tokens paired with ASCII romanizations for CTC alignment."""
+    display_rows = []
+    spoken_rows = []
+    for t, words in rows:
+        disp, spk = [], []
+        for word in words:
+            if not CJK_CHAR_RE.search(word):
+                disp.append(word)
+                spk.append(pronunciation(word, language))
+                continue
+            for piece in CJK_SPLIT_RE.split(word):
+                if not piece:
+                    continue
+                if CJK_CHAR_RE.fullmatch(piece[0]):
+                    for ch, syl in _romanize_cjk_run(piece, language):
+                        disp.append(ch)
+                        spk.append(syl)
+                elif any(c.isalnum() for c in piece):
+                    disp.append(piece)
+                    spk.append(pronunciation(piece, language))
+        display_rows.append((t, disp))
+        spoken_rows.append((t, spk))
+    return display_rows, spoken_rows
 
 
 def letter_scores(vocal, kit, language):
@@ -71,9 +156,11 @@ def pronunciation(word, language):
         return "and"
     if any(c.isdigit() for c in word):
         from num2words import num2words
-        word = re.sub(r"\d+", lambda m: num2words(int(m[0]), lang=language), word)
-    roman = unicodedata.normalize("NFKD", word.replace("’", "'"))
-    letters = "".join(c for c in roman if c.isalpha() or c == "'")
+        try:
+            word = re.sub(r"\d+", lambda m: num2words(int(m[0]), lang=language), word)
+        except NotImplementedError:
+            word = re.sub(r"\d+", lambda m: num2words(int(m[0]), lang="en"), word)
+    letters = _ascii_letters(word)
     if not letters or not letters.isascii():
         raise ValueError(f"Supply a romanized pronunciation for {word!r}")
     return letters
@@ -95,8 +182,8 @@ def align_words(vocal, sheets, dest, kit, language):
     fits, best = [], None
     for index, sheet in enumerate(sheets):
         try:
-            rows = sung_rows(read_lrc(sheet.read_text()), language)
-            spoken = [(t, [pronunciation(w, language) for w in ws]) for t, ws in rows]
+            raw_rows = sung_rows(read_lrc(sheet.read_text()), language)
+            rows, spoken = expand_rows(raw_rows, language)
             raw = place(spoken)
             spans = intervals(raw, duration)
         except ValueError as error:

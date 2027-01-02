@@ -5,8 +5,14 @@ from performance_controls import CONTROLS
 
 
 def independent(key):
-    # Linked keys are derived from per-mic controls, which may differ.
-    return not key.startswith(("mic.all.", "mic.backing."))
+    # Linked keys are derived from per-mic controls, which may differ. A Gate dial belongs to the mic and the
+    # room: a song asks for a gate of its own through Desk.set_song_gate.
+    return not key.startswith(("mic.all.", "mic.backing.")) and not key.endswith(".gate_db")
+
+
+def calibrated(key):
+    """What mic-defaults.json sets. A song remembers it only where it was changed for that song."""
+    return key.endswith(".limiter_db") or ".compressor." in key
 
 
 class VersionRack:
@@ -23,10 +29,14 @@ class VersionRack:
     def capture(self):
         if self.scope is not None:
             saved = self.desk.session["version_sounds"].setdefault(self.scope, {})
-            saved.update({
-                key: w.get_value() for key, w in self.active.items()
-                if independent(key) and key not in self.suspended
-            })
+            room = self.desk.session.get("version_room_values", {})
+            for key, w in self.active.items():
+                if independent(key) and key not in self.suspended:
+                    value = w.get_value()
+                    if calibrated(key) and value == room.get(key):
+                        saved.pop(key, None)
+                    else:
+                        saved[key] = value
             # An ordinary mic can borrow another song's score. Its live
             # levels belong to that score, not to the playlist recording.
             for lane, (_, room) in self.desk.scored_mics.items():
@@ -76,8 +86,9 @@ class VersionRack:
         self.suspended.clear()
         self.robot_mics = ()
         self.cues = None
-        for panel in d.plugin_panels:
+        for lane, panel in enumerate(d.plugin_panels):
             panel.cue = ""
+            d.set_song_gate(lane, -80.)
         targets = {key: maps.controls[key].w for key in CONTROLS if key in maps.controls}
         originals = d.session.pop("version_room_values", {})
         for key, value in originals.items():
@@ -114,7 +125,10 @@ class VersionRack:
                 if key in baseline and key not in authored and key not in self.suspended:
                     targets[key].set_value(value)
             for key, row in authored.items():
-                targets[key].set_value(row["value"])
+                if key.endswith(".gate_db"):
+                    d.set_song_gate(int(key.split(".")[1]) - 1, row["value"])
+                else:
+                    targets[key].set_value(row["value"])
             banks = d.session.setdefault("version_midi", {})
             if scope not in banks:
                 eligible = authored or targets

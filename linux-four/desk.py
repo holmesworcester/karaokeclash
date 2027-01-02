@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 import concurrent.futures
+from contextlib import contextmanager
 import ctypes as C
 import json
 import math
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 import wave
 from functools import lru_cache
 
@@ -19,8 +21,8 @@ gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Gtk
 import numpy as np
 
-from clip_clock import ClipClock, launch_origin
-from desk_audio import DeskAudio as Audio, harmony_chart
+from clip_clock import ClipClock, entry_downbeat, exit_downbeat, launch_origin
+from desk_audio import DeskAudio as Audio, PrebuiltRecording, harmony_chart
 from backing_loops import backing_loops, calibrated_catalog, family_key
 from desk_catalog import SectionLoop
 from character_monitor import LiveHomer, character_worker
@@ -62,7 +64,6 @@ from note_controls import NoteControls
 from midi_map_ui import MidiMap
 from vocal_leads import colour
 from midi_catalog import current_song
-from midi_versions import REPEAT_SLOT
 from song_voice_presets import LIVE_VOICES, SOUNDS, VOICE_IDS
 from library import lyric_position, position, resolve
 from song_key import playback_key, vocal_key_source, vocal_scale_mask
@@ -117,10 +118,11 @@ def strip(lyrics, defaults=None, lane=0):
         pulse=False,
         delay=False,
         compressor=bool(comp["enabled"]),
-        gate_db=defs["gate_db"],
+        gate_db=defs["gate_db"][lane],
         limiter_db=defs["limiter_db"],
         volume=100,
         gain=defs["gain_db"][lane],
+        auto_level=True,
         reverb=0,
         lead=70,
         stereo_width=100,
@@ -236,6 +238,7 @@ def settings():
                 s["vocal_parts"] = {}
             s["midi_hold"] = s.get("midi_hold") is True
             s["mic_solo"] = s.get("mic_solo") is True
+            s["auto_level"] = s.get("auto_level") is not False
             knobs = s.get("vocoder")
             voc_defaults = [spec[-1] for spec in VOCODER_PARAMS]
             if isinstance(knobs, list) and len(knobs) == 4:
@@ -347,7 +350,11 @@ class Desk:
         self.preparing_version = None
         self.session = settings()
         self.two_player = self.session.get("two_player") is True
-        self.repeat_fill = False
+        self.bpm_follow = self.session.get("bpm_follow", True) is not False
+        self._tempo_ramp = None
+        self._ramping_tempo = False
+        self._pending_handoff = None
+        self._continuous_load = False
         self.strips = self.session["strips"]
         self.scored_mics = {}
         self.audio = Audio()
@@ -362,7 +369,17 @@ class Desk:
             self._library_stamp = disk.signature()
         self.library_scan = None
         self.audio.call("buffer", self.session.get("gpu_hops", 4))
-        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="desk-play")
+        self.prestage_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="desk-prestage")
+        self.bg_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="desk-bg")
+        self._prestaged_versions = {}
+        self._prestaged_audio = {}
+        self._configure_depth = 0
+        self._configure_dirty = False
+        self._defer_chain_rebuilds = 0
+        self._chain_flush_id = 0
+        self._last_skip_at = 0.0
+        self._version_poll_task = None
         self.known_ports = None
         self.workers = [None] * 4
         self.worker_requests = [None] * 4
@@ -437,6 +454,7 @@ class Desk:
         self.playlist = PerformancePlaylist(self)
         self.library = SongLibrary()
         self.versions = VersionPane(self)
+        self.song_gates = [-80.] * 4
         self.version_rack = VersionRack(self)
         self.test = TestMode(self)
         self.overdub = Overdub(self)
@@ -448,11 +466,11 @@ class Desk:
         self.ceiling.set_name("master.ceiling")
         self.ceiling.set_value(self.session["ceiling"])
         self.ceiling.connect("value-changed", self.master)
-        self.playlist.add_button(header, "previous", "Restart song or go back within the first 3 seconds",
+        self.playlist.add_button(header, "previous", "Back — Start this song again. In its first 3 seconds, go to the song before (Ctrl+Shift+←)",
                                  lambda: self.playlist.step(-1),
                                  "media-skip-backward-symbolic")
         header.pack_start(self.play, False, False, 0)
-        self.playlist.add_button(header, "next", "Skip to the next song in the playlist", lambda: self.playlist.step(1),
+        self.playlist.add_button(header, "next", "Next song — Wait for a good place to leave this song, then change. Press again to change now (Ctrl+Shift+→)", lambda: self.playlist.step(1),
                                  "media-skip-forward-symbolic")
         self.dj = DjControls(self.audio, self.session, self.save)
         self.drums = DrumControls(self.audio, self.session, self.save)
@@ -471,8 +489,8 @@ class Desk:
         self.quantization = "cycle"
         self.tempo = NumberField("Global BPM", 20, 999, 126)
         self.tempo.set_name("transport.bpm")
-        self.tempo.set_tooltip_text("Tempo for all songs and panes. Drag up or down, or click and type. "
-                                    "Hold Shift for 0.1 BPM steps.")
+        self.tempo.set_tooltip_text("Global BPM — The speed everything plays at now. Drag up or down, or click and type. "
+                                    "Hold Shift for steps of 0.1")
         saved_bpm = self.session.get("bpm", 126)
         self.tempo.set_value(_finite_number(saved_bpm, 20, 999, 126))
         self.audio.call("tempo", self.tempo.get_value())
@@ -496,8 +514,8 @@ class Desk:
         self.audio_io_popover = self.build_devices()
         self.midi_map.discover(self.audio_io_popover)
         self.midi_map.discover(outer)
-        GLib.timeout_add_seconds(1, self.refresh_versions)
-        GLib.timeout_add_seconds(2 if self.audio.zone.finished.disk else 15, self.refresh_recordings)
+        GLib.timeout_add_seconds(5, self._poll_versions_async)
+        GLib.timeout_add_seconds(10 if self.audio.zone.finished.disk else 15, self.refresh_recordings)
         self.window.show_all()
         if self.two_player:
             self.show_mic_tracks()
@@ -509,7 +527,12 @@ class Desk:
         self.seek.set_sensitive(False)
         if self.playlist.current:
             self.load_playlist_item(self.playlist.current, False)
+        self._warm_song_folder_index()
         GLib.timeout_add(35, self.tick)
+
+    def _warm_song_folder_index(self):
+        from backing_instruments import _library_song_folder
+        self.bg_pool.submit(_library_song_folder, "__warmup__")
 
     @property
     def active_mics(self):
@@ -522,8 +545,9 @@ class Desk:
                 widget.set_no_show_all(self.two_player)
                 widget.set_visible(not self.two_player)
             if self.two_player:
-                self.test.buttons[lane].set_active(False)
                 self.overdub.arms[lane].set_active(False)
+        if self.two_player:
+            self.test.set_inputs([self.test.active[i] and i in self.active_mics for i in range(4)], start=False)
         self.mic_mix.solo_mic(None)
         self.stage_show.changed()
         self.stage_show.show_windows(self.conductor_bar() if self.master_clock else 0.)
@@ -539,13 +563,6 @@ class Desk:
         self.apply_mutes()
         self.test.refresh()
         self.save()
-        self.reload_performance()
-
-    def toggle_repeat_fill(self, button):
-        self.repeat_fill = button.get_active()
-        if self.repeat_fill:
-            for move in (*self.slot_clocks.values(), *self.actions.values()):
-                self.audio.prepare_repeats(move[2].region.get("backingScoreId"))
         self.reload_performance()
 
     def reload_performance(self):
@@ -574,8 +591,8 @@ class Desk:
             return
         if kind in (None, "gate"):
             w = self.dynamics_controls[lane]["gate_db"]
-            w.default = defs["gate_db"]
-            w.set_value(defs["gate_db"])
+            w.default = defs["gate_db"][lane]
+            w.set_value(defs["gate_db"][lane])
         if kind in (None, "limiter"):
             w = self.dynamics_controls[lane]["limiter_db"]
             w.default = defs["limiter_db"]
@@ -615,7 +632,8 @@ class Desk:
         # Song assignments can be cleared on relaunch. Keep the original
         # unscored strip in the room and its active sound with its song.
         for lane, s in enumerate(self.strips):
-            s["gain"] = round(self.audio.call("mic_gain_now", lane), 1)
+            if s.get("auto_level", True):
+                s["gain"] = round(self.audio.call("mic_gain_now", lane), 1)
         strips = list(self.strips)
         for lane, (key, room) in self.scored_mics.items():
             self.capture_scored_mic(lane, key)
@@ -631,6 +649,19 @@ class Desk:
                 library_files.write_json(self.versions.library / "Mixes.json", mixes)
                 self._saved_mixes = deepcopy(mixes)
         return False
+
+    def refresh_builder_lists(self, songs):
+        """Update only built mic loops/families without rescanning the full library on every skip."""
+        if not hasattr(self, "loops") or not hasattr(self, "song_families"):
+            self.refresh_lists()
+            return
+        for key in list(self.loops):
+            if key not in self.songs:
+                self.loops.pop(key, None)
+                self.song_families.pop(key, None)
+                self.section_menus.pop(key, None)
+        self.loops.update(backing_loops(songs))
+        self.song_families.update({key: key for key in songs})
 
     def refresh_lists(self):
         self.loops = backing_loops(self.songs)
@@ -678,6 +709,42 @@ class Desk:
             self.refresh_song_browser()
         return True
 
+    def _poll_versions_async(self):
+        """Poll library files and version SQLite on bg_pool so GTK never stalls on os.walk."""
+        if self.closed:
+            return False
+        if (self._version_poll_task is not None
+                or self.preparing_version is not None
+                or self.loading is not None
+                or time.monotonic() - self._last_skip_at < 2.0):
+            return True
+        installed = frozenset(self.versions.installed)
+        prev_rev = self.versions.revision
+        prev_files = self.versions.files
+
+        def worker():
+            try:
+                return self.versions._read_snapshot(installed, prev_rev, prev_files)
+            except Exception:
+                return None
+
+        task = self._version_poll_task = self.bg_pool.submit(worker)
+
+        def done(_):
+            def apply():
+                if self._version_poll_task is task:
+                    self._version_poll_task = None
+                if self.closed or task.cancelled():
+                    return False
+                snap = task.result()
+                if snap is not None and self.versions._apply_snapshot(snap):
+                    self.refresh_song_browser()
+                return False
+            GLib.idle_add(apply)
+
+        task.add_done_callback(done)
+        return True
+
     def refresh_recordings(self):
         if self.closed:
             return False
@@ -686,8 +753,11 @@ class Desk:
             if delayed - assigned:
                 self._library_stamp = None
                 self._defer_song_reload = None
-        if self.library_scan is None:
-            self.library_scan = self.pool.submit(self._scan_recordings, self.playlist_songs)
+        if (self.library_scan is None
+                and self.preparing_version is None
+                and self.loading is None
+                and time.monotonic() - self._last_skip_at >= 2.0):
+            self.library_scan = self.bg_pool.submit(self._scan_recordings, self.playlist_songs)
             self.library_scan.add_done_callback(lambda task: GLib.idle_add(self.recordings_ready, task))
         return True
 
@@ -781,11 +851,82 @@ class Desk:
         self.audio.call("mute_lanes", sum(1 << i for i, s in enumerate(self.strips)
                                           if s["muted"] or i not in self.active_mics))
 
+    def toggle_bpm_follow(self, button):
+        enabled = bool(button.get_active())
+        self.bpm_follow = self.session["bpm_follow"] = enabled
+        if not enabled:
+            self._tempo_ramp = None
+        elif self.ready and self.backing and self.backing.get("bpm"):
+            playing = bool(self.audio.call("playing"))
+            self.apply_song_bpm(self.backing["bpm"], continuous=playing, bars=2.0)
+        self.save()
+
+    def _set_tempo_programmatic(self, bpm):
+        if not math.isfinite(bpm) or bpm <= 0:
+            return
+        self._ramping_tempo = True
+        try:
+            self.tempo.set_value(bpm)
+        finally:
+            self._ramping_tempo = False
+
+    def apply_song_bpm(self, target_bpm, *, continuous=False, bars=4.0):
+        """Follow each song's tempo when BPM auto-adjust is on, or hold Global BPM steady when off."""
+        if not target_bpm or not math.isfinite(target_bpm) or target_bpm <= 0:
+            return
+        if not self.bpm_follow:
+            self._tempo_ramp = None
+            return
+        current_bpm = self.tempo.get_value()
+        if not continuous or abs(target_bpm - current_bpm) < 0.05:
+            self._tempo_ramp = None
+            self._set_tempo_programmatic(target_bpm)
+            self.save()
+            return
+        start_bar = self.conductor_bar() if (self.ready and self.master_clock) else None
+        ramp_bars = max(0.5, float(bars))
+        if self.ready and self.backing:
+            song_bars = grid_position(self.backing, self.backing["end"]) - grid_position(self.backing, self.backing["start"])
+            if math.isfinite(song_bars) and song_bars > 0.5:
+                ramp_bars = min(ramp_bars, max(0.5, song_bars * 0.5))
+        self._tempo_ramp = (start_bar, ramp_bars, float(current_bpm), float(target_bpm))
+
+    def _step_tempo_ramp(self):
+        if not self._tempo_ramp:
+            return
+        if not self.bpm_follow:
+            self._tempo_ramp = None
+            return
+        if not (self.ready and self.master_clock and self.audio.call("playing")):
+            return
+        start_bar, ramp_bars, start_bpm, target_bpm = self._tempo_ramp
+        now_bar = self.conductor_bar()
+        if start_bar is None:
+            if self.backing:
+                song_bars = grid_position(self.backing, self.backing["end"]) - grid_position(self.backing, self.backing["start"])
+                if math.isfinite(song_bars) and song_bars > 0.5:
+                    ramp_bars = min(ramp_bars, max(0.5, song_bars * 0.5))
+            self._tempo_ramp = (now_bar, ramp_bars, start_bpm, target_bpm)
+            return
+        if now_bar <= start_bar:
+            return
+        span = max(1e-6, ramp_bars)
+        u = min(1.0, (now_bar - start_bar) / span)
+        smooth = 0.5 * (1.0 - math.cos(math.pi * u))
+        bpm = start_bpm + (target_bpm - start_bpm) * smooth
+        self._set_tempo_programmatic(bpm)
+        if u >= 1.0:
+            self._tempo_ramp = None
+            self.save()
+
     def tempo_changed(self, widget):
         bpm = widget.get_value()
+        if not self._ramping_tempo:
+            self._tempo_ramp = None
         self.audio.call("tempo", bpm)
         self.session["bpm"] = bpm
-        self.save()
+        if not self._ramping_tempo:
+            self.save()
 
     def scheduling_time(self):
         period = max(1, self.audio.call("status", 0)) / 48000
@@ -844,8 +985,6 @@ class Desk:
                 reference = default
         if reference and not current_song(song):
             region["backingScoreId"], region["midiOptions"] = self.audio.model_score(song, reference)
-        if self.repeat_fill:
-            self.audio.prepare_repeats(region.get("backingScoreId"))
         return region
 
     def conductor_bar(self):
@@ -1011,8 +1150,14 @@ class Desk:
         if moved:
             self.refresh_voice_boxes()
 
+    def _cancel_handoff(self):
+        if self._pending_handoff is not None:
+            self._pending_handoff = None
+            self.audio.call("cancel")
+
     def cancel_launch(self):
         self.compose_view.live.transport_changed()
+        self._cancel_handoff()
         if self.loading:
             self.loading.cancel()
             self.loading = None
@@ -1069,9 +1214,89 @@ class Desk:
         if self.ready and self.active_path == path:
             self.install()
         else:
-            self.loading = self.pool.submit(
-                load_backing_with_stems, source, path, stripped=(target[2] in DRUM_MIXES)
-            )
+            stripped_mode = target[2] in DRUM_MIXES
+            audio_key = self._audio_cache_key(source, path, stripped_mode)
+            task = self._prestaged_audio.get(audio_key)
+            if task is not None:
+                # Refresh LRU order so rapid Next/Prev cueing stays instant in both directions.
+                self._prestaged_audio.pop(audio_key, None)
+                failed = task.done() and (task.cancelled() or task.exception() is not None)
+                if failed or task.cancel():
+                    # Discard failed tasks or still-queued pre-stage jobs; run on foreground pool.
+                    task = None
+                else:
+                    self._prestaged_audio[audio_key] = task
+            if task is None:
+                task = self.pool.submit(
+                    self._load_backing_prebuilt, source, path, stripped_mode
+                )
+                while len(self._prestaged_audio) >= 8:
+                    old_key = next(iter(self._prestaged_audio))
+                    self._evict_prestaged_audio(self._prestaged_audio.pop(old_key))
+                self._prestaged_audio[audio_key] = task
+            self.loading = task
+            task.add_done_callback(lambda t: GLib.idle_add(self._install_if_ready, t))
+
+    def _load_backing_prebuilt(self, source, path, stripped_mode):
+        bed, loaded_stems = load_backing_with_stems(source, path, stripped=stripped_mode)
+        if hasattr(self.audio, "build_recording") and bed is not None and len(bed):
+            rec = self.audio.build_recording(bed, loaded_stems)
+            if rec is not None:
+                return rec
+        return bed, loaded_stems
+
+    def _install_if_ready(self, task):
+        if not self.closed and self.loading is task and task.done():
+            self.install()
+        return False
+
+    def _audio_cache_key(self, source, path, stripped):
+        try:
+            st = os.stat(path)
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        return (source.get("track") or source.get("id"), str(path), stamp, bool(stripped), bool(self.two_player))
+
+    def _evict_prestaged_audio(self, old_task):
+        if not old_task.cancel() and old_task.done() and not old_task.cancelled():
+            try:
+                res = old_task.result()
+                if isinstance(res, PrebuiltRecording):
+                    res.release()
+            except Exception:
+                pass
+
+    def _prestage_backing_audio(self, source, path, *, stripped=False):
+        if self.closed or not path or not path.is_file():
+            return
+        audio_key = self._audio_cache_key(source, path, stripped)
+        if audio_key in self._prestaged_audio:
+            self._prestaged_audio[audio_key] = self._prestaged_audio.pop(audio_key)
+            return
+        while len(self._prestaged_audio) >= 8:
+            old_key = next(iter(self._prestaged_audio))
+            self._evict_prestaged_audio(self._prestaged_audio.pop(old_key))
+        self._prestaged_audio[audio_key] = self.prestage_pool.submit(
+            self._load_backing_prebuilt, source, path, stripped
+        )
+
+    def prestage_song_audio(self, key):
+        """Pre-decode an upcoming original playlist song's backing and stems off the foreground pool."""
+        if not key or self.closed or key not in self.songs:
+            return
+        family = self.song_families.get(key)
+        loops = self.loops.get(family) if family else None
+        if not loops:
+            return
+        choice = "full" if "full" in loops else next(iter(loops))
+        source = self.songs.get(loops[choice].source)
+        if not source:
+            return
+        stripped_mode = self.strips[0]["playback_mode"] in DRUM_MIXES
+        full, stripped = playback_files(source)
+        path = stripped if stripped_mode else full
+        self._prestage_backing_audio(source, path, stripped=stripped_mode)
 
     def mic_sound(self, lane):
         s = self.strips[lane]
@@ -1135,6 +1360,8 @@ class Desk:
             self.scored_mic(lane)
 
     def get_lane_control(self, lane, key):
+        if key == "gate_db":
+            return self.song_gates[lane]
         if key in SWITCH_KEYS or key in DIAL_KEYS:
             widget = self.midi_map.maps.controls[f"mic.{lane+1}.{key}"].w
             return widget.get_active() if key in SWITCH_KEYS else widget.get_value()
@@ -1224,8 +1451,15 @@ class Desk:
                 chain[lane].rebuild()
         self.save()
 
+    def set_song_gate(self, lane, value):
+        """The gate a song asks for, -80 for none. The Gate dial belongs to the mic and the room, so it stays put."""
+        self.song_gates[lane] = value
+        self.audio.call("song_gate", lane, value)
+
     def set_lane_control(self, lane, key, value):
-        if key in SWITCH_KEYS or key in DIAL_KEYS:
+        if key == "gate_db":
+            self.set_song_gate(lane, value)
+        elif key in SWITCH_KEYS or key in DIAL_KEYS:
             widget = self.midi_map.maps.controls[f"mic.{lane+1}.{key}"].w
             if key in SWITCH_KEYS:
                 widget.set_active(bool(value))
@@ -1287,22 +1521,24 @@ class Desk:
             else:
                 self.stage_show.write_choice(key, value)
 
-    def restore_builder_mix(self):
+    def restore_builder_mix(self, *, keep_tempo=False):
         baseline = self.session.get("builder_previous_mix")
         if baseline:
-            if "leadVocalMode" in baseline:
-                self.vocal_modes[3].set_active_id(baseline["leadVocalMode"])
-            backing_changed = False
-            for lane, values in enumerate(baseline["lanes"]):
-                for name, value in values.items():
-                    self.set_lane_control(lane, name, value)
-                    if name.startswith(("drums.", "backing.")):
-                        backing_changed = True
-            self.tempo.set_value(baseline["tempo"])
-            self.active_source_slot = baseline.get("slot", 1)
-            del self.session["builder_previous_mix"]
-            if backing_changed and hasattr(self, "chains_view"):
-                self.chains_view.backing_chain.rebuild()
+            with self.batch_configure():
+                if "leadVocalMode" in baseline:
+                    self.vocal_modes[3].set_active_id(baseline["leadVocalMode"])
+                backing_changed = False
+                for lane, values in enumerate(baseline["lanes"]):
+                    for name, value in values.items():
+                        self.set_lane_control(lane, name, value)
+                        if name.startswith(("drums.", "backing.")):
+                            backing_changed = True
+                if not keep_tempo:
+                    self.tempo.set_value(baseline["tempo"])
+                self.active_source_slot = baseline.get("slot", 1)
+                del self.session["builder_previous_mix"]
+                if backing_changed and hasattr(self, "chains_view"):
+                    self.chains_view.backing_chain.rebuild()
 
     def prepare_robot_mixes(self, version, songs, lanes):
         """Pick the voice before activating the score, keeping room settings separate."""
@@ -1340,11 +1576,12 @@ class Desk:
                 mixes[mic] = ROBOT_LEVELS[mic]
         return mixes
 
-    def begin_builder_mix(self, version, songs):
+    def begin_builder_mix(self, version, songs, *, keep_tempo=False):
         take = next(iter(songs.values()))
+        saved_room_tempo = (self.session.get("builder_previous_mix") or {}).get("tempo")
         self.release_scored_mics()
         self.version_rack.select()
-        self.restore_builder_mix()
+        self.restore_builder_mix(keep_tempo=keep_tempo)
         controls = ("pulse.enabled", "delay.enabled", "reverb", "voice")
         lead_mics = {song["builderMic"] for song in songs.values() if song["builderLead"]}
         blended = {song["builderMic"] for song in songs.values() if song.get("builderBlends")}
@@ -1355,27 +1592,47 @@ class Desk:
                 lanes[mic - 1]["vocal_engine"] = self.vocal_engines[mic - 1].get_active_id()
         self.session["builder_previous_mix"] = dict(
             lanes=lanes,
-            tempo=self.tempo.get_value(), slot=self.active_source_slot)
+            tempo=saved_room_tempo if saved_room_tempo is not None else self.tempo.get_value(),
+            slot=self.active_source_slot,
+        )
         robot_mixes = self.prepare_robot_mixes(version, songs, lanes)
         return lanes, robot_mixes
 
     def prestage_version(self, version):
-        """Prepare a built version on the worker pool ahead of a playlist transition."""
+        """Prepare a built version and pre-decode its backing audio on the pre-stage pool."""
         if not version or self.closed:
             return
         cache = getattr(self, "_prestaged_versions", None)
         if cache is None:
             cache = self._prestaged_versions = {}
-        key = (version, self.two_player, self.repeat_fill)
+        key = (version, self.two_player)
         if key in cache:
+            cache[key] = cache.pop(key)
             return
-        # Keep cache bounded so memory stays tight across long sets.
-        while len(cache) >= 2:
-            cache.pop(next(iter(cache)))
-        cache[key] = self.pool.submit(
+        # Keep version metadata cache wide enough for a full continuous mix.
+        while len(cache) >= 24:
+            old_key = next(iter(cache))
+            old_task = cache.pop(old_key)
+            old_task.cancel()
+        task = cache[key] = self.prestage_pool.submit(
             song_builder_desk.prepare_version, song_builder_desk.database_path(), version,
-            two_player=self.two_player, repeat_fill=self.repeat_fill
+            two_player=self.two_player
         )
+
+        def chain_audio(done_task):
+            if self.closed or done_task.cancelled():
+                return
+            try:
+                songs = done_task.result()
+            except Exception:
+                return
+            first = next((s for s in songs.values() if s.get("builderMic") == 1), next(iter(songs.values()), None))
+            if not first:
+                return
+            path = playback_files(first)[False]
+            GLib.idle_add(lambda: (self._prestage_backing_audio(first, path, stripped=False), False)[1])
+
+        task.add_done_callback(chain_audio)
 
     def load_built_version(self, version, *, playlist=False, play=False, retain_position=False):
         self.pending_version = version
@@ -1386,16 +1643,28 @@ class Desk:
         cache = getattr(self, "_prestaged_versions", None)
         item = self.playlist.current if playlist else None
         live_cues = item.get("liveCues") if item and item.get("version") == version else None
-        task = cache.pop((version, self.two_player, self.repeat_fill), None) if cache and live_cues is None else None
+        cache_key = (version, self.two_player)
+        task = cache.get(cache_key) if cache and live_cues is None else None
+        if task is not None:
+            cache.pop(cache_key, None)
+            if task.cancel():
+                # Still queued on prestage_pool; run immediately on foreground pool.
+                task = None
+            else:
+                cache[cache_key] = task
         if task is None:
             self.info = "Preparing built song"
             options = {"two_player": True} if self.two_player else {}
-            if self.repeat_fill:
-                options["repeat_fill"] = True
             if live_cues is not None:
                 options["live_cues"] = live_cues
             task = self.pool.submit(song_builder_desk.prepare_version, song_builder_desk.database_path(), version,
                                     **options)
+            if cache is not None and live_cues is None:
+                while len(cache) >= 24:
+                    old_key = next(iter(cache))
+                    old_task = cache.pop(old_key)
+                    old_task.cancel()
+                cache[cache_key] = task
         else:
             self.info = "Switching to pre-staged song"
         def finished():
@@ -1405,7 +1674,7 @@ class Desk:
                 return False
             started_mix = False
             try:
-                songs = task.result()
+                songs = {k: dict(v) for k, v in task.result().items()}
                 take = next(iter(songs.values()))
                 item = self.playlist.current if playlist else None
                 if item and item.get("version") == version and "liveCues" in item:
@@ -1428,31 +1697,53 @@ class Desk:
                     released, enabled = self.sections.released_holds, self.sections.holds_enabled
                     testing = list(self.test.active)
                     tempo = self.tempo.get_value()
-                lanes, robot_mixes = self.begin_builder_mix(version, songs)
-                started_mix = True
-                song_builder_desk.activate(self, songs, playlist=playlist, play=self.version_autoplay)
-                self.chant_choice.reset(songs, selected=chant)
-                if resume:
-                    self.tempo.set_value(tempo)
-                    if window:
-                        window = next((s for s in (*self.sections.holds, *self.sections.stops)
-                                       if (s.start, s.end) == (window.start, window.end)), window)
-                    self.sections.window_span, self.sections.active_hold = window, active
-                    self.sections.released_holds, self.sections.holds_enabled = released, enabled
-                    self.sections.syncing = True
-                    self.sections.loop.set_active(bool(window))
-                    self.sections.syncing = False
-                    self.sections._sync_hold_ui()
-                    self.seek_on_load = max(0., position - (window.entry if window else 0.))
-                    if any(testing):
-                        self.test.set_inputs(testing, start=False)
-                backing_mics = tuple(s["builderMic"] for s in songs.values() if not s["builderLead"])
-                self.version_rack.select(version, take["performanceControls"], title=take["builderVersionName"],
-                                         backing_mics=backing_mics, robot_mixes=robot_mixes)
-                if cues:
-                    self.version_rack.cues = cues
-                    span = self.sections.window_span or take.get("repeatForever")
-                    cues.start(self.version_rack, lanes, position if resume else span.entry if span else 0.)
+                self._defer_chain_rebuilds += 1
+                try:
+                    with self.batch_configure():
+                        lanes, robot_mixes = self.begin_builder_mix(version, songs, keep_tempo=True)
+                        started_mix = True
+                        song_builder_desk.activate(self, songs, playlist=playlist, play=self.version_autoplay,
+                                                   continuous=self._continuous_load)
+                        self.chant_choice.reset(songs, selected=chant)
+                        if resume:
+                            self.tempo.set_value(tempo)
+                            if window:
+                                window = next((s for s in (*self.sections.holds, *self.sections.stops)
+                                               if (s.start, s.end) == (window.start, window.end)), window)
+                            self.sections.window_span, self.sections.active_hold = window, active
+                            self.sections.released_holds, self.sections.holds_enabled = released, enabled
+                            self.sections.syncing = True
+                            self.sections.loop.set_active(bool(window))
+                            self.sections.syncing = False
+                            self.sections._sync_hold_ui()
+                            self.seek_on_load = max(0., position - (window.entry if window else 0.))
+                            if any(testing) and not self.test.all_sticky:
+                                self.test.set_inputs(testing, start=False)
+                        if not resume and item and (item.get("cueInBar") is not None or item.get("cueInSec") is not None):
+                            import desk_cues
+                            first_song = next((s for s in songs.values() if s.get("builderMic") == 1), take)
+                            cue_pos = desk_cues.cue_target_seconds(
+                                self, first_song, {"bar": item.get("cueInBar"), "time_sec": item.get("cueInSec")}
+                            )
+                            if cue_pos > 0.05:
+                                self.seek_on_load = cue_pos
+                        backing_mics = tuple(s["builderMic"] for s in songs.values() if not s["builderLead"])
+                        self.version_rack.select(version, take["performanceControls"], title=take["builderVersionName"],
+                                                 backing_mics=backing_mics, robot_mixes=robot_mixes)
+                        if cues:
+                            self.version_rack.cues = cues
+                            span = self.sections.window_span or take.get("repeatForever")
+                            cues.start(self.version_rack, lanes, position if resume else span.entry if span else 0.)
+                    # Launch pre-built audio immediately before any Audio-screen chain UI rebuilds.
+                    self.preparing_version = None
+                    if self.loading is not None and self.loading.done():
+                        self.install()
+                finally:
+                    self._defer_chain_rebuilds -= 1
+                if (self._defer_chain_rebuilds == 0
+                        and getattr(self, "current_screen", "audio") == "audio"
+                        and hasattr(self, "chains_view")):
+                    self._schedule_chain_flush()
                 if hasattr(self, "compose_view"):
                     self.compose_view.show_now_playing_version(take)
             except Exception as exc:
@@ -1460,9 +1751,13 @@ class Desk:
                     self.version_rack.select()
                     self.restore_builder_mix()
                 self.info = "Built song unavailable · " + str(exc)
-            self.preparing_version = None
+            if self.preparing_version == token:
+                self.preparing_version = None
             return False
-        task.add_done_callback(lambda _: GLib.idle_add(finished))
+        if task.done():
+            finished()
+        else:
+            task.add_done_callback(lambda _: GLib.idle_add(finished))
 
     def reload_songs(self):
         disk = self.audio.zone.finished.disk
@@ -1638,7 +1933,7 @@ class Desk:
         dynamics = {}
         self.dynamics_controls.append(dynamics)
         for key, label, lo, hi, _, off, hint in MIC_DYNAMICS:
-            default = defs[key]
+            default = defs[key][i] if isinstance(defs[key], list) else defs[key]
             dial = Dial(
                 f"{MIC_NAMES[i]} {label}", lo, hi, s[key], default, " dB",
                 formatter=lambda v, off=off: "Off" if v == off else f"{v:.0f} dB",
@@ -1649,7 +1944,9 @@ class Desk:
             dynamics[key] = dial
             mm.register(dial)
 
+        self.audio.call("mic_base_gain", i, defs["gain_db"][i])
         self.audio.call("mic_gain", i, s["gain"])
+        self.audio.call("mic_auto_level", i, s.get("auto_level", True))
 
         room = Dial(f"{MIC_NAMES[i]} room reverb", 0, 65, s["reverb"], 0, "%")
         room.set_name(f"mic.{i + 1}.reverb")
@@ -1669,37 +1966,66 @@ class Desk:
         if hasattr(self, "playlist"):
             self.playlist.remember_assignment(lane, field, value)
 
+    def _schedule_chain_flush(self):
+        """Rebuild dirty Audio-screen chains incrementally on idle ticks so rapid skips stay instant."""
+        if self.closed or self._chain_flush_id:
+            return
+
+        def step():
+            self._chain_flush_id = 0
+            if (self.closed or self._defer_chain_rebuilds > 0
+                    or getattr(self, "current_screen", "audio") != "audio"
+                    or not hasattr(self, "chains_view")):
+                return False
+            for chain in self.chains_view.chains:
+                if getattr(chain, "_dirty", False):
+                    chain.rebuild(force=True)
+                    if any(getattr(c, "_dirty", False) for c in self.chains_view.chains):
+                        self._chain_flush_id = GLib.idle_add(step)
+                    return False
+            return False
+
+        self._chain_flush_id = GLib.idle_add(step)
+
     def load_playlist_item(self, item, play):
+        self._last_skip_at = time.monotonic()
+        self._continuous_load = bool(self.ready and self.audio.call("playing") and play)
+        self._tempo_ramp = None
+        self._cancel_handoff()
         self.compose_view.live.stop()
-        self.sections.reset()
-        self.chant_choice.reset()
         # A playlist change starts a new performance from its downbeat. Discard
         # outstanding section launches and decodes on the outgoing song clock.
         self.builder_request += 1
         self.preparing_version = None
         self.audio.call("transport", 0, False)
-        self.release_scored_mics()
-        self.version_rack.select()
-        self.restore_builder_mix()
-        self.cancel_launch()
-        self.ready = self.resume_playing = self.test.start_when_ready = False
-        self.playing_slot = self.selected_mix = self.backing = self.master_clock = None
-        self.active_path = self.active_assignment = self.backing_slot = None
-        self.duration = 0
-        self.shown_source = (0, None)
-        self.slot_clocks.clear()
-        self.loop_choices.clear()
-        self.actions.clear()
-        self.nudges.clear()
+        replacing_with_built = bool(
+            item and (item.get("version") or self.playlist.needs_arrange(item))
+        )
+        with self.batch_configure(flush=not replacing_with_built):
+            self.sections.reset()
+            self.chant_choice.reset()
+            self.release_scored_mics()
+            self.version_rack.select()
+            self.restore_builder_mix(keep_tempo=item is not None)
+            self.cancel_launch()
+            self.ready = self.resume_playing = self.test.start_when_ready = False
+            self.playing_slot = self.selected_mix = self.backing = self.master_clock = None
+            self.active_path = self.active_assignment = self.backing_slot = None
+            self.duration = 0
+            self.shown_source = (0, None)
+            self.slot_clocks.clear()
+            self.loop_choices.clear()
+            self.actions.clear()
+            self.nudges.clear()
         if item and item.get("version"):
             self.load_built_version(item["version"], playlist=True, play=play)
             return
-        if item and item.get("graphMeta") and item.get("pieceText"):
+        if item and self.playlist.needs_arrange(item):
             self.pending_version = None
             self.preparing_version = self.builder_request
             self.version_autoplay = play
             self.info = "Preparing " + item["label"]
-            self.playlist.prepare_node(item)
+            self.playlist.prepare_node(item, background=False)
             return
         key = item["song"] if item and item["song"] in self.songs else None
         targets = item.get("targets", {}) if key else {}
@@ -1718,16 +2044,26 @@ class Desk:
                 mic["anchor"] = key or "natural"
         self.configure()
         if key:
+            if self._continuous_load and self.songs[key].get("bpm"):
+                self.apply_song_bpm(self.songs[key]["bpm"], continuous=True)
             self.resume_playing = play and self.open_audio()
             self.active_source_slot = 1
             for slot in (1, 2, 3, 4):
                 self.assignment_changed(slot)
+            if item and (item.get("cueInBar") is not None or item.get("cueInSec") is not None):
+                import desk_cues
+                cue_pos = desk_cues.cue_target_seconds(
+                    self, self.songs.get(key), {"bar": item.get("cueInBar"), "time_sec": item.get("cueInSec")}
+                )
+                if cue_pos > 0.05:
+                    self.seek_on_load = cue_pos
             if hasattr(self, "compose_view"):
                 self.compose_view.show_now_playing(key)
             self.chant_choice.on_song_loaded()
         elif item:
             self.info = "Unavailable · " + item["label"]
         self.update_pane_audio()
+        self.test.apply_sticky()
 
     def tuning_key(self, lane):
         source = resolve(self.strips, lane)
@@ -1789,7 +2125,30 @@ class Desk:
         split.set_visible(bool(split.family))
         return self.audio.voice_slots.get(preferred) if preferred in ids else None
 
+    @contextmanager
+    def batch_configure(self, *, flush=True):
+        """Coalesce bursts of configure() and chain rebuild calls during song switches."""
+        self._configure_depth += 1
+        self._defer_chain_rebuilds += 1
+        try:
+            yield
+        finally:
+            self._configure_depth -= 1
+            if self._configure_depth == 0 and self._configure_dirty:
+                self._configure_dirty = False
+                if flush:
+                    self.configure()
+            self._defer_chain_rebuilds -= 1
+            if (flush and self._defer_chain_rebuilds == 0
+                    and getattr(self, "current_screen", "audio") == "audio"
+                    and hasattr(self, "chains_view")
+                    and hasattr(self.chains_view, "flush_dirty")):
+                self.chains_view.flush_dirty()
+
     def configure(self):
+        if self._configure_depth > 0:
+            self._configure_dirty = True
+            return
         self.carrier_names = []
         for i, s in enumerate(self.strips):
             source = resolve(self.strips, i)
@@ -1800,9 +2159,7 @@ class Desk:
             score_id = self.songs.get(carrier, {}).get("scoreId", carrier)
             loaded_id = self.audio.backing_ids.get(carrier, score_id)
             part_slot = self.vocal_choice(i, carrier_song, self.songs.get(s["lyrics"]))
-            if self.repeat_fill and not part_slot:
-                self.audio.prepare_repeats(loaded_id)
-            midi_slot = part_slot or (REPEAT_SLOT if self.repeat_fill else 0)
+            midi_slot = part_slot or 0
             self.audio.call("midi_version", i, midi_slot)
             has_carrier = self.audio.call("has_carrier", loaded_id.encode())
             self.note_panels[i].bind(carrier_song if has_carrier and carrier_song.get("builderEnvelopeParts") else None)
@@ -1838,13 +2195,15 @@ class Desk:
     def refresh_voice_boxes(self):
         if not hasattr(self, "chains_view"):
             return
-        sig = tuple((s["voice"], s["vocal_mode"], s["vocal_engine"], p.song and p.song["id"],
-                     s["force_tune"], self.tuning_extras(i))
-                    for i, (s, p) in enumerate(zip(self.strips, self.note_panels)))
-        if sig != getattr(self, "_chain_voice_sig", None):
-            self._chain_voice_sig = sig
-            for chain in self.chains_view.mic_chains:
-                chain.rebuild()
+        sigs = tuple((s["voice"], s["vocal_mode"], s["vocal_engine"], p.song and p.song["id"],
+                      s["force_tune"], self.tuning_extras(i))
+                     for i, (s, p) in enumerate(zip(self.strips, self.note_panels)))
+        prev = getattr(self, "_chain_voice_sig", None)
+        if sigs != prev:
+            self._chain_voice_sig = sigs
+            for i, chain in enumerate(self.chains_view.mic_chains):
+                if prev is None or sigs[i] != prev[i]:
+                    chain.rebuild()
 
     def master(self, *_):
         self.muted = False
@@ -1874,31 +2233,41 @@ class Desk:
         song = self.songs[item.source]
         try:
             loaded = task.result() if task else (None, None)
-            if isinstance(loaded, tuple):
-                bed, loaded_stems = loaded
+            if isinstance(loaded, PrebuiltRecording):
+                seconds = loaded.seconds
+                region = self.scored_region(family, choice, song, seconds)
+                if self.playlist.current and choice == "full" and not (
+                        self.sections.window_span and self.sections.version == region.get("builderVersion")):
+                    region["loop"] = False
+                if not self.audio.prepare_prebuilt(loaded, region):
+                    raise ValueError("Backing contains no audio in this cut")
+                self.instruments.set_stems(loaded.stem_metas, song_key=item.source)
             else:
-                bed, loaded_stems = loaded, []
-            seconds = len(bed) / 96000 if task else self.source_seconds
-            region = self.scored_region(family, choice, song, seconds)
-            if self.playlist.current and choice == "full" and not (
-                    self.sections.window_span and self.sections.version == region.get("builderVersion")):
-                region["loop"] = False
-            if not self.audio.prepare_track(bed, None, region):
-                raise ValueError("Backing contains no audio in this cut")
-            if task is not None:
-                if loaded_stems:
-                    self.audio.stage_backing_stems([(pcm, meta["isDrums"]) for meta, pcm in loaded_stems])
-                    for s_idx, (meta, _pcm) in enumerate(loaded_stems):
-                        if meta.get("obp"):
-                            self.audio.stage_stem_partials(s_idx, meta["obp"])
-                        if meta.get("midi") and not meta.get("isDrums"):
-                            from backing_instruments import load_stem_midi_notes
-                            notes = load_stem_midi_notes(Path(meta["midi"]), meta.get("id", ""), meta.get("label", ""))
-                            if notes:
-                                self.audio.stage_stem_midi(s_idx, notes)
-                    self.instruments.set_stems([meta for meta, _ in loaded_stems], song_key=item.source)
+                if isinstance(loaded, tuple):
+                    bed, loaded_stems = loaded
                 else:
-                    self.instruments.set_stems([], song_key=item.source)
+                    bed, loaded_stems = loaded, []
+                seconds = len(bed) / 96000 if task else self.source_seconds
+                region = self.scored_region(family, choice, song, seconds)
+                if self.playlist.current and choice == "full" and not (
+                        self.sections.window_span and self.sections.version == region.get("builderVersion")):
+                    region["loop"] = False
+                if not self.audio.prepare_track(bed, None, region):
+                    raise ValueError("Backing contains no audio in this cut")
+                if task is not None:
+                    if loaded_stems:
+                        self.audio.stage_backing_stems([(pcm, meta["isDrums"]) for meta, pcm in loaded_stems])
+                        for s_idx, (meta, _pcm) in enumerate(loaded_stems):
+                            if meta.get("obp"):
+                                self.audio.stage_stem_partials(s_idx, meta["obp"])
+                            if meta.get("midi") and not meta.get("isDrums"):
+                                from backing_instruments import load_stem_midi_notes
+                                notes = load_stem_midi_notes(Path(meta["midi"]), meta.get("id", ""), meta.get("label", ""))
+                                if notes:
+                                    self.audio.stage_stem_midi(s_idx, notes)
+                        self.instruments.set_stems([meta for meta, _ in loaded_stems], song_key=item.source)
+                    else:
+                        self.instruments.set_stems([], song_key=item.source)
             playing = bool(self.audio.call("playing")) if self.ready else self.resume_playing
             pos = self.elapsed()
             boundary = -1
@@ -1942,6 +2311,8 @@ class Desk:
             clock = self.sections.clock(region, edge - ClipClock(region).bar(pos))
             if seek is not None:
                 pos = min(seek, length)
+            elif self._continuous_load and boundary < 0 and choice == "full" and pos == 0:
+                pos = min(entry_downbeat(song, region), max(0.0, length - 0.01))
             self.audio.call("stage_lane", slot - 1)
             self.audio.call("stage_backing_enabled", self.backing_slot is not None)
             self.audio.call("stage_backing_mix", mode != "carrier", mode in MIDI_MIXES)
@@ -1957,6 +2328,10 @@ class Desk:
                                 boundary=boundary / 48000, offset=pos)
             self.sync_launch()
         except Exception as exc:
+            if task is not None:
+                for k, v in list(self._prestaged_audio.items()):
+                    if v is task:
+                        self._prestaged_audio.pop(k, None)
             self.backing_unavailable("Backing unavailable · " + str(exc))
 
     def _refresh_drum_triggers(self, song):
@@ -1990,7 +2365,7 @@ class Desk:
 
             GLib.idle_add(apply)
 
-        self.pool.submit(worker)
+        self.bg_pool.submit(worker)
 
     def backing_unavailable(self, message):
         self.resume_playing = False
@@ -2000,6 +2375,7 @@ class Desk:
 
     def stage_clocks(self, clock, panes, position):
         self.compose_view.live.transport_changed()
+        self._cancel_handoff()
         if not self.audio.prepare_track(None, None, clock.region):
             raise ValueError("This backing has no playable bars")
         self.slot_clocks = panes
@@ -2036,8 +2412,322 @@ class Desk:
         self.updating = False
         self.ready = True
         self.resume_playing = False
+        self._continuous_load = False
         self._refresh_drum_triggers(self.backing)
+        self.playlist.warm_ahead()
         self.info = ""
+
+    def arm_seamless_transition(self, target_item=None, *, boundary_bar=None):
+        """Schedule a sample-exact downbeat-locked handoff into the next song while the current one plays."""
+        if (self.closed or not self.ready or not self.backing or self.backing.get("loop")
+                or not self.audio.call("playing")
+                or self.loading is not None or self.pending is not None
+                or self._pending_handoff is not None or self.preparing_version is not None):
+            return False
+        if boundary_bar is None and (self.sections.active_hold is not None or self.sections.window_span is not None):
+            return False
+        nxt = target_item or (self.playlist.next_item if self.playlist.auto_advance else None)
+        if not nxt:
+            return False
+        sched = self.scheduling_time()
+        if boundary_bar is not None:
+            exit_elapsed = self.master_clock.seconds(boundary_bar)
+        else:
+            exit_elapsed = exit_downbeat(self.backing, self.backing, min_elapsed=sched)
+        remaining = exit_elapsed - self.elapsed()
+        if remaining <= 0.04 or exit_elapsed <= sched:
+            return False
+        if boundary_bar is None:
+            bar_len = 240.0 / max(20.0, self.tempo.get_value())
+            if remaining > max(2.5, 2.0 * bar_len):
+                return False
+
+        boundary_bar_val = self.master_clock.bar(exit_elapsed)
+        ver = nxt.get("version")
+        if ver:
+            if nxt.get("liveCues") is not None:
+                return False
+            ver_task = self._prestaged_versions.get((ver, self.two_player))
+            if ver_task is None or not ver_task.done() or ver_task.cancelled():
+                self.playlist.prestage_next()
+                return False
+            try:
+                songs = {k: dict(v) for k, v in ver_task.result().items()}
+            except Exception:
+                return False
+            take = next(iter(songs.values()))
+            first = next((s for s in songs.values() if s.get("builderMic") == 1), take)
+            events = plugin_controls.performance_cues(self, songs, take.get("micCues", ()))
+            if not plugin_controls.ready(self, events):
+                return False
+            path = playback_files(first)[False]
+            audio_key = self._audio_cache_key(first, path, False)
+            audio_task = self._prestaged_audio.get(audio_key)
+            if audio_task is None or not audio_task.done() or audio_task.cancelled():
+                self._prestage_backing_audio(first, path, stripped=False)
+                return False
+            try:
+                loaded = audio_task.result()
+            except Exception:
+                return False
+            if isinstance(loaded, PrebuiltRecording):
+                seconds = loaded.seconds
+            elif isinstance(loaded, tuple) and loaded[0] is not None:
+                seconds = len(loaded[0]) / 96000
+            else:
+                return False
+            loops_b = backing_loops(songs)
+            region_b = loops_b[first["id"]]["full"].region(first, seconds)
+            span = take.get("repeatForever")
+            if span:
+                region_b["start"] = span.start
+                region_b["end"] = min(seconds, span.end)
+                region_b["loop"] = True
+                entry_offset = max(0.0, span.entry - region_b["start"])
+            else:
+                region_b["loop"] = False
+                if nxt.get("cueInBar") is not None or nxt.get("cueInSec") is not None:
+                    import desk_cues
+                    entry_offset = desk_cues.cue_target_seconds(
+                        self, region_b, {"bar": nxt.get("cueInBar"), "time_sec": nxt.get("cueInSec")}
+                    )
+                else:
+                    entry_offset = entry_downbeat(first, region_b)
+            length_b = region_b["end"] - region_b["start"]
+            if length_b <= 0.05:
+                return False
+            entry_offset = min(entry_offset, max(0.0, length_b - 0.01))
+            origin_b = boundary_bar_val - ClipClock(region_b).bar(entry_offset)
+            clock_b = ClipClock(region_b, origin_b)
+            panes = {}
+            for k, s in songs.items():
+                r_m = loops_b[k]["full"].region(s, seconds)
+                r_m["loop"] = region_b["loop"]
+                r_m["start"], r_m["end"] = region_b["start"], region_b["end"]
+                panes[s["builderMic"]] = (k, "full", ClipClock(r_m, origin_b))
+            song_builder_desk.install_scores(self.audio, songs)
+            if isinstance(loaded, PrebuiltRecording):
+                ok = self.audio.prepare_prebuilt(loaded, region_b)
+            else:
+                bed, loaded_stems = loaded
+                ok = self.audio.prepare_track(bed, None, region_b)
+                if ok and loaded_stems:
+                    self.audio.stage_backing_stems([(pcm, meta["isDrums"]) for meta, pcm in loaded_stems])
+                    for s_idx, (meta, _pcm) in enumerate(loaded_stems):
+                        if meta.get("obp"):
+                            self.audio.stage_stem_partials(s_idx, meta["obp"])
+            if not ok:
+                return False
+            slot = first.get("builderMic", 1)
+            self.audio.call("stage_lane", slot - 1)
+            self.audio.call("stage_backing_enabled", True)
+            self.audio.call("stage_backing_mix", True, False)
+            self.audio.call("stage_clock", *self.audio.clock_args(clock_b))
+            token = self.audio.call("launch_at", round(exit_elapsed * 48000), round(entry_offset * 48000))
+            if not token:
+                return False
+            self._pending_handoff = dict(
+                kind="built", token=token, item=nxt, version=ver, songs=songs, take=take,
+                first=first, loaded=loaded, path=path, seconds=seconds, region=region_b,
+                clock=clock_b, panes=panes, loops=loops_b, slot=slot, key=first["id"],
+                target=(first["id"], "full", "full"), entry_offset=entry_offset,
+                boundary=exit_elapsed, events=events, span=span,
+            )
+            return True
+
+        key = nxt.get("song")
+        if not key or key not in self.songs:
+            return False
+        family = self.song_families.get(key)
+        loops_f = self.loops.get(family) if family else None
+        if not loops_f or "full" not in loops_f:
+            return False
+        source = self.songs[loops_f["full"].source]
+        mode = self.strips[0]["playback_mode"]
+        stripped_mode = mode in DRUM_MIXES
+        path = playback_files(source)[stripped_mode]
+        audio_key = self._audio_cache_key(source, path, stripped_mode)
+        audio_task = self._prestaged_audio.get(audio_key)
+        if audio_task is None or not audio_task.done() or audio_task.cancelled():
+            self._prestage_backing_audio(source, path, stripped=stripped_mode)
+            return False
+        try:
+            loaded = audio_task.result()
+        except Exception:
+            return False
+        if isinstance(loaded, PrebuiltRecording):
+            seconds = loaded.seconds
+        elif isinstance(loaded, tuple) and loaded[0] is not None:
+            seconds = len(loaded[0]) / 96000
+        else:
+            return False
+        region_b = loops_f["full"].region(source, seconds)
+        region_b["loop"] = False
+        if nxt.get("cueInBar") is not None or nxt.get("cueInSec") is not None:
+            import desk_cues
+            entry_offset = desk_cues.cue_target_seconds(
+                self, region_b, {"bar": nxt.get("cueInBar"), "time_sec": nxt.get("cueInSec")}
+            )
+        else:
+            entry_offset = entry_downbeat(source, region_b)
+        length_b = region_b["end"] - region_b["start"]
+        if length_b <= 0.05:
+            return False
+        entry_offset = min(entry_offset, max(0.0, length_b - 0.01))
+        origin_b = boundary_bar_val - ClipClock(region_b).bar(entry_offset)
+        clock_b = ClipClock(region_b, origin_b)
+        if isinstance(loaded, PrebuiltRecording):
+            ok = self.audio.prepare_prebuilt(loaded, region_b)
+        else:
+            bed, loaded_stems = loaded
+            ok = self.audio.prepare_track(bed, None, region_b)
+            if ok and loaded_stems:
+                self.audio.stage_backing_stems([(pcm, meta["isDrums"]) for meta, pcm in loaded_stems])
+        if not ok:
+            return False
+        self.audio.call("stage_lane", 0)
+        self.audio.call("stage_backing_enabled", True)
+        self.audio.call("stage_backing_mix", mode != "carrier", mode in MIDI_MIXES)
+        self.audio.call("stage_clock", *self.audio.clock_args(clock_b))
+        token = self.audio.call("launch_at", round(exit_elapsed * 48000), round(entry_offset * 48000))
+        if not token:
+            return False
+        self._pending_handoff = dict(
+            kind="original", token=token, item=nxt, key=key, source=source, loaded=loaded,
+            path=path, seconds=seconds, region=region_b, clock=clock_b, slot=1,
+            target=(family, "full", mode), entry_offset=entry_offset, boundary=exit_elapsed,
+        )
+        return True
+
+    def _sync_seamless_handoff(self):
+        """Commit metadata, lyrics, cues, and BPM glide the instant a native barline handoff fires."""
+        h = self._pending_handoff
+        if not h or self.audio.call("active") != h["token"]:
+            return False
+        self._pending_handoff = None
+        self._last_skip_at = time.monotonic()
+        item = h["item"]
+        self.playlist.ended = False
+        self.playlist.queued_advance = None
+        self.playlist.armed_cue_out = None
+        self.playlist.state["current"] = item["id"]
+        self.compose_view.live.stop()
+        self.actions.clear()
+        self.nudges.clear()
+        self.loop_choices.clear()
+        self.pending = None
+        self.request = None
+        self.seek_on_load = None
+
+        if h["kind"] == "built":
+            songs, take = h["songs"], h["take"]
+            cues = MicCues(self, h["events"])
+            self._defer_chain_rebuilds += 1
+            try:
+                with self.batch_configure():
+                    lanes, robot_mixes = self.begin_builder_mix(h["version"], songs, keep_tempo=True)
+                    self.test.set_inputs([False] * 4, start=False)
+                    for i in range(3):
+                        for name, value in (("pulse.enabled", False), ("delay.enabled", False), ("reverb", 0)):
+                            self.set_lane_control(i, name, value)
+                    song_builder_desk.assign_singers(self, songs)
+                    self.refresh_builder_lists(songs)
+                    self.master_clock, self.backing = h["clock"], h["region"]
+                    self.playing_slot = self.backing_slot = self.active_source_slot = h["slot"]
+                    self.slot_clocks = h["panes"]
+                    self.active_path = h["path"]
+                    self.source_seconds = h["seconds"]
+                    self.active_assignment = h["key"]
+                    self.shown_source = (h["slot"], h["key"])
+                    self.selected_mix = h["target"]
+                    self.duration = h["region"]["end"] - h["region"]["start"]
+                    self.ready = True
+                    self.resume_playing = False
+                    self.updating = True
+                    self.seek.set_range(0, self.duration)
+                    self.updating = False
+                    loaded = h["loaded"]
+                    stem_metas = loaded.stem_metas if isinstance(loaded, PrebuiltRecording) else [m for m, _ in loaded[1]]
+                    self.instruments.set_stems(stem_metas, song_key=h["key"])
+                    self.chant_choice.reset(songs)
+                    self.apply_song_bpm(take["bpm"], continuous=True)
+                    self.apply_mutes()
+                    backing_mics = tuple(s["builderMic"] for s in songs.values() if not s["builderLead"])
+                    self.version_rack.select(h["version"], take["performanceControls"], title=take["builderVersionName"],
+                                             backing_mics=backing_mics, robot_mixes=robot_mixes)
+                    if cues:
+                        self.version_rack.cues = cues
+                        cues.start(self.version_rack, lanes, h["region"]["start"] + h["entry_offset"])
+                    self.update_pane_audio()
+                    self.test.apply_sticky()
+            finally:
+                self._defer_chain_rebuilds -= 1
+            if (self._defer_chain_rebuilds == 0
+                    and getattr(self, "current_screen", "audio") == "audio"
+                    and hasattr(self, "chains_view")):
+                self._schedule_chain_flush()
+            if hasattr(self, "compose_view"):
+                self.compose_view.show_now_playing_version(take)
+        else:
+            key, source = h["key"], h["source"]
+            targets = item.get("targets", {})
+            modes = self.session.get("playlist_hear_modes", {})
+            self._defer_chain_rebuilds += 1
+            try:
+                with self.batch_configure():
+                    self.sections.reset()
+                    self.chant_choice.reset()
+                    self.release_scored_mics()
+                    self.version_rack.select("original:" + key)
+                    self.restore_builder_mix(keep_tempo=True)
+                    for i, mic in enumerate(self.strips):
+                        saved = targets.get(str(i), {})
+                        lyrics = saved.get("lyrics")
+                        mic["lyrics"] = lyrics if lyrics in self.songs else key
+                        anchor = saved.get("anchor")
+                        default = modes.get(str(i), key or "natural")
+                        mic["anchor"] = anchor if anchor in self.songs or anchor in ("natural", "autotune") else default
+                    for i, mic in enumerate(self.strips):
+                        if resolve(self.strips, i) is None:
+                            mic["anchor"] = key or "natural"
+                    self.master_clock, self.backing = h["clock"], h["region"]
+                    self.playing_slot = self.backing_slot = self.active_source_slot = 1
+                    self.slot_clocks = {1: (key, "full", h["clock"])}
+                    self.active_path = h["path"]
+                    self.source_seconds = h["seconds"]
+                    self.active_assignment = key
+                    self.shown_source = (1, key)
+                    self.selected_mix = h["target"]
+                    self.duration = h["region"]["end"] - h["region"]["start"]
+                    self.ready = True
+                    self.resume_playing = False
+                    self.updating = True
+                    self.seek.set_range(0, self.duration)
+                    self.updating = False
+                    loaded = h["loaded"]
+                    stem_metas = loaded.stem_metas if isinstance(loaded, PrebuiltRecording) else [m for m, _ in loaded[1]]
+                    self.instruments.set_stems(stem_metas, song_key=source["id"])
+                    if source.get("bpm"):
+                        self.apply_song_bpm(source["bpm"], continuous=True)
+                    self.update_pane_audio()
+                    self.test.apply_sticky()
+            finally:
+                self._defer_chain_rebuilds -= 1
+            if (self._defer_chain_rebuilds == 0
+                    and getattr(self, "current_screen", "audio") == "audio"
+                    and hasattr(self, "chains_view")):
+                self._schedule_chain_flush()
+            if hasattr(self, "compose_view"):
+                self.compose_view.show_now_playing(key)
+            self.chant_choice.on_song_loaded()
+
+        self._refresh_drum_triggers(self.backing)
+        self.playlist.prestage_next()
+        self.playlist.warm_ahead()
+        self.playlist._notify()
+        self.info = ""
+        self.save()
+        return True
 
     def open_audio(self):
         try:
@@ -2065,6 +2755,8 @@ class Desk:
                 self.refresh_devices()
             self.known_ports = ports
         return True
+
+    mono_routes = ("", "")  # Where the mono pair plays now.
 
     def mic_connected(self, lane):
         return lane in self.active_mics and self.audio.opened and bool(self.routes[lane])
@@ -2097,6 +2789,24 @@ class Desk:
                     continue
                 if preferred is not None and name:
                     self.route(idx, name, remember=False)
+        self.route_mono()
+
+    def route_mono(self):
+        """Play the two outputs in mono on the interface's third and fourth, for a single speaker."""
+        device = self.routes[4].rpartition(":")[0] if self.routes[4] else ""
+        numbered = [(int(m[1]), p) for p in self.audio.ports(False)
+                    if device and p.rpartition(":")[0] == device and (m := re.fullmatch(r".*playback_\D*(\d+)", p))]
+        pair = [p for _, p in sorted(numbered)[2:4] if p not in self.routes[4:]] if self.session.get("mono", True) else []
+        pair += [""] * (2 - len(pair))
+        for i, (name, was) in enumerate(zip(pair, self.mono_routes)):
+            if name or was:
+                self.audio.call("route", False, 2 + i, name.encode())
+        self.mono_routes = tuple(pair)
+
+    def set_mono(self, button):
+        self.session["mono"] = button.get_active()
+        self.route_mono()
+        self.save()
 
     def route(self, idx, name, remember=True):
         if (
@@ -2106,6 +2816,8 @@ class Desk:
             == 0
         ):
             self.routes[idx] = name
+            if idx >= 4:
+                self.route_mono()
             if remember:
                 self.session["routes"][idx] = name or None
                 self.save()
@@ -2193,6 +2905,12 @@ class Desk:
             grid.attach(lbl, 0, i, 1, 1)
             grid.attach(choices, 1, i, 1, 1)
         box.pack_start(grid, False, False, 0)
+        mono = self.mono_button = Gtk.CheckButton(label="Mono on outputs 3 and 4")
+        mono.set_name("audio.mono")
+        mono.set_tooltip_text("Play left and right together on the interface's outputs 3 and 4, for a single speaker")
+        mono.set_active(self.session.get("mono", True) is not False)
+        mono.connect("toggled", self.set_mono)
+        box.pack_start(mono, False, False, 0)
         box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 2)
 
         buf_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -2268,21 +2986,28 @@ class Desk:
         if window is self.window and self.handle_text_scale_key(event):
             return True
         mods = event.state & Gtk.accelerator_get_default_mod_mask()
-        if (not isinstance(window.get_focus(), (Gtk.Editable, Gtk.TextView))
-                and self.sections.get_visible() and self.sections.available()):
-            control = None
-            if mods == Gdk.ModifierType.CONTROL_MASK:
-                control = {Gdk.KEY_Left: self.sections.previous, Gdk.KEY_Right: self.sections.next,
-                           Gdk.KEY_l: self.sections.loop, Gdk.KEY_L: self.sections.loop,
-                           Gdk.KEY_h: self.sections.loop_on_button, Gdk.KEY_H: self.sections.loop_on_button,
-                           Gdk.KEY_Return: self.sections.loop_off_button,
-                           Gdk.KEY_KP_Enter: self.sections.loop_off_button}.get(event.keyval)
-            elif mods == (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK):
-                control = {Gdk.KEY_l: self.sections.loop_off_button,
-                           Gdk.KEY_L: self.sections.loop_off_button}.get(event.keyval)
-            if control is not None:
-                control.clicked()
-                return True
+        if not isinstance(window.get_focus(), (Gtk.Editable, Gtk.TextView)):
+            if mods == (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK):
+                if event.keyval == Gdk.KEY_Right:
+                    self.playlist.step(1)
+                    return True
+                if event.keyval == Gdk.KEY_Left:
+                    self.playlist.step(-1)
+                    return True
+            if self.sections.get_visible() and self.sections.available():
+                control = None
+                if mods == Gdk.ModifierType.CONTROL_MASK:
+                    control = {Gdk.KEY_Left: self.sections.previous, Gdk.KEY_Right: self.sections.next,
+                               Gdk.KEY_l: self.sections.loop, Gdk.KEY_L: self.sections.loop,
+                               Gdk.KEY_h: self.sections.loop_on_button, Gdk.KEY_H: self.sections.loop_on_button,
+                               Gdk.KEY_Return: self.sections.loop_off_button,
+                               Gdk.KEY_KP_Enter: self.sections.loop_off_button}.get(event.keyval)
+                elif mods == (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK):
+                    control = {Gdk.KEY_l: self.sections.loop_off_button,
+                               Gdk.KEY_L: self.sections.loop_off_button}.get(event.keyval)
+                if control is not None:
+                    control.clicked()
+                    return True
         if window is self.window and event.keyval == Gdk.KEY_F11:
             gdk_win = window.get_window()
             if gdk_win is not None and (gdk_win.get_state() & Gdk.WindowState.FULLSCREEN):
@@ -2489,6 +3214,8 @@ class Desk:
 
     def show_stage(self):
         self.stage.show_all()
+        if getattr(self.stage, "external_display", None) is not None:
+            self.stage.fill_external_display()
         self.stage.present()
 
     def tick(self):
@@ -2496,6 +3223,8 @@ class Desk:
             return False
         self.compose_view.live.sync()
         self.sync_launch()
+        self._sync_seamless_handoff()
+        self._step_tempo_ramp()
         self.apply_slot_actions()
         for lane, (carrier, previous) in self.tuning.items():
             key = self.tuning_key(lane)
@@ -2503,6 +3232,7 @@ class Desk:
                 self.configure_pitch(lane, carrier, key)
         if self.loading and self.loading.done():
             self.install()
+        self.arm_seamless_transition()
         self.playlist.check_queued_advance()
         self.playlist.check_end()
         if self.pending:
@@ -2529,10 +3259,6 @@ class Desk:
         update_label(self.time, f"{int(pos) // 60}:{int(pos) % 60:02} / {duration // 60}:{duration % 60:02}")
         self.seek.set_sensitive(self.ready)
         song = self.songs.get((self.backing or {}).get("id"), {})
-        added = None
-        if self.repeat_fill and self.backing:
-            added = self.backing.get("repeatAdded", self.audio.repeat_counts.get(self.backing.get("backingScoreId")))
-        update_label(self.repeat_button, "Fill repeats" if added is None else f"Fill repeats +{added:,}")
         playing = self.resume_playing if self.loading and not self.ready else self.audio.call("playing")
         action = "Pause" if playing else "Play"
         if self.play.get_accessible().get_name() != action:
@@ -2540,6 +3266,7 @@ class Desk:
             self.play.set_tooltip_text(action + " (Space)")
             self.play_icon.set_from_icon_name("media-playback-pause-symbolic" if playing else
                                              "media-playback-start-symbolic", Gtk.IconSize.BUTTON)
+        self.master_volume.show_level(self.audio.call("output_peak"))
         self.backing_volume.show_level(self.audio.call("backing_peak"))
         for i in range(4):
             self.mic_mix.volumes[i].show_level(self.audio.call("peak", i))
@@ -2608,7 +3335,12 @@ class Desk:
         if self.closed:
             return
         self.closed = True
+        if self._chain_flush_id:
+            GLib.source_remove(self._chain_flush_id)
+            self._chain_flush_id = 0
         try:
+            if hasattr(self, "causal_808_popup"):
+                self.causal_808_popup.close()
             self.stage_show.close()
             self.compose_view.live.close()
             self.midi_map.close()
@@ -2621,7 +3353,12 @@ class Desk:
             except OSError:
                 pass
         finally:
+            self.prestage_pool.shutdown(wait=True, cancel_futures=True)
+            self.bg_pool.shutdown(wait=True, cancel_futures=True)
             self.pool.shutdown(wait=True, cancel_futures=True)
+            for old_task in list(self._prestaged_audio.values()):
+                self._evict_prestaged_audio(old_task)
+            self._prestaged_audio.clear()
             self.takes.close()
             self.overdub.close()
             # Programmatic shutdown can leave the operator window mapped. Destroy

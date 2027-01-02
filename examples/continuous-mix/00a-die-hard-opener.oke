@@ -1,0 +1,28 @@
+status = star
+tags = continuous-mix, act-1, opener, film, bilingual, laserdisc
+
+// Act I · Track 00A (Opener): Die Hard (1988) — Tell Her John Said Sorry
+// Bilingual EN/ZH retro laserdisc dialogue (petals off) with Mic C closing line:
+// "We gon' make it through" right at the end before Strange Days × Right Here, Right Now.
+
+theme = laserdisc
+theme_extra = off
+callouts = off
+pointer = off
+panes = 3
+
+A leads playlist-die-hard-1988-tell-her-john-said-sorry.full
+  tempo = original
+  drums = +3 dB
+  backing = full +3 dB
+  guide = -60 dB
+  voice = dry
+  volume = -9 dB
+
+B sings playlist-die-hard-1988-tell-her-john-said-sorry.b
+  voice = dry
+  volume = -9 dB
+
+C sings playlist-die-hard-1988-tell-her-john-said-sorry.c
+  voice = dry
+  volume = -3 dB

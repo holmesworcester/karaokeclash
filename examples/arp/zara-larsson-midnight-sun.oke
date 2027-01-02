@@ -1,4 +1,6 @@
 // Midnight Sun — Zara Larsson
+lead = chart "midnight-sun-synth-lead"
+
 list Arps
   "buy it" ... "quick erase it" in technologic-cd4715 every 5 bars
   "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
@@ -6,7 +8,7 @@ list Arps
 ? Chant = Arps
 
 B loops $Chant
-  carrier = "synth lead" + "acoustic guitar"
+  carrier = lead + "acoustic guitar"
   align downbeat
   overflow = fit_period
   wet = 100%

@@ -230,7 +230,7 @@ def model_part(path, asset, start, duration):
     if hashlib.sha256(path.read_bytes()).hexdigest()[:24] != asset:
         raise ValueError(f"MIDI checksum mismatch for {asset}")
     tracks = read_parts(path)
-    return dict(track_part(tracks, asset, start, duration), tracks=tracks)
+    return track_part(tracks, asset, start, duration)
 
 
 def track_part(tracks, asset, start, duration):

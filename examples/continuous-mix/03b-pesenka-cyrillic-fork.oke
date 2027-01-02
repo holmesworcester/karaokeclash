@@ -62,7 +62,6 @@ C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every
   wet = 100%
 
 A leads Pesenka.full
-  hold bars 13..20 "Pesenka bright chorus dial-in"
   drums = -7 dB
   guide = +2 dB
   voice = autotune

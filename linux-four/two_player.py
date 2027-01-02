@@ -97,7 +97,7 @@ def return_media(draft, lead, roles=None):
     if "backing" in stems:
         return {"return:music": stems["backing"]}
     if "drums" in stems:
-        for ext in ("wav", "wv"):
+        for ext in ("wav", "wv", "opus"):
             bed = Path(stems["drums"]).with_name("backing." + ext)
             if bed.is_file():
                 return {"return:music": str(bed)}

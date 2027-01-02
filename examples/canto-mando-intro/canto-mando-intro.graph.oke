@@ -1,0 +1,106 @@
+status = ready
+tags = intro, cantopop, mandopop, warmup
+
+// Separate Intro / Warm-Up Playlist: Classic Canto-Pop & Mando-Pop (16 songs)
+// Pure original Traditional Chinese lyrics verified (ZERO English/bilingual translations).
+// Queue from the Operator Desk Library (Column 1) without interrupting the active song.
+
+mix "Canto-Mando Intro — Warm-Up Playlist"
+  start = hua_yang
+  description = "Separate 16-song Cantopop & Mandopop warm-up intro playlist (Faye Wong, Anita Mui, Andy Lau, Jacky Cheung, Eason Chan, Tony Leung, Fei Yu-Ching). Pure original Chinese lyrics only — no English/bilingual translations."
+
+node hua_yang "Tony Leung & 吳恩琪 — 花樣年華"
+  song = "playlist-tony-leung--725cfc7f872e0f"
+  role = opener
+  -> wandering "Next intro song: Fei Yu-Ching — 天涯歌女"
+      feel = loose
+
+node wandering "Fei Yu-Ching — 天涯歌女"
+  song = "playlist-fei-yu-ching--c9cb3267a3ae2a"
+  role = groove
+  -> dream_person "Next intro song: Faye Wong — 夢中人"
+      feel = loose
+
+node dream_person "Faye Wong — 夢中人"
+  song = "playlist-faye-wong--6680b8f8acb197"
+  role = groove
+  -> easily_hurt "Next intro song: Faye Wong — 容易受傷的女人"
+      feel = loose
+
+node easily_hurt "Faye Wong — 容易受傷的女人"
+  song = "playlist-faye-wong--f361121d85594e"
+  role = groove
+  -> monsoon "Next intro song: Faye Wong — 季候風"
+      feel = loose
+
+node monsoon "Faye Wong — 季候風"
+  song = "playlist-faye-wong--ec90ae35f72f72"
+  role = groove
+  -> no_regrets "Next intro song: Faye Wong — 執迷不悔 (國語版)"
+      feel = loose
+
+node no_regrets "Faye Wong — 執迷不悔 (國語版)"
+  song = "playlist-faye-wong--bd325247c3c0ab"
+  role = groove
+  -> because_of_love "Next intro song: Eason Chan & 王菲 — 因為愛情"
+      feel = loose
+
+node because_of_love "Eason Chan & 王菲 — 因為愛情"
+  song = "playlist-eason-chan--80ab3f2b578699"
+  role = groove
+  -> hard_to_love "Next intro song: Jacky Cheung & 梅艷芳 — 相愛很難"
+      feel = loose
+
+node hard_to_love "Jacky Cheung & 梅艷芳 — 相愛很難"
+  song = "playlist-jacky-cheung--03d544790bb66a"
+  role = groove
+  -> sunset_song "Next intro song: Anita Mui — 夕陽之歌"
+      feel = loose
+
+node sunset_song "Anita Mui — 夕陽之歌"
+  song = "playlist-anita-mui--46f396043d93ec"
+  role = groove
+  -> old_friend "Next intro song: Anita Mui — 似是故人來"
+      feel = loose
+
+node old_friend "Anita Mui — 似是故人來"
+  song = "playlist-anita-mui--7fd80788fbd0fb"
+  role = groove
+  -> woman_flower "Next intro song: Anita Mui — 女人花"
+      feel = loose
+      tempo_relation = reset
+
+node woman_flower "Anita Mui — 女人花"
+  song = "playlist-anita-mui--db4e3f6c016c43"
+  role = groove
+  -> heart_debt "Next intro song: Anita Mui — 心債"
+      feel = loose
+
+node heart_debt "Anita Mui — 心債"
+  song = "playlist-anita-mui--c8db2a8394bfe3"
+  role = groove
+  -> days_together "Next intro song: Andy Lau — 一起走過的日子"
+      feel = loose
+      tempo_relation = reset
+
+node days_together "Andy Lau — 一起走過的日子"
+  song = "playlist-andy-lau--383b76822ab359"
+  role = groove
+  -> secret_crush "Next intro song: Andy Lau — 暗裡著迷"
+      feel = loose
+
+node secret_crush "Andy Lau — 暗裡著迷"
+  song = "playlist-andy-lau--5c34ca88b96443"
+  role = groove
+  -> practice "Next intro song: Andy Lau — 練習"
+      feel = loose
+
+node practice "Andy Lau — 練習"
+  song = "playlist-andy-lau--40c659cbe6bb4f"
+  role = groove
+  -> ice_rain "Next intro song: Andy Lau — 冰雨"
+      feel = loose
+
+node ice_rain "Andy Lau — 冰雨"
+  song = "playlist-andy-lau--273542d64cdb72"
+  role = groove

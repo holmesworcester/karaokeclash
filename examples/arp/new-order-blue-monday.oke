@@ -1,4 +1,6 @@
 // Blue Monday — New Order
+pad = chart "blue-monday-pad"
+
 list Arps
   "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
   "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
@@ -18,7 +20,7 @@ C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every
   wet = 100%
 
 C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
-  carrier = "synth pad"
+  carrier = pad
   during = bars 55..245
   align "window" + "wall" every 2 beats
   wet = 100%

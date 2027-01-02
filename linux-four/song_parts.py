@@ -238,8 +238,7 @@ def cast(finished, song, lead_parts, singers, track):
         if part.get("guide"):
             gstem = f"{stem}-guide"
             song["_stems"][gstem] = part["guide"][0]
-            if mic:
-                score_guides[str(mic)] = gstem
+            score_guides[str(mic)] = gstem
         if len(part["audio"]) > 1:
             song["_mix"][stem] = part["audio"]
         return part

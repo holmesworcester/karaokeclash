@@ -14,7 +14,6 @@ import numpy as np
 
 from clip_clock import bar_grid_bpm as version_bpm, native_grid
 import lead_pitch
-from repeat_fill import fill_repeats
 import stem_fill
 from recording_timing import attach
 from song_builder_audio import (carrier_tracks, chord_onsets, lead_lanes, compile_draft, render_preview, singer_cues,
@@ -370,19 +369,22 @@ def mic_envelope(song, overrides=None):
     return points
 
 
-def prepare_version(path, version, *, two_player=False, live_cues=None, repeat_fill=False):
+def finished_lines(words, end):
+    """Leave out the lines an early ending cuts off before the singer is half way through."""
+    lines = {}
+    for word in words:
+        lines.setdefault(word.get("line", word["start"]), []).append(word["start"] < end)
+    return [w for w in words
+            if (sung := lines[w.get("line", w["start"])]) and sum(sung) * 2 >= len(sung)]
+
+
+def prepare_version(path, version, *, two_player=False, live_cues=None):
     store = VersionStore(path, read_only=True)
     draft = store.read(version)
     if live_cues is not None:
         draft["micCues"] = live_cues
     sources = store.sources(version)
     lead = sources[draft['song']]
-    added = 0
-    if repeat_fill:
-        # Complete source lanes before applying the arrangement's mic assignments,
-        # phrase gates, holds and delays. Never fill the singer's own rests.
-        parts, added = fill_repeats(lead["parts"], lead["bars"], lead["seconds"])
-        lead = dict(lead, parts=parts)
     # The native delay repeats the rendered live singer. Only the direct score goes to its carrier.
     dry = dict(draft, parts=[dict(p, delay=None) for p in draft['parts']])
     score = compile_draft(lead, sources, dry)
@@ -422,7 +424,9 @@ def prepare_version(path, version, *, two_player=False, live_cues=None, repeat_f
                 obp=obp,
                 midi=str(song_midi) if (not is_drums and song_midi is not None) else None,
             ))
-    if len(instrument_stems) < 2:
+    if len(instrument_stems) < 2 and draft.get("oke"):
+        instrument_stems = []  # The chart has chosen its backing: the prepared bed is all of it.
+    elif len(instrument_stems) < 2:
         folder = _library_song_folder(lead_id)
         discovered = discover_folder_stems(folder) if folder is not None else []
         instrument_stems = discovered if len(discovered) >= 2 else []
@@ -445,6 +449,23 @@ def prepare_version(path, version, *, two_player=False, live_cues=None, repeat_f
         holds = holding_passages(lead, sources, draft)
     else:
         holds = ()
+    song_start = 0.
+    start_bar = (draft.get("okeLevels") or {}).get("startBar")
+    if start_bar is not None:
+        start_idx = int(start_bar) - int(lead.get("firstBar", 1))
+        if 0 <= start_idx < len(bars):
+            song_start = max(0., float(bars[start_idx]))
+    song_end = float(lead['seconds'])
+    end_bar = (draft.get("okeLevels") or {}).get("endBar")
+    if end_bar is not None:
+        end_idx = int(end_bar) - int(lead.get("firstBar", 1)) + 1
+        if 0 < end_idx < len(bars):
+            song_end = min(song_end, float(bars[end_idx]))
+    if song_start >= song_end:
+        song_start = 0.
+    if end_bar is not None:
+        sheets = [dict(sheet, words=finished_lines(sheet["words"], song_end)) for sheet in sheets]
+        primary = sheets[0]
     for mic in (1, 2, 3, 0):
         is_lead = mic in lead_slots
         words, together = cues["words"], []
@@ -463,9 +484,6 @@ def prepare_version(path, version, *, two_player=False, live_cues=None, repeat_f
         key = f'built-{version}-mic-{mic}'
         if mic == 0 and "leadLayout" not in draft:
             key = f"built-{version}-lead"
-        if added:
-            # Native builder scores are immutable and cached by key.
-            key += "-repeat-fill"
         title = f"{draft['name']} · {draft.get('micLabels', {}).get(str(mic)) or f'Mic {mic or 4}'}"
         notes = [[e['start'],e['end'],e['pitch'],e['previousPitch'],e['glideMs']/1000,e['velocity']/127]
                  for e in score['events'] if e['mic']==mic]
@@ -488,7 +506,7 @@ def prepare_version(path, version, *, two_player=False, live_cues=None, repeat_f
         songs[key] = dict(id=key,title=title,label=title,artist=lead['artist'],part='',
                           track=f'built-{version}', loopFamily=key, loopScheme='song-sections-v1',
                           # On a built version "Full" is its lead + drums and "Stripped" its drums.
-                          cuts=True, bed=bed, guide=None, start=0.,end=lead['seconds'],loop=False,
+                          cuts=True, bed=bed, guide=None, start=song_start,end=song_end,loop=False,
                           percussion=lead.get("percussion", ()),
                           instrumentStems=instrument_stems,
                           bpm=bpm, beat_zero=bars[0],downbeats=bars,rows={'lead':_rows(words, mic, keep_lines=bool(draft.get('oke')))},
@@ -583,8 +601,6 @@ def prepare_version(path, version, *, two_player=False, live_cues=None, repeat_f
                 options.setdefault(name, other)
             song["chants"] = options
     for item in songs.values():
-        if repeat_fill:
-            item["repeatAdded"] = added
         attach(item, lead.get("timing"), lead.get("tempoOriginal", False))
         if lead.get("tempoOriginal") and not lead.get("timing"):
             item["eighths"] = [bars[0], bars[0]+30/bpm]
@@ -712,14 +728,13 @@ def install_scores(audio, songs):
         audio.version_labels[key]={'all':'Built arrangement'}
 
 
-def activate(desk, songs, *, playlist=False, play=False):
+def activate(desk, songs, *, playlist=False, play=False, continuous=False):
     install_scores(desk.audio,songs)
     # Waiting until the entire score and bed are ready keeps the outgoing performance intact.
     desk.audio.call('transport',0,0)
     desk.audio.call('backing_enabled',False)
     desk.cancel_launch()
-    for button in desk.test.buttons:
-        button.set_active(False)
+    desk.test.set_inputs([False] * 4, start=False)
     for i in range(3):
         for name, value in [('pulse.enabled', False), ('delay.enabled', False), ('reverb', 0)]:
             desk.set_lane_control(i, name, value)
@@ -736,20 +751,35 @@ def activate(desk, songs, *, playlist=False, play=False):
     desk.slot_clocks.clear()
     desk.actions.clear()
     assign_singers(desk, songs)
-    desk.refresh_lists()
+    if hasattr(desk, "refresh_builder_lists"):
+        desk.refresh_builder_lists(songs)
+    else:
+        desk.refresh_lists()
     for song in songs.values():
         desk.slot_clock(song["builderMic"], song["id"])
-    desk.tempo.set_value(next(iter(songs.values()))['bpm'])
+    target_bpm = next(iter(songs.values()))['bpm']
+    if hasattr(desk, "apply_song_bpm"):
+        desk.apply_song_bpm(target_bpm, continuous=continuous)
+    else:
+        desk.tempo.set_value(target_bpm)
     desk.active_source_slot = 1
     desk.apply_mutes()
     desk.configure()
     desk.resume_playing = play and desk.open_audio()
     desk.select_source()
     desk.update_pane_audio()
+    desk.test.apply_sticky()
     desk.save()
 
 
 def assign_singers(desk, songs, *, live=False, keep_mix=False):
+    if hasattr(desk, "batch_configure"):
+        with desk.batch_configure():
+            return _assign_singers(desk, songs, live=live, keep_mix=keep_mix)
+    return _assign_singers(desk, songs, live=live, keep_mix=keep_mix)
+
+
+def _assign_singers(desk, songs, *, live=False, keep_mix=False):
     for key in list(desk.builder_songs):
         if key not in songs:
             del desk.builder_songs[key]

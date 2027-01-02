@@ -435,6 +435,9 @@ class AudioRouting(unittest.TestCase):
         self.assertEqual(solos[0].get_allocated_width(), solos[0].get_allocated_height())
         self.assertTrue(all(button.get_label() == "S" for button in solos))
         self.assertFalse(any(isinstance(w, Gtk.Label) for w in volumes[0].get_parent().get_children()))
+        master = desk.master_volume
+        self.assertEqual(master.track()[1:3], volumes[0].track()[1:3])
+        self.assertLessEqual(abs(master.track()[3] - volumes[0].track()[3]), 1, "The Master fader lines up with Backing")
         color = self.fader_pixels(volumes[0])[2, 2]
         from audience import BACKING_BACKGROUND
         np.testing.assert_allclose(color * 255, [(BACKING_BACKGROUND >> shift) & 255 for shift in (0, 8, 16)], atol=1)

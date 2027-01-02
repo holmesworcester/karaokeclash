@@ -1,0 +1,123 @@
+status = star
+tags = 2000s, latin, pop, duet, vocoder, soulja-boy, yuuu-hammer
+
+duo prefer C bars 54..57
+
+horns = chart "hips-dont-lie-horns"
+guitar = chart "hips-dont-lie-guitar"
+
+list HipsChants
+  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
+  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+
+? Chant = HipsChants
+
+// Singer B (Red): the v1 talk box with its bite taken down: no drive, no presence lift, softer s and t
+sound SoftHornTalkBox
+  voice = talkbox
+  talkbox.consonants = +1dB
+  talkbox.treble = -4dB
+  talkbox.smooth = 82%
+  talkbox.double = 85%
+  talkbox.dips = 55%
+  compressor.ratio = 1:1
+  compressor.makeup = 20dB
+  filter.high = 6kHz
+  limiter = -2.5 dB
+  pan = -18%
+  volume = +0.0 dB
+  delay = off
+  reverb = 15%
+  reverb.time = 1.0s
+  reverb.low_cut = 300Hz
+
+// Singer B (Red): Soulja Boy "Crank That" at 2x double-time on the cleaned Horns + Sax chart
+B loops $Chant
+  carrier = horns
+  chant = "Crank That (Soulja Boy)" every 4 bars at 2x
+  align downbeat
+  overflow = fit_period
+  elide = 38%
+  hold_notes = off
+  strike = +4 dB over 60 ms
+  sound = SoftHornTalkBox
+
+// Singer C (Gold): Soulja Boy "Now ... Yuu" at 2x (every 2 beats), zero lag & warm rhythmic guitar chords
+C loops "Now" #2 ... "Yuu" in song-fo-rrmqr-full-6c4c7a every 2 beats
+  carrier = guitar
+  align downbeat
+  warp = tempo
+  fit = 0%
+  elide = 42%
+  hold_notes = off
+  strike = +5 dB over 45 ms
+  decay = -18 dB over 900 ms
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.output = 22%
+  tal.chorus = 15%
+  tal.source = 12%
+  tal.release = 42%
+  tal.saw = 74%
+  tal.pulse = 72%
+  tal.sub = 50%
+  tal.noise = 4%
+  tal.ess = 28%
+  tal.harmonics = 52%
+  tal.eq[1] = +0.08
+  tal.eq[2] = +0.20
+  tal.eq[3] = +0.28
+  tal.eq[4] = +0.28
+  tal.eq[5] = +0.20
+  tal.eq[6] = +0.14
+  tal.eq[7] = -0.03
+  tal.eq[8] = -0.16
+  tal.eq[9] = -0.26
+  tal.eq[10] = -0.32
+  tal.eq[11] = -0.35
+  filter.high = 7kHz
+  filter.presence = 0dB
+  double = 24%
+  pan = +20%
+  compressor.threshold = -18 dB
+  limiter = -3 dB
+  volume = +3.5 dB
+  delay = off
+  reverb = 16%
+  reverb.time = 1.1s
+  reverb.low_cut = 300Hz
+  wet = 100%
+
+sound ClubThrow
+  delay.time = 1/8.
+  delay.feedback = 34%
+  delay.mix = 30%
+  delay.tone = 2.2kHz
+  delay.low_cut = 480Hz
+  reverb = 28%
+  reverb.time = 1.6s
+
+// Backing strips out original horns (other) and guitar, keeping punchy drums + bass only
+A leads playlist-shakira-hips-don-t-lie--cb082adc52d81f.full
+  meter = 4/4
+  drums = +0.5 dB
+  bass = 0 dB
+  guide = -3.5 dB
+  limiter = -2 dB
+  volume = -4.0 dB
+  voice = dry
+  double = 16%
+  reverb = 20%
+  reverb.time = 1.5s
+  reverb.low_cut = 280Hz
+  delay = on
+  delay.time = 1/8.
+  delay.feedback = 18%
+  delay.mix = 9%
+  delay.pingpong = on
+  delay.highpass = 450Hz
+  delay.lowpass = 2400Hz
+
+  on every "Shakira", "fighting"
+    sound = ClubThrow

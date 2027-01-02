@@ -399,6 +399,17 @@ class VirtualDesk(unittest.TestCase):
         self.assertEqual(row["scene"]["bpm"], 101)
         self.assertGreater(row["cores"], 0)
         self.assertEqual(set(row["memory_pages_scanned"]), {"reclaim", "compaction"})
+        # The singers' screen reports once a second. One slow spell is one problem, however long it lasts.
+        report = dict(fps=60, worst=18.2, gpu=3.1, level=0, theme="toms")
+        desk.stage_show.reports.extend([report, dict(report, fps=22), dict(report, fps=30), report, dict(report, worst=240.)])
+        log.poll()
+        slow = [r for r in rows("problem") if r["kind"] == "screen slow"]
+        self.assertEqual([(r["fps"], r["longest_frame_ms"], r["theme"]) for r in slow], [(22, 18.2, "toms"), (60, 240., "toms")])
+        log.stats()
+        self.assertEqual(rows("stats")[-1]["screen"], dict(seconds=5, average_fps=46.4, lowest_fps=22, slow_seconds=3,
+                                                           longest_frame_ms=240., theme="toms"))
+        log.stats()
+        self.assertEqual(rows("stats")[-1]["screen"], {})
         # rtkit hands out real-time priority with an extra flag beside the policy.
         for policy, expected in ((os.SCHED_RR | os.SCHED_RESET_ON_FORK, True), (os.SCHED_OTHER, False)):
             with patch("session_log.os.sched_getscheduler", return_value=policy):

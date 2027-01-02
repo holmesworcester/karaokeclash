@@ -48,7 +48,6 @@ rise = chart "stronger-lead"
 
 A leads playlist-kanye-west-stronger--b95371cb8cd812.kanye
   tempo = original
-  hold bars 112..119 "HBFS outro vamp into Doin' It Right"
   backing = full -6 dB
   drums = -6 dB
   autotune = off

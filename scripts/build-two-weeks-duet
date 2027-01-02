@@ -1,0 +1,208 @@
+#!/mnt/storage/holmes-karaoke/private/voice-transform/gpu/bin/python3
+"""Align FKA twigs — Two Weeks word timestamps via MMS_FA and build two-singer parts (lead-a & lead-d).
+
+Fixes forced-alignment drift caused by overlapping vocal layers by aligning each
+vocal phrase inside its true audio window, updates the reviewed lyric edition
+(`editions/playlist-fka-twigs-two-weeks--cee78ab9ccfc16.json`), and builds
+`parts/lead-a.wv`, `parts/lead-d.wv`, and `parts/parts.json` so Blue (A) and
+Green (D) sing all FKA twigs parts together in unison and split cleanly onto
+separate lines whenever her layers overlap.
+"""
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torchaudio
+
+os.environ["TORCH_HOME"] = "/mnt/storage/holmes-tmp/torch-cache"
+
+SR = 48000
+SONG = Path("/mnt/storage/holmes-karaoke/Karaoke/Songs/FKA twigs — Two Weeks")
+EDITION = SONG / "editions/playlist-fka-twigs-two-weeks--cee78ab9ccfc16.json"
+EM_PATH = Path("/mnt/storage/holmes-tmp/two-weeks-mms-em.npy")
+RATIO_PATH = Path("/mnt/storage/holmes-tmp/two-weeks-mms-ratio.npy")
+TMP = Path("/mnt/storage/holmes-tmp/two-weeks-build")
+TMP.mkdir(parents=True, exist_ok=True)
+
+# (who, t_lo, t_hi, text)
+# who: "both" = A + D sing unison; "a" = A only; "d" = D only (overlapping counter-lines)
+PLAN = [
+    # Verse 1
+    ("both", 15.6, 27.6, "I know it hurts, you know I'd quench that thirst"),
+    ("d",    28.2, 32.3, "(I can treat you better than her)"),
+    ("a",    29.6, 36.6, "You say you're lonely, I say you'll think about it"),
+    ("both", 37.6, 44.3, "'Cause you're the only one who resonates"),
+    ("both", 44.2, 49.0, "That chase, mouth open like high"),
+    # Chorus 1
+    ("both", 52.1, 58.2, "Higher than a motherfucker, dreaming of you as my lover"),
+    ("both", 60.6, 66.5, "Flying like a streamer, thinking of new ways to do each other"),
+    ("both", 69.5, 76.2, "Pull out the incisor, give me two weeks, you won't recognize her"),
+    ("d",    79.0, 84.4, "Mouth open, you're high"),
+    # Verse 2
+    ("both", 85.4, 97.4, "I know it hurts, you know I'd put you first"),
+    ("d",    98.0, 101.2, "(I can fuck you better than her)"),
+    ("a",    99.8, 106.4, "You say you want me, I say you'll live without it"),
+    ("both", 107.0, 114.2, "Unless you're the only one who instigates"),
+    ("both", 114.0, 119.4, "Get your mouth open, you're high"),
+    # Chorus 2
+    ("both", 121.9, 128.6, "Higher than a motherfucker, dreaming of you as my lover"),
+    ("both", 130.4, 136.8, "Flying like a streamer, thinking of new ways to do each other"),
+    ("both", 139.3, 145.6, "Pull out the incisor, give me two weeks, you won't recognize her"),
+    ("d",    149.9, 154.6, "Mouth open, you're high"),
+    # Bridge
+    ("both", 156.7, 161.9, "Feel your body closing, I can rip it open"),
+    ("both", 165.4, 170.3, "Suck me up, I'm healing for the shit you're dealing"),
+    ("both", 170.1, 174.3, "Smoke on your skin to get those pretty eyes rolling"),
+    ("both", 174.2, 178.8, "My thighs are apart for when you're ready to breathe in"),
+    ("both", 178.8, 183.3, "Suck me up, I'm healing for the shit you're dealing"),
+    ("both", 183.2, 188.6, "High motherfucker, get your mouth open, you know you're mine"),
+    # Climax Overlap (A & D split into overlapping layers!)
+    ("d",    187.8, 192.6, "I'll put you first, just close your eyes and dream about it"),
+    ("a",    191.8, 197.0, "Higher than a motherfucker, dreaming of you as my lover"),
+    ("d",    196.4, 201.3, "I'll quench your thirst, just chase the high and stop your doubting"),
+    ("a",    200.6, 205.8, "Flying like a streamer, thinking of new ways to do each other"),
+    ("d",    206.0, 210.0, "High, high, high"),
+    # Final Chorus
+    ("both", 209.2, 216.2, "Higher than a motherfucker, dreaming of you as my lover"),
+    ("both", 217.8, 226.4, "Flying like a streamer, thinking of new ways to do each other"),
+    ("both", 226.7, 233.2, "Pull out the incisor, give me two weeks, you won't recognize her"),
+    ("d",    236.4, 242.0, "Mouth open, you're high"),
+]
+
+
+def clean_word(w: str) -> str:
+    s = re.sub(r"[^a-z']+", "", w.lower())
+    return s or "a"
+
+
+def align_row(emission: torch.Tensor, ratio: float, tokenizer, aligner, t_lo: float, t_hi: float, text: str):
+    words = text.split()
+    norm = [clean_word(w) for w in words]
+    f0 = max(0, int(t_lo / ratio))
+    f1 = min(emission.shape[0], int(t_hi / ratio))
+    sub = emission[f0:f1]
+    tokens = tokenizer(norm)
+    spans = aligner(sub, tokens)
+    out_spans = []
+    for word_spans in spans:
+        a_f = f0 + word_spans[0].start
+        b_f = f0 + word_spans[-1].end
+        a_ms = int(round(a_f * ratio * 1000))
+        b_ms = int(round(b_f * ratio * 1000))
+        if b_ms <= a_ms + 40:
+            b_ms = a_ms + 80
+        out_spans.append([a_ms, b_ms])
+    # Prevent any single word from absorbing a long silence (>1.8s except deliberate held vowels)
+    for k in range(len(out_spans)):
+        a, b = out_spans[k]
+        if b - a > 1600 and clean_word(words[k]) not in ("high", "her", "lover", "other", "resonates", "instigates"):
+            # Trim excess leading silence if there's a big jump before the vowel, or cap tail
+            out_spans[k][1] = a + 1100
+    # Ensure strictly monotonic non-overlapping within the row
+    for k in range(len(out_spans) - 1):
+        if out_spans[k][1] > out_spans[k + 1][0]:
+            mid = (out_spans[k][0] + out_spans[k + 1][0]) // 2
+            out_spans[k][1] = max(out_spans[k][0] + 60, min(out_spans[k + 1][0], out_spans[k][1]))
+    return [words, out_spans]
+
+
+def mask_audio(guide: np.ndarray, rows: list) -> np.ndarray:
+    y = np.zeros_like(guide, dtype="f4")
+    for _, sps in rows:
+        i0 = max(0, int((sps[0][0] / 1000.0 - 0.12) * SR))
+        i1 = min(len(y), int((sps[-1][1] / 1000.0 + 0.35) * SR))
+        if i1 <= i0 + 32:
+            continue
+        seg = guide[i0:i1].astype("f4").copy()
+        r = min(480, len(seg) // 3)
+        w = np.ones(len(seg), dtype="f4")
+        w[:r] = np.linspace(0, 1, r)
+        w[-r:] = np.linspace(1, 0, r)
+        y[i0:i1] = np.maximum(np.abs(y[i0:i1]), np.abs(seg * w[:, None])) * np.sign(seg) if np.any(y[i0:i1]) else seg * w[:, None]
+        # Clean blend: simply keep guide where active (since rows in a single part don't self-overlap)
+        y[i0:i1] = seg * w[:, None]
+    return y
+
+
+def write_wv(dest: Path, arr: np.ndarray, name: str) -> None:
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", "-",
+            "-c:a", "wavpack", str(dest),
+        ],
+        input=arr.astype("f4").tobytes(),
+        check=True,
+    )
+
+
+def main() -> None:
+    bundle = torchaudio.pipelines.MMS_FA
+    tokenizer = bundle.get_tokenizer()
+    aligner = bundle.get_aligner()
+    emission = torch.from_numpy(np.load(EM_PATH))
+    ratio = float(np.load(RATIO_PATH)[0])
+
+    all_rows = []
+    rows_a = []
+    rows_d = []
+    for idx, (who, t_lo, t_hi, text) in enumerate(PLAN):
+        row = align_row(emission, ratio, tokenizer, aligner, t_lo, t_hi, text)
+        ws, sps = row
+        print(f"[{idx:2d}] ({who:4s}) {sps[0][0]/1000:6.2f}..{sps[-1][1]/1000:6.2f}s | {text}")
+        all_rows.append(row)
+        if who in ("both", "a"):
+            rows_a.append(row)
+        if who in ("both", "d"):
+            rows_d.append(row)
+
+    # 1. Update reviewed lyric edition (preserving the recording's revision stamp!)
+    ed = json.loads(EDITION.read_text())
+    ed["rows"] = all_rows
+    EDITION.write_text(json.dumps(ed, ensure_ascii=False))
+    print(f"Updated edition: {EDITION} ({len(all_rows)} rows, revision={ed.get('revision')})")
+
+    # 2. Build lead-a.wv, lead-d.wv, and parts/parts.json
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(SONG / "guide.wv"), "-ac", "2", "-ar", str(SR), "-f", "f32le", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    guide = np.frombuffer(raw, "f4").reshape(-1, 2).copy()
+
+    parts_dir = SONG / "parts"
+    parts_dir.mkdir(exist_ok=True)
+    write_wv(parts_dir / "lead-a.wv", mask_audio(guide, rows_a), "lead-a")
+    write_wv(parts_dir / "lead-d.wv", mask_audio(guide, rows_d), "lead-d")
+
+    an = json.loads((SONG / "analysis.json").read_text())
+    sha = (an.get("keyDetection") or {}).get("audioSha256", "")
+    parts_json = {
+        "sha256": sha,
+        "parts": {
+            "lead-a": {
+                "role": "lead-vocal",
+                "label": "Blue A (FKA twigs Lead + Unison)",
+                "rows": rows_a,
+                "audio": "lead-a.wv",
+                "source": "MMS_FA aligned FKA twigs lead + unison (splits on overlapping lines)",
+            },
+            "lead-d": {
+                "role": "lead-vocal",
+                "label": "Green D (FKA twigs Harmony + Overlapping Layers)",
+                "rows": rows_d,
+                "audio": "lead-d.wv",
+                "source": "MMS_FA aligned FKA twigs unison + overlapping counter-lines (treat/fuck you better, mouth open, climax)",
+            },
+        },
+    }
+    (parts_dir / "parts.json").write_text(json.dumps(parts_json, ensure_ascii=False))
+    print(f"Built parts: lead-a ({len(rows_a)} rows), lead-d ({len(rows_d)} rows) -> {parts_dir / 'parts.json'}")
+
+
+if __name__ == "__main__":
+    main()

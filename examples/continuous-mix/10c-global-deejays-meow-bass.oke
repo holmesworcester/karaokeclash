@@ -1,0 +1,65 @@
+status = review
+tags = continuous-mix, act-4, dance, meow, cities, sideshow
+
+// Act IV · Global Deejays — The Sound of San Francisco (Meow Chant Bassline + World Cities)
+// 130.43 BPM · Gb minor · Exact 0.0% BPM lock with We Found Love (Meow Build)!
+// Runs the kitten meow chant straight through the electric bassline while the Sideshow
+// world-cities visualization cuts from city to city (Paris, London, LA, Chicago, San Francisco)!
+
+theme = sideshow
+panes = auto
+callouts = off
+
+sound MeowBass
+  voice = tal
+  hold_notes = off
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.wet = 92%
+  tal.source = 12%
+  tal.saw = 68%
+  tal.pulse = 64%
+  tal.sub = 56%
+  tal.ess = 54%
+  tal.release = 14%
+  tal.chorus = 28%
+  tal.eq[1] = +0.48
+  tal.eq[2] = +0.42
+  tal.eq[5] = +0.34
+  tal.eq[7] = +0.44
+  tal.eq[8] = +0.52
+  tal.eq[9] = +0.38
+  compressor.ratio = 4:1
+  compressor.makeup = 14dB
+  limiter = -6 dB
+  volume = +5.5 dB
+  reverb = 14%
+
+// Dettato placed the pumping octave electro-house bassline (F#1/F#2/A1/A2, bars 1..102)
+// on track "synth lead", while "electric bass" enters at bar 25. Drive Mic B on "synth lead"
+// from Bar 1 Beat 1 and mute the original bass stem so the MeowBass IS the bassline!
+B loops "meow" in playlist-kitten-meow
+  carrier = "synth lead"
+  place = each attack
+  sound = MeowBass
+  wet = 100%
+
+C loops "meow" in playlist-kitten-meow
+  carrier = "electric bass"
+  place = each attack
+  during = bars 25..120
+  sound = MeowBass
+  C.pan = -26%
+  volume = +1.5 dB
+  wet = 100%
+
+A leads playlist-global-deejays-the-sound-of-san-francisco--cfbb9c5b723117.full
+  midi = backing-only
+  backing.mute = bass
+  drums = 0 dB
+  backing = full 0 dB
+  guide = +2 dB
+  voice = dry
+  reverb = 20%
+  reverb.time = 2.0s

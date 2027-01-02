@@ -1,2 +1,17 @@
-{"title": "Karaoke laserdisc", "about": "Cherry blossoms from a real Japanese laserdisc, and the machine letters of such discs. Your voice softens the light and shakes the petals loose.", "order": 60, "color": false,
- "switch": {"title": "Petals", "about": "Loose petals drift across the picture and fly from the words you sing"}}
+{
+  "title": "Karaoke laserdisc",
+  "about": "Cherry blossoms from a real Japanese laserdisc, and the machine letters of such discs. Your voice softens the light and shakes the petals loose.",
+  "order": 60,
+  "color": false,
+  "switch": {
+    "title": "Petals",
+    "about": "Loose petals drift across the picture and fly from the words you sing"
+  },
+  "effects": [
+    {
+      "key": "blast",
+      "title": "Gravity Blast",
+      "about": "Bass hits detonate Cloud Atlas gravitational shockwaves that pinch, bend, and prismatically refract the fabric of the video"
+    }
+  ]
+}

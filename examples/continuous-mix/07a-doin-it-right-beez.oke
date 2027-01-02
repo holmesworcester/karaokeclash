@@ -15,7 +15,6 @@ tags = continuous-mix, act-3, mashup, daft-punk, party
 //              hooks ("Damn, damn...").
 
 A leads DoinItRightXBeezInTheTrap.panda
-  hold bars 3..6 "Doin' It Right robots warm-up"
   backing = full 0 dB
   volume = -3dB
   reverb = 20%

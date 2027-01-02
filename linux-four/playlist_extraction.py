@@ -24,13 +24,14 @@ from extraction import check_midi, check_rows
 from import_job import duration
 from import_queue import read, save
 from lyric_sections import section_sheet
-from published_lyrics import playlist_check
+from published_lyrics import guide_stem, playlist_check
 from performance_midi import write_parts
 from playlist_harmonies import current as harmony_current, recover as recover_harmonies
 from labeled_lyrics import artist_key, get, title_key
 import lead_pitch
-from published_clock import align_candidate
+from published_clock import UNANSWERED, align_candidate
 from scripted_song import HERE, KIT, PLAN, lyrics, model_command, split_dettato, voice_edition
+from sheet_music import ingest_sheet_music
 from song_key import METHOD, KeyDetector, apply_detection, cached_measurement, migrate_midi_key
 from stem_wavetable import prep_song_kfm
 import transcript_audit
@@ -252,6 +253,22 @@ def archive_stems(job, seconds):
     save(job / "stems-verified.json", hashes)
 
 
+class LyricsPending(Exception):
+    """Nobody has said yet which words this song has: the catalog or the timing model could not answer."""
+
+
+def lyrics_pending(job):
+    review = job / "published-clock-review.json"
+    return (not (job / "published-clock.json").is_file() and review.is_file()
+            and read(review)["status"] == UNANSWERED)
+
+
+def settle_lyrics(job):
+    """A song is finished once, and the desk copies it then. Don't finish it on a failed lookup."""
+    if lyrics_pending(job):
+        raise LyricsPending("Waiting for published lyrics: " + read(job / "published-clock-review.json")["reason"])
+
+
 def attempt(row, item):
     job = output(row, item)
     job.mkdir(parents=True, exist_ok=True)
@@ -262,6 +279,7 @@ def attempt(row, item):
             return
         playlist_check(job)
     recover_harmonies(job)
+    settle_lyrics(job)
 
 
 def prepare(job, row, item):
@@ -312,8 +330,24 @@ def prepare(job, row, item):
         save(key_cache, detection)
     migrate_midi_key(data, job, ext["rawMidi"], batch=True)
     apply_detection(data, detection)
+    backing_stem = job / "backing.wv" if (job / "backing.wv").is_file() else job / "backing.wav"
+    bass_stem = job / "bass.wv" if (job / "bass.wv").is_file() else job / "bass.wav"
+    data["sheetMusic"] = ingest_sheet_music(
+        job,
+        backing_stem,
+        title,
+        artist,
+        seconds,
+        bars,
+        job / ext["rawMidi"],
+        key_label=data.get("key"),
+        original=master,
+        bass_audio=bass_stem,
+        stage=lambda msg: stage(job, msg),
+    )
     save(job / "analysis.json", data)
     playlist_check(job)
+    settle_lyrics(job)
     recover_harmonies(job, locked=True)
     aligned = read(job / "analysis.json")
     aligned.pop("leadPitch", None)
@@ -362,7 +396,7 @@ def align_published_edition(row, ident):
             raise ValueError("The published clock upgrade requires independent recognition rows")
         heard = [(a,b,t) for ws,spans in read(job/"rows.json") for w,(a,b) in zip(ws,spans)
                  for t in transcript_audit.tokens(w)]
-        align_candidate(job,[candidate],job/"guide.wv",source["seconds"],meta["lyricTiming"]["language"],
+        align_candidate(job,[candidate],guide_stem(job),source["seconds"],meta["lyricTiming"]["language"],
                         heard,source["sha256"])
         playlist_check(job)
         recover_harmonies(job, locked=True)
@@ -385,14 +419,20 @@ def verified(row, item):
         return False
     summary = read(job / "complete.json")
     if summary["lyrics"] == "Whisper word-timing estimates" and summary["wordCount"]:
-        return (job/"published-clock-review.json").is_file() or (job/"published-clock.json").is_file()
+        return ((job/"published-clock-review.json").is_file() or (job/"published-clock.json").is_file()
+                ) and not lyrics_pending(job)
     return True
 
 
 def failed_attempt(row, item, error):
     path = output(row, item) / "error.json"
     history = read(path) if path.exists() else []
-    history.append(dict(time=time.time(), error=str(error)))
+    if isinstance(error, LyricsPending):
+        # Waiting is not a fault of the song, so it may go on for as long as the catalog is down.
+        history = [old for old in history if not old.get("waiting")]
+        history.append(dict(time=time.time(), error=str(error), waiting=True))
+    else:
+        history.append(dict(time=time.time(), error=str(error)))
     save(path, history)
     log(f"{row}: {error}")
 
@@ -403,7 +443,8 @@ def available(items, running):
             continue
         path = output(row, item) / "error.json"
         history = read(path) if path.is_file() else []
-        if history and (len(history) >= 3 or time.time() - history[-1]["time"] < 300):
+        faults = sum(not old.get("waiting") for old in history)
+        if history and (faults >= 3 or time.time() - history[-1]["time"] < 300):
             continue
         yield row, item
 

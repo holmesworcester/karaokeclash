@@ -221,9 +221,34 @@ class ComposeCatalog:
             return rec
         return name
 
+    def _auto_cues_for(self, key):
+        """Return ingestion-assigned `.oke` cue lines for a raw song, if any."""
+        song = self.desk.songs.get(key) or {}
+        cues = song.get("autoCuesOke")
+        if cues:
+            return list(cues)
+        rec = self.desk.recordings.get(key, key)
+        pl = getattr(self.desk, "playlist_songs", None)
+        if pl is not None and isinstance(rec, str) and rec.startswith("playlist-"):
+            try:
+                analysis = pl.analysis(rec)
+            except Exception:
+                analysis = None
+            if isinstance(analysis, dict):
+                if analysis.get("autoCuesOke"):
+                    return list(analysis["autoCuesOke"])
+                if analysis.get("downbeats") and analysis.get("rows"):
+                    from desk_cues import suggest_chorus_cues_oke
+                    return suggest_chorus_cues_oke(analysis)
+        return []
+
     def text(self, key):
         if key not in self.works:
-            return f"A leads {self.label(key)}.full\n"
+            base = f"A leads {self.label(key)}.full\n"
+            cues = self._auto_cues_for(key)
+            if cues:
+                return base + "".join(f"{line}\n" for line in cues)
+            return base
         work = self.works[key]
         if work.get("text") is None:
             # Older Song Builder takes have a score but no authored text. Don't

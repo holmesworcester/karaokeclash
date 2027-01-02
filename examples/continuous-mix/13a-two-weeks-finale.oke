@@ -1,191 +1,350 @@
-status = review
-tags = continuous-mix, act-5, finale, spiritual, ethereal
+status = star
+tags = continuous-mix, act-3, bridge, spiritual, ethereal, duet, talkbox
 
-duo prefer C bars 26..40
-duo prefer C bars 58..86
+duo lead D
 
-// Act V · Track 13A (Mainline Epic Finale): Two Weeks (FKA twigs) — Discrete Synth Hits
-// 111.1 BPM · C major · Epic, spiritual female-lead cooldown after the big peak!
-//
-// Audited directly against FKA twigs's actual instrumental: the iconic synth is NOT a
-// washed-out pad — it's ultra-discrete, dry, staccato punchy synth hits & bass stabs
-// with clean silence between hits! The big lush cathedral hall belongs ONLY on Blue's
-// soaring lead vocal so the contrast between tight discrete synth hits and huge vocal
-// space matches the record.
-//
-// Reviewed lyrics from editions/ ("Higher than a motherfucker, dreaming of you as my lover")
-// load automatically on both Two Weeks and any arrangement borrowing it as a chant donor.
-//
-// Who sings what:
-//   Blue   A   Soaring, intimate female lead in a massive cathedral hall.
-//   Red    B   Crisp, discrete staccato synth hits (`elide = 22%`, `tal.release = 8%`,
-//              `strike = +7 dB over 80 ms`, short decay, tight 10% room reverb — zero mud!).
-//   Gold   C   Discrete, gated sub-bass stabs on the choruses (`elide = 28%`, `reverb = 8%`),
-//   Green  D   answering Gold with clean silence between every stab.
+// Act III · Two Weeks (FKA twigs) — Two Twigs Leads (A + D) + TalkBox Pulse & Sub Hammer (B + C)
+// 111.1 BPM · C major · Upgraded with the Teardrop V3 method:
+//   - Blue (A) + Green (D): Natural C-major scale autotune (retune 45 ms), snapping directly onto
+//     FKA twigs' exact soaring target notes (tune.notes + retune 0–10 ms) on the E5/D#5/C5 peaks
+//     ("mouth open like high", "you won't recognize her", "High, high, high"), plus alternating
+//     L/R panned 1/4. dub throws and cavernous 4.4–5.0 s FDN hall reverb.
+//   - Red (B): Bars 2..7 unvocoded deep-voice intro (bars 2–3, 4–5, 6–7 on synth bass + drums, finishing cleanly
+//     at bar 8 so bar 8 chord drop and bar 9 FKA twigs entrance stay clear); bars 14..111 switches to Smooth
+//     TalkBox locked to the 4-bar chorus grid (bars 14, 18, 22, 26 [Chorus 1], ..., 58 [Chorus 2]).
+//   - Gold (C): Bars 2..7 deep-voice intro (bars 2–3, 4–5, 6–7); bars 14..111 switches to clean chorus-off TAL
+//     sub-bass & chord hammer (voice = tal, tal.chorus 0%, +11 dB / 140 ms strike, drive 5 dB) underneath Red.
 
-list FinaleChants
-  "work it harder" #7 ... "never over" in studio-stronger-daft-punk-full-40a567 fills 4 bars
-  "my milkshake" ... "to charge" in milkshake-e60cc3 fills 4 bars
+panes = auto
 
-? Chant = FinaleChants
-
-// Massive, weighty, room-filling discrete synth hits on B — keeps clean silence between
-// hits while matching FKA twigs' huge, wide analog chord weight & cathedral space!
-B loops $Chant
-  carrier = "synth lead"
-  align downbeat
-  overflow = fit_period
-  fade_in = 2 bars
-  elide = 54%
-  hold_notes = off
-  strike = +5 dB over 120 ms
-  decay = -8 dB over 550 ms
-  vocoder.glide = 0 ms
-  tal.voices = poly
-  tal.portamento = 0%
-  tal.sync = off
-  tal.saw_tune = 0st
-  tal.saw_fine = 0
-  tal.release = 26%
-  tal.source = 8%
-  tal.sub = 62%
-  tal.saw = 82%
-  tal.pulse = 68%
-  tal.harmonics = 16%
-  tal.noise = 6%
-  tal.ess = 48%
-  tal.chorus = 96%
-  tal.eq[1] = +0.42
-  tal.eq[2] = +0.62
-  tal.eq[3] = +0.58
-  tal.eq[4] = +0.45
-  tal.eq[5] = +0.35
-  tal.eq[6] = +0.40
-  tal.eq[7] = +0.58
-  tal.eq[8] = +0.72
-  tal.eq[9] = +0.76
-  tal.eq[10] = +0.55
-  gate = -25 dB
-  compressor.threshold = -15 dB
+sound IntroDeepVoice
+  voice = autotune
+  retune = 0ms
+  throat = +8st
+  highpass = 75Hz
+  filter.high = 2.6kHz
+  compressor.ratio = 4:1
+  compressor.makeup = 8dB
   limiter = -6 dB
-  volume = +1.5 dB
   reverb = 34%
   reverb.time = 2.8s
-  wet = 100%
+  volume = -1.5 dB
 
-// Massive, room-filling discrete sub-bass hits matching the synth weight!
-C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+sound DubThrowLeft
+  delay.time = 1/4.
+  delay.feedback = 50%
+  delay.mix = 44%
+  delay.tone = 1.6kHz
+  delay.low_cut = 380Hz
+  delay.pan = -68%
+  reverb = 54%
+  reverb.time = 4.8s
+
+sound DubThrowRight
+  delay.time = 1/4.
+  delay.feedback = 50%
+  delay.mix = 44%
+  delay.tone = 1.6kHz
+  delay.low_cut = 380Hz
+  delay.pan = +68%
+  reverb = 54%
+  reverb.time = 4.8s
+
+sound CathedralThrow
+  delay.time = 1/4.
+  delay.feedback = 56%
+  delay.mix = 50%
+  delay.tone = 1.5kHz
+  delay.low_cut = 360Hz
+  double = 52%
+  reverb = 62%
+  reverb.time = 5.0s
+
+// Intro (bars 2..7 -> 6 full bars: 2-3, 4-5, 6-7): Unvocoded deep-voice autotuned + throat-lengthened chant
+// matching original 0.20s, 4.56s, 8.92s and finishing cleanly at bar 8 (13.28s) before the chord drop & lead entry.
+B loops "Higher than a motherfucker" ... "as my lover" in playlist-fka-twigs-two-weeks--cee78ab9ccfc16 every 2 bars
   carrier = "synth bass"
-  during = bars 20..44
-  align "window" + "wall" every 2 beats
-  elide = 56%
-  hold_notes = off
-  strike = +5 dB over 120 ms
-  decay = -8 dB over 520 ms
-  vocoder.glide = 0 ms
-  tal.voices = poly
-  tal.portamento = 0%
-  tal.sync = off
-  tal.saw_tune = 0st
-  tal.saw_fine = 0
-  tal.release = 24%
-  tal.source = 0%
-  tal.sub = 74%
-  tal.saw = 74%
-  tal.pulse = 52%
-  tal.harmonics = 8%
-  tal.chorus = 76%
-  tal.eq[1] = +0.75
-  tal.eq[2] = +0.68
-  tal.eq[3] = +0.45
-  tal.eq[4] = +0.20
-  tal.eq[8] = +0.35
-  gate = -25 dB
-  C.pan = -40%
-  D.pan = 40%
-  limiter = -8 dB
-  volume = -1 dB
-  reverb = 26%
-  reverb.time = 2.4s
-  wet = 100%
+  during = bars 2..7
+  align downbeat
+  warp = tempo
+  fit = 0%
+  sound = IntroDeepVoice
+  pan = -22%
 
-C + D loop "to the window" ... "to the wall to the wall" in get-low-970afa every 2 bars
+C loops "Higher than a motherfucker" ... "as my lover" in playlist-fka-twigs-two-weeks--cee78ab9ccfc16 every 2 bars
   carrier = "synth bass"
-  during = bars 58..110
-  align "window" + "wall" every 2 beats
-  elide = 56%
-  hold_notes = off
-  strike = +5 dB over 120 ms
-  decay = -8 dB over 520 ms
-  vocoder.glide = 0 ms
-  tal.voices = poly
-  tal.portamento = 0%
-  tal.sync = off
-  tal.saw_tune = 0st
-  tal.saw_fine = 0
-  tal.release = 24%
-  tal.source = 0%
-  tal.sub = 74%
-  tal.saw = 74%
-  tal.pulse = 52%
-  tal.harmonics = 8%
-  tal.chorus = 76%
-  tal.eq[1] = +0.75
-  tal.eq[2] = +0.68
-  tal.eq[3] = +0.45
-  tal.eq[4] = +0.20
-  tal.eq[8] = +0.35
-  gate = -25 dB
-  C.pan = -40%
-  D.pan = 40%
-  limiter = -8 dB
-  volume = -1 dB
-  reverb = 26%
-  reverb.time = 2.4s
-  wet = 100%
+  during = bars 2..7
+  align downbeat
+  warp = tempo
+  fit = 0%
+  sound = IntroDeepVoice
+  pan = +22%
 
-A leads playlist-fka-twigs-two-weeks--cee78ab9ccfc16.full
-  meter = 4/4
-  drums = -8 dB
-  guide = -4 dB
-  voice = dry
-  reverb = 34%
-  reverb.time = 3.6s
+// Main song (bars 14..111): Red (B) switches to Smooth TalkBox locked to bars 14, 18, 22, 26 (Chorus 1)...
+B loops "Higher than a motherfucker" ... "as my lover" in playlist-fka-twigs-two-weeks--cee78ab9ccfc16 every 4 bars
+  carrier = "synth lead"
+  during = bars 14..111
+  align downbeat
+  warp = tempo
+  fit = 0%
+  elide = 78%
+  hold_notes = off
+  strike = +2 dB over 100 ms
+  decay = -6 dB over 550 ms
+  voice = talkbox
+  talkbox.consonants = 0dB
+  talkbox.treble = 0dB
+  talkbox.smooth = 95%
+  talkbox.double = 82%
+  talkbox.dips = 42%
+  compressor.ratio = 1:1
+  compressor.makeup = 19dB
+  limiter = -6 dB
+  pan = -28%
+  volume = +2 dB
   delay = on
-  delay.time = 1/4
+  delay.time = 1/8.
   delay.feedback = 28%
   delay.mix = 16%
-  delay.tone = 2.2kHz
+  delay.pingpong = on
+  delay.highpass = 360Hz
+  delay.lowpass = 2200Hz
+  reverb = 46%
+  reverb.time = 4.2s
+  reverb.low_cut = 280Hz
+
+// Main song (bars 14..111): Gold (C) switches to clean chorus-off TAL sub-bass & chord hammer.
+C loops "Higher than a motherfucker" ... "as my lover" in playlist-fka-twigs-two-weeks--cee78ab9ccfc16 every 4 bars
+  carrier = "synth lead" + "synth bass"
+  during = bars 14..111
+  align downbeat
+  warp = tempo
+  fit = 0%
+  elide = 62%
+  hold_notes = off
+  strike = +11 dB over 140 ms
+  decay = -14 dB over 560 ms
+  voice = tal
+  vocoder.glide = 0 ms
+  tal.voices = poly
+  tal.portamento = 0%
+  tal.sync = off
+  tal.chorus = 0%
+  tal.saw_tune = 0st
+  tal.saw_fine = 0
+  tal.release = 28%
+  tal.source = 6%
+  tal.sub = 82%
+  tal.saw = 84%
+  tal.pulse = 50%
+  tal.harmonics = 42%
+  tal.ess = 26%
+  tal.eq[1] = +0.95
+  tal.eq[2] = +0.88
+  tal.eq[3] = +0.68
+  tal.eq[4] = +0.35
+  tal.eq[6] = +0.45
+  tal.eq[7] = +0.40
+  drive = 5dB
+  double = 28%
+  gate = -25 dB
+  pan = +28%
+  compressor.threshold = -16 dB
+  limiter = -3 dB
+  volume = +0.5 dB
+  reverb = 44%
+  reverb.time = 4.2s
+  reverb.low_cut = 260Hz
+  wet = 100%
+
+// Blue (A): FKA twigs Lead 1 — dry natural verses, humanized C-major key-scale autotune ONLY on high notes, and dub throws.
+A leads playlist-fka-twigs-two-weeks--cee78ab9ccfc16.lead-a
+  meter = 4/4
+  midi = full
+  drums = 0 dB
+  backing = full 0 dB
+  guide = -4 dB
+  pan = -14%
+  volume = -2 dB
+  voice = dry
+  double = 22%
+  reverb = 44%
+  reverb.time = 4.4s
+  reverb.low_cut = 240Hz
+  delay = on
+  delay.time = 1/4.
+  delay.feedback = 30%
+  delay.mix = 14%
+  delay.pingpong = on
+  delay.highpass = 380Hz
+  delay.lowpass = 1900Hz
+
+  // Humanized C-major key-scale autotune ONLY on soaring high phrases
+  at "mouth open like high"
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "high" #1
+    voice = dry
+
+  at "you won't recognize her" #1
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "recognize her" #1
+    voice = dry
+
+  at "Get your mouth open"
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "high" #2
+    voice = dry
+
+  at "you won't recognize her" #2
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "recognize her" #2
+    voice = dry
+
+  at "you won't recognize her" #3
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "recognize her" #3
+    voice = dry
 
   // Chorus 1 bloom.
-  at bar 26
-    double = 52%
-    reverb = 46%
-    delay.mix = 24%
-  at bar 41
-    double = off
-    reverb = 32%
-    delay.mix = 14%
+  at bar 25
+    double = 40%
+    reverb = 50%
+    reverb.time = 4.7s
+  at bar 40
+    double = 22%
+    reverb = 44%
+    reverb.time = 4.4s
 
   // Chorus 2 bloom.
-  at bar 58
-    double = 58%
-    reverb = 48%
-    delay.mix = 26%
-  at bar 74
-    double = 25%
-    reverb = 34%
-    delay.mix = 16%
-
-  // Final cathedral climax.
-  at bar 88
-    double = 72%
-    reverb = 56%
-    reverb.time = 4.5s
-    delay.mix = 30%
-
-  // Spotlight the iconic chorus hook on every pass.
-  on every "Higher than a motherfucker"
-    double = 68%
+  at bar 57
+    double = 46%
     reverb = 52%
-    reverb.time = 4.2s
+    reverb.time = 4.8s
+  at bar 73
+    double = 24%
+    reverb = 44%
+    reverb.time = 4.4s
+
+  // Final climax bloom.
+  at bar 87
+    double = 56%
+    reverb = 58%
+    reverb.time = 5.0s
+
+  // Alternating panned 1/4. dub throws on phrase endings.
+  on every "thirst", "resonates", "lover", "first", "instigates", "open", "only"
+    sound = DubThrowLeft
+  on every "about it", "other", "without it", "dealing", "breathe in", "mine"
+    sound = DubThrowRight
+  on every "high", "recognize her"
+    sound = CathedralThrow
+
+// Green (D): FKA twigs Lead 2 — dry natural verses, humanized C-major key-scale autotune ONLY on high notes.
+D sings playlist-fka-twigs-two-weeks--cee78ab9ccfc16.lead-d
+  pan = +14%
+  volume = -2 dB
+  voice = dry
+  double = 22%
+  reverb = 44%
+  reverb.time = 4.4s
+  reverb.low_cut = 240Hz
+  delay = on
+  delay.time = 1/4.
+  delay.feedback = 30%
+  delay.mix = 14%
+  delay.pingpong = on
+  delay.highpass = 380Hz
+  delay.lowpass = 1900Hz
+
+  at "mouth open like high"
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "high" #1
+    voice = dry
+
+  at "you won't recognize her" #1
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "recognize her" #1
+    voice = dry
+
+  at "Get your mouth open"
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "high" #3
+    voice = dry
+
+  at "you won't recognize her" #2
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "recognize her" #2
+    voice = dry
+
+  at "Mouth open, you're high" #2
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "high" #4
+    voice = dry
+
+  // Soaring falsetto climax ("High, high, high"): humanized key-scale autotune + cathedral halo
+  at "High, high, high"
+    voice = autotune
+    engine = tunelet
+    retune = 45ms
+    double = 62%
+    reverb = 62%
+    reverb.time = 5.0s
+  after "high" #9
+    voice = dry
+
+  at "you won't recognize her" #3
+    voice = autotune
+    engine = tunelet
+    retune = 50ms
+  after "recognize her" #3
+    voice = dry
+
+  at bar 25
+    double = 40%
+    reverb = 50%
+    reverb.time = 4.7s
+  at bar 40
+    double = 22%
+    reverb = 44%
+    reverb.time = 4.4s
+
+  at bar 57
+    double = 46%
+    reverb = 52%
+    reverb.time = 4.8s
+  at bar 73
+    double = 24%
+    reverb = 44%
+    reverb.time = 4.4s
+
+  at bar 87
+    double = 56%
+    reverb = 58%
+    reverb.time = 5.0s
+
+  on every "thirst", "resonates", "lover", "first", "instigates", "open", "rolling"
+    sound = DubThrowLeft
+  on every "other", "dealing", "breathe in", "mine", "doubting"
+    sound = DubThrowRight
+  on every "high", "recognize her"
+    sound = CathedralThrow

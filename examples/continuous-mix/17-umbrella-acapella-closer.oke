@@ -1,0 +1,27 @@
+status = star
+tags = continuous-mix, closer, epilogue, acapella, slideshow, rihanna
+
+// Act V · Final Epilogue Closer: Rihanna — Umbrella (Acapella)
+// Follows Track 16 ("This is the last song, no mics, thank you so much!").
+//   - Starts cleanly at bar 9 (21.76s: "You have my heart") — ZERO Jay-Z intro, zero 8-bar dead silence!
+//   - Only Rihanna's voice, with the lyrics ON screen. The live mics are off (mute = on), and that silences a
+//     guide too, so the acapella is the song's backing. Its drums are an empty file: +12 dB there only lets the
+//     backing go that high.
+//   - Opens on pure black (theme = black) matching Track 16, then launches the photo slideshow
+//     (theme = slideshow) right at bar 17 (43.52s: "Because when the sun shines, we'll shine together")!
+
+theme = black
+callouts = off
+pointer = off
+panes = 1
+
+A leads playlist-rihanna-umbrella-acapella--countin8.full
+  start at bar 9
+  tempo = original
+  drums = +12 dB
+  backing = full +12 dB
+  guide = -60 dB
+  voice = dry
+  mute = on
+  at bar 17
+    theme = slideshow

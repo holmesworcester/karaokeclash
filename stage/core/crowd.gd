@@ -4,7 +4,8 @@ extends CanvasLayer
 ## for long. How they look and how they arrive belongs to the theme, in its chant.gd:
 ##
 ##   const FACE := "Anton"      Another typeface than the theme's loudest.
-##   const MOVE := "slam"       One of the arrivals in `_arrive`.
+##   const MOVE := "slam"       One of the arrivals in `_arrive`, or "drive": the shout drives through, low
+##                              down where no lyrics are, a long one on two vehicles (see `_park`).
 ##   const SIZE := 1.0          Larger or smaller than usual.
 ##   const ROOM := 0.6          How far the paint reaches around the letters, in letter heights.
 ##   const TRACK := 0.0         More room between the letters, in letter heights.
@@ -119,6 +120,7 @@ const FINE := 0.5       ## The letters' map, in points of the screen.
 const EARLY := 0.05     ## Seconds that an arrival takes. It is over on the beat.
 const APART := 0.06     ## Seconds between the first letter of a word and the last, where they come in turn.
 const LEAVE := 0.08
+const DRIVE_OFF := 0.35   ## And that one which drives takes to be gone.
 const BRIEF := 0.22     ## Bars (~1 beat) that a shout stays at least, if no other one pushes it out.
 const LEAD := 0.92
 
@@ -133,6 +135,7 @@ var _map := SubViewport.new()
 var _far := Control.new()
 var _near := Control.new()
 var _card := ColorRect.new()
+var _second := ColorRect.new()   ## Where the second vehicle is painted, when there are two.
 var _glyphs := []        ## [letter, where, how hot] of this frame.
 var _lay := {}
 var _dress := {}         ## This theme's: look, font, move, size, room, lower.
@@ -156,6 +159,9 @@ func _ready() -> void:
 	_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_card.visible = false
 	add_child(_card)
+	_second.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_second.visible = false
+	add_child(_second)
 
 func load_calls(message: Dictionary) -> void:
 	calls.clear()
@@ -176,10 +182,11 @@ func _process(_delta: float) -> void:
 	var early: float = (EARLY + APART / 2) * stage.tempo
 	call = null
 	for it in calls:   # The next one pushes the last one out.
-		if stage.rate > 0 and stage.bar >= it.from - early and stage.bar < it.to + LEAVE * stage.tempo:
+		if stage.rate > 0 and stage.bar >= it.from - early and stage.bar < it.to + _away() * stage.tempo:
 			call = it
 	_warm = maxi(0, _warm - 1)
 	_card.visible = call != null or _warm > 0
+	_second.visible = false
 	solid = 0.0
 	if call:
 		_place()
@@ -187,6 +194,61 @@ func _process(_delta: float) -> void:
 		_paint()
 	if call and stage.witness:
 		stage.witness.heard(call, box, now, solid)
+
+## Seconds that a shout takes to go.
+func _away() -> float:
+	return DRIVE_OFF if _dress and _dress.move == "drive" else LEAVE
+
+## How far a vehicle is from its place: in from the right, on the brakes by its beat, creeping while it
+## is shouted, and then off to the left with its foot down.
+func _ride(age: float, gone: float) -> float:
+	var coming := clampf((age + APART / 2) / (EARLY + APART / 2), 0.0, 1.0)
+	var after := maxf(0.0, age - EARLY)
+	var brake: float = -0.012 * exp(-after * 10.0) * sin(after * 24.0) - 0.022 * minf(after, 2.0)
+	return stage.size.x * (pow(1.0 - coming, 2.0) + brake - 1.4 * gone * gone)
+
+## A shout that drives goes along the foot of the screen, under the lyrics; where there are windows
+## above one another, along the foot of the upper ones too. A long one takes two vehicles. Each is as
+## long as its words and `CAB` letter heights more.
+const CAB := 2.0
+func _park(it: Dictionary) -> Dictionary:
+	var widths: Array = it.words.map(func(w): return _width(_text(w), 1.0))
+	var row := func(from: int, to: int) -> float:
+		return widths.slice(from, to).reduce(func(sum, n): return sum + n, 0.0) + 0.24 * (to - from - 1)
+	var groups := [range(widths.size())]
+	if widths.size() > 1 and row.call(0, widths.size()) > 6.0:
+		var cut := 1
+		for n in range(2, widths.size()):
+			if maxf(row.call(0, n), row.call(n, widths.size())) < maxf(row.call(0, cut), row.call(cut, widths.size())):
+				cut = n
+		groups = [range(cut), range(cut, widths.size())]
+	var stacked := false
+	for r in stage.theme.rects.values():
+		stacked = stacked or r.position.y > stage.size.y * 0.25
+	var longs: Array = groups.map(func(g): return row.call(g[0], g[-1] + 1))
+	var abreast := groups.size() == 2 and not stacked
+	var long: float = longs[0] + longs[1] + 2 * CAB + 0.3 if abreast else longs.max() + CAB
+	var px := minf(stage.size.y * 0.44 * float(_dress.size) * (0.72 if stacked else 1.0), stage.size.x * 0.95 / long)
+	var spots := []
+	var group_of := []
+	spots.resize(widths.size())
+	group_of.resize(widths.size())
+	var parks := []
+	var left: float = (stage.size.x - long * px) / 2
+	for k in groups.size():
+		var x: float = -longs[k] / 2
+		for n in groups[k]:
+			spots[n] = Vector2(x + widths[n] / 2, 0)
+			group_of[n] = k
+			x += widths[n] + 0.24
+		var at := Vector2(stage.size.x / 2, stage.size.y - 1.04 * px)
+		if abreast:
+			at.x = left + (CAB * 0.55 + longs[k] / 2) * px
+			left += (longs[k] + CAB + 0.3) * px
+		elif stacked and k == 0:   # One vehicle, or the first of two: along the foot of the upper windows.
+			at.y = stage.size.y * 0.5 - 1.04 * px
+		parks.append({at = at, half = Vector2(longs[k], LEAD) * px / 2, first = groups[k][0], here = at})
+	return {px = px, spots = spots, widths = widths, group_of = group_of, parks = parks, lines = [range(widths.size())], wide = longs.max()}
 
 ## What a theme wears for the crowd.
 func _put_on() -> void:
@@ -202,6 +264,9 @@ func _put_on() -> void:
 	look.shader = Shader.new()
 	look.shader.code = HEAD + own.get("PAINT", PLAIN) + TAIL
 	_card.material = look
+	var other := ShaderMaterial.new()
+	other.shader = look.shader
+	_second.material = other
 	_dress = {look = look, letters = letters, move = own.get("MOVE", "slam"), size = own.get("SIZE", 1.0), room = own.get("ROOM", 0.6), lower = own.get("LOWER", false), track = own.get("TRACK", 0.0)}
 	_lay = {}
 	_warm = 4   # So that nothing has to be compiled on the first beat.
@@ -250,16 +315,25 @@ func _fit(it: Dictionary) -> Dictionary:
 
 func _place() -> void:
 	if _lay.get("call") != call or _lay.whole != stage.size:
-		_lay = _fit(call)
+		_lay = _park(call) if _dress.move == "drive" else _fit(call)
 		_lay.call = call
 		_lay.whole = stage.size
 	var age: float = (stage.bar - call.from) / stage.tempo + EARLY
-	var gone := clampf((stage.bar - call.to) / stage.tempo / LEAVE, 0, 1)
+	var gone := clampf((stage.bar - call.to) / stage.tempo / _away(), 0, 1)
 	var px: float = _lay.px
 	var seed_ := roundi(call.from * 4)
 	var font: Font = _dress.letters.font
 	var rise: float = (font.get_ascent(100) - font.get_descent(100)) / 200.0
-	var all := Transform2D(0, Vector2.ONE * (1.0 + 0.3 * gone * gone) * px * FINE, 0, stage.size * FINE / 2)
+	var drive: bool = _dress.move == "drive"
+	var grow := 0.0 if drive else 0.3
+	var all := Transform2D(0, Vector2.ONE * (1.0 + grow * gone * gone) * px * FINE, 0, stage.size * FINE / 2)
+	var sheets := []   # Where each word's letters are laid out: one for them all, or one to a vehicle.
+	if drive:
+		for park in _lay.parks:
+			var its_age: float = (stage.bar - call.words[park.first].from) / stage.tempo + EARLY
+			park.here = park.at + Vector2(_ride(its_age, gone), 0)
+		for n in call.words.size():
+			sheets.append(Transform2D(0, Vector2.ONE * px * FINE, 0, _lay.parks[_lay.group_of[n]].here * FINE))
 	_glyphs.clear()
 	var hit := 0.0
 	for n in call.words.size():
@@ -277,9 +351,13 @@ func _place() -> void:
 			var wide := _width(text.substr(0, k + 1), 1.0) - left
 			var spot := Vector2(left + wide / 2 - _lay.widths[n] / 2, 0)
 			var come := _arrive(since + EARLY, float(k) / text.length(), spot, seed_ + n)
-			_glyphs.append([text[k], all * here * Transform2D(0, spot) * come * Transform2D(0, Vector2(-wide / 2, rise)), hot])
+			_glyphs.append([text[k], (sheets[n] if drive else all) * here * Transform2D(0, spot) * come * Transform2D(0, Vector2(-wide / 2, rise)), hot])
 	var half := Vector2(_lay.wide, _lay.lines.size() * LEAD) * px / 2
 	box = Rect2(stage.size / 2 - half, half * 2)
+	if drive:
+		for k in _lay.parks.size():
+			var its: Rect2 = Rect2(_lay.parks[k].here - _lay.parks[k].half, _lay.parks[k].half * 2)
+			box = box.merge(its) if k else its
 	now = Rect2(box.get_center(), Vector2.ZERO)
 	for n in _glyphs.size():
 		var there: Rect2 = _glyphs[n][1] * Rect2(0, -0.8, 0.8, 1.0)
@@ -355,9 +433,6 @@ func _paint() -> void:
 		_dress.look.set_shader_parameter("leave", 1.0)
 		return
 	var px: float = _lay.px
-	var area := box.merge(now).grow(px * float(_dress.room)).intersection(Rect2(Vector2.ZERO, whole))
-	_card.position = area.position
-	_card.size = area.size
 	var rects := []
 	var tones := []
 	for i in stage.theme.rects:
@@ -369,7 +444,21 @@ func _paint() -> void:
 	while rects.size() < 4:
 		rects.append(Vector4(0, 0, 1, 1))
 		tones.append(Vector3.ONE)
-	for pair in [["letters", _map.get_texture()], ["whole", whole], ["card", Vector4(area.position.x, area.position.y, area.size.x, area.size.y)], ["em", px],
-			["mid", whole / 2], ["pitch", LEAD], ["rows", float(_lay.lines.size())], ["reach", box.size / 2 / px], ["t", stage.clock], ["beat", stage.beat], ["age", _lay.age], ["hit", _lay.hit],
-			["leave", 1.0 - solid], ["seed", _lay.seed], ["own_rect", rects], ["own_tone", tones], ["own_count", count]]:
-		_dress.look.set_shader_parameter(pair[0], pair[1])
+	var cards := [[_card, box.merge(now).grow(px * float(_dress.room)), whole / 2, box.size / 2 / px, float(_lay.lines.size())]]
+	if _dress.move == "drive":
+		cards.clear()
+		for k in _lay.parks.size():
+			var park: Dictionary = _lay.parks[k]
+			var its := Rect2(park.here - park.half, park.half * 2)
+			cards.append([[_card, _second][k], its.grow(px * float(_dress.room)), park.here, park.half / px, 1.0])
+	for it in cards:
+		var card: ColorRect = it[0]
+		var area: Rect2 = it[1].intersection(Rect2(Vector2.ZERO, whole))
+		card.visible = area.has_area()
+		card.position = area.position
+		card.size = area.size
+		var leave: float = pow(_lay.gone, 4.0) if _dress.move == "drive" else 1.0 - solid
+		for pair in [["letters", _map.get_texture()], ["whole", whole], ["card", Vector4(area.position.x, area.position.y, area.size.x, area.size.y)], ["em", px],
+				["mid", it[2]], ["pitch", LEAD], ["rows", it[4]], ["reach", it[3]], ["t", stage.clock], ["beat", stage.beat], ["age", _lay.age], ["hit", _lay.hit],
+				["leave", leave], ["seed", _lay.seed], ["own_rect", rects], ["own_tone", tones], ["own_count", count]]:
+			(card.material as ShaderMaterial).set_shader_parameter(pair[0], pair[1])

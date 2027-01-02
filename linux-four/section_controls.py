@@ -7,6 +7,9 @@ from audience import MIC_NAMES
 from clip_clock import ClipClock, grid_position
 
 
+LOOP_TIP = "Loop — Repeat the part of the song playing now until you switch this off (Ctrl+L)"
+
+
 def _draw_loop_icon(ctx, w, h):
     # Ableton-style crisp square loop switch (flat rectangular loop with square corners).
     ctx.set_line_width(1.4)
@@ -111,7 +114,7 @@ class SectionControls(Gtk.Box, PassageClocks):
         self.loop = Gtk.ToggleButton(sensitive=False)
         self.loop.set_name("transport.loop_section")
         self.loop.get_accessible().set_name("Loop passage")
-        self.loop.set_tooltip_text("Loop the current passage continuously (Ctrl+L)")
+        self.loop.set_tooltip_text(LOOP_TIP)
         self.loop.get_style_context().add_class("loop-toggle")
         area = Gtk.DrawingArea(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         area.set_size_request(14, 13)
@@ -257,11 +260,11 @@ class SectionControls(Gtk.Box, PassageClocks):
             off_ctx.add_class("hold-active")
             self.loop_off_button.set_tooltip_text(
                 f"Holding: {hold.label} — Release (Ctrl+Shift+L, Ctrl+Enter)")
-            self.loop.set_tooltip_text(f"Holding: {hold.label} (Ctrl+L to release)")
+            self.loop.set_tooltip_text(f"Loop — Repeating {hold.label}. Click to carry on with the song (Ctrl+L)")
         else:
             off_ctx.remove_class("hold-active")
             self.loop_off_button.set_tooltip_text("Release the active hold and turn looping off (Ctrl+Shift+L, Ctrl+Enter)")
-            self.loop.set_tooltip_text("Loop the current passage continuously (Ctrl+L)")
+            self.loop.set_tooltip_text(LOOP_TIP)
 
     def rearm_holds(self, position, previous=None):
         """Re-arm holds when seeking back before a hold's start or back from past its end."""

@@ -1,0 +1,244 @@
+status = review
+tags = continuous-mix, act-3, skrillex, causal-808, carry, four-singers
+
+// Act III · Track 9b: With You, Friends (Long Drive) · Wonderwall 808 (Skrillex)
+// 120.0 BPM · D major (10B) — exact 1-Camelot-step V -> I resolution from Wonderwall (A major / 11B)!
+//
+// Approved sections baked in:
+//   - Intro (Bars 1..16): Wonderwall Causal 808 bursts (eg3-skrillex-A4) + pure thematic Lead A
+//   - Lead A: AutoTune Advanced driven by repaired 2 ms guide.guide (+1.6 st verses, +2.4 st YMM, zero fake lines)
+//   - Drop 1 (Bars 58..76): 2-Singer Get Low 3-6-9 -> 'You scared!' via Real-Piano-Carrier Vocoder (v2e)
+//     + Real Piano Bloom (-6.4 -> -4.4 dB) + Solo Duck (-5 dB at Bar 69)
+//   - Drop 2 (Bars 77..92): Original synth solo muted; 2-Singer Single Ladies Robot Solo on Gold & Green
+//   - Climax (Bars 144..159): Continuous zero-break Split HBFS (Gold = Piano Riff L, Green = Backing Pulse R)
+// Needs AutoTune Advanced.
+
+sound leadChop
+  voice = plugin
+  plugin = "AutoTune Advanced"
+  hold_notes = off
+  plugin.midi_perform = on
+  plugin.octave_sync = off
+  plugin.algorithm = "Modern"
+  plugin.vocal_range = "Alto/Tenor"
+  plugin.retune_speed = 100%
+  plugin.humanize = 0%
+  plugin.flex_tune = 0%
+  filter.low = 180Hz
+  filter.high = 5.5kHz
+  filter.presence = 5dB
+  drive = 14dB
+  double = 35%
+  compressor.ratio = 4:1
+  volume = -4.5dB
+  reverb = 24%
+  reverb.time = 1.9s
+  reverb.low_cut = 400Hz
+
+sound chops
+  voice = talkbox
+  filter.low = 180Hz
+  filter.high = 5.5kHz
+  filter.presence = 4dB
+  drive = 8dB
+  compressor.ratio = 1:1
+  compressor.makeup = 12dB
+  volume = +1dB
+  reverb = 18%
+  reverb.time = 1.9s
+  reverb.low_cut = 400Hz
+
+sound drop1PianoVoc
+  voice = real_vocoder
+  real_vocoder.stems = piano
+  filter.low = 150Hz
+  filter.high = 4.2kHz
+  filter.presence = 1dB
+  drive = 0dB
+  compressor.ratio = 4:1
+  compressor.makeup = 14dB
+  limiter = -3dB
+  volume = +5.5dB
+  reverb = 28%
+  reverb.time = 2.4s
+  reverb.low_cut = 280Hz
+
+sound soloRobot
+  voice = talkbox
+  hold_notes = off
+  talkbox.consonants = +3dB
+  talkbox.treble = +2.5dB
+  talkbox.smooth = 85%
+  talkbox.double = 65%
+  filter.low = 180Hz
+  filter.high = 6.5kHz
+  filter.presence = 5dB
+  drive = 12dB
+  compressor.ratio = 1:1
+  compressor.makeup = 20dB
+  limiter = -3dB
+  volume = 0dB
+  delay = on
+  delay.time = 1/8
+  delay.feedback = 24%
+  delay.mix = 16%
+  delay.pingpong = on
+  delay.highpass = 350Hz
+  delay.lowpass = 3500Hz
+  reverb = 22%
+  reverb.time = 1.8s
+  reverb.low_cut = 350Hz
+
+sound hbfsRobot
+  voice = talkbox
+  hold_notes = off
+  talkbox.consonants = +3dB
+  talkbox.treble = +2dB
+  talkbox.smooth = 88%
+  talkbox.double = 70%
+  filter.low = 140Hz
+  filter.high = 6.2kHz
+  filter.presence = 4.5dB
+  drive = 10dB
+  compressor.ratio = 1:1
+  compressor.makeup = 20dB
+  limiter = -3dB
+  volume = 0dB
+  delay = on
+  delay.time = 1/8
+  delay.feedback = 24%
+  delay.mix = 16%
+  delay.pingpong = on
+  delay.highpass = 340Hz
+  delay.lowpass = 3200Hz
+  reverb = 22%
+  reverb.time = 1.9s
+  reverb.low_cut = 300Hz
+
+sound outroVoice
+  voice = plugin
+  plugin = "AutoTune Advanced"
+  hold_notes = off
+  plugin.midi_perform = on
+  plugin.octave_sync = off
+  plugin.algorithm = "Modern"
+  plugin.vocal_range = "Alto/Tenor"
+  plugin.retune_speed = 100%
+  plugin.humanize = 0%
+  plugin.flex_tune = 0%
+  filter.low = 140Hz
+  filter.high = 8kHz
+  filter.presence = 2dB
+  drive = 4dB
+  double = 35%
+  compressor.ratio = 4:1
+  volume = -5.5dB
+  reverb = 32%
+  reverb.time = 2.4s
+  reverb.low_cut = 400Hz
+
+A leads playlist-skrillex-long-drive-wonderwall-808.full
+  tempo = original
+  backing = full -3 dB
+  sound = leadChop
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 7dB
+    drive = 18dB
+
+  // Drop 1 (bars 58..76): Tuck Lead A inside pads & ease further on solo piano breakdown (bar 69)
+  at bar 58
+    volume = -7dB
+
+  at bar 69
+    volume = -8.5dB
+
+  at bar 77
+    volume = -4.5dB
+
+  // Switch to the open "see you later" voice strictly after "I love my Mom" (366.44s)
+  // and right before "Bye bye last song" (368.58s).
+  at bar 186
+    filter.low = 140Hz
+    filter.high = 8kHz
+    filter.presence = 2dB
+    drive = 4dB
+    reverb = 32%
+    reverb.time = 2.4s
+
+B sings playlist-skrillex-long-drive-wonderwall-808.red
+  sound = chops
+  pan = 15%
+
+  at bar 186
+    sound = outroVoice
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 6dB
+    drive = 14dB
+
+C sings playlist-skrillex-long-drive-wonderwall-808.gold
+  sound = chops
+  pan = -30%
+
+  // Drop 1 (bars 58..76): Approved 2-Singer Get Low 3-6-9 Call via Real-Piano-Carrier Vocoder + Solo Duck at bar 69
+  at bar 58
+    sound = drop1PianoVoc
+  at bar 69
+    volume = +0.5dB
+
+  // Drop 2 (bars 77..92): Approved 2-Singer Single Ladies Robot Solo replacing Skrillex's synth solo
+  at bar 77
+    sound = soloRobot
+  at bar 93
+    sound = chops
+
+  // Climax Break (bars 144..159): Approved Split Continuous HBFS (Gold = Piano Riff L)
+  at bar 144
+    sound = hbfsRobot
+  at bar 160
+    sound = chops
+
+  at bar 186
+    sound = outroVoice
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 6dB
+    drive = 14dB
+
+D sings playlist-skrillex-long-drive-wonderwall-808.green
+  sound = chops
+  pan = 30%
+
+  // Drop 1 (bars 58..76): Approved 2-Singer Get Low 3-6-9 Response ('You scared!') via Real-Piano-Carrier Vocoder + Solo Duck
+  at bar 58
+    sound = drop1PianoVoc
+  at bar 69
+    volume = +0.5dB
+
+  // Drop 2 (bars 77..92): Approved 2-Singer Single Ladies Robot Solo (octave double R)
+  at bar 77
+    sound = soloRobot
+  at bar 93
+    sound = chops
+
+  // Climax Break (bars 144..159): Approved Split Continuous HBFS (Green = Backing Synth Pulse R)
+  at bar 144
+    sound = hbfsRobot
+  at bar 160
+    sound = chops
+
+  at bar 186
+    sound = outroVoice
+
+  on every "You're my mom"
+    filter.low = 300Hz
+    filter.high = 4.2kHz
+    filter.presence = 6dB
+    drive = 14dB
